@@ -8,6 +8,10 @@
 //! a pure function of (state, width). The widget (`banto-tui`'s `render_modal`)
 //! only maps a [`Tone`] to a colour.
 //!
+//! A Plan's body is stored and handed to tools as the Planner wrote it; this
+//! screen alone draws it, as the Markdown subset in [`markdown`]. The lines it
+//! scrolls through are therefore the drawn ones, not the written ones.
+//!
 //! Nothing here reads a clock or the store. The body arrives as an `Event`
 //! answering `StoreIntent::ReadBrigadeReading`, with ages as the shell that read
 //! the rows computed them; the age shown while the screen stays open is that age
@@ -15,13 +19,18 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use ratatui_core::buffer::CellWidth;
 use ratatui_core::layout::Rect;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+#[cfg(test)]
+use unicode_width::UnicodeWidthStr;
 
 use crate::display_text::display_lines;
 use crate::model::{BrigadeId, humanize_age};
 use crate::plan::{PlanGlance, PlanReading, PlanState, PlanVersion, VersionKind};
 use crate::progress::{BrigadeReading, TaskState};
+
+mod markdown;
 
 /// The screen never grows past this many columns: a line of prose longer than
 /// this is harder to read, not easier, and a Director's one-line fields are
@@ -178,6 +187,15 @@ pub enum Tone {
     Warn,
     /// A task's state word.
     Task(TaskState),
+    /// A Plan body's inline code and fenced code. Not [`Tone::Dim`], which is
+    /// something said about the text.
+    Code,
+    /// A Plan body's `**strong**` text, and a table's header cells.
+    Strong,
+    /// A heading inside a Plan body, with its level (1 to 6). Not [`Tone::Heading`]:
+    /// that is the screen's own section titles ("Plan", "Draft, version N"), and a
+    /// body's headings drawn alike would blur into them.
+    BodyHeading(u8),
 }
 
 /// One line of the screen, as runs of text with the tone each is drawn in.
@@ -203,57 +221,167 @@ impl ReadingLine {
     }
 }
 
+/// One run of text and the tone it is drawn in.
+type Span = (String, Tone);
+
+/// The columns one grapheme cluster takes on screen, counted as the buffer that
+/// draws it counts (`Buffer::set_stringn`): a cluster holding a control character is
+/// dropped, the rest take `CellWidth`'s width. Measured, not assumed: "\u{2764}\u{fe0f}"
+/// is two characters of width 1 and 0 but one cluster of width 2, and the buffer
+/// lays it into two cells. Summing characters says 1 and every line that holds one
+/// comes out a column too wide, so every width here is a sum of clusters.
+///
+/// What a terminal does with it is the terminal's: one that draws the emoji in a
+/// single column would be out of step with the buffer whatever is counted here.
+/// That was not measured.
+pub(crate) fn cluster_width(cluster: &str) -> usize {
+    if cluster.chars().any(char::is_control) {
+        0
+    } else {
+        usize::from(cluster.cell_width())
+    }
+}
+
+/// The columns `text` takes on screen: its clusters' widths added up. Per run of
+/// text, not per line, as the buffer draws each span on its own.
+pub(crate) fn text_width(text: &str) -> usize {
+    text.graphemes(true).map(cluster_width).sum()
+}
+
 /// Break `text` into lines no wider than `width` columns, by display width (a
 /// Japanese character is two). Existing line breaks are kept; within a line the
 /// break goes at the last space that fits, else inside the word. A space that
 /// would leave nothing before the break (an indent) is not a break, and no line
-/// is wider than `width` unless a single character is. A character wider than the
-/// room still gets a line to itself rather than none.
+/// is wider than `width` unless a single grapheme cluster is (see [`cluster_width`]
+/// for what a width is). A cluster wider than the room still gets a line to itself
+/// rather than none.
 pub fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut out = Vec::new();
-    for raw in text.split('\n') {
-        let mut line = String::new();
-        let mut line_width = 0usize;
-        // Byte offset of the last space in `line`, where a break reads best.
-        let mut last_space: Option<usize> = None;
-        for c in raw.chars() {
-            let c_width = c.width().unwrap_or(0);
-            let mut at_break = false;
-            // A loop, not an `if`: the tail kept after a break at a space can itself
-            // be too wide for `c` to join (a wide character after an odd remainder).
-            while line_width + c_width > width && !line.is_empty() {
-                match last_space {
-                    Some(at) if c != ' ' && !line[..at].trim().is_empty() => {
-                        let tail = line[at + 1..].to_string();
-                        line.truncate(at);
-                        out.push(line.trim_end().to_string());
-                        line = tail;
-                    }
-                    _ => {
-                        out.push(std::mem::take(&mut line));
-                    }
-                }
-                line_width = line.width();
-                last_space = None;
-                if c == ' ' {
-                    // A space that lands at a break is the break.
-                    at_break = true;
-                    break;
-                }
-            }
-            if at_break {
-                continue;
-            }
-            if c == ' ' {
-                last_space = Some(line.len());
-            }
-            line.push(c);
-            line_width += c_width;
+    wrap_toned(&[(text.to_string(), Tone::Plain)], width)
+        .into_iter()
+        .map(|line| line.into_iter().map(|(text, _)| text).collect())
+        .collect()
+}
+
+/// One grapheme cluster of a text being wrapped, with the tone it is drawn in and
+/// the columns it takes.
+#[derive(Clone, Copy)]
+struct Cell<'a> {
+    text: &'a str,
+    tone: Tone,
+    width: usize,
+}
+
+impl Cell<'_> {
+    fn is_whitespace(&self) -> bool {
+        self.text.chars().all(char::is_whitespace)
+    }
+}
+
+/// `spans` with empty runs dropped and neighbours of one tone made one run. Every
+/// width is counted over these, never over the runs as they were written: the
+/// buffer draws a run on its own, but a line that is made of two neighbours of one
+/// tone is later drawn as one, and a cluster split across them (a heart, then its
+/// variation selector) is two columns once joined and one each while apart.
+pub(crate) fn coalesced(spans: &[Span]) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    for (text, tone) in spans.iter().filter(|(text, _)| !text.is_empty()) {
+        match out.last_mut() {
+            Some((run, run_tone)) if run_tone == tone => run.push_str(text),
+            _ => out.push((text.clone(), *tone)),
         }
-        out.push(line);
     }
     out
+}
+
+/// [`wrap_to_width`] over runs that each carry a tone: every character keeps the tone
+/// of the run it came from. A line that came out empty is an empty list of runs.
+/// `wrap_to_width` is this with one plain run, so the two break a text the same way.
+///
+/// It wraps by grapheme cluster, as the buffer draws them, counted by
+/// [`cluster_width`]: a break never falls inside one, and the columns a line is
+/// counted to have are the columns the buffer gives it. That is not what an earlier
+/// wrap by character did everywhere: a space carrying a combining mark, a CR, and an
+/// emoji or ZWJ sequence are one cluster and are no longer cut apart. Neighbouring
+/// runs of one tone are joined first ([`coalesced`]), so the clusters counted are
+/// the ones drawn.
+fn wrap_toned(text: &[Span], width: usize) -> Vec<Vec<Span>> {
+    let width = width.max(1);
+    let text = &coalesced(text);
+    let mut out = Vec::new();
+    let mut line: Vec<Cell> = Vec::new();
+    let mut line_width = 0usize;
+    // Index in `line` of the last space, where a break reads best.
+    let mut last_space: Option<usize> = None;
+    for (run, tone) in text {
+        for (n, piece) in run.split('\n').enumerate() {
+            if n > 0 {
+                out.push(runs_of(&line));
+                line.clear();
+                line_width = 0;
+                last_space = None;
+            }
+            for cluster in piece.graphemes(true) {
+                let cell = Cell {
+                    text: cluster,
+                    tone: *tone,
+                    width: cluster_width(cluster),
+                };
+                let is_space = cluster == " ";
+                let mut at_break = false;
+                // A loop, not an `if`: the tail kept after a break at a space can itself
+                // be too wide for the cell to join (a wide character after an odd
+                // remainder).
+                while line_width + cell.width > width && !line.is_empty() {
+                    match last_space {
+                        Some(at)
+                            if !is_space && line[..at].iter().any(|cell| !cell.is_whitespace()) =>
+                        {
+                            let tail = line.split_off(at + 1);
+                            line.truncate(at);
+                            while line.last().is_some_and(Cell::is_whitespace) {
+                                line.pop();
+                            }
+                            out.push(runs_of(&line));
+                            line = tail;
+                        }
+                        _ => {
+                            out.push(runs_of(&line));
+                            line.clear();
+                        }
+                    }
+                    line_width = line.iter().map(|cell| cell.width).sum();
+                    last_space = None;
+                    if is_space {
+                        // A space that lands at a break is the break.
+                        at_break = true;
+                        break;
+                    }
+                }
+                if at_break {
+                    continue;
+                }
+                if is_space {
+                    last_space = Some(line.len());
+                }
+                line_width += cell.width;
+                line.push(cell);
+            }
+        }
+    }
+    out.push(runs_of(&line));
+    out
+}
+
+/// A line of toned clusters as runs: neighbours of one tone are one run.
+fn runs_of(cells: &[Cell]) -> Vec<Span> {
+    let mut runs: Vec<Span> = Vec::new();
+    for cell in cells {
+        match runs.last_mut() {
+            Some((run, run_tone)) if *run_tone == cell.tone => run.push_str(cell.text),
+            _ => runs.push((cell.text.to_string(), cell.tone)),
+        }
+    }
+    runs
 }
 
 /// The least room worth hanging a text beside its lead. Below it the lead gets its
@@ -266,26 +394,27 @@ const MIN_HANG_ROOM: usize = 12;
 const STACKED_INDENT: usize = 2;
 
 /// `spans` broken into lines no wider than `width` by display width, each piece
-/// keeping its tone. The break is by character: a lead is an id and a state word,
-/// not prose. A gap that would start a line of its own is dropped, since nothing
-/// follows it once the lead has lines to itself.
+/// keeping its tone. The break is by grapheme cluster, anywhere: a lead is an id and
+/// a state word, or a table's column name, not prose. A gap that would start a line
+/// of its own is dropped, since nothing follows it once the lead has lines to itself.
 fn wrap_spans(spans: Vec<(String, Tone)>, width: usize) -> Vec<Vec<(String, Tone)>> {
     let width = width.max(1);
+    let spans = coalesced(&spans);
     let mut lines: Vec<Vec<(String, Tone)>> = vec![Vec::new()];
     let mut line_width = 0usize;
     for (text, tone) in spans {
-        for c in text.chars() {
-            let c_width = c.width().unwrap_or(0);
-            if line_width + c_width > width && line_width > 0 {
+        for cluster in text.graphemes(true) {
+            let cluster_columns = cluster_width(cluster);
+            if line_width + cluster_columns > width && line_width > 0 {
                 lines.push(Vec::new());
                 line_width = 0;
             }
             let line = lines.last_mut().expect("a line is always open");
             match line.last_mut() {
-                Some((run, run_tone)) if *run_tone == tone => run.push(c),
-                _ => line.push((c.to_string(), tone)),
+                Some((run, run_tone)) if *run_tone == tone => run.push_str(cluster),
+                _ => line.push((cluster.to_string(), tone)),
             }
-            line_width += c_width;
+            line_width += cluster_columns;
         }
     }
     if let Some(last) = lines.last_mut() {
@@ -316,37 +445,38 @@ fn hanging(
     tone: Tone,
     width: usize,
 ) {
-    let lead_width: usize = lead.iter().map(|(t, _)| t.width()).sum();
+    hanging_toned(lines, lead, &[(text.to_string(), tone)], width);
+}
+
+/// [`hanging`] for a text whose runs carry tones of their own.
+fn hanging_toned(lines: &mut Vec<ReadingLine>, lead: Vec<Span>, text: &[Span], width: usize) {
+    let lead = coalesced(&lead);
+    let lead_width: usize = lead.iter().map(|(t, _)| text_width(t)).sum();
     if !lead.is_empty() && width.saturating_sub(lead_width) < MIN_HANG_ROOM {
         for spans in wrap_spans(lead, width) {
             lines.push(ReadingLine { spans });
         }
-        if text.is_empty() {
+        if text.iter().all(|(run, _)| run.is_empty()) {
             return;
         }
         // The indent gives way before a wide character does: a note that starts at
         // the indent with less than two columns left would be clipped whole.
         let indent = STACKED_INDENT.min(width.saturating_sub(2));
-        for piece in wrap_to_width(text, width.saturating_sub(indent).max(1)) {
+        for piece in wrap_toned(text, width.saturating_sub(indent).max(1)) {
             let mut spans = vec![(" ".repeat(indent), Tone::Plain)];
-            if !piece.is_empty() {
-                spans.push((piece, tone));
-            }
+            spans.extend(piece);
             lines.push(ReadingLine { spans });
         }
         return;
     }
     let room = width.saturating_sub(lead_width).max(1);
-    let wrapped = wrap_to_width(text, room);
-    for (i, piece) in wrapped.into_iter().enumerate() {
+    for (i, piece) in wrap_toned(text, room).into_iter().enumerate() {
         let mut spans = if i == 0 {
             lead.clone()
         } else {
             vec![(" ".repeat(lead_width), Tone::Plain)]
         };
-        if !piece.is_empty() {
-            spans.push((piece, tone));
-        }
+        spans.extend(piece);
         lines.push(ReadingLine { spans });
     }
 }
@@ -466,7 +596,8 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
 /// body. The short block goes first because the draft is hundreds of lines: after
 /// it, the block would be seen only by scrolling to the end, and above it the two
 /// summaries share the first screen with the draft following whole. With no draft
-/// the version in force is shown whole.
+/// the version in force is shown whole. A body is drawn by [`version_lines`], as
+/// the Markdown subset and not as written.
 fn plan_lines(
     lines: &mut Vec<ReadingLine>,
     plan: Option<&PlanReading>,
@@ -545,13 +676,13 @@ fn plan_lines(
 /// Said under the version in force while a draft awaits approval.
 const BODY_NOT_SHOWN: &str = "Body not shown while a draft awaits approval.";
 
-/// A version's summary, then its body.
+/// A version's summary, then its body drawn as the Markdown subset
+/// [`markdown`] knows. The summary is shown as written: it is one short sentence
+/// the Planner wrote for the list, not a document.
 fn version_lines(lines: &mut Vec<ReadingLine>, version: &PlanVersion, width: usize) {
     hanging(lines, Vec::new(), &version.summary, Tone::Dim, width);
     lines.push(ReadingLine::blank());
-    for piece in wrap_to_width(&version.body, width) {
-        lines.push(ReadingLine::one(piece, Tone::Plain));
-    }
+    lines.extend(markdown::lay_out(&markdown::parse(&version.body), width));
 }
 
 /// The furthest the screen can scroll in a terminal of `size`: the number of
@@ -891,6 +1022,33 @@ mod tests {
             }),
             "{wide:?}"
         );
+    }
+
+    #[test]
+    fn wrapping_keeps_the_tone_of_each_character_and_breaks_where_the_plain_wrap_does() {
+        let runs = [
+            ("ab cd".to_string(), Tone::Plain),
+            (" ef".to_string(), Tone::Strong),
+        ];
+        let flat = |width| -> Vec<Vec<(String, Tone)>> { wrap_toned(&runs, width) };
+        // A run boundary inside a line is kept.
+        assert_eq!(flat(20), [runs.to_vec()]);
+        // The spaces at a break go whichever tone they carry.
+        assert_eq!(
+            flat(4),
+            [
+                vec![("ab".to_string(), Tone::Plain)],
+                vec![("cd".to_string(), Tone::Plain)],
+                vec![("ef".to_string(), Tone::Strong)],
+            ]
+        );
+        for width in 1..8 {
+            let plain: Vec<String> = flat(width)
+                .into_iter()
+                .map(|line| line.into_iter().map(|(text, _)| text).collect())
+                .collect();
+            assert_eq!(plain, wrap_to_width("ab cd ef", width), "{width}");
+        }
     }
 
     #[test]

@@ -240,6 +240,21 @@ fn tone_style(tone: Tone) -> Style {
         Tone::Task(TaskState::Blocked) => Style::default().fg(Color::Red),
         Tone::Task(TaskState::Done) => Style::default().fg(Color::Green),
         Tone::Task(TaskState::Dropped) => Style::default().fg(Color::DarkGray),
+        // A Plan body's own marks. None of them is yellow, green, red or magenta,
+        // which mean a state here, and none is the section titles' cyan: a body's
+        // heading is told from them by its weight, not by being another colour of
+        // the same kind of line.
+        Tone::Code => Style::default().fg(Color::LightBlue),
+        Tone::Strong => Style::default().add_modifier(Modifier::BOLD),
+        Tone::BodyHeading(1) => Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        Tone::BodyHeading(2) => Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+        Tone::BodyHeading(_) => Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::UNDERLINED),
     }
 }
 

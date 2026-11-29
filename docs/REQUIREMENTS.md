@@ -1188,8 +1188,10 @@ reasons are the Director's and the implementer's unless marked as his.
    Planner's ended session is titled `Planner: <title>` and a Goinkyo's is not; every
    earlier row is a Goinkyo's. Bounds, refused rather than cut: body 30000 characters,
    summary 200, request and `known` 20000 each, 100 versions per Plan. The body is
-   Markdown in the operator's language and banto does not interpret it. Deleted with
-   the brigade; dismissing a Worker does not touch it.
+   Markdown in the operator's language. Storage, `read_plan` and the `plans/` export
+   do not interpret it and hand it over as written; only the reading screen draws a
+   subset of it (item 11). Deleted with the brigade; dismissing a Worker does not
+   touch it.
 8. **Tools.** `read_plan` (every member) returns the request and the version in force,
    saying whether the operator approved it or the Planner released it, and tells anyone
    but the Planner only that a newer draft awaits approval: a Worker must not build a
@@ -1250,7 +1252,8 @@ reasons are the Director's and the implementer's unless marked as his.
     It stays after a disband, in banto's own directory, never the repository.
 11. **The reading screen.** `F5` gains a **Plan** section after Progress: title and
     state, the version shown and whether it is in force (by approval or by release) or a
-    pending draft, then the body with its lines kept and wrapped by display width. While
+    pending draft, then the body drawn as a subset of Markdown (below), its lines kept and
+    wrapped by display width. While
     a draft newer than the version in force exists, the version in force is a short
     block above it: its header, its whole summary (wrapped, never cut: a summary is up
     to 200 characters) and one dim line saying its body is not shown while a draft
@@ -1260,6 +1263,39 @@ reasons are the Director's and the implementer's unless marked as his.
     the two summaries share the first screen. With no draft the version in force is
     shown in full. The section's data is fed as Progress's is: a Plan glance in the
     tick facts, and the body read only while the screen is open.
+    The body is drawn by a hand-written line parser in the core, not CommonMark (whose
+    emphasis rules are written for English and read a Japanese `。**次の文**` as
+    literal stars). It recognises: headings (one to six `#` and a space; `#tag` and
+    `#123` are not), in a tone of their own per level that is not the screen's section
+    titles'; list items, which keep their marker and wrap under their text, nested by
+    their indent; `**strong**`, paired two by two within one line; code spans, cut out
+    first, closing only at as many backticks as opened them; fenced code, only when a
+    closing fence follows, not reflowed and broken by character; and tables. A span has
+    one tone and never two (code inside strong is code). Everything else, a single `*`,
+    `_`, an unpaired `**`, a backslash, a link, is shown as its characters. The only
+    characters taken out are a heading's `#`s and the space after them, paired `**`, a
+    code span's backticks, a fence's lines with their language name, and a table's
+    cell `|`, delimiter row and the spaces around cells. A test over many widths and
+    odd inputs (header-only and empty-celled tables and emoji with a variation
+    selector among them) checks that no other character is lost and that no line is
+    wider than the room unless one grapheme cluster is. The width is the one the
+    screen's buffer gives: a cluster is counted whole (`U+2764 U+FE0F` is one cluster
+    of two columns, where its characters add up to one), the same in wrapping, in
+    code and in table cells, and the test reads it back from a buffer rather than
+    from the core's own count. What a terminal draws that emoji in is the terminal's,
+    and was not measured.
+    A table is a header row directly followed by a delimiter row, and as many columns
+    as its widest row has. Its columns are aligned by display width, narrowest first,
+    each getting the lesser of its text's width and an even share of what is left. A
+    cell that does not fit wraps inside its column, and a rule separates the rows once
+    any does; the header is strong and the rules and gaps dim. When a column would
+    get fewer than eight cells (or fewer than its own text, if that is shorter), or
+    the gaps between the columns are wider than the room, the columns are dropped and
+    each row is drawn as a block of `name: value` lines, wrapped under the value, for
+    the cells the row has. A name no row has a cell under is said once after the
+    rows, so a header alone keeps its cells; only a table of empty cells too wide for
+    the room draws nothing. The work is in the cells that exist, not rows times
+    columns. A `\|` does not end a cell, and keeps its backslash.
 12. **The bell.** Typing in the Planner's pane does not arm the brigade's quiet bell and
     does not spend a request's next quiet point; a turn banto started in it (the first
     prompt, a relay wake) arms it as before, and so does Worker work. So when the

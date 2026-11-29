@@ -891,6 +891,44 @@ fn press_capital_a(state: &mut EmporiumState, app: &mut App) -> Vec<Cmd> {
 }
 
 #[test]
+fn end_reaches_the_last_line_of_a_plan_body_drawn_as_markdown() {
+    // The lines drawn are not the lines written: a heading loses its marks, a long
+    // item wraps under its marker, a fence breaks by character. The key counts the
+    // drawn ones.
+    let items: String = (0..8)
+        .map(|i| {
+            format!("- item {i} with **strong** and `code` and a good deal more text to wrap\n")
+        })
+        .collect();
+    let body = format!(
+        "# Title\n\n{items}\n```\n{}\n```\n\n| a | b |\n|---|---|\n| the last row | x |",
+        "long code ".repeat(12)
+    );
+    let draft = plan_version(2, VersionKind::Draft, &body);
+    let (mut state, mut app) = open_with_plan(Some(plan_reading(Some(draft), None)));
+    state.size = (80, 14);
+    let t = now();
+    press(&mut state, &mut app, KeyCode::End, t);
+    let (width, height) =
+        crate::reading::reading_text_size(ratatui_core::layout::Rect::new(0, 0, 80, 14));
+    let lines = crate::reading::reading_lines(app.reading().unwrap(), t, width);
+    let scroll = app.reading().unwrap().scroll();
+    assert!(
+        lines.len() > body.lines().count(),
+        "the body must wrap here"
+    );
+    assert_eq!(
+        scroll + height,
+        lines.len(),
+        "the last line is the bottom one"
+    );
+    assert!(lines.last().unwrap().plain().contains("the last row"));
+    // And one more line down goes nowhere.
+    press(&mut state, &mut app, KeyCode::Down, t);
+    assert_eq!(app.reading().unwrap().scroll(), scroll);
+}
+
+#[test]
 fn capital_a_approves_exactly_the_version_the_screen_shows() {
     let draft = plan_version(2, VersionKind::Draft, "the second draft");
     let (mut state, mut app) = open_with_plan(Some(plan_reading(Some(draft), None)));
