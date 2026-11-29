@@ -986,18 +986,20 @@ work, and it filled with relayed reports the operator had to scroll past to find
 line he had to act on.
 
 1. **Progress: the state of the work, written by the Director, replaced whole.** One
-   per brigade, through `update_progress(stage, tasks?, off_plan?)`. `stage` is one line
-   of what phase the work is in (required); `tasks` are `{id, state, note?}` in the order
-   to show them, the state one of banto's five words (`todo`, `doing`, `blocked`, `done`,
-   `dropped`), ids unique; `off_plan` is a list of one-line items, work being done outside
-   what was agreed. Every call replaces the whole Progress: it shows the latest state,
+   per brigade, through `update_progress(stage, tasks?)`. `stage` is one line
+   of what phase the work is in (required); `tasks` are `{id, state, note?, outside_plan?}`
+   in the order to show them, the state one of banto's five words (`todo`, `doing`,
+   `blocked`, `done`, `dropped`), ids unique; `outside_plan` is the Director's mark that a
+   task is not the open Plan's work (see "Decision (2026-11-30): a task outside the
+   Plan"). Every call replaces the whole Progress: it shows the latest state,
    not a history, so a Director sends everything that still matters. *Why structured:* so
-   that banto can draw a stage line, a task list and an off-plan list without parsing
-   prose, and so that a later Plan can be linked to a task by its id.
+   that banto can draw a stage line and a task list without parsing prose, and so that a
+   later Plan can be linked to a task by its id. Until 2026-11-30 Progress also held an
+   `off_plan` list of one-line items; it was removed, and the call now refuses it.
 2. **Bounds, and a refusal rather than a cut.** `stage` 80 characters (it was 200
    until the stage was given one line of the Director's tile, item 7; a stored stage
    longer than that is still read and drawn, cut by width, since the limit is on
-   writes), task id 16, task note 200, `off_plan` item 200, at most 40 tasks and 20 `off_plan` items, a
+   writes), task id 16, task note 200, at most 40 tasks, a
    decision question 4000. Counted in characters, not columns. Over a limit the call is
    refused with the field and the limit named, and nothing is written, so the Director
    writes a shorter one instead of the operator reading a sentence that stops. Control
@@ -1032,7 +1034,8 @@ line he had to act on.
    opening it stages and resumes nobody. *Content, top to bottom:* Decision (how long ago,
    and the question; or that the question is in the Director's pane; or that no decision
    is open) and Progress (when it was last written, the stage, each task as its state
-   word, id and note, the off-plan items; or that none has been written yet). Ages are
+   word, id and note; or that none has been written yet. While a Plan version is in force
+   the tasks marked `outside_plan` are drawn apart, under their own heading). Ages are
    told as of the moment of drawing, so they advance while the screen stays open. The
    text wraps by display width (a Japanese line breaks at half as many characters), and
    a hanging indent keeps a long note under its text, not under its state word.
@@ -1093,7 +1096,8 @@ line he had to act on.
    operator's own `director_prompt` is never edited. A Codex Director is told about
    `update_progress` with the other Director-only tools.
 
-*Not built.* A link from a task id to a Plan, and a mark on lines changed since the screen
+*Not built.* A link from a task id to a Plan (the `outside_plan` mark of "Decision
+(2026-11-30): a task outside the Plan" is a mark on a task, still not a link), and a mark on lines changed since the screen
 was last closed. The Planner role and the Plan, which were also listed here, are
 "Decision (2026-11-26): the Planner". The screen's sections and the facts' sequence number
 are kept easy to extend.
@@ -1218,8 +1222,9 @@ reasons are the Director's and the implementer's unless marked as his.
    tasks; scope and completion conditions go back to his key. `close_planner(result)`
    (Director) closes the Plan and removes the row in one transaction, archives the
    session and keeps the export; `completed` is refused when the Plan was never
-   approved, when Progress has no task, or when a task is `todo`, `doing` or `blocked`
-   (`abandoned` is never refused). The role is checked at call time and again inside
+   approved, when Progress has no task, when every task is marked `outside_plan`, or when
+   a task without the mark is `todo`, `doing` or `blocked` (marked tasks are never
+   counted, whatever their state; `abandoned` is never refused). The role is checked at call time and again inside
    each write's transaction. Prefix-`x` on the Planner's tile closes it the same way by
    the operator: `completed` if those conditions hold, otherwise `abandoned`, and the
    Director is told. A Codex Director and Codex Workers have the tools in their
@@ -1234,7 +1239,10 @@ reasons are the Director's and the implementer's unless marked as his.
    word that cannot be a display name) and their own inbox frame saying this is banto's
    record, not another AI's words; nothing about one looks like it came from the Planner.
    The approval notice also tells the Director what to do next: read the Plan, copy its
-   tasks into Progress, and a review step that depends on the operator's
+   tasks into Progress under the Plan's ids, set `outside_plan` only on a task that is not
+   this Plan's work, ask the Planner for an amendment for a task still open from before
+   that the Plan should cover but does not name, start no work outside the Plan on its
+   own initiative from now on, and a review step that depends on the operator's
    `goinkyo_consult`, which the UI process knows and passes into the same transaction.
    At `off` and `disputes` (and an empty setting) the Plan goes to the Goinkyo only if
    the operator asks; at `design` it goes, with kind `design`, if it contains a lasting
@@ -1262,7 +1270,10 @@ reasons are the Director's and the implementer's unless marked as his.
     lines, and a block after it would be seen only by scrolling to the end; above it,
     the two summaries share the first screen. With no draft the version in force is
     shown in full. The section's data is fed as Progress's is: a Plan glance in the
-    tick facts, and the body read only while the screen is open.
+    tick facts, and the body read only while the screen is open. In Progress, while a
+    version is in force, the Plan's tasks come first and the tasks marked `outside_plan`
+    follow under a heading "Outside the Plan", in the same line format with their states;
+    with no Plan, or one still drafting, there is one list and the mark is not drawn.
     The body is drawn by a hand-written line parser in the core, not CommonMark (whose
     emphasis rules are written for English and read a Japanese `。**次の文**` as
     literal stars). It recognises: headings (one to six `#` and a space; `#tag` and
@@ -1325,7 +1336,14 @@ reasons are the Director's and the implementer's unless marked as his.
     `read_plan` shows in force" is in that tool's description, not the briefing. How to
     use the Plan tools and what to send the Planner (an answer to a check it asked for,
     an amendment, a review finding, batched, never status) is in the tool descriptions
-    and the approval notice. In the consultation paragraph a Plan is the exception to
+    and the approval notice. The Planner's banto-owned paragraph, which survives a rewritten
+    `planner_prompt`, also says that work already under way that the request covers is a
+    task of the Plan (written with the rest, saying that it began before the Plan and what
+    done means; its state is Progress's and not written into the Plan; never listed as out
+    of scope because someone is already doing it), that the Planner asks the operator,
+    who is in its pane, when unsure whether work belongs, and that adopting work after
+    approval is a new version for the operator's `A`, never `release_plan`, whose summary
+    says exactly what was added. In the consultation paragraph a Plan is the exception to
     "a shape the operator has approved is settled at this level": the Planner wrote it
     and nobody reviewed it, so whether it goes to the Goinkyo before the first errand
     that builds it is said by the approval notice (item 9), per level, because the
@@ -1385,7 +1403,65 @@ reasons are the Director's and the implementer's unless marked as his.
 *Not built.* Plan metrics (and any count of a Codex Planner's turns), a tile for the Plan, a mark on Progress that
 has gone stale, and replacing the Director's own system prompt. A link from a task id to
 the Plan is still the intent of the ids in the Plan's task headings, and nothing reads
-them yet.
+them yet; the `outside_plan` mark ("Decision (2026-11-30): a task outside the Plan") is a
+mark on a task, not that link.
+
+## Decision (2026-11-30): a task outside the Plan
+
+The operator's request, after a Goinkyo design consultation: his own requests made while
+a Plan is being built run in parallel by default, and must not block the Plan's close.
+Progress is one record per brigade, so before this `close_planner(completed)` and
+prefix-`x` refused whenever any task was `todo`, `doing` or `blocked`, including work that
+is not the open Plan's. The reasons are the Director's and the implementer's unless
+marked as his.
+
+1. **The mark.** A Progress task may carry `outside_plan: true`. Absent means false: the
+   Plan's own task. It is a field of the task, so old stored rows and old recordings
+   parse as unmarked with no migration, and a task that is not marked is written without
+   the key (unmarked rows keep their old bytes). banto only reads the mark: it never sets
+   it and never clears it, and `update_progress` accepts it in every Plan state (none,
+   drafting, closed), since a refusal that depended on the Plan would make the Director
+   guess. It has an effect only while a version is in force.
+2. **The gate.** With a version in force, `completion_refusal` sets the marked tasks aside
+   whatever their state, then applies the old tests to the rest: no task at all, and a
+   task `todo`, `doing` or `blocked`. If tasks exist but every one is marked, the refusal
+   is its own (none of them is this Plan's, so there is nothing of the Plan's to call
+   done), not "no task at all". The open-tasks refusal says that a task which is not
+   this Plan's work is marked `outside_plan` in Progress and the call repeated. The
+   operator's prefix-`x` goes through the same function, so it gives `completed` when
+   only marked tasks are open. `close_planner` takes no new argument. A Plan never
+   approved is refused whatever the marks say.
+3. **`off_plan` is removed**, from the Progress type, the tool schema, the reading screen,
+   the export and the store's reading. It held three different things (a decision's
+   reason, a status summary, a backlog of work not started), and none of them was
+   read. Each now has one home: work running outside the Plan is a task with the
+   mark and a state; a decision's reason is at most one line in the Director's pane;
+   work not started and waiting for later is the Director's to keep, and it tells the
+   operator when asked. A top-level `off_plan` in `update_progress` is refused with a
+   sentence saying so. The `brigade_progress.off_plan` column is **kept and no longer
+   read**: v24 made it `NOT NULL` without a default, no earlier migration has dropped a
+   column, and a rebuild of the table would copy every brigade's row for nothing; a write
+   sets it to `'[]'`, which also empties the items an old row held. Old recordings that
+   still carry the key parse, since the Progress types ignore unknown fields.
+4. **Strict arguments.** `update_progress` refuses a key it does not list, at the top
+   level and in a task, naming the keys it takes; `outside_plan` must be a JSON boolean
+   (the string `"true"` is refused). A misspelt mark that was ignored would silently make
+   its task count against the Plan.
+5. **The reading screen and the export** draw the groups described in item 11 of "Decision
+   (2026-11-26): the Planner" and item 10 there; the export's "Outside the Plan:" label now
+   holds the marked tasks.
+6. **Texts.** The `update_progress` description and fields say what a task note is for (a
+   reader who has not seen the conversation; an id never carries the meaning alone; a
+   Plan's task keeps the Plan's id) and what the mark is. `open_planner` says the request
+   goes to the Planner whole, that work already under way which it covers is named in
+   `known` (its Progress id, what it is, what is left), and that other work in flight is
+   finished first or kept in Progress in words. `close_planner` says completion is judged
+   on the tasks without the mark, and `release_plan` that it is not for adopting work.
+   The approval notice (its opening words unchanged, since the measurement scripts match
+   them) and the Planner paragraph say what items 8, 9 and 13 of the Planner decision now
+   say. Nothing was added to the Director or Worker briefing: a Codex Director's is 9892
+   bytes against a test of 9900; a Codex Planner's, with the paragraph added (596 bytes),
+   is 4982 against the same 9900 test and the 10,000 bytes Codex keeps.
 
 ## Decision (2026-11-27): a session outside any brigade that goes quiet rings and marks too
 
@@ -2015,7 +2091,8 @@ brigade, on `brigades` so that disbanding deletes it; `request_decision`, "Decis
 Director attached to its open request, with that column's lifetime: set by the
 request, cleared by the answer, deleted with the brigade; NULL is "no question", which
 is every request made before v24) and the `brigade_progress` table (one row per
-brigade: `stage`, `tasks` and `off_plan` as JSON text, `seq` counting the writes,
+brigade: `stage`, `tasks` as JSON text and `off_plan`, a column kept and no longer read since
+2026-11-30 (a write sets it to `'[]'`), `seq` counting the writes,
 `updated_at_ms`), deleted with its brigade and left alone when a Worker is dismissed
 ("Decision (2026-11-26)").
 
@@ -4853,9 +4930,10 @@ same `tools/list`:
   and its result claims no bell or notification, true whether `request_attention` is on
   or off; a second call while one is open is a new request and replaces the question.
   See "Decision (2026-11-15)" and "Decision (2026-11-26)".
-- `update_progress(stage, tasks?, off_plan?)` — Director-only, checked as
+- `update_progress(stage, tasks?)` — Director-only, checked as
   `request_decision` is: replaces the brigade's Progress with what it sent, whole or not
-  at all. Its result tells the Director the write was recorded and that it may end its
+  at all. A task may carry `outside_plan` (a boolean); a key the tool does not list, and
+  the removed `off_plan`, are refused ("Decision (2026-11-30): a task outside the Plan"). Its result tells the Director the write was recorded and that it may end its
   turn with no text for the operator. See "Decision (2026-11-26)".
 - `open_planner(title, request, known?)`, `close_planner(result)` — Director-only;
   `read_plan(part?)` — every member, in parts when the view is long (item 8 of "Decision

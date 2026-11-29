@@ -393,9 +393,11 @@ pub(super) const MIGRATIONS: &[&str] = &[
     // whether one is.
     //
     // `brigade_progress` is a Director's Progress, one row per brigade, replaced
-    // whole on every write (`Store::set_progress`). `tasks` and `off_plan` are JSON
-    // arrays: they are only ever written and read whole, never queried by element,
-    // and a table per list would buy nothing but a second thing to keep in step.
+    // whole on every write (`Store::set_progress`). `tasks` is a JSON array: it is
+    // only ever written and read whole, never queried by element, and a table per
+    // list would buy nothing but a second thing to keep in step. `off_plan` was
+    // another such list; nothing reads it any more and it is kept only because
+    // the column is NOT NULL (`Store::set_progress` says why it was not dropped).
     // `seq` counts the writes, so the tick can tell that it changed without reading
     // the body; `updated_at_ms` is banto's clock at the write. No foreign key: this
     // schema has none anywhere, and `Store::delete_brigade` deletes the row beside

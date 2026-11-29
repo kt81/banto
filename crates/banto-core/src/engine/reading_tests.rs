@@ -156,9 +156,9 @@ fn progress_reading(seq: i64, tasks: usize) -> ProgressReading {
                     id: format!("t{i}"),
                     state: TaskState::Todo,
                     note: format!("task number {i}"),
+                    outside_plan: false,
                 })
                 .collect(),
-            off_plan: Vec::new(),
         },
         seq,
         age_ms: 5_000,

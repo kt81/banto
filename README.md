@@ -53,8 +53,9 @@ Director also gets:
   `▸ decision` until you press Enter in its pane, and does not stop it. The question
   is read on the reading screen (`F5`)
 - `update_progress`: the Director records the state of the work (a stage line, tasks
-  with their states, work outside the plan), replacing the previous record. The stage
-  shows on the Director's tile and the rest on the reading screen (`F5`)
+  with their states, a task marked `outside_plan` when it is not the open Plan's
+  work), replacing the previous record. The stage shows on the Director's tile and the
+  rest on the reading screen (`F5`)
 - `interrupt_worker`: delivers the Director's reason to a Worker as a message and
   has banto refuse a Claude Worker's next tool calls (up to 3) until it reads it, only
   with relay `auto`. It cannot stop a turn or cut a call that is running; with relay

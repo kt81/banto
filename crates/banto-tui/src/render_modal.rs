@@ -1011,9 +1011,9 @@ mod tests {
                                 id: format!("t{i}"),
                                 state: TaskState::Doing,
                                 note: format!("note {i}"),
+                                outside_plan: false,
                             })
                             .collect(),
-                        off_plan: Vec::new(),
                     },
                     seq: 1,
                     age_ms: 0,

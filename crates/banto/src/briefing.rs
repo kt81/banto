@@ -367,6 +367,14 @@ fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
          you are not told when, the Director is. Use release_plan only for a Plan the \
          operator has already approved, and only to split or reorder what they approved. \
          The scope and the completion conditions are theirs.\n\n\
+         Work already under way that the request covers is a task of the Plan: write it with \
+         the rest, saying that it began before the Plan and what done means for it. Its state \
+         is not written into the Plan, because state lives in Progress, and it is not listed \
+         as out of scope because someone is already doing it. If you are unsure whether some \
+         work belongs, ask the operator, who is in this pane. Adopting work after approval is \
+         a new version for the operator to approve with A, not release_plan, and its summary \
+         says exactly what was added, such as \"adds T4, already under way; nothing else \
+         changed\".\n\n\
          send_to_peer reaches the Director, with `to` set to \"director\", and nobody else. \
          Use it for what only the Director can answer or must know: a question about the \
          brigade's work, or a Plan that cannot be made as asked. Do not use it to report \
@@ -1420,6 +1428,38 @@ mod tests {
         let text = planner_system_prompt(&brigade, 1, "/data/planner/1-request.md");
         assert!(text.starts_with("banto runs this pane"), "{text}");
         assert!(text.contains("/data/planner/1-request.md"));
+    }
+
+    #[test]
+    fn work_under_way_is_a_task_of_the_plan_on_both_products_even_without_the_operators_text() {
+        // The paragraph is banto's and survives a rewritten or emptied planner_prompt.
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+            let brigade = BrigadeConfig {
+                planner_prompt: String::new(),
+                ..Default::default()
+            };
+            let text = compose(
+                &brigade,
+                agent,
+                BrigadeRole::Planner,
+                1,
+                "planner",
+                &[],
+                Some("/r.md"),
+            )
+            .unwrap();
+            for part in [
+                "Work already under way that the request covers is a task of the Plan",
+                "that it began before the Plan and what done means for it",
+                "state lives in Progress",
+                "not listed as out of scope because someone is already doing it",
+                "ask the operator, who is in this pane",
+                "a new version for the operator to approve with A, not release_plan",
+                "adds T4, already under way; nothing else changed",
+            ] {
+                assert!(text.contains(part), "{agent:?}: {part:?} not in {text}");
+            }
+        }
     }
 
     #[test]

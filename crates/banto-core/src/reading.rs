@@ -28,7 +28,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::display_text::display_lines;
 use crate::model::{BrigadeId, humanize_age};
 use crate::plan::{PlanGlance, PlanReading, PlanState, PlanVersion, VersionKind};
-use crate::progress::{BrigadeReading, TaskState};
+use crate::progress::{BrigadeReading, ProgressTask, TaskState};
 
 mod markdown;
 
@@ -487,6 +487,26 @@ fn age_phrase(age_ms: i64, elapsed: Duration) -> String {
     humanize_age(SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH + total)
 }
 
+/// A group of tasks, one hanging-indented line each: the state word padded to the
+/// longest one so the ids line up in a column.
+fn task_lines(lines: &mut Vec<ReadingLine>, tasks: &[&ProgressTask], width: usize) {
+    for task in tasks {
+        let word = format!("{:<7}", task.state.as_token());
+        hanging(
+            lines,
+            vec![
+                ("  ".to_string(), Tone::Plain),
+                (word, Tone::Task(task.state)),
+                (" ".to_string(), Tone::Plain),
+                (format!("{}  ", task.id), Tone::Dim),
+            ],
+            &task.note,
+            Tone::Plain,
+            width,
+        );
+    }
+}
+
 /// Every line of the screen at `width` columns, `now` being the moment the ages
 /// are told as of.
 pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<ReadingLine> {
@@ -545,39 +565,32 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
                         Tone::Plain,
                         width,
                     );
-                    if !record.progress.tasks.is_empty() {
+                    // Two groups only while a version is in force: before one is,
+                    // nothing is "the Plan's" for a task to be outside of, and the
+                    // mark is not drawn.
+                    let in_force = reading
+                        .plan
+                        .as_deref()
+                        .is_some_and(|plan| plan.view.in_force.is_some());
+                    let (plans_own, outside): (Vec<&ProgressTask>, Vec<&ProgressTask>) = if in_force
+                    {
+                        record
+                            .progress
+                            .tasks
+                            .iter()
+                            .partition(|task| !task.outside_plan)
+                    } else {
+                        (record.progress.tasks.iter().collect(), Vec::new())
+                    };
+                    if !plans_own.is_empty() {
                         lines.push(ReadingLine::blank());
                         lines.push(ReadingLine::one("Tasks", Tone::Heading));
-                        for task in &record.progress.tasks {
-                            // The state word is padded to the longest one, so the
-                            // ids line up in a column.
-                            let word = format!("{:<7}", task.state.as_token());
-                            hanging(
-                                &mut lines,
-                                vec![
-                                    ("  ".to_string(), Tone::Plain),
-                                    (word, Tone::Task(task.state)),
-                                    (" ".to_string(), Tone::Plain),
-                                    (format!("{}  ", task.id), Tone::Dim),
-                                ],
-                                &task.note,
-                                Tone::Plain,
-                                width,
-                            );
-                        }
+                        task_lines(&mut lines, &plans_own, width);
                     }
-                    if !record.progress.off_plan.is_empty() {
+                    if !outside.is_empty() {
                         lines.push(ReadingLine::blank());
-                        lines.push(ReadingLine::one("Off plan", Tone::Heading));
-                        for item in &record.progress.off_plan {
-                            hanging(
-                                &mut lines,
-                                vec![("  \u{2022} ".to_string(), Tone::Dim)],
-                                item,
-                                Tone::Plain,
-                                width,
-                            );
-                        }
+                        lines.push(ReadingLine::one("Outside the Plan", Tone::Heading));
+                        task_lines(&mut lines, &outside, width);
                     }
                 }
             }
@@ -732,14 +745,15 @@ mod tests {
                             id: "t1".to_string(),
                             state: TaskState::Doing,
                             note: "migration".to_string(),
+                            outside_plan: false,
                         },
                         ProgressTask {
                             id: "t2".to_string(),
                             state: TaskState::Blocked,
                             note: String::new(),
+                            outside_plan: false,
                         },
                     ],
-                    off_plan: vec!["renamed a helper".to_string()],
                 },
                 seq: 2,
                 age_ms: 90 * 1000,
@@ -982,8 +996,8 @@ mod tests {
                             id: id.clone(),
                             state: TaskState::Doing,
                             note: "the note that has to be read in full".to_string(),
+                            outside_plan: false,
                         }],
-                        off_plan: Vec::new(),
                     },
                     seq: 1,
                     age_ms: 0,
@@ -1135,13 +1149,94 @@ mod tests {
         assert!(at_read.contains(&"Stage  implementing the store".to_string()));
         assert!(at_read.contains(&"  doing   t1  migration".to_string()));
         assert!(at_read.contains(&"  blocked t2  ".to_string()));
-        assert!(at_read.contains(&"  \u{2022} renamed a helper".to_string()));
         let later = texts(&reading_lines(
             &state,
             read_at + Duration::from_secs(10 * 60),
             60,
         ));
         assert!(later.contains(&"asked 15m ago".to_string()));
+    }
+
+    /// `sample()` with a version in force (or not), and its second task marked
+    /// as not the Plan's.
+    fn sample_with_a_marked_task(in_force: bool) -> BrigadeReading {
+        use crate::plan::VersionKind::OperatorApproved;
+        let mut reading = sample();
+        reading.progress.as_mut().unwrap().progress.tasks[1].outside_plan = true;
+        if in_force {
+            reading.plan = with_plan(None, Some(plan_version(1, OperatorApproved, "body"))).plan;
+        } else {
+            reading.plan = with_plan(
+                Some(plan_version(1, crate::plan::VersionKind::Draft, "b")),
+                None,
+            )
+            .plan;
+        }
+        reading
+    }
+
+    #[test]
+    fn with_a_version_in_force_the_plans_tasks_come_first_and_the_marked_ones_follow_under_a_heading()
+     {
+        let lines = texts(&reading_lines(
+            &loaded(sample_with_a_marked_task(true)),
+            now(),
+            60,
+        ));
+        let at = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l == needle)
+                .unwrap_or_else(|| panic!("{needle}: {lines:?}"))
+        };
+        assert!(at("Tasks") < at("  doing   t1  migration"), "{lines:?}");
+        assert!(
+            at("  doing   t1  migration") < at("Outside the Plan"),
+            "{lines:?}"
+        );
+        // Same line format, state included.
+        assert!(at("Outside the Plan") < at("  blocked t2  "), "{lines:?}");
+        assert!(at("  blocked t2  ") < at("Plan"), "{lines:?}");
+        // The old section is gone.
+        assert!(!lines.iter().any(|l| l == "Off plan"), "{lines:?}");
+    }
+
+    #[test]
+    fn the_outside_group_is_absent_when_no_task_is_marked_and_when_it_would_be_the_only_one() {
+        use crate::plan::VersionKind::OperatorApproved;
+        let mut reading = sample();
+        reading.plan = with_plan(None, Some(plan_version(1, OperatorApproved, "body"))).plan;
+        let lines = texts(&reading_lines(&loaded(reading.clone()), now(), 60));
+        assert!(!lines.iter().any(|l| l == "Outside the Plan"), "{lines:?}");
+        // Every task marked: no empty "Tasks" heading above an empty list.
+        for task in &mut reading.progress.as_mut().unwrap().progress.tasks {
+            task.outside_plan = true;
+        }
+        let lines = texts(&reading_lines(&loaded(reading), now(), 60));
+        assert!(!lines.iter().any(|l| l == "Tasks"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "Outside the Plan"), "{lines:?}");
+    }
+
+    #[test]
+    fn without_a_plan_or_while_one_is_only_a_draft_there_is_one_list_and_the_mark_is_not_drawn() {
+        // Only a draft: the task is marked but nothing is in force to be outside of.
+        let lines = texts(&reading_lines(
+            &loaded(sample_with_a_marked_task(false)),
+            now(),
+            60,
+        ));
+        assert!(!lines.iter().any(|l| l == "Outside the Plan"), "{lines:?}");
+        let t1 = lines
+            .iter()
+            .position(|l| l == "  doing   t1  migration")
+            .unwrap();
+        assert_eq!(lines[t1 + 1], "  blocked t2  ", "{lines:?}");
+        // No Plan at all.
+        let mut reading = sample();
+        reading.progress.as_mut().unwrap().progress.tasks[1].outside_plan = true;
+        let lines = texts(&reading_lines(&loaded(reading), now(), 60));
+        assert!(!lines.iter().any(|l| l == "Outside the Plan"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "  blocked t2  "), "{lines:?}");
     }
 
     #[test]

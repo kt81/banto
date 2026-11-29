@@ -27,7 +27,7 @@ banto は MCP 上でメンバー間のメッセージを中継します。各メ
 - `consult_goinkyo` / `dismiss_goinkyo`
 - `open_planner` / `close_planner`: 作業が複数の用事にまたがり、まだ固まっていないとき、Director があなたを Planner に引き合わせます（下記）
 - `request_decision`: あなたにしか下せない判断を Director が待つときのものです。banto はその Director に `▸ decision` タグを付け、そのペインで Enter を押すまで残します。Director は止めません。質問は読み取り画面（`F5`）で読めます
-- `update_progress`: Director が作業の状態（ステージの 1 行、状態付きのタスク、計画外の作業）を記録します。前の記録は置き換わります。ステージは Director のタイルに、残りは読み取り画面（`F5`）に出ます
+- `update_progress`: Director が作業の状態（ステージの 1 行、状態付きのタスク。開いている Plan の作業でないタスクには `outside_plan` を付けます）を記録します。前の記録は置き換わります。ステージは Director のタイルに、残りは読み取り画面（`F5`）に出ます
 - `interrupt_worker`: Director が書いた理由をメッセージとして Worker に渡し、Claude の Worker には、リレーが `auto` のときだけ、それを読むまで次のツール呼び出しを banto が断ります（最大 3 回）。ターンを止めることも、実行中の呼び出しを切ることもできません。リレーが `manual` の場合と Codex の Worker には、通常のメッセージとして届くだけで、何も断られません
 - `name_member`: Worker の常設の役割に表示名を付けます（宛先は引き続きトークンです）
 

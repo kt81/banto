@@ -716,9 +716,9 @@ mod tests {
                     id: (*id).to_string(),
                     state: *state,
                     note: String::new(),
+                    outside_plan: false,
                 })
                 .collect(),
-            off_plan: Vec::new(),
         }
     }
 

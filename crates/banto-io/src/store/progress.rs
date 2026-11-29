@@ -39,19 +39,17 @@ pub(super) fn read_progress_on(
 ) -> Result<Option<ProgressRecord>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT stage, tasks, off_plan, CAST(seq AS INTEGER),              CAST(updated_at_ms AS INTEGER)              FROM brigade_progress WHERE brigade_id = ?1",
+            "SELECT stage, tasks, CAST(seq AS INTEGER),              CAST(updated_at_ms AS INTEGER)              FROM brigade_progress WHERE brigade_id = ?1",
             [brigade_id],
             |row| {
                 let tasks: String = row.get(1)?;
-                let off_plan: String = row.get(2)?;
                 Ok(ProgressRecord {
                     progress: Progress {
                         stage: row.get(0)?,
                         tasks: decode(1, &tasks)?,
-                        off_plan: decode(2, &off_plan)?,
                     },
-                    seq: row.get(3)?,
-                    updated_at_ms: row.get(4)?,
+                    seq: row.get(2)?,
+                    updated_at_ms: row.get(3)?,
                 })
             },
         )
@@ -72,7 +70,6 @@ impl Store {
         progress: &Progress,
     ) -> Result<Option<i64>, StoreError> {
         let tasks = encode(&progress.tasks)?;
-        let off_plan = encode(&progress.off_plan)?;
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -86,18 +83,22 @@ impl Store {
             return Ok(None);
         }
         // CAST: whatever a hand-edited column holds counts on as an integer.
+        //
+        // `off_plan` is a column nothing reads any more. It stays because v24 made it
+        // NOT NULL without a default, and a table rebuild to drop it would copy every
+        // brigade's row for no gain; a write sets it to an empty list, which also
+        // clears the items an old Director wrote into a row that carried some.
         tx.execute(
             "INSERT INTO brigade_progress (brigade_id, stage, tasks, off_plan, seq, updated_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, 1, ?5) \
+             VALUES (?1, ?2, ?3, '[]', 1, ?4) \
              ON CONFLICT(brigade_id) DO UPDATE SET \
-             stage = excluded.stage, tasks = excluded.tasks, off_plan = excluded.off_plan, \
+             stage = excluded.stage, tasks = excluded.tasks, off_plan = '[]', \
              seq = CAST(brigade_progress.seq AS INTEGER) + 1, \
              updated_at_ms = excluded.updated_at_ms",
             params![
                 brigade_id,
                 progress.stage,
                 tasks,
-                off_plan,
                 system_time_to_unix_ms(SystemTime::now())
             ],
         )?;
@@ -158,7 +159,7 @@ mod tests {
         br
     }
 
-    fn progress(stage: &str, tasks: &[(&str, TaskState, &str)], off: &[&str]) -> Progress {
+    fn progress(stage: &str, tasks: &[(&str, TaskState, &str)]) -> Progress {
         Progress {
             stage: stage.to_string(),
             tasks: tasks
@@ -167,9 +168,9 @@ mod tests {
                     id: (*id).to_string(),
                     state: *state,
                     note: (*note).to_string(),
+                    outside_plan: false,
                 })
                 .collect(),
-            off_plan: off.iter().map(|item| (*item).to_string()).collect(),
         }
     }
 
@@ -191,7 +192,6 @@ mod tests {
                 ("T1", TaskState::Doing, "保存層"),
                 ("T2", TaskState::Todo, ""),
             ],
-            &["README を直している"],
         );
         let before = system_time_to_unix_ms(SystemTime::now());
         assert_eq!(
@@ -207,6 +207,54 @@ mod tests {
         // The same stamp the full record carries, so the tile's age and the
         // reading screen's agree.
         assert_eq!(glance.updated_at_ms, record.updated_at_ms);
+    }
+
+    #[test]
+    fn the_outside_plan_mark_survives_a_write_and_a_read() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = briefed(&mut store);
+        let mut written = progress(
+            "s",
+            &[("T1", TaskState::Doing, ""), ("A", TaskState::Todo, "side")],
+        );
+        written.tasks[1].outside_plan = true;
+        store.set_progress(br, "director", &written).unwrap();
+        let record = store.brigade_progress(br).unwrap().unwrap();
+        assert_eq!(record.progress, written);
+        assert!(!record.progress.tasks[0].outside_plan);
+        assert!(record.progress.tasks[1].outside_plan);
+    }
+
+    #[test]
+    fn a_row_stored_before_the_mark_and_with_off_plan_items_reads_as_unmarked_tasks() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = briefed(&mut store);
+        // As v24 code wrote it: no mark on the task, items in `off_plan`.
+        store
+            .conn
+            .execute(
+                "INSERT INTO brigade_progress (brigade_id, stage, tasks, off_plan, seq, updated_at_ms)                  VALUES (?1, 'old', '[{\"id\":\"T1\",\"state\":\"doing\",\"note\":\"n\"}]', '[\"x\"]', 7, 5)",
+                [br],
+            )
+            .unwrap();
+        let record = store.brigade_progress(br).unwrap().unwrap();
+        assert_eq!(record.progress.stage, "old");
+        assert_eq!(record.progress.tasks.len(), 1);
+        assert!(!record.progress.tasks[0].outside_plan);
+        assert_eq!(record.seq, 7);
+        // The next write replaces the row whole, the old items with it.
+        store
+            .set_progress(br, "director", &progress("new", &[]))
+            .unwrap();
+        let left: String = store
+            .conn
+            .query_row(
+                "SELECT off_plan FROM brigade_progress WHERE brigade_id = ?1",
+                [br],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, "[]");
     }
 
     #[test]
@@ -237,11 +285,10 @@ mod tests {
         let first = progress(
             "one",
             &[("T1", TaskState::Doing, "a"), ("T2", TaskState::Todo, "b")],
-            &["x", "y"],
         );
         store.set_progress(br, "director", &first).unwrap();
-        // Nothing of the first survives: not a task, not an off-plan item.
-        let second = progress("two", &[("T3", TaskState::Done, "")], &[]);
+        // Nothing of the first survives.
+        let second = progress("two", &[("T3", TaskState::Done, "")]);
         assert_eq!(
             store.set_progress(br, "director", &second).unwrap(),
             Some(2)
@@ -270,11 +317,11 @@ mod tests {
         let a = briefed(&mut store);
         let b = briefed(&mut store);
         store
-            .set_progress(a, "director", &progress("a", &[], &[]))
+            .set_progress(a, "director", &progress("a", &[]))
             .unwrap();
         assert_eq!(store.brigade_progress(b).unwrap(), None);
         store
-            .set_progress(b, "director", &progress("b", &[], &[]))
+            .set_progress(b, "director", &progress("b", &[]))
             .unwrap();
         assert_eq!(
             store.brigade_progress(a).unwrap().unwrap().progress.stage,
@@ -291,7 +338,7 @@ mod tests {
         store
             .add_brigade_member(br, "goinkyo", BrigadeRole::Goinkyo, None)
             .unwrap();
-        let written = progress("s", &[], &[]);
+        let written = progress("s", &[]);
         assert_eq!(store.set_progress(br, &worker, &written).unwrap(), None);
         assert_eq!(store.set_progress(br, "goinkyo", &written).unwrap(), None);
         // A token that is no member at all, and a brigade that does not exist.
@@ -313,7 +360,7 @@ mod tests {
                 [br],
             )
             .unwrap();
-        let later = progress("later", &[], &[]);
+        let later = progress("later", &[]);
         assert_eq!(store.set_progress(br, "director", &later).unwrap(), None);
         assert_eq!(
             store.brigade_progress(br).unwrap().unwrap().progress.stage,
@@ -327,7 +374,7 @@ mod tests {
         let br = briefed(&mut store);
         let worker = store.add_worker(br, None).unwrap();
         store
-            .set_progress(br, "director", &progress("s", &[], &[]))
+            .set_progress(br, "director", &progress("s", &[]))
             .unwrap();
         store.dismiss_worker(br, &worker).unwrap();
         assert!(store.brigade_progress(br).unwrap().is_some());
@@ -363,7 +410,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let br = briefed(&mut store);
         store
-            .set_progress(br, "director", &progress("s", &[], &[]))
+            .set_progress(br, "director", &progress("s", &[]))
             .unwrap();
         store
             .conn
@@ -378,7 +425,7 @@ mod tests {
         // The next write still counts on from whatever the sequence read as.
         assert_eq!(
             store
-                .set_progress(br, "director", &progress("t", &[], &[]))
+                .set_progress(br, "director", &progress("t", &[]))
                 .unwrap(),
             Some(5)
         );

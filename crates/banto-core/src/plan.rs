@@ -354,7 +354,13 @@ pub enum CompletionRefusal {
     NeverApproved,
     /// The Director has written no task into Progress at all.
     NoTasks,
-    /// A task is still `todo`, `doing` or `blocked`.
+    /// Progress has tasks but every one is marked `outside_plan`, so none is this
+    /// Plan's. Kept apart from [`CompletionRefusal::NoTasks`]: the cure differs
+    /// (the Plan's tasks are there to copy in, not to invent), and a Director that
+    /// marked everything needs to be told that the marks are what emptied the list.
+    NoPlanTasks,
+    /// One of this Plan's tasks (not marked `outside_plan`) is still `todo`,
+    /// `doing` or `blocked`.
     OpenTasks(Vec<String>),
 }
 
@@ -372,10 +378,18 @@ impl std::fmt::Display for CompletionRefusal {
                  Plan's tasks into Progress with update_progress and mark them, or close with \
                  result `abandoned`."
             ),
+            CompletionRefusal::NoPlanTasks => write!(
+                f,
+                "Every task in Progress is marked outside_plan, so none of them is this \
+                 Plan's and there is nothing of the Plan's to call done. Copy the Plan's tasks \
+                 into Progress under the Plan's ids, without the mark, or close with result \
+                 `abandoned`."
+            ),
             CompletionRefusal::OpenTasks(ids) => write!(
                 f,
                 "Progress still has open tasks ({}). A task is closed as `done` or `dropped`; \
-                 update Progress first, or close with result `abandoned`.",
+                 update Progress first, or close with result `abandoned`. If one of these is \
+                 not this Plan's work, mark it outside_plan in Progress and call again.",
                 ids.join(", ")
             ),
         }
@@ -389,9 +403,11 @@ fn is_open(task: &ProgressTask) -> bool {
     )
 }
 
-/// Whether a Plan in `state` with this Progress may close as `completed`: it was
-/// approved, Progress has tasks, and none of them is `todo`, `doing` or
-/// `blocked`. `None` is "yes".
+/// Whether a Plan in `state` with this Progress may close as `completed`: a
+/// version was approved, and of the tasks that are the Plan's (not marked
+/// `outside_plan`) there is at least one and none is `todo`, `doing` or
+/// `blocked`. A marked task never blocks the close, whatever its state. `None` is
+/// "yes".
 pub fn completion_refusal(
     state: PlanState,
     progress: Option<&Progress>,
@@ -403,8 +419,11 @@ pub fn completion_refusal(
     if tasks.is_empty() {
         return Some(CompletionRefusal::NoTasks);
     }
-    let open: Vec<String> = tasks
-        .iter()
+    let mut plans_own = tasks.iter().filter(|task| !task.outside_plan).peekable();
+    if plans_own.peek().is_none() {
+        return Some(CompletionRefusal::NoPlanTasks);
+    }
+    let open: Vec<String> = plans_own
         .filter(|task| is_open(task))
         .map(|task| task.id.clone())
         .collect();
@@ -689,26 +708,36 @@ pub fn render_export(
     }
     if let Some(progress) = final_progress {
         out.push_str(&format!("\n## Progress at the end\n\n{}\n", progress.stage));
-        for task in &progress.tasks {
-            if task.note.is_empty() {
-                out.push_str(&format!("- {} [{}]\n", task.id, task.state.as_token()));
+        // The two groups only when a version was in force: a Plan that never was
+        // approved has no "its own" for a task to be outside of, and the mark is
+        // not drawn there (the reading screen follows the same rule).
+        let (plans_own, outside): (Vec<&ProgressTask>, Vec<&ProgressTask>) =
+            if view.in_force.is_some() {
+                progress.tasks.iter().partition(|task| !task.outside_plan)
             } else {
-                out.push_str(&format!(
-                    "- {} [{}] {}\n",
-                    task.id,
-                    task.state.as_token(),
-                    task.note
-                ));
-            }
+                (progress.tasks.iter().collect(), Vec::new())
+            };
+        for task in plans_own {
+            out.push_str(&task_line(task));
         }
-        if !progress.off_plan.is_empty() {
+        if !outside.is_empty() {
             out.push_str("\nOutside the Plan:\n");
-            for item in &progress.off_plan {
-                out.push_str(&format!("- {item}\n"));
+            for task in outside {
+                out.push_str(&task_line(task));
             }
         }
     }
     out
+}
+
+/// One task as a Markdown list line: `- T1 [done] note`, with nothing after the
+/// state when the note is empty.
+fn task_line(task: &ProgressTask) -> String {
+    if task.note.is_empty() {
+        format!("- {} [{}]\n", task.id, task.state.as_token())
+    } else {
+        format!("- {} [{}] {}\n", task.id, task.state.as_token(), task.note)
+    }
 }
 
 /// What the Director is told to do about a review of an approved Plan, by the
@@ -748,7 +777,11 @@ pub fn approval_notice(number: i64, version: i64, level: Option<GoinkyoConsult>)
     format!(
         "The operator approved Plan {number}, version {version}, with the key on banto's \
          reading screen. Call read_plan to see what is now in force, and copy its tasks into \
-         Progress with update_progress. Review: {}",
+         Progress with update_progress. Give each the id the Plan gives it, and set \
+         outside_plan only on a task that is not this Plan's work. A task still open from \
+         before that the Plan should cover but does not name is not yours to adopt: ask the \
+         Planner for an amendment. From now on you start no work outside the Plan on your own \
+         initiative. Review: {}",
         review_step(level)
     )
 }
@@ -859,9 +892,25 @@ mod tests {
                     id: id.to_string(),
                     state: *state,
                     note: String::new(),
+                    outside_plan: false,
                 })
                 .collect(),
-            off_plan: Vec::new(),
+        }
+    }
+
+    /// A Progress whose tasks may carry the mark: (id, state, marked).
+    fn marked_progress(tasks: &[(&str, TaskState, bool)]) -> Progress {
+        Progress {
+            stage: "impl".to_string(),
+            tasks: tasks
+                .iter()
+                .map(|(id, state, outside_plan)| ProgressTask {
+                    id: id.to_string(),
+                    state: *state,
+                    note: String::new(),
+                    outside_plan: *outside_plan,
+                })
+                .collect(),
         }
     }
 
@@ -971,6 +1020,80 @@ mod tests {
                 "{open:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_open_task_that_is_not_marked_refuses_and_a_marked_one_never_does() {
+        for open in [TaskState::Todo, TaskState::Doing, TaskState::Blocked] {
+            let unmarked_open = marked_progress(&[
+                ("T1", TaskState::Done, false),
+                ("A", TaskState::Done, true),
+                ("T2", open, false),
+            ]);
+            assert_eq!(
+                completion_refusal(PlanState::Approved, Some(&unmarked_open)),
+                Some(CompletionRefusal::OpenTasks(vec!["T2".to_string()])),
+                "{open:?}"
+            );
+            // The same state on a marked task is set aside, whatever it is.
+            let marked_open = marked_progress(&[("T1", TaskState::Done, false), ("A", open, true)]);
+            assert_eq!(
+                completion_refusal(PlanState::Approved, Some(&marked_open)),
+                None,
+                "{open:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn marking_every_task_is_a_refusal_of_its_own_and_not_the_no_task_one() {
+        let all_marked =
+            marked_progress(&[("A", TaskState::Done, true), ("B", TaskState::Todo, true)]);
+        let refusal = completion_refusal(PlanState::Approved, Some(&all_marked)).unwrap();
+        assert_eq!(refusal, CompletionRefusal::NoPlanTasks);
+        assert_ne!(
+            Some(refusal.clone()),
+            completion_refusal(PlanState::Approved, None)
+        );
+        let said = refusal.to_string();
+        assert!(said.contains("marked outside_plan"), "{said}");
+        assert!(said.contains("Plan's ids"), "{said}");
+        // And the no-task wording stays what it was.
+        let none = CompletionRefusal::NoTasks.to_string();
+        assert!(none.contains("no task at all"), "{none}");
+    }
+
+    #[test]
+    fn the_open_tasks_refusal_says_how_to_move_one_that_is_not_the_plans() {
+        let said =
+            CompletionRefusal::OpenTasks(vec!["T2".to_string(), "T3".to_string()]).to_string();
+        assert!(said.contains("(T2, T3)"), "{said}");
+        assert!(
+            said.contains("mark it outside_plan in Progress and call again"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn the_operators_close_goes_through_the_same_gate_and_ignores_marked_tasks() {
+        let only_marked_open = marked_progress(&[
+            ("T1", TaskState::Done, false),
+            ("A", TaskState::Doing, true),
+        ]);
+        assert_eq!(
+            operator_close_result(PlanState::Approved, Some(&only_marked_open)),
+            PlanResult::Completed
+        );
+        let all_marked = marked_progress(&[("A", TaskState::Done, true)]);
+        assert_eq!(
+            operator_close_result(PlanState::Approved, Some(&all_marked)),
+            PlanResult::Abandoned
+        );
+        // The mark counts for nothing without a version in force.
+        assert_eq!(
+            operator_close_result(PlanState::Drafting, Some(&only_marked_open)),
+            PlanResult::Abandoned
+        );
     }
 
     #[test]
@@ -1307,17 +1430,47 @@ mod tests {
             in_force: Some(version(1, VersionKind::OperatorApproved)),
             pending: None,
         };
-        let mut done = progress(&[("T1", TaskState::Done)]);
+        let mut done = marked_progress(&[
+            ("T1", TaskState::Done, false),
+            ("A", TaskState::Doing, true),
+        ]);
         done.tasks[0].note = "merged".to_string();
-        done.off_plan = vec!["fixed a typo".to_string()];
+        done.tasks[1].note = "fixed a typo".to_string();
         let out = render_export(7, &view, Some(&done));
         assert!(
             out.contains("State: closed (completed by the director)"),
             "{out}"
         );
         assert!(out.contains("## Progress at the end"), "{out}");
-        assert!(out.contains("- T1 [done] merged"), "{out}");
-        assert!(out.contains("Outside the Plan:\n- fixed a typo"), "{out}");
+        // The Plan's tasks first, then the group, in the same line format.
+        assert!(
+            out.contains("- T1 [done] merged\n\nOutside the Plan:\n- A [doing] fixed a typo\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn an_export_without_marked_tasks_has_no_outside_group_and_one_without_a_version_draws_no_mark()
+    {
+        let in_force = PlanView {
+            plan: plan(PlanState::Closed),
+            in_force: Some(version(1, VersionKind::OperatorApproved)),
+            pending: None,
+        };
+        let plain = progress(&[("T1", TaskState::Done)]);
+        let out = render_export(7, &in_force, Some(&plain));
+        assert!(!out.contains("Outside the Plan"), "{out}");
+        // Never approved: the mark is not drawn, the task is listed with the rest.
+        let drafting = PlanView {
+            plan: plan(PlanState::Closed),
+            in_force: None,
+            pending: Some(version(1, VersionKind::Draft)),
+        };
+        let marked =
+            marked_progress(&[("T1", TaskState::Done, false), ("A", TaskState::Done, true)]);
+        let out = render_export(7, &drafting, Some(&marked));
+        assert!(!out.contains("Outside the Plan"), "{out}");
+        assert!(out.contains("- T1 [done]\n- A [done]\n"), "{out}");
     }
 
     #[test]
@@ -1325,6 +1478,22 @@ mod tests {
         let approval = approval_notice(3, 2, Some(GoinkyoConsult::Design));
         assert!(approval.contains("Plan 3") && approval.contains("version 2"));
         assert!(approval.contains("read_plan") && approval.contains("update_progress"));
+        assert!(
+            approval.starts_with(
+                "The operator approved Plan 3, version 2, with the key on banto's reading \
+                 screen. Call read_plan to see what is now in force, and copy its tasks into \
+                 Progress with update_progress."
+            ),
+            "plan_metrics matches the start of the body: {approval}"
+        );
+        for clause in [
+            "Give each the id the Plan gives it",
+            "set outside_plan only on a task that is not this Plan's work",
+            "ask the Planner for an amendment",
+            "you start no work outside the Plan on your own initiative",
+        ] {
+            assert!(approval.contains(clause), "{clause:?} not in {approval}");
+        }
         let release = release_notice(3, 4, "split T2");
         assert!(release.contains("Plan 3") && release.contains("version 4"));
         assert!(release.contains("split T2") && release.contains("not a new approval"));

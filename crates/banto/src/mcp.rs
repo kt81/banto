@@ -25,9 +25,10 @@
 //!   waiting on the operator's decision. The list and the title show a short
 //!   fixed tag until they answer in the Director's pane; the optional `question`
 //!   is drawn only on the reading screen. It never blocks;
-//! - `update_progress(stage, tasks?, off_plan?)` (Director only) replaces the
-//!   brigade's Progress whole: the state of the work, which the operator reads
-//!   on the reading screen instead of in the Director's pane;
+//! - `update_progress(stage, tasks?)` (Director only) replaces the brigade's
+//!   Progress whole: the state of the work, which the operator reads on the
+//!   reading screen instead of in the Director's pane. A task may be marked
+//!   `outside_plan`, which the close of a Plan does not wait for;
 //! - `interrupt_worker(member, text)` (Director only) delivers `text` to a Worker
 //!   as an ordinary message and has banto refuse the Worker's next tool calls
 //!   until it reads it. The tool only records the request, in the same
@@ -641,7 +642,13 @@ fn tools_list_result() -> Value {
                                 done) with the operator, in its own pane, and writes it down \
                                 for the operator's approval. Pass the operator's words in \
                                 `request` verbatim and what you already know in `known`; the \
-                                Planner reads them from a file on its first turn. Fails while \
+                                Planner reads them from a file on its first turn. The request \
+                                goes to the Planner whole: do not hand parts of it to Workers \
+                                first. Work already under way that the request covers is named \
+                                in `known` (its Progress id, what it is, what is left), so that \
+                                the Planner writes it in as a task. Other work in flight from \
+                                before is finished first, or kept in Progress described in \
+                                words. Fails while \
                                 the brigade has a Planner or an open Plan, or when the product \
                                 it would run on is not available (the operator's `[brigade] \
                                 planner_agent` decides which). send_to_peer(to: \"planner\") \
@@ -733,7 +740,9 @@ fn tools_list_result() -> Value {
                                 operator has already approved, and only for splitting or \
                                 reordering what they approved: a change to the scope or to the \
                                 completion conditions is the operator's, and stays a draft \
-                                until they approve it.",
+                                until they approve it. Not for adopting work into the Plan: \
+                                adding a task, even one already under way, is a new version \
+                                for the operator to approve.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             },
             {
@@ -742,8 +751,9 @@ fn tools_list_result() -> Value {
                                 its row is removed and its session archived in one step, and \
                                 banto keeps a Markdown export of the Plan. `completed` is \
                                 refused unless the operator approved a version and Progress \
-                                has tasks, none of them todo, doing or blocked; `abandoned` \
-                                is never refused.",
+                                has tasks without `outside_plan`, none of them todo, doing or \
+                                blocked (tasks marked `outside_plan` are not counted); \
+                                `abandoned` is never refused.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -793,16 +803,15 @@ fn tools_list_result() -> Value {
                                 of the work does not have to be written in your pane. Each call replaces the whole \
                                 Progress (it shows the latest state, not a history): send \
                                 everything that still matters, and leave out what no longer \
-                                does. Call it when state changes (a task's state, an \
-                                off-plan item appearing or clearing, a decision requested or \
-                                answered), not on every report. Write for the operator, in \
-                                their language. One line per item; a limit exceeded is \
-                                refused, not cut: stage 80 characters, task id 16, task \
-                                note 200, off_plan item 200, at most 40 tasks and 20 \
-                                off_plan items. Task ids must be unique. The stage is the \
-                                one line banto shows on your tile, with its age: a few \
-                                words naming the phase, not a sentence; the detail goes in \
-                                the tasks.",
+                                does. Call it when state changes (a task's state, a task \
+                                appearing or clearing, a decision requested or answered), not \
+                                on every report. Write for the operator, in their language. \
+                                One line per item; a limit exceeded is refused, not cut: stage \
+                                80 characters, task id 16, task note 200, at most 40 tasks. \
+                                Task ids must be unique. A field this tool does not list is \
+                                refused, not ignored. The stage is the one line banto shows on \
+                                your tile, with its age: a few words naming the phase, not a \
+                                sentence; the detail goes in the tasks.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -818,7 +827,7 @@ fn tools_list_result() -> Value {
                                 "properties": {
                                     "id": {
                                         "type": "string",
-                                        "description": "A short handle, e.g. \"T1\"."
+                                        "description": "A short handle, e.g. \"T1\". A Plan's task keeps the Plan's id. An id never carries the meaning alone: say what the task is in `note`."
                                     },
                                     "state": {
                                         "type": "string",
@@ -826,18 +835,16 @@ fn tools_list_result() -> Value {
                                     },
                                     "note": {
                                         "type": "string",
-                                        "description": "One line. Optional."
+                                        "description": "One line saying what the task is, for a reader who has not seen the conversation. Optional, but a task without one is only an id."
+                                    },
+                                    "outside_plan": {
+                                        "type": "boolean",
+                                        "description": "true for a task that is not the open Plan's work, such as something the operator asked for mid-Plan, which runs now unless they say it can wait. It has effect only while a Plan version is in force: closing the Plan as completed does not wait for it, and the reading screen lists it apart. Leave it off for the Plan's own tasks, including work adopted into the Plan. A JSON boolean, not the string \"true\"."
                                     }
                                 },
                                 "required": ["id", "state"],
                                 "additionalProperties": false,
                             }
-                        },
-                        "off_plan": {
-                            "type": "array",
-                            "description": "Work being done that is outside what was agreed, \
-                                            one line each. Omit for none.",
-                            "items": { "type": "string" }
                         }
                     },
                     "required": ["stage"],
@@ -2934,9 +2941,39 @@ fn tool_update_progress(ctx: &mut ServerContext, msg: &Value) -> Value {
     }
 }
 
+/// What a Director that still sends the removed `off_plan` list is told, in place
+/// of a bare "unknown argument": each of the three things that list used to hold has
+/// a different home now, and a Director that only learned the key is gone would
+/// move all three into the same place.
+const OFF_PLAN_REMOVED: &str = "`off_plan` is gone from update_progress. Work that is running \
+    outside the Plan is a task, with `outside_plan: true` and a state. The reason for a decision \
+    does not go in Progress: put at most one line of it in your pane. Work not started and \
+    waiting for later does not go in Progress either: keep it yourself and tell the operator \
+    when they ask.";
+
+/// The keys a Progress task may carry, in the order the refusal lists them.
+const TASK_FIELDS: [&str; 4] = ["id", "state", "note", "outside_plan"];
+
 /// The arguments of `update_progress` as a checked `Progress`, or the message that
 /// names what was wrong.
+///
+/// A key this does not know is refused, in a task and at the top level, never
+/// skipped: the mark is a field a Director must spell exactly, and a misspelt one
+/// that was ignored would silently make its task count against the Plan.
 fn parse_progress_args(msg: &Value) -> Result<Progress, String> {
+    if let Some(Value::Object(arguments)) = msg.pointer("/params/arguments") {
+        if arguments.contains_key("off_plan") {
+            return Err(OFF_PLAN_REMOVED.to_string());
+        }
+        if let Some(key) = arguments
+            .keys()
+            .find(|key| !matches!(key.as_str(), "stage" | "tasks"))
+        {
+            return Err(format!(
+                "unknown argument `{key}`; update_progress takes `stage` and `tasks`."
+            ));
+        }
+    }
     let stage = match msg.pointer("/params/arguments/stage") {
         Some(Value::String(stage)) => stage.as_str(),
         None | Some(Value::Null) => return Err("`stage` is required.".to_string()),
@@ -2950,9 +2987,19 @@ fn parse_progress_args(msg: &Value) -> Result<Progress, String> {
                 let n = index + 1;
                 let Value::Object(fields) = item else {
                     return Err(format!(
-                        "task {n} must be an object with `id`, `state` and optionally `note`."
+                        "task {n} must be an object with `id`, `state` and optionally `note` and \
+                         `outside_plan`."
                     ));
                 };
+                if let Some(key) = fields
+                    .keys()
+                    .find(|key| !TASK_FIELDS.contains(&key.as_str()))
+                {
+                    return Err(format!(
+                        "task {n} has an unknown field `{key}`; a task takes {}.",
+                        TASK_FIELDS.map(|name| format!("`{name}`")).join(", ")
+                    ));
+                }
                 let text = |key: &str, required: bool| -> Result<String, String> {
                     match fields.get(key) {
                         Some(Value::String(text)) => Ok(text.clone()),
@@ -2961,29 +3008,27 @@ fn parse_progress_args(msg: &Value) -> Result<Progress, String> {
                         Some(_) => Err(format!("task {n}'s `{key}` must be a string.")),
                     }
                 };
+                let outside_plan = match fields.get("outside_plan") {
+                    Some(Value::Bool(mark)) => *mark,
+                    None => false,
+                    Some(_) => {
+                        return Err(format!(
+                            "task {n}'s `outside_plan` must be a JSON boolean, true or false, \
+                             not null, a string or a number."
+                        ));
+                    }
+                };
                 tasks.push(RawTask {
                     id: text("id", true)?,
                     state: text("state", true)?,
                     note: text("note", false)?,
+                    outside_plan,
                 });
             }
         }
         Some(_) => return Err("`tasks` must be an array.".to_string()),
     }
-    let mut off_plan: Vec<String> = Vec::new();
-    match msg.pointer("/params/arguments/off_plan") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(items)) => {
-            for (index, item) in items.iter().enumerate() {
-                match item {
-                    Value::String(text) => off_plan.push(text.clone()),
-                    _ => return Err(format!("`off_plan` item {} must be a string.", index + 1)),
-                }
-            }
-        }
-        Some(_) => return Err("`off_plan` must be an array of strings.".to_string()),
-    }
-    check_progress(stage, &tasks, &off_plan).map_err(|refusal| refusal.to_string())
+    check_progress(stage, &tasks).map_err(|refusal| refusal.to_string())
 }
 
 /// Why a Planner cannot be opened, written for a Director that can change none of
@@ -4271,8 +4316,7 @@ mod tests {
                 "tasks": [
                     { "id": "T1", "state": "doing", "note": "マイグレーション" },
                     { "id": "T2", "state": "todo" }
-                ],
-                "off_plan": ["README の表も直している"]
+                ]
             })),
         );
         assert!(!is_error(&response), "{}", result_text(&response));
@@ -4283,13 +4327,13 @@ mod tests {
         assert_eq!(record.progress.stage, "実装中: 保存層");
         assert_eq!(record.progress.tasks.len(), 2);
         assert_eq!(record.progress.tasks[1].note, "");
-        assert_eq!(record.progress.off_plan, ["README の表も直している"]);
+        assert!(record.progress.tasks.iter().all(|task| !task.outside_plan));
         assert_eq!(record.seq, 1);
-        // Replaced whole: tasks and off_plan omitted mean none, not "keep".
+        // Replaced whole: tasks omitted mean none, not "keep".
         call(&mut ctx, &progress_call(json!({ "stage": "done" })));
         let record = stored_progress(&ctx).unwrap();
         assert_eq!(record.progress.stage, "done");
-        assert!(record.progress.tasks.is_empty() && record.progress.off_plan.is_empty());
+        assert!(record.progress.tasks.is_empty());
         assert_eq!(record.seq, 2);
     }
 
@@ -4411,16 +4455,22 @@ mod tests {
             ),
             (json!({ "stage": "s", "tasks": many }), "the limit is 40"),
             (
-                json!({ "stage": "s", "off_plan": "x" }),
-                "`off_plan` must be an array",
+                json!({ "stage": "s", "tasks": [
+                    { "id": "T1", "state": "todo", "outside_plan": "true" }
+                ] }),
+                "task 1's `outside_plan` must be a JSON boolean",
             ),
             (
-                json!({ "stage": "s", "off_plan": [1] }),
-                "`off_plan` item 1 must be a string",
+                json!({ "stage": "s", "tasks": [
+                    { "id": "T1", "state": "todo", "outside_plan": 1 }
+                ] }),
+                "task 1's `outside_plan` must be a JSON boolean",
             ),
             (
-                json!({ "stage": "s", "off_plan": ["a", " "] }),
-                "`off_plan` item 2",
+                json!({ "stage": "s", "tasks": [
+                    { "id": "T1", "state": "todo", "outside_plan": null }
+                ] }),
+                "task 1's `outside_plan` must be a JSON boolean",
             ),
         ];
         for (arguments, expect) in cases {
@@ -4441,15 +4491,118 @@ mod tests {
             &mut ctx,
             &progress_call(json!({
                 "stage": "phase\ntwo\u{1b}[31m",
-                "tasks": [{ "id": "T\u{202e}1", "state": "doing", "note": "a\r\nb" }],
-                "off_plan": ["x\ty"]
+                "tasks": [{ "id": "T\u{202e}1", "state": "doing", "note": "a\r\nb" }]
             })),
         );
         let record = stored_progress(&ctx).unwrap();
         assert_eq!(record.progress.stage, "phase two[31m");
         assert_eq!(record.progress.tasks[0].id, "T1");
         assert_eq!(record.progress.tasks[0].note, "a b");
-        assert_eq!(record.progress.off_plan, ["x y"]);
+    }
+
+    #[test]
+    fn a_key_the_tool_does_not_list_is_refused_at_the_top_and_in_a_task() {
+        let mut ctx = request_ctx();
+        call(&mut ctx, &progress_call(json!({ "stage": "first" })));
+        let cases: Vec<(Value, &str)> = vec![
+            (
+                json!({ "stage": "s", "note": "x" }),
+                "unknown argument `note`; update_progress takes `stage` and `tasks`.",
+            ),
+            (
+                // The misspelling a Director is likely to make: ignored, it would
+                // leave the task counting against the Plan.
+                json!({ "stage": "s", "tasks": [
+                    { "id": "T1", "state": "todo", "outsideplan": true }
+                ] }),
+                "task 1 has an unknown field `outsideplan`; a task takes `id`, `state`, `note`, `outside_plan`.",
+            ),
+            (
+                json!({ "stage": "s", "tasks": [
+                    { "id": "T1", "state": "todo" },
+                    { "id": "T2", "state": "todo", "plan": "P1" }
+                ] }),
+                "task 2 has an unknown field `plan`",
+            ),
+        ];
+        for (arguments, expect) in cases {
+            let response = call(&mut ctx, &progress_call(arguments.clone()));
+            assert!(is_error(&response), "{arguments}");
+            let text = result_text(&response);
+            assert!(text.contains(expect), "{expect:?} not in {text:?}");
+        }
+        let record = stored_progress(&ctx).unwrap();
+        assert_eq!((record.progress.stage.as_str(), record.seq), ("first", 1));
+    }
+
+    #[test]
+    fn the_removed_off_plan_list_is_refused_with_where_each_of_its_uses_went() {
+        let mut ctx = request_ctx();
+        let response = call(
+            &mut ctx,
+            &progress_call(json!({ "stage": "s", "off_plan": ["README を直している"] })),
+        );
+        assert!(is_error(&response));
+        let text = result_text(&response);
+        for part in [
+            "`off_plan` is gone",
+            "a task, with `outside_plan: true` and a state",
+            "The reason for a decision does not go in Progress",
+            "at most one line of it in your pane",
+            "Work not started and waiting for later does not go in Progress either",
+            "tell the operator when they ask",
+        ] {
+            assert!(text.contains(part), "{part:?} not in {text:?}");
+        }
+        assert_eq!(stored_progress(&ctx), None, "nothing was written");
+    }
+
+    #[test]
+    fn the_outside_plan_mark_is_stored_whatever_state_the_plan_is_in() {
+        let marked = json!({ "stage": "s", "tasks": [
+            { "id": "T1", "state": "doing", "note": "the Plan's" },
+            { "id": "A", "state": "doing", "note": "asked mid-Plan", "outside_plan": true },
+            { "id": "B", "state": "todo", "outside_plan": false }
+        ] });
+        let check = |ctx: &mut ServerContext, when: &str| {
+            let (failed, text) = run_tool(ctx, "update_progress", marked.clone());
+            assert!(!failed, "{when}: {text}");
+            let tasks = ctx
+                .store
+                .brigade_progress(1)
+                .unwrap()
+                .unwrap()
+                .progress
+                .tasks;
+            let flags: Vec<bool> = tasks.iter().map(|task| task.outside_plan).collect();
+            assert_eq!(flags, [false, true, false], "{when}");
+        };
+
+        // No Plan at all.
+        let (mut ctx, _tmp) = planner_world();
+        check(&mut ctx, "no plan");
+
+        // A draft nobody approved.
+        run_tool(&mut ctx, "open_planner", open_args());
+        let mut planner = speaking_as(ctx, "planner", BrigadeRole::Planner);
+        run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": "one", "summary": "first" }),
+        );
+        let mut ctx = speaking_as(planner, "director", BrigadeRole::Director);
+        check(&mut ctx, "drafting");
+
+        // A version in force.
+        ctx.store
+            .approve_plan(1, 1, 1, Some(banto_core::config::GoinkyoConsult::Design))
+            .unwrap();
+        check(&mut ctx, "approved");
+
+        // A closed Plan: Progress is the brigade's, and the mark is kept as written.
+        let (failed, text) = run_tool(&mut ctx, "close_planner", json!({ "result": "abandoned" }));
+        assert!(!failed, "{text}");
+        check(&mut ctx, "closed");
     }
 
     #[test]
@@ -9811,6 +9964,139 @@ enabled = true
         assert!(text.contains("Nothing was changed"), "{text}");
         assert!(has_planner_row(&director), "a refusal removed nothing");
         assert!(director.store.open_plan_view(1).unwrap().is_some());
+    }
+
+    #[test]
+    fn completing_waits_for_the_plans_tasks_and_never_for_the_marked_ones() {
+        let (director, _tmp) = planner_opened();
+        let mut planner = speaking_as(director, "planner", BrigadeRole::Planner);
+        run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": "one", "summary": "first" }),
+        );
+        planner
+            .store
+            .approve_plan(1, 1, 1, Some(banto_core::config::GoinkyoConsult::Design))
+            .unwrap();
+        let mut director = speaking_as(planner, "director", BrigadeRole::Director);
+        let complete = |ctx: &mut ServerContext| {
+            run_tool(ctx, "close_planner", json!({ "result": "completed" }))
+        };
+
+        // The Plan's own task is open: refused, and the refusal says how to move it.
+        run_tool(
+            &mut director,
+            "update_progress",
+            json!({ "stage": "s", "tasks": [
+                { "id": "T1", "state": "doing", "note": "the Plan's" },
+                { "id": "A", "state": "doing", "note": "asked mid-Plan", "outside_plan": true }
+            ] }),
+        );
+        let (failed, text) = complete(&mut director);
+        assert!(failed && text.contains("open tasks (T1)"), "{text}");
+        assert!(
+            text.contains("mark it outside_plan in Progress and call again"),
+            "{text}"
+        );
+
+        // Every task marked: a refusal of its own, not the "no task at all" one.
+        run_tool(
+            &mut director,
+            "update_progress",
+            json!({ "stage": "s", "tasks": [
+                { "id": "A", "state": "done", "outside_plan": true }
+            ] }),
+        );
+        let (failed, text) = complete(&mut director);
+        assert!(
+            failed && text.contains("none of them is this Plan's"),
+            "{text}"
+        );
+        assert!(!text.contains("no task at all"), "{text}");
+
+        // The Plan's task done and a marked one still running: completed.
+        run_tool(
+            &mut director,
+            "update_progress",
+            json!({ "stage": "s", "tasks": [
+                { "id": "T1", "state": "done" },
+                { "id": "A", "state": "doing", "outside_plan": true }
+            ] }),
+        );
+        let (failed, text) = complete(&mut director);
+        assert!(!failed, "{text}");
+        assert!(text.contains("Plan 1 closed as completed"), "{text}");
+    }
+
+    #[test]
+    fn the_tool_descriptions_say_where_a_task_outside_the_plan_goes() {
+        let tools = tools_list_result();
+        let find = |name: &str| {
+            tools["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        let progress = find("update_progress");
+        let schema = &progress["inputSchema"];
+        let outside = &schema["properties"]["tasks"]["items"]["properties"]["outside_plan"];
+        assert_eq!(outside["type"], json!("boolean"), "{outside}");
+        let outside = outside["description"].as_str().unwrap();
+        for part in [
+            "not the open Plan's work",
+            "asked for mid-Plan",
+            "unless they say it can wait",
+            "only while a Plan version is in force",
+            "including work adopted into the Plan",
+        ] {
+            assert!(outside.contains(part), "{part:?} not in {outside}");
+        }
+        assert_eq!(
+            schema["properties"]["tasks"]["items"]["additionalProperties"],
+            json!(false)
+        );
+        assert!(schema["properties"].get("off_plan").is_none(), "{schema}");
+        let note = schema["properties"]["tasks"]["items"]["properties"]["note"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            note.contains("a reader who has not seen the conversation"),
+            "{note}"
+        );
+        let id = schema["properties"]["tasks"]["items"]["properties"]["id"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            id.contains("keeps the Plan's id") && id.contains("never carries the meaning alone"),
+            "{id}"
+        );
+
+        let open = find("open_planner")["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            open.contains("do not hand parts of it to Workers first"),
+            "{open}"
+        );
+        assert!(open.contains("named in `known`"), "{open}");
+        let close = find("close_planner")["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(close.contains("tasks without `outside_plan`"), "{close}");
+        let release = find("release_plan")["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            release.contains("Not for adopting work into the Plan"),
+            "{release}"
+        );
     }
 
     #[test]

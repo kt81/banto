@@ -6,7 +6,7 @@
 //! Progress is the place that state has instead: one per brigade, owned by the
 //! Director, **replaced whole** on every write (it shows the latest state; it is
 //! not a log). It is structured, not free text, so that banto can draw it as a
-//! stage line, a task list and an off-plan list without parsing prose.
+//! stage line and a task list without parsing prose.
 //!
 //! The same module holds the rule for the question a Director attaches to
 //! `request_decision`, since both are text an agent wrote that banto will draw
@@ -31,12 +31,8 @@ pub const STAGE_MAX_CHARS: usize = 80;
 pub const TASK_ID_MAX_CHARS: usize = 16;
 /// The longest task `note`, in characters.
 pub const TASK_NOTE_MAX_CHARS: usize = 200;
-/// The longest `off_plan` item, in characters.
-pub const OFF_PLAN_ITEM_MAX_CHARS: usize = 200;
 /// The most tasks one Progress holds.
 pub const TASKS_MAX: usize = 40;
-/// The most `off_plan` items one Progress holds.
-pub const OFF_PLAN_MAX: usize = 20;
 /// The longest decision question, in characters, line breaks included.
 pub const QUESTION_MAX_CHARS: usize = 4000;
 
@@ -90,6 +86,19 @@ pub struct ProgressTask {
     pub state: TaskState,
     /// One line; may be empty.
     pub note: String,
+    /// The Director's mark that this task is not the open Plan's work (something
+    /// the operator asked for mid-Plan), so that closing the Plan as completed
+    /// does not wait for it. Absent means the Plan's own: an unmarked task is the
+    /// default, so an old stored row, an old recording and a Director that never
+    /// heard of the mark all read as before. Not written when false, so a row
+    /// without a marked task is byte-identical to one written before the mark
+    /// existed. banto only reads it; it never sets or clears it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside_plan: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The state of a brigade's work, as its Director last wrote it.
@@ -98,8 +107,6 @@ pub struct Progress {
     /// One line: what phase the work is in.
     pub stage: String,
     pub tasks: Vec<ProgressTask>,
-    /// Work being done that is outside what was agreed, one line each.
-    pub off_plan: Vec<String>,
 }
 
 /// A stored Progress with what the store knows about the write. What the reading
@@ -172,6 +179,7 @@ pub struct RawTask {
     pub id: String,
     pub state: String,
     pub note: String,
+    pub outside_plan: bool,
 }
 
 /// Why a write was refused, worded for the Director that made it.
@@ -199,9 +207,6 @@ pub enum ProgressRejection {
     },
     TaskIdRepeated {
         id: String,
-    },
-    OffPlanEmpty {
-        n: usize,
     },
 }
 
@@ -236,11 +241,6 @@ impl std::fmt::Display for ProgressRejection {
             ProgressRejection::TaskIdRepeated { id } => {
                 write!(f, "the task id {id:?} is used twice; ids must be unique.")
             }
-            ProgressRejection::OffPlanEmpty { n } => write!(
-                f,
-                "`off_plan` item {n} has nothing visible in it. Leave an item out rather \
-                 than send an empty one."
-            ),
         }
     }
 }
@@ -267,11 +267,7 @@ fn check_len(what: String, text: &str, limit: usize) -> Result<(), ProgressRejec
 /// Nothing is cut to fit: a write over a limit is refused, so the Director sees
 /// that it was and writes a shorter one, rather than the operator reading a
 /// sentence that stops.
-pub fn check_progress(
-    stage: &str,
-    tasks: &[RawTask],
-    off_plan: &[String],
-) -> Result<Progress, ProgressRejection> {
+pub fn check_progress(stage: &str, tasks: &[RawTask]) -> Result<Progress, ProgressRejection> {
     let stage = one_line(stage).ok_or(ProgressRejection::StageEmpty)?;
     check_len("`stage`".to_string(), &stage, STAGE_MAX_CHARS)?;
     if tasks.len() > TASKS_MAX {
@@ -279,13 +275,6 @@ pub fn check_progress(
             what: "tasks",
             limit: TASKS_MAX,
             count: tasks.len(),
-        });
-    }
-    if off_plan.len() > OFF_PLAN_MAX {
-        return Err(ProgressRejection::TooMany {
-            what: "off_plan items",
-            limit: OFF_PLAN_MAX,
-            count: off_plan.len(),
         });
     }
     let mut checked: Vec<ProgressTask> = Vec::with_capacity(tasks.len());
@@ -304,23 +293,16 @@ pub fn check_progress(
         })?;
         let note = one_line(&task.note).unwrap_or_default();
         check_len(format!("task {n}'s `note`"), &note, TASK_NOTE_MAX_CHARS)?;
-        checked.push(ProgressTask { id, state, note });
-    }
-    let mut items = Vec::with_capacity(off_plan.len());
-    for (index, item) in off_plan.iter().enumerate() {
-        let n = index + 1;
-        let item = one_line(item).ok_or(ProgressRejection::OffPlanEmpty { n })?;
-        check_len(
-            format!("`off_plan` item {n}"),
-            &item,
-            OFF_PLAN_ITEM_MAX_CHARS,
-        )?;
-        items.push(item);
+        checked.push(ProgressTask {
+            id,
+            state,
+            note,
+            outside_plan: task.outside_plan,
+        });
     }
     Ok(Progress {
         stage,
         tasks: checked,
-        off_plan: items,
     })
 }
 
@@ -366,6 +348,7 @@ mod tests {
             id: id.to_string(),
             state: state.to_string(),
             note: note.to_string(),
+            outside_plan: false,
         }
     }
 
@@ -374,22 +357,21 @@ mod tests {
         let progress = check_progress(
             "実装中: 保存層",
             &[task("T1", "doing", "マイグレーションを書く")],
-            &["README の表を直している".to_string()],
         )
         .unwrap();
         assert_eq!(progress.stage, "実装中: 保存層");
         assert_eq!(progress.tasks[0].id, "T1");
         assert_eq!(progress.tasks[0].state, TaskState::Doing);
         assert_eq!(progress.tasks[0].note, "マイグレーションを書く");
-        assert_eq!(progress.off_plan, ["README の表を直している"]);
+        assert!(!progress.tasks[0].outside_plan);
     }
 
     #[test]
-    fn tasks_and_off_plan_may_be_empty_but_the_stage_may_not() {
-        let progress = check_progress("planning", &[], &[]).unwrap();
-        assert!(progress.tasks.is_empty() && progress.off_plan.is_empty());
+    fn tasks_may_be_empty_but_the_stage_may_not() {
+        let progress = check_progress("planning", &[]).unwrap();
+        assert!(progress.tasks.is_empty());
         assert_eq!(
-            check_progress("  \u{200b} \n ", &[], &[]),
+            check_progress("  \u{200b} \n ", &[]),
             Err(ProgressRejection::StageEmpty)
         );
     }
@@ -399,13 +381,63 @@ mod tests {
         let progress = check_progress(
             "phase\n two\u{1b}[31m",
             &[task("T\n1", "todo", "a\tb\r\nc")],
-            &["x\u{202e}y".to_string()],
         )
         .unwrap();
         assert_eq!(progress.stage, "phase two[31m");
         assert_eq!(progress.tasks[0].id, "T 1");
         assert_eq!(progress.tasks[0].note, "a b c");
-        assert_eq!(progress.off_plan, ["xy"]);
+    }
+
+    #[test]
+    fn the_outside_plan_mark_is_kept_as_written() {
+        let mut marked = task("A", "doing", "the operator's side request");
+        marked.outside_plan = true;
+        let progress = check_progress("s", &[task("T1", "todo", ""), marked]).unwrap();
+        assert!(!progress.tasks[0].outside_plan);
+        assert!(progress.tasks[1].outside_plan);
+    }
+
+    #[test]
+    fn a_task_stored_without_the_mark_reads_as_the_plans_own() {
+        // A row written before the mark existed, and a recording of one.
+        let old: ProgressTask =
+            serde_json::from_str(r#"{"id":"T1","state":"doing","note":"n"}"#).unwrap();
+        assert_eq!(
+            old,
+            ProgressTask {
+                id: "T1".to_string(),
+                state: TaskState::Doing,
+                note: "n".to_string(),
+                outside_plan: false,
+            }
+        );
+        // A Progress as it was stored with the list this change removed: the extra
+        // field is ignored, not an error.
+        let old: Progress = serde_json::from_str(
+            r#"{"stage":"s","tasks":[{"id":"T1","state":"todo","note":""}],"off_plan":["x"]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.tasks.len(), 1);
+        assert!(!old.tasks[0].outside_plan);
+    }
+
+    #[test]
+    fn the_mark_is_written_only_when_set_so_unmarked_rows_keep_their_old_bytes() {
+        let unmarked = ProgressTask {
+            id: "T1".to_string(),
+            state: TaskState::Done,
+            note: String::new(),
+            outside_plan: false,
+        };
+        let json = serde_json::to_string(&unmarked).unwrap();
+        assert_eq!(json, r#"{"id":"T1","state":"done","note":""}"#);
+        let marked = ProgressTask {
+            outside_plan: true,
+            ..unmarked
+        };
+        let json = serde_json::to_string(&marked).unwrap();
+        assert!(json.contains(r#""outside_plan":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<ProgressTask>(&json).unwrap(), marked);
     }
 
     #[test]
@@ -416,7 +448,7 @@ mod tests {
         for word in ["Done", "in progress", "wip", "", " done"] {
             assert_eq!(TaskState::from_token(word), None, "{word:?}");
         }
-        let error = check_progress("s", &[task("T1", "wip", "")], &[]).unwrap_err();
+        let error = check_progress("s", &[task("T1", "wip", "")]).unwrap_err();
         let said = error.to_string();
         assert!(said.contains("task 1"), "{said}");
         assert!(
@@ -459,33 +491,24 @@ mod tests {
     fn the_limits_refuse_rather_than_cut() {
         let long = "あ".repeat(STAGE_MAX_CHARS + 1);
         assert!(matches!(
-            check_progress(&long, &[], &[]),
+            check_progress(&long, &[]),
             Err(ProgressRejection::TooLong {
                 limit: STAGE_MAX_CHARS,
                 ..
             })
         ));
         // At the limit is fine, and counted in characters, not bytes.
-        assert!(check_progress(&"あ".repeat(STAGE_MAX_CHARS), &[], &[]).is_ok());
+        assert!(check_progress(&"あ".repeat(STAGE_MAX_CHARS), &[]).is_ok());
         let many: Vec<RawTask> = (0..=TASKS_MAX)
             .map(|n| task(&format!("T{n}"), "todo", ""))
             .collect();
         assert!(matches!(
-            check_progress("s", &many, &[]),
+            check_progress("s", &many),
             Err(ProgressRejection::TooMany { what: "tasks", .. })
         ));
-        assert!(check_progress("s", &many[..TASKS_MAX], &[]).is_ok());
-        let off: Vec<String> = (0..=OFF_PLAN_MAX).map(|n| format!("item {n}")).collect();
+        assert!(check_progress("s", &many[..TASKS_MAX]).is_ok());
         assert!(matches!(
-            check_progress("s", &[], &off),
-            Err(ProgressRejection::TooMany { .. })
-        ));
-        assert!(matches!(
-            check_progress(
-                "s",
-                &[task(&"i".repeat(TASK_ID_MAX_CHARS + 1), "todo", "")],
-                &[]
-            ),
+            check_progress("s", &[task(&"i".repeat(TASK_ID_MAX_CHARS + 1), "todo", "")]),
             Err(ProgressRejection::TooLong {
                 limit: TASK_ID_MAX_CHARS,
                 ..
@@ -494,38 +517,26 @@ mod tests {
         assert!(matches!(
             check_progress(
                 "s",
-                &[task("T1", "todo", &"n".repeat(TASK_NOTE_MAX_CHARS + 1))],
-                &[]
+                &[task("T1", "todo", &"n".repeat(TASK_NOTE_MAX_CHARS + 1))]
             ),
             Err(ProgressRejection::TooLong {
                 limit: TASK_NOTE_MAX_CHARS,
                 ..
             })
         ));
-        assert!(matches!(
-            check_progress("s", &[], &["o".repeat(OFF_PLAN_ITEM_MAX_CHARS + 1)]),
-            Err(ProgressRejection::TooLong {
-                limit: OFF_PLAN_ITEM_MAX_CHARS,
-                ..
-            })
-        ));
     }
 
     #[test]
-    fn ids_must_be_visible_and_unique_and_off_plan_items_visible() {
+    fn ids_must_be_visible_and_unique() {
         assert_eq!(
-            check_progress("s", &[task(" ", "todo", "")], &[]),
+            check_progress("s", &[task(" ", "todo", "")]),
             Err(ProgressRejection::TaskIdEmpty { n: 1 })
         );
         assert_eq!(
-            check_progress("s", &[task("T1", "todo", ""), task("T1", "done", "")], &[]),
+            check_progress("s", &[task("T1", "todo", ""), task("T1", "done", "")]),
             Err(ProgressRejection::TaskIdRepeated {
                 id: "T1".to_string()
             })
-        );
-        assert_eq!(
-            check_progress("s", &[], &["ok".to_string(), "\u{200b}".to_string()]),
-            Err(ProgressRejection::OffPlanEmpty { n: 2 })
         );
     }
 
