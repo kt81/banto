@@ -967,7 +967,13 @@ and why, what is out of scope), the tasks as headings with ids T1, T2 and so on 
 (each small enough for one Worker's errand, in the order they can be done, with \
 what each depends on), and the completion conditions (what has to be true, and \
 how to check it, for the whole to be called done). A later reader has only this \
-text, so it must stand without the conversation that produced it.";
+text, so it must stand without the conversation that produced it.
+
+The operator reads the whole Plan on banto's reading screen (F5) before they \
+approve it. Keep it to about 5,000 characters: what they need to judge it, and \
+what a Worker could not learn by reading the code. Leave out the steps a Worker \
+can work out. If it will not fit, say so to the operator before you write: you \
+hold one Plan, and a second is opened after this one closes.";
 
 impl Default for BrigadeConfig {
     fn default() -> Self {

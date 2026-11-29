@@ -1269,7 +1269,14 @@ reasons are the Director's and the implementer's unless marked as his.
     what is not for a Planner (one more of a kind, a repair, a mechanical edit, an
     investigation, one errand), says the operator's word overrides either way, and asks
     for a one-line reason when a borderline case is done without one. `off` says only
-    when asked. The paragraph is short on purpose: Codex keeps a hook's context over
+    when asked. The default `planner_prompt` carries a length target: about 5,000
+    characters, what the operator needs to judge the Plan and what a Worker could not
+    learn from the code, and to say so before writing if it will not fit, since a brigade
+    holds one open Plan and a second opens only after this one closes (a Planner told
+    only "it is two Plans" could call `write_plan` twice, and the second half would
+    become version 2 of the same Plan). It is a target in the default text, not a limit:
+    item 8 says a Plan has no size limit, and nothing refuses a longer one. The Director
+    paragraph is short on purpose: Codex keeps a hook's context over
     about 10,000 bytes as a truncated preview that can never be matched again, and the
     longest consultation level on the shipped template with nine peers is 9892 bytes
     with it, against the test's 9900. For the same reason "build only from what
