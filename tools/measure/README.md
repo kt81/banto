@@ -33,8 +33,15 @@ start; Progress writes and Plan notices by their own timestamps.
   Worker messages; pane characters count assistant text blocks only. Worker reports
   in operator turns are counted separately. A wake is not itself a report, and a
   banto-only notice is not a Worker report. Report batches share one turn's cost.
-- Each successful `update_progress` gives the count of `off_plan` items at the
-  tool call's timestamp. The report interleaves Plan approval, release and close
+- Each successful `update_progress` gives its Progress counts at the tool
+  call's timestamp, as two series that are never added together. `outside-Plan
+  tasks` counts the tasks marked `outside_plan: true` (a JSON boolean; absent or
+  any other value is not marked); it is reported for every call, zero when none is
+  marked. `off-plan items` counts the old top-level `off_plan` list, and is
+  reported only for a call that carries one, so older transcripts keep reading as
+  they did. The `off_plan` series ends and the `outside_plan` series begins at the
+  commit that removed `off_plan` (f1becc7); a call with both (none should exist) shows both
+  numbers on one line. The report interleaves Plan approval, release and close
   notices rather than inferring a Plan span. It counts notices from banto by
   Plan and version, counting approvals after the first and Planner releases.
   Earlier approval notices are used to identify the first when windowing.

@@ -179,3 +179,44 @@ class PlanMetrics(unittest.TestCase):
             self.assertIn("1 Worker reports", out)
             self.assertIn("1 reports, 14 output tokens", out)
             self.assertEqual(out.count("off-plan items 1"), 1)
+
+    def progress_run(self, calls):
+        """Run the script over invented update_progress calls: (args, is_error) each."""
+        with tempfile.TemporaryDirectory() as root:
+            records = [synth.prompt_snapshot(synth.ts(0), "You are the Director of banto brigade 9."),
+                       synth.user_text(synth.ts(0), "work")]
+            for i, (args, is_error) in enumerate(calls):
+                records.append(use(f"m{i}", 1 + 2 * i, "update_progress", f"p{i}", args))
+                records.append(synth.tool_result(synth.ts(2 + 2 * i), f"p{i}", "ok", is_error=is_error))
+            synth.write_jsonl(os.path.join(root, "p", "d.jsonl"), records)
+            rc, out, err = synth.run_main(pm, ["--root", root])
+            self.assertEqual((rc, err), (0, ""))
+            return [line for line in out.splitlines() if "brigade 9:" in line]
+
+    def test_outside_plan_tasks_are_counted_under_their_own_label(self):
+        tasks = [{"id": "a", "outside_plan": True}, {"id": "b"}, {"id": "c", "outside_plan": True},
+                 {"id": "d", "outside_plan": False}, {"id": "e", "outside_plan": "true"}, "not a task"]
+        lines = self.progress_run([({"stage": "work", "tasks": tasks}, None),
+                                   ({"stage": "work", "tasks": [{"id": "a"}]}, None)])
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].endswith("brigade 9: outside-Plan tasks 2"), lines[0])
+        self.assertTrue(lines[1].endswith("brigade 9: outside-Plan tasks 0"), lines[1])
+        self.assertNotIn("off-plan", "".join(lines))
+
+    def test_old_off_plan_list_keeps_its_own_label(self):
+        lines = self.progress_run([({"stage": "work", "off_plan": ["x", "y", "z"]}, None)])
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith("brigade 9: off-plan items 3"), lines[0])
+        self.assertNotIn("outside-Plan", lines[0])
+
+    def test_call_with_both_series_reports_each_and_does_not_sum(self):
+        args = {"stage": "work", "off_plan": ["x", "y"], "tasks": [{"id": "a", "outside_plan": True}]}
+        lines = self.progress_run([(args, None), ({"stage": "work", "off_plan": "not a list", "tasks": "nor this"}, None)])
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].endswith("brigade 9: off-plan items 2; outside-Plan tasks 1"), lines[0])
+        self.assertTrue(lines[1].endswith("brigade 9: outside-Plan tasks 0"), lines[1])
+
+    def test_refused_progress_call_counts_in_neither_series(self):
+        lines = self.progress_run([({"stage": "work", "off_plan": ["x"]}, True),
+                                   ({"stage": "work", "tasks": [{"id": "a", "outside_plan": True}]}, True)])
+        self.assertEqual(lines, [])

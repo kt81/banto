@@ -20,6 +20,25 @@ def brigade_of(path):
     return match.group(1) if match else "?"
 
 
+def progress_series(args):
+    """What one successful update_progress carries, as (legacy, outside).
+
+    The two are separate series and never summed: `off_plan` is the top-level
+    list older banto versions took, `outside_plan: true` is a flag on a task in
+    newer ones. A call that carries `off_plan` reports the legacy count, and any
+    call reports the flagged-task count (zero when it has no tasks). A value of
+    the wrong type counts as nothing rather than failing the scan.
+    """
+    legacy = args.get("off_plan")
+    legacy = len(legacy) if isinstance(legacy, list) else None
+    tasks = args.get("tasks")
+    tasks = tasks if isinstance(tasks, list) else []
+    outside = sum(1 for task in tasks if isinstance(task, dict) and task.get("outside_plan") is True)
+    if legacy is not None and not tasks:
+        outside = None
+    return legacy, outside
+
+
 def operator(ev):
     _, _, text, nudge, human, _tag, origin = ev
     return human and not nudge and origin in (None, "human") and not text.lstrip().startswith("[banto")
@@ -93,9 +112,7 @@ def scan(s, root, seen_records, seen_results, known_turns):
                     if name == "request_decision":
                         request_open = True
                     elif name == "update_progress" and b.get("tool_use_id") in fresh_results:
-                        items = args.get("off_plan", [])
-                        if isinstance(items, list):
-                            timeline.append((at, "progress", len(items)))
+                        timeline.append((at, "progress", progress_series(args)))
                     elif name == "close_planner" and b.get("tool_use_id") in fresh_results:
                             timeline.append((at, "director_close", None))
             for idx in range(start, len(parsed.events)):
@@ -210,7 +227,13 @@ def main(argv=None):
             if tr.in_window(ts, since, until):
                 windowed.append((ts, kind, value))
                 if kind == "progress":
-                    print(f"  {tr.iso(ts) or '?'} brigade {brigade}: off-plan items {value}")
+                    legacy, outside = value
+                    parts = []
+                    if legacy is not None:
+                        parts.append(f"off-plan items {legacy}")
+                    if outside is not None:
+                        parts.append(f"outside-Plan tasks {outside}")
+                    print(f"  {tr.iso(ts) or '?'} brigade {brigade}: {'; '.join(parts)}")
                 elif kind == "director_close":
                     print(f"  {tr.iso(ts) or '?'} brigade {brigade}: Director close_planner call")
                 elif kind == "operator_close":
