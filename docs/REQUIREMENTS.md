@@ -1250,10 +1250,16 @@ reasons are the Director's and the implementer's unless marked as his.
     It stays after a disband, in banto's own directory, never the repository.
 11. **The reading screen.** `F5` gains a **Plan** section after Progress: title and
     state, the version shown and whether it is in force (by approval or by release) or a
-    pending draft, then the body with its lines kept and wrapped by display width. A
-    draft newer than the approved version is shown, marked as awaiting approval. The
-    section's data is fed as Progress's is: a Plan glance in the tick facts, and the body
-    read only while the screen is open.
+    pending draft, then the body with its lines kept and wrapped by display width. While
+    a draft newer than the version in force exists, the version in force is a short
+    block above it: its header, its whole summary (wrapped, never cut: a summary is up
+    to 200 characters) and one dim line saying its body is not shown while a draft
+    awaits approval. The draft follows in full, marked as awaiting approval; it is what
+    the approval key approves. The block goes first because the draft is hundreds of
+    lines, and a block after it would be seen only by scrolling to the end; above it,
+    the two summaries share the first screen. With no draft the version in force is
+    shown in full. The section's data is fed as Progress's is: a Plan glance in the
+    tick facts, and the body read only while the screen is open.
 12. **The bell.** Typing in the Planner's pane does not arm the brigade's quiet bell and
     does not spend a request's next quiet point; a turn banto started in it (the first
     prompt, a relay wake) arms it as before, and so does Worker work. So when the

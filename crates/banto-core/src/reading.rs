@@ -459,9 +459,14 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
     lines
 }
 
-/// The Plan section: which Plan and where it stands, then the draft awaiting the
-/// operator (what the approval key approves, so it comes first), then the version
-/// in force. Each version is its summary and its body wrapped by display width.
+/// The Plan section: which Plan and where it stands, then the version in force,
+/// then the draft awaiting the operator. While a draft exists the version in force
+/// is a short block (header, whole summary, a line saying its body is not shown)
+/// and the draft, which is what the approval key approves, is the one that shows its
+/// body. The short block goes first because the draft is hundreds of lines: after
+/// it, the block would be seen only by scrolling to the end, and above it the two
+/// summaries share the first screen with the draft following whole. With no draft
+/// the version in force is shown whole.
 fn plan_lines(
     lines: &mut Vec<ReadingLine>,
     plan: Option<&PlanReading>,
@@ -487,6 +492,33 @@ fn plan_lines(
     );
     hanging(lines, Vec::new(), &view.plan.title, Tone::Plain, width);
     let age_of = |at_ms: i64| age_phrase((plan.read_at_ms - at_ms).max(0), elapsed);
+    if let Some(version) = &view.in_force {
+        lines.push(ReadingLine::blank());
+        hanging(
+            lines,
+            Vec::new(),
+            &format!("In force, version {}", version.version),
+            Tone::Heading,
+            width,
+        );
+        let how = match (version.kind, version.approved_at_ms) {
+            (VersionKind::PlannerReleased, _) => {
+                format!("released by the Planner {}", age_of(version.created_at_ms))
+            }
+            (_, Some(at)) => format!("approved {}", age_of(at)),
+            (_, None) => format!("written {}", age_of(version.created_at_ms)),
+        };
+        hanging(lines, Vec::new(), &how, Tone::Dim, width);
+        if view.pending.is_some() {
+            // The summary is wrapped, not cut: it is up to 200 characters, which is
+            // several lines of Japanese, and it is all the operator has of this
+            // version while the draft is up.
+            hanging(lines, Vec::new(), &version.summary, Tone::Dim, width);
+            hanging(lines, Vec::new(), BODY_NOT_SHOWN, Tone::Dim, width);
+        } else {
+            version_lines(lines, version, width);
+        }
+    }
     if let Some(draft) = &view.pending {
         lines.push(ReadingLine::blank());
         hanging(
@@ -508,26 +540,10 @@ fn plan_lines(
         );
         version_lines(lines, draft, width);
     }
-    if let Some(version) = &view.in_force {
-        lines.push(ReadingLine::blank());
-        hanging(
-            lines,
-            Vec::new(),
-            &format!("In force, version {}", version.version),
-            Tone::Heading,
-            width,
-        );
-        let how = match (version.kind, version.approved_at_ms) {
-            (VersionKind::PlannerReleased, _) => {
-                format!("released by the Planner {}", age_of(version.created_at_ms))
-            }
-            (_, Some(at)) => format!("approved {}", age_of(at)),
-            (_, None) => format!("written {}", age_of(version.created_at_ms)),
-        };
-        hanging(lines, Vec::new(), &how, Tone::Dim, width);
-        version_lines(lines, version, width);
-    }
 }
+
+/// Said under the version in force while a draft awaits approval.
+const BODY_NOT_SHOWN: &str = "Body not shown while a draft awaits approval.";
 
 /// A version's summary, then its body.
 fn version_lines(lines: &mut Vec<ReadingLine>, version: &PlanVersion, width: usize) {
@@ -656,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_is_shown_before_the_version_in_force_with_both_bodies_in_full() {
+    fn the_version_in_force_is_a_short_block_above_a_draft_that_shows_all_of_its_body() {
         use crate::plan::VersionKind::{Draft, OperatorApproved};
         let reading = with_plan(
             Some(plan_version(2, Draft, "the new body\nsecond line")),
@@ -671,11 +687,17 @@ mod tests {
                 .position(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("{needle}: {lines:?}"))
         };
-        assert!(at("Plan 3") < at("Draft, version 2"));
-        assert!(at("Draft, version 2") < at("the new body"));
+        assert!(at("Plan 3") < at("In force, version 1"));
+        assert!(at("In force, version 1") < at("summary 1"));
+        assert!(at("summary 1") < at(BODY_NOT_SHOWN));
+        assert!(at(BODY_NOT_SHOWN) < at("Draft, version 2"));
+        assert!(at("Draft, version 2") < at("summary 2"));
+        assert!(at("summary 2") < at("the new body"));
         assert!(at("the new body") < at("second line"));
-        assert!(at("second line") < at("In force, version 1"));
-        assert!(at("In force, version 1") < at("the old body"));
+        assert!(
+            !lines.iter().any(|l| l.contains("the old body")),
+            "{lines:?}"
+        );
         assert!(lines[at("Draft, version 2")].contains("awaits your approval"));
         // Ages are the shell's read time minus the stored time: two hours for the
         // draft, an hour and fifty-nine minutes for the approval.
@@ -687,6 +709,49 @@ mod tests {
             lines[at("In force, version 1") + 1].contains("approved 1h ago"),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn a_version_in_force_beside_a_draft_shows_its_whole_summary() {
+        use crate::plan::VersionKind::{Draft, OperatorApproved};
+        // Two hundred two-column characters at width 40 are ten lines.
+        let long = "あいうえおかきくけこ".repeat(20);
+        let mut in_force = plan_version(1, OperatorApproved, "the old body");
+        in_force.summary = long.clone();
+        let state = loaded(with_plan(
+            Some(plan_version(2, Draft, "the new body")),
+            Some(in_force),
+        ));
+        let lines = texts(&reading_lines(&state, now(), 40));
+        let from = lines
+            .iter()
+            .position(|l| l.contains("In force, version 1"))
+            .unwrap();
+        let shown: String = lines[from + 2..]
+            .iter()
+            .take_while(|l| !l.starts_with("Body not shown"))
+            .map(|l| l.trim())
+            .collect();
+        assert_eq!(shown, long, "{lines:?}");
+        // At this width the note itself wraps; its first words are still there.
+        assert!(lines.iter().any(|l| l.starts_with("Body not shown")));
+    }
+
+    #[test]
+    fn with_no_draft_the_version_in_force_shows_its_body_in_full() {
+        use crate::plan::VersionKind::OperatorApproved;
+        let state = loaded(with_plan(
+            None,
+            Some(plan_version(
+                1,
+                OperatorApproved,
+                "the old body\nsecond line",
+            )),
+        ));
+        let lines = texts(&reading_lines(&state, now(), 60));
+        assert!(lines.iter().any(|l| l == "the old body"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "second line"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains(BODY_NOT_SHOWN)));
     }
 
     #[test]
