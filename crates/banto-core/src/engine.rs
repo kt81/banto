@@ -42,7 +42,7 @@ use crate::model::Activity;
 use crate::model::{
     AgentKind, BANTO_SENDER, BrigadeId, BrigadeRole, DIRECTOR_TOKEN, GOINKYO_TOKEN,
     InterruptOutcome, InterruptWhy, MemberGlance, MemberToken, MessageGlance, PLANNER_TOKEN,
-    PtyExitReason, Quiescence, SessionRow, SessionToOpen, StoredLayout,
+    PtyExitReason, Quiescence, SessionRow, SessionToOpen, StoredLayout, UnseenBatch,
 };
 use crate::pane_log::PaneFacts;
 use crate::plan::{PlanApprovalReport, PlanCloseCause, PlanCloseReport, PlanGlance};
@@ -246,7 +246,12 @@ impl Stage {
 const RELAY_IDLE_STREAK_REQUIRED: u32 = 2;
 /// Minimum gap between nudges to the same member.
 const RELAY_NUDGE_COOLDOWN: Duration = Duration::from_secs(60);
-/// Give up nudging a member after this many attempts on one unseen batch.
+/// Give up nudging a member after this many attempts on one unseen batch. A batch is
+/// literal: what is waiting for the member past its read cursor. It is the same
+/// batch until the cursor moves (the member read something, even one page of a long
+/// inbox) or newer mail arrives, and either starts the count over
+/// ([`note_unseen_batch`]), so a member that keeps reading is woken until it has read
+/// everything and one that never reads is woken this many times per batch.
 const RELAY_MAX_ATTEMPTS: u32 = 3;
 /// The fixed instruction delivered by either wake mechanism.
 pub const RELAY_NUDGE_LINE: &str =
@@ -441,6 +446,31 @@ pub struct NudgeState {
 pub struct RelayState {
     idle_streak: u32,
     nudge: NudgeState,
+    /// The unseen batch the attempts in `nudge` were counted on, as the latest
+    /// observation saw it. `None` until one has been seen.
+    batch: Option<UnseenBatch>,
+}
+
+/// Starts a member's attempts over when its unseen batch is not the one they were
+/// counted on: its read cursor moved or newer mail arrived. The cooldown and the
+/// idle streak stand, so a read does not bring a wake the same minute. For Codex the
+/// zero also lifts the window of unbroken idle a second wake waits for
+/// (`wake_codex_member`): that wait is for a wake the member did not take up, and
+/// this mail has had none; a wake in flight or held still blocks the next one. Call
+/// it for a member that has mail waiting, before the decision that reads the
+/// attempts; a member with none has no state to keep ([`tick_relay_decision`],
+/// [`wake_codex_member`]).
+fn note_unseen_batch(
+    states: &mut HashMap<(BrigadeId, MemberToken), RelayState>,
+    brigade_id: BrigadeId,
+    token: &MemberToken,
+    batch: UnseenBatch,
+) {
+    let state = states.entry((brigade_id, token.clone())).or_default();
+    if state.batch.is_some_and(|counted_on| counted_on != batch) {
+        state.nudge.attempts = 0;
+    }
+    state.batch = Some(batch);
 }
 
 /// Where one member's Claude or Codex wake stands, through receipt or hold. Kept for a member that has unread mail and
@@ -681,6 +711,12 @@ pub struct RelayObservation {
     pub token: MemberToken,
     pub key: SessionKey,
     pub has_unseen: bool,
+    /// The member's read cursor and newest waiting message, which the relay
+    /// compares with the last tick's to tell a changed batch from the same one
+    /// (`has_unseen` cannot). Zero in a stream recorded before it existed, which
+    /// reads as a batch that never changes: the earlier behaviour.
+    #[serde(default)]
+    pub unseen_batch: UnseenBatch,
     #[serde(default)]
     pub wake_pending: bool,
     pub is_idle_this_tick: Option<bool>,
@@ -12550,6 +12586,14 @@ fn update_tick(
             } else {
                 obs.is_idle_this_tick
             };
+            if obs.has_unseen {
+                note_unseen_batch(
+                    &mut state.relay_states,
+                    obs.brigade_id,
+                    &obs.token,
+                    obs.unseen_batch,
+                );
+            }
             if !obs.has_unseen {
                 state.member_wakes.remove(&member);
             } else if let Some(wake) = state.member_wakes.get_mut(&member) {
@@ -12675,6 +12719,12 @@ fn wake_codex_member(
         state.relay_states.remove(&member);
         return;
     }
+    note_unseen_batch(
+        &mut state.relay_states,
+        obs.brigade_id,
+        &obs.token,
+        obs.unseen_batch,
+    );
     let reading = obs.is_idle_this_tick;
     let attempts = state
         .relay_states
@@ -17897,6 +17947,7 @@ mod tests {
         let mut now = test_instant();
 
         let observation = || RelayObservation {
+            unseen_batch: Default::default(),
             live: None,
             glance: None,
             brigade_id: 1,
@@ -18753,6 +18804,7 @@ mod tests {
         );
 
         let observation = || RelayObservation {
+            unseen_batch: Default::default(),
             live: None,
             glance: None,
             brigade_id: 1,
@@ -18925,6 +18977,7 @@ mod tests {
             brigade,
             Event::Tick {
                 relay: vec![RelayObservation {
+                    unseen_batch: Default::default(),
                     live: None,
                     glance: None,
                     brigade_id: 1,
@@ -18988,6 +19041,7 @@ mod tests {
                 &brigade,
                 Event::Tick {
                     relay: vec![RelayObservation {
+                        unseen_batch: Default::default(),
                         brigade_id: 1,
                         token: "director".to_string(),
                         key: key.clone(),
@@ -19076,6 +19130,7 @@ mod tests {
         state.relay_states.insert(
             member.clone(),
             RelayState {
+                batch: None,
                 idle_streak: 2,
                 nudge: NudgeState {
                     last_nudge: Some(now - RELAY_NUDGE_COOLDOWN),
@@ -19144,6 +19199,362 @@ mod tests {
                 .as_deref()
                 .is_some_and(|text| text.contains("did not take the wake"))
         );
+    }
+
+    // --- one unseen batch ----------------------------------------------------
+
+    /// One relay tick for the Director `key` with the member's unread batch.
+    #[allow(clippy::too_many_arguments)]
+    fn tick_batch(
+        state: &mut EmporiumState,
+        app: &mut App,
+        brigade: &BrigadeConfig,
+        key: &SessionKey,
+        agent: Option<AgentKind>,
+        idle: Option<bool>,
+        wake_pending: bool,
+        batch: UnseenBatch,
+        now: Instant,
+    ) -> Vec<Cmd> {
+        update(
+            state,
+            app,
+            brigade,
+            Event::Tick {
+                relay: vec![RelayObservation {
+                    unseen_batch: batch,
+                    live: None,
+                    glance: None,
+                    brigade_id: 1,
+                    token: "director".to_string(),
+                    key: key.clone(),
+                    wake_pending,
+                    has_unseen: batch.newest != 0,
+                    is_idle_this_tick: idle,
+                    agent,
+                    briefed_since_launch: None,
+                }],
+                brigades: Vec::new(),
+            },
+            now,
+        )
+    }
+
+    fn batch(cursor: i64, newest: i64) -> UnseenBatch {
+        UnseenBatch { cursor, newest }
+    }
+
+    /// Past the cooldown, two idle ticks over `unseen` as a Claude member, and the
+    /// wake receipt if one was asked for; whether one was. The tick after a wake
+    /// sees it taken (`wake_pending` false), which frees the member to be woken
+    /// again.
+    fn claude_round(
+        state: &mut EmporiumState,
+        app: &mut App,
+        brigade: &BrigadeConfig,
+        key: &SessionKey,
+        now: &mut Instant,
+        unseen: UnseenBatch,
+    ) -> bool {
+        *now += RELAY_NUDGE_COOLDOWN + Duration::from_secs(1);
+        let mut woken = false;
+        for _ in 0..2 {
+            *now += Duration::from_secs(1);
+            let cmds = tick_batch(
+                state,
+                app,
+                brigade,
+                key,
+                CLAUDE,
+                Some(true),
+                false,
+                unseen,
+                *now,
+            );
+            woken |= !wakes_of(&cmds).is_empty();
+        }
+        if woken {
+            update(
+                state,
+                app,
+                brigade,
+                Event::ClaudeWakeIssued {
+                    brigade_id: 1,
+                    token: "director".to_string(),
+                    ok: true,
+                },
+                *now,
+            );
+            *now += Duration::from_secs(1);
+            tick_batch(
+                state,
+                app,
+                brigade,
+                key,
+                CLAUDE,
+                Some(true),
+                false,
+                unseen,
+                *now,
+            );
+        }
+        woken
+    }
+
+    fn attempts_of(state: &EmporiumState) -> u32 {
+        state.relay_states[&(1, "director".to_string())]
+            .nudge
+            .attempts
+    }
+
+    #[test]
+    fn a_claude_member_reading_one_page_per_wake_is_woken_until_it_has_read_everything() {
+        let (mut state, mut app, brigade, key, mut now) = reading_fixture();
+        // Six pages: past the cap of three on one batch.
+        for page in 0..6 {
+            assert!(
+                claude_round(
+                    &mut state,
+                    &mut app,
+                    &brigade,
+                    &key,
+                    &mut now,
+                    batch(page, 10)
+                ),
+                "page {page}: an idle member with mail left to read was not woken"
+            );
+            assert_eq!(
+                attempts_of(&state),
+                1,
+                "page {page}: a new batch counts afresh"
+            );
+        }
+        // Everything read: nothing waits, nothing is kept.
+        let cmds = tick_batch(
+            &mut state,
+            &mut app,
+            &brigade,
+            &key,
+            CLAUDE,
+            Some(true),
+            false,
+            batch(10, 0),
+            now,
+        );
+        assert!(wakes_of(&cmds).is_empty());
+        assert!(
+            !state
+                .relay_states
+                .contains_key(&(1, "director".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_claude_member_that_never_reads_is_woken_the_cap_on_one_batch_and_a_new_message_rearms() {
+        let (mut state, mut app, brigade, key, mut now) = reading_fixture();
+        let mut woken = 0;
+        for _ in 0..8 {
+            woken += u32::from(claude_round(
+                &mut state,
+                &mut app,
+                &brigade,
+                &key,
+                &mut now,
+                batch(0, 10),
+            ));
+        }
+        assert_eq!(woken, RELAY_MAX_ATTEMPTS, "the cap on one batch, no more");
+        assert_eq!(attempts_of(&state), RELAY_MAX_ATTEMPTS);
+
+        // Newer mail, nothing read: another batch, and the cap again.
+        let mut woken = 0;
+        for _ in 0..8 {
+            woken += u32::from(claude_round(
+                &mut state,
+                &mut app,
+                &brigade,
+                &key,
+                &mut now,
+                batch(0, 11),
+            ));
+        }
+        assert_eq!(woken, RELAY_MAX_ATTEMPTS);
+    }
+
+    #[test]
+    fn a_batch_change_starts_the_count_over_and_leaves_the_cooldown_in_force() {
+        let (mut state, mut app, brigade, key, mut now) = reading_fixture();
+        assert!(claude_round(
+            &mut state,
+            &mut app,
+            &brigade,
+            &key,
+            &mut now,
+            batch(0, 10)
+        ));
+        let member = (1, "director".to_string());
+        let nudged_at = state.relay_states[&member].nudge.last_nudge;
+        // The member reads a page at once; the ticks that follow are inside the
+        // cooldown and ask for nothing.
+        for _ in 0..4 {
+            now += Duration::from_secs(1);
+            let cmds = tick_batch(
+                &mut state,
+                &mut app,
+                &brigade,
+                &key,
+                CLAUDE,
+                Some(true),
+                false,
+                batch(5, 10),
+                now,
+            );
+            assert!(wakes_of(&cmds).is_empty(), "{cmds:?}");
+        }
+        assert_eq!(attempts_of(&state), 0, "the count starts over");
+        assert_eq!(
+            state.relay_states[&member].nudge.last_nudge, nudged_at,
+            "the cooldown does not"
+        );
+    }
+
+    /// A Codex round: past the cooldown, a turn (the member reading its page), then
+    /// the two idle ticks a wake needs; whether a message was queued. A queued one
+    /// is answered as taken.
+    fn codex_round(
+        state: &mut EmporiumState,
+        app: &mut App,
+        brigade: &BrigadeConfig,
+        key: &SessionKey,
+        now: &mut Instant,
+        unseen: UnseenBatch,
+    ) -> bool {
+        *now += RELAY_NUDGE_COOLDOWN + Duration::from_secs(1);
+        tick_batch(
+            state,
+            app,
+            brigade,
+            key,
+            CODEX,
+            Some(false),
+            false,
+            unseen,
+            *now,
+        );
+        let mut queued = false;
+        for _ in 0..2 {
+            *now += Duration::from_secs(1);
+            let cmds = tick_batch(
+                state,
+                app,
+                brigade,
+                key,
+                CODEX,
+                Some(true),
+                false,
+                unseen,
+                *now,
+            );
+            if !queued_of(&cmds).is_empty() {
+                queued = true;
+                answer_queue(state, app, brigade, key, queued_ok(), *now);
+            }
+        }
+        queued
+    }
+
+    #[test]
+    fn a_codex_member_reading_one_page_per_wake_is_woken_until_it_has_read_everything() {
+        let (mut state, mut app, brigade, key, mut now) = reading_fixture();
+        for page in 0..6 {
+            assert!(
+                codex_round(
+                    &mut state,
+                    &mut app,
+                    &brigade,
+                    &key,
+                    &mut now,
+                    batch(page, 10)
+                ),
+                "page {page}: an idle member with mail left to read was not woken"
+            );
+            assert_eq!(
+                attempts_of(&state),
+                1,
+                "page {page}: a new batch counts afresh"
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_member_that_never_reads_is_woken_once_and_held_until_it_does_something() {
+        let (mut state, mut app, brigade, key, mut now) = reading_fixture();
+        let mut queued = 0;
+        for _ in 0..8 {
+            now += RELAY_NUDGE_COOLDOWN + Duration::from_secs(1);
+            for _ in 0..2 {
+                now += Duration::from_secs(1);
+                let cmds = tick_batch(
+                    &mut state,
+                    &mut app,
+                    &brigade,
+                    &key,
+                    CODEX,
+                    Some(true),
+                    false,
+                    batch(0, 10),
+                    now,
+                );
+                if !queued_of(&cmds).is_empty() {
+                    queued += 1;
+                    answer_queue(&mut state, &mut app, &brigade, &key, queued_ok(), now);
+                }
+            }
+        }
+        assert_eq!(queued, 1, "idle through the window: held, not woken again");
+        assert!(wake_is_held(&state), "{:?}", the_wake(&state));
+        assert!(attempts_of(&state) <= RELAY_MAX_ATTEMPTS);
+    }
+
+    #[test]
+    fn a_stream_recorded_before_batches_were_observed_keeps_the_cap_on_the_whole_inbox() {
+        // Every tick of such a stream carries the zero batch: the same batch
+        // throughout, as the count was before.
+        let (mut state, mut app, brigade, key, mut now) = reading_fixture();
+        let mut woken = 0;
+        for _ in 0..8 {
+            now += RELAY_NUDGE_COOLDOWN + Duration::from_secs(1);
+            for _ in 0..2 {
+                now += Duration::from_secs(1);
+                let cmds = tick_obs(
+                    &mut state,
+                    &mut app,
+                    &brigade,
+                    &key,
+                    Seen {
+                        agent: CLAUDE,
+                        idle: Some(true),
+                        has_unseen: true,
+                    },
+                    now,
+                );
+                if !wakes_of(&cmds).is_empty() {
+                    woken += 1;
+                    update(
+                        &mut state,
+                        &mut app,
+                        &brigade,
+                        Event::ClaudeWakeIssued {
+                            brigade_id: 1,
+                            token: "director".to_string(),
+                            ok: true,
+                        },
+                        now,
+                    );
+                }
+            }
+        }
+        assert_eq!(woken, RELAY_MAX_ATTEMPTS);
     }
 
     // --- waking a Codex member through its queue ------------------------------
@@ -19895,6 +20306,7 @@ mod tests {
         now: Instant,
     ) -> Vec<Cmd> {
         let observe = |token: &str, key: &str, idle| RelayObservation {
+            unseen_batch: Default::default(),
             live: None,
             glance: None,
             brigade_id: 1,
@@ -20751,6 +21163,7 @@ mod tests {
     /// the pane: idle, busy, or (`None`) no live entry naming the session.
     fn goinkyo_observation(key: &SessionKey, idle: Option<bool>) -> RelayObservation {
         RelayObservation {
+            unseen_batch: Default::default(),
             live: None,
             glance: None,
             brigade_id: 1,
@@ -20843,6 +21256,7 @@ mod tests {
         briefed_since_launch: Option<bool>,
     ) -> RelayObservation {
         RelayObservation {
+            unseen_batch: Default::default(),
             brigade_id: 1,
             token: "worker-1".to_string(),
             key: key.clone(),
@@ -24924,6 +25338,7 @@ mod tests {
                 &brigade,
                 Event::Tick {
                     relay: vec![RelayObservation {
+                        unseen_batch: Default::default(),
                         brigade_id: 1,
                         token: "director".to_string(),
                         key: director.clone(),
@@ -25044,6 +25459,7 @@ mod tests {
             brigade,
             Event::Tick {
                 relay: vec![RelayObservation {
+                    unseen_batch: Default::default(),
                     live: None,
                     glance,
                     brigade_id: 1,
@@ -25572,6 +25988,7 @@ mod tests {
         glance: Option<MemberGlance>,
     ) -> RelayObservation {
         RelayObservation {
+            unseen_batch: Default::default(),
             brigade_id: 1,
             token: token.to_string(),
             key: key_of(name),

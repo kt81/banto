@@ -81,6 +81,7 @@ fn live(activity: Activity) -> Option<LiveStatus> {
 
 fn claude(rig: &Rig, live: Option<LiveStatus>) -> RelayObservation {
     RelayObservation {
+        unseen_batch: Default::default(),
         live,
         glance: None,
         brigade_id: BRIGADE,
@@ -370,6 +371,7 @@ fn arming_a_request_restarts_the_nudge_clock() {
     rig.state.relay_states.insert(
         member.clone(),
         RelayState {
+            batch: None,
             idle_streak: 5,
             nudge: NudgeState {
                 last_nudge: Some(rig.at),
@@ -390,6 +392,7 @@ fn a_request_that_is_not_armed_leaves_the_nudge_clock_alone() {
     rig.config.relay = RelayMode::Manual;
     let member = (BRIGADE, WORKER.to_string());
     let before = RelayState {
+        batch: None,
         idle_streak: 5,
         nudge: NudgeState {
             last_nudge: Some(rig.at),
@@ -452,6 +455,7 @@ fn a_worker_whose_turn_ends_without_a_tool_call_is_woken_without_waiting_out_the
     rig.state.relay_states.insert(
         member,
         RelayState {
+            batch: None,
             idle_streak: 0,
             nudge: NudgeState {
                 last_nudge: Some(rig.at),

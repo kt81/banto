@@ -187,6 +187,7 @@ impl Scene {
             .filter_map(|key| {
                 let token = self.state.member_tokens.get(key)?.clone();
                 Some(RelayObservation {
+                    unseen_batch: Default::default(),
                     brigade_id,
                     token,
                     key: key.clone(),

@@ -30,6 +30,7 @@ use banto_core::member_name;
 use banto_core::model::{
     AgentKind, Brigade, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole, InboxPage,
     InterruptOutcome, MemberToken, MessageGlance, SessionId, StoredLayout, StoredMemberLayout,
+    UnseenBatch,
 };
 
 use super::archive::archive_on;
@@ -1608,6 +1609,23 @@ impl Store {
         member_token: &str,
         recipient_role: BrigadeRole,
     ) -> Result<bool, StoreError> {
+        Ok(self
+            .unseen_batch(brigade_id, member_token, recipient_role)?
+            .newest
+            != 0)
+    }
+
+    /// The member's read cursor and the newest message waiting past it, which is what
+    /// the relay compares between ticks to tell one unread batch from another: a
+    /// yes-or-no cannot say whether the member read a page since the last look.
+    /// Non-consuming, like [`Self::has_unseen_brigade_messages`], which is this
+    /// asked whether anything waits.
+    pub fn unseen_batch(
+        &self,
+        brigade_id: BrigadeId,
+        member_token: &str,
+        recipient_role: BrigadeRole,
+    ) -> Result<UnseenBatch, StoreError> {
         let cursor: i64 = self
             .conn
             .query_row(
@@ -1617,13 +1635,17 @@ impl Store {
             )
             .optional()?
             .unwrap_or(0);
-        Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM brigade_messages
+        let newest: Option<i64> = self.conn.query_row(
+            "SELECT MAX(id) FROM brigade_messages
              WHERE brigade_id = ?1 AND to_role = ?2 AND id > ?3
-               AND (to_member IS NULL OR to_member = ?4))",
+               AND (to_member IS NULL OR to_member = ?4)",
             params![brigade_id, recipient_role.as_token(), cursor, member_token],
             |row| row.get(0),
-        )?)
+        )?;
+        Ok(UnseenBatch {
+            cursor,
+            newest: newest.unwrap_or(0),
+        })
     }
 
     /// Issue a wake, retaining it until a waiter consumes it.
@@ -6018,6 +6040,91 @@ mod tests {
             !store
                 .has_unseen_brigade_messages(br, "worker-1", BrigadeRole::Worker)
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn the_unseen_batch_moves_with_a_page_read_and_with_new_mail_and_a_look_changes_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (br, worker) = with_a_worker(&mut store);
+        let nothing = store
+            .unseen_batch(br, &worker, BrigadeRole::Worker)
+            .unwrap();
+        assert_eq!(nothing, UnseenBatch::default());
+
+        let ids: Vec<i64> = (0..3)
+            .map(|n| {
+                store
+                    .enqueue_brigade_message(
+                        br,
+                        "director",
+                        BrigadeRole::Worker,
+                        None,
+                        &format!("m{n}"),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let waiting = store
+            .unseen_batch(br, &worker, BrigadeRole::Worker)
+            .unwrap();
+        assert_eq!(
+            waiting,
+            UnseenBatch {
+                cursor: 0,
+                newest: ids[2]
+            }
+        );
+        assert_eq!(
+            store
+                .unseen_batch(br, &worker, BrigadeRole::Worker)
+                .unwrap(),
+            waiting,
+            "looking is not reading"
+        );
+
+        // One page: the cursor moves, the newest does not.
+        store
+            .fetch_brigade_messages_page(br, &worker, BrigadeRole::Worker, |_| 1)
+            .unwrap();
+        let after_page = store
+            .unseen_batch(br, &worker, BrigadeRole::Worker)
+            .unwrap();
+        assert_eq!(
+            after_page,
+            UnseenBatch {
+                cursor: ids[0],
+                newest: ids[2]
+            }
+        );
+        assert_ne!(after_page, waiting);
+
+        // New mail: the newest moves, the cursor does not.
+        let newer = store
+            .enqueue_brigade_message(br, "director", BrigadeRole::Worker, None, "m3")
+            .unwrap();
+        assert_eq!(
+            store
+                .unseen_batch(br, &worker, BrigadeRole::Worker)
+                .unwrap(),
+            UnseenBatch {
+                cursor: ids[0],
+                newest: newer
+            }
+        );
+
+        // All read: nothing waits, and the cursor is where it stopped.
+        store
+            .fetch_brigade_messages(br, &worker, BrigadeRole::Worker)
+            .unwrap();
+        assert_eq!(
+            store
+                .unseen_batch(br, &worker, BrigadeRole::Worker)
+                .unwrap(),
+            UnseenBatch {
+                cursor: newer,
+                newest: 0
+            }
         );
     }
 

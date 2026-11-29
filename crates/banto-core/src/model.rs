@@ -635,6 +635,18 @@ pub struct InboxPage {
     pub remaining: usize,
 }
 
+/// Where a member's unread brigade mail stands: how far its read cursor has gone
+/// and the id of the newest message waiting for it past that (`0` when none is).
+/// Two moments hold the same unseen batch exactly when both match: a read, even of
+/// one page, moves the cursor, and new mail moves `newest`. Plain data from the
+/// store, so it travels in an `Event` and shows up in a recorded stream; a stream
+/// recorded before it existed reads as the same value every tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnseenBatch {
+    pub cursor: i64,
+    pub newest: i64,
+}
+
 /// A brigade message reduced to what a collapsed tile shows: when it was
 /// queued and the first line of its body (see
 /// `banto_io::store::glance_line` for the reduction). Message text in a plain

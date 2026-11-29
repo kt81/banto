@@ -4767,12 +4767,20 @@ same `tools/list`:
   unread compares against the cursor: the relay's unread check, a Claude wake waiter's
   `poll_wake` and `brigade_status` all keep seeing the rest as unread. The wake hook fires
   only for a wake the relay issued, so the remainder wakes no one by itself and nothing
-  loops; the relay's idle streak, 60 s cooldown and three attempts per unread run are the
+  loops; the relay's idle streak, 60 s cooldown and three attempts per unseen batch are the
   backstop for a member that does not page on its own (a Codex member is woken through
-  `codex queue` under the same rules). The attempts are counted until the mail is all
-  read, not until a page is: a partly read inbox does not reset them, because the relay
-  observes only whether mail is unread and not where the cursor stands, so a backlog of
-  several pages that its member does not page through itself can use them up. An interrupt behind more than a page of older
+  `codex queue` under the same rules). A batch is what waits past the member's cursor, and
+  the relay is told two numbers per member each tick: the cursor and the id of the newest
+  waiting message (`RelayObservation::unseen_batch`, one store read that also answers
+  whether mail waits). The attempts start over when either differs from the tick before: the
+  member read a page, even a partial one, or newer mail arrived. A member that pages
+  through a long inbox one wake at a time is therefore woken until it has read all of it,
+  and one that reads nothing is woken three times per batch and then left alone until it
+  reads or something new arrives. The cooldown and the idle streak are not reset by a
+  new batch, so a read does not bring a wake the same minute, and a Codex member's wake in
+  flight or held still blocks the next one. A recording made before the batch was observed carries a zero
+  batch on every tick and so counts as it did then: the attempts run out over the whole
+  inbox. An interrupt behind more than a page of older
   unread mail is not delivered ahead of it, and can be overtaken (see the gate below).
 - `brigade_status()` — this member's own identity plus a roster of its addressable
   peers, each with what it's doing right now and whether it's holding unread mail from
@@ -5020,7 +5028,9 @@ A second wake for the same unread mail waits until the member has read idle for 
 whole window with no break since its last not-idle reading (a message queued behind
 a turn of the operator's starts when that turn ends, and a member seen idle for a
 couple of ticks in between is not one the first wake missed), as well as the
-cooldown and the attempt cap. The first needs the usual idle ticks only. A Codex
+cooldown and the attempt cap. The first needs the usual idle ticks only, and so does the
+first after the member's unseen batch changed (it read a page, or newer mail arrived):
+that mail has not been woken for. A Codex
 process younger than 5 s (`CODEX_WAKE_START_GUARD`) is not counted idle: a message
 queued earlier flows about 1.5 s after the thread loads. That guard does not cover a
 dialog that is up when a pane is reopened (a queued message then flows when it is

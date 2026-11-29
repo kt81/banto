@@ -3045,10 +3045,12 @@ fn gather_relay_observations_from(
                 continue;
             }
             let unseen_start = Instant::now();
-            let has_unseen = store
+            // One read for both: whether mail waits is whether a newest message does.
+            let unseen_batch = store
                 .borrow()
-                .has_unseen_brigade_messages(brigade.id, &member.token, member.role)
-                .unwrap_or(false);
+                .unseen_batch(brigade.id, &member.token, member.role)
+                .unwrap_or_default();
+            let has_unseen = unseen_batch.newest != 0;
             if let Some(t) = timings.as_deref_mut() {
                 t.relay_unseen += unseen_start.elapsed();
             }
@@ -3130,6 +3132,7 @@ fn gather_relay_observations_from(
                 t.relay_glance += glance_start.elapsed();
             }
             observations.push(RelayObservation {
+                unseen_batch,
                 brigade_id: brigade.id,
                 token: member.token.clone(),
                 key,
@@ -8329,6 +8332,7 @@ mod tests {
             &brigade,
             Event::Tick {
                 relay: vec![RelayObservation {
+                    unseen_batch: Default::default(),
                     brigade_id: 1,
                     token: "worker-1".to_string(),
                     key: key.clone(),
@@ -8491,6 +8495,7 @@ mod tests {
             &mut app,
             Event::Tick {
                 relay: vec![RelayObservation {
+                    unseen_batch: Default::default(),
                     brigade_id: 1,
                     token: "worker-1".to_string(),
                     key: key.clone(),
@@ -8607,6 +8612,7 @@ mod tests {
                     relay: live
                         .map(|live| {
                             vec![RelayObservation {
+                                unseen_batch: Default::default(),
                                 brigade_id: 1,
                                 token: "worker-1".to_string(),
                                 key: SessionKey::from_id(W1),
@@ -10094,6 +10100,7 @@ mod tests {
         let area = Rect::new(0, 0, 120, 40);
         let key = SessionKey::from_id("new-worker::1::worker-1");
         let observation = |glance: Option<MemberGlance>, agent| RelayObservation {
+            unseen_batch: Default::default(),
             brigade_id: 1,
             token: "worker-1".to_string(),
             key: key.clone(),
@@ -10905,6 +10912,7 @@ mod tests {
 
     fn observation_of(token: &str, key: &str, agent: AgentKind) -> RelayObservation {
         RelayObservation {
+            unseen_batch: Default::default(),
             brigade_id: 1,
             token: token.to_string(),
             key: SessionKey::from_id(key),
@@ -14674,6 +14682,119 @@ mod tests {
             cmd,
             Cmd::Store(StoreIntent::IssueWake { brigade_id, token }) if *brigade_id == offstage_brigade && token == "director"
         )));
+    }
+
+    /// What the relay's `IssueWake` for the staged Director would be, if the tick
+    /// asked for one, from the store as it stands now.
+    fn director_wake_asked(
+        state: &mut EmporiumState,
+        app: &mut App,
+        store: &RefCell<Store>,
+        claude_home: &Path,
+        now: Instant,
+    ) -> bool {
+        let relay = gather_relay_observations(
+            state,
+            store,
+            &ClaudeHome::new(claude_home.to_path_buf()),
+            None,
+            app,
+            None,
+            &mut GlanceGate::default(),
+        );
+        let cmds = engine::update(
+            state,
+            app,
+            &BrigadeConfig::default(),
+            Event::Tick {
+                relay,
+                brigades: Vec::new(),
+            },
+            now,
+        );
+        cmds.iter().any(|cmd| {
+            matches!(
+                cmd,
+                Cmd::Store(StoreIntent::IssueWake { brigade_id: 1, token }) if token == "director"
+            )
+        })
+    }
+
+    #[test]
+    fn a_long_inbox_read_a_page_at_a_time_keeps_the_relay_waking_until_it_is_all_read() {
+        // The store's own page reads move the read cursor the relay compares between
+        // ticks, so each page the Director reads is a new unseen batch with a fresh
+        // allowance, past the cap on one batch, until nothing is left.
+        let claude_home = tempfile::tempdir().unwrap();
+        let (store, mut state, mut app) = staged_worker("w1", Some(AgentKind::ClaudeCode));
+        for n in 0..5 {
+            store
+                .borrow()
+                .enqueue_brigade_message(
+                    1,
+                    "worker-1",
+                    BrigadeRole::Director,
+                    None,
+                    &format!("m{n}"),
+                )
+                .unwrap();
+        }
+        write_live_state(
+            claude_home.path(),
+            std::process::id(),
+            "dir",
+            Path::new("/work"),
+        );
+        let mut now = Instant::now();
+        let mut woken = 0;
+        // Six unread messages (one more is queued by the fixture), one per page.
+        for page in 0..6 {
+            now += Duration::from_secs(61);
+            let first = director_wake_asked(&mut state, &mut app, &store, claude_home.path(), now);
+            now += Duration::from_secs(1);
+            let second = director_wake_asked(&mut state, &mut app, &store, claude_home.path(), now);
+            assert!(
+                first || second,
+                "page {page}: the Director is idle with mail waiting and was not woken"
+            );
+            woken += 1;
+            engine::update(
+                &mut state,
+                &mut app,
+                &BrigadeConfig::default(),
+                Event::ClaudeWakeIssued {
+                    brigade_id: 1,
+                    token: "director".to_string(),
+                    ok: true,
+                },
+                now,
+            );
+            // The woken Director reads one page.
+            let read = store
+                .borrow_mut()
+                .fetch_brigade_messages_page(1, "director", BrigadeRole::Director, |_| 1)
+                .unwrap();
+            assert_eq!(read.messages.len(), 1);
+            // The tick after the read: the wake is taken, so the member is free to
+            // be woken for what remains.
+            now += Duration::from_secs(1);
+            director_wake_asked(&mut state, &mut app, &store, claude_home.path(), now);
+        }
+        assert_eq!(woken, 6, "more than the cap on one batch");
+        assert!(
+            !store
+                .borrow()
+                .has_unseen_brigade_messages(1, "director", BrigadeRole::Director)
+                .unwrap()
+        );
+        now += Duration::from_secs(61);
+        assert!(!director_wake_asked(
+            &mut state,
+            &mut app,
+            &store,
+            claude_home.path(),
+            now
+        ));
     }
 
     #[test]
@@ -19483,6 +19604,7 @@ second line"
                 &config,
                 Event::Tick {
                     relay: vec![engine::RelayObservation {
+                        unseen_batch: Default::default(),
                         brigade_id: 1,
                         token: "director".to_string(),
                         key: SessionKey::from_id("dir"),

@@ -117,6 +117,7 @@ fn observed(state: &EmporiumState, relay: Vec<RelayObservation>) -> Vec<RelayObs
                 return None;
             }
             Some(RelayObservation {
+                unseen_batch: Default::default(),
                 live: None,
                 glance: None,
                 brigade_id,
@@ -4741,6 +4742,7 @@ fn a_recent_relay_wake_counts_the_pane() {
         at,
     );
     let observation = || RelayObservation {
+        unseen_batch: Default::default(),
         live: None,
         glance: None,
         brigade_id: 1,
@@ -5078,6 +5080,7 @@ fn a_first_prompt_given_at_spawn_counts_the_pane_for_the_quit_question() {
 /// The relay's view of `member` with unread mail, idle this tick.
 fn mail_for(brigade: BrigadeId, token: &str, member: &SessionKey) -> RelayObservation {
     RelayObservation {
+        unseen_batch: Default::default(),
         live: None,
         glance: None,
         brigade_id: brigade,
@@ -6294,6 +6297,7 @@ fn a_relay_that_has_given_up_on_the_mail_no_longer_holds_the_ring() {
     state.relay_states.insert(
         (1, DIRECTOR_TOKEN.to_string()),
         RelayState {
+            batch: None,
             idle_streak: 9,
             nudge: NudgeState {
                 last_nudge: Some(at),
@@ -7898,6 +7902,7 @@ fn observed_as(
     agent: Option<crate::model::AgentKind>,
 ) -> RelayObservation {
     RelayObservation {
+        unseen_batch: Default::default(),
         live: None,
         glance: None,
         brigade_id: state.member_brigades[pane],
@@ -9637,6 +9642,7 @@ fn a_marked_directors_row_does_not_change_what_the_relay_decides() {
             (state, app, director, worker, at + 40 * SECOND)
         };
         let observation = || RelayObservation {
+            unseen_batch: Default::default(),
             live: None,
             glance: None,
             brigade_id: 1,
@@ -10117,6 +10123,7 @@ fn a_goinkyos_glance_lines_do_not_outlive_its_consultation() {
     let g = host(&mut state, 1, GOINKYO_TOKEN, "g1");
     let line = glance_line("a verdict");
     let observation = RelayObservation {
+        unseen_batch: Default::default(),
         live: None,
         glance: Some(MemberGlance {
             inbound: None,
@@ -10902,6 +10909,7 @@ fn the_relay_types_nothing_into_a_pane_of_a_brigade_being_closed() {
             state.closing.insert(1, start);
         }
         let observation = || RelayObservation {
+            unseen_batch: Default::default(),
             live: None,
             glance: None,
             brigade_id: 1,
@@ -11062,6 +11070,7 @@ fn last_issued_claude_wake_keeps_mail_pending_and_quiet_until_receipt() {
     state.relay_states.insert(
         member.clone(),
         RelayState {
+            batch: None,
             idle_streak: 0,
             nudge: NudgeState {
                 last_nudge: Some(issued_at),
