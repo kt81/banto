@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::app::App;
+use crate::app::{App, Modal};
 use crate::config::BrigadeConfig;
-use crate::input::{KeyCode, KeyEvent, Modifiers};
+use crate::input::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::model::{Activity, AgentKind, SessionRow};
 use crate::plan::{
     Plan, PlanApprovalReport, PlanGlance, PlanReading, PlanState, PlanVersion, PlanView,
@@ -618,6 +618,154 @@ fn the_scroll_keys_stay_inside_the_text() {
     assert_eq!(app.reading().unwrap().scroll(), 0);
     press(&mut state, &mut app, KeyCode::PageUp, t);
     assert_eq!(app.reading().unwrap().scroll(), 0);
+}
+
+fn wheel(
+    state: &mut EmporiumState,
+    app: &mut App,
+    kind: MouseEventKind,
+    column: u16,
+    row: u16,
+    at: Instant,
+) -> Vec<Cmd> {
+    send(
+        state,
+        app,
+        Event::Input(InputEvent::Mouse(MouseEvent { kind, column, row })),
+        at,
+    )
+}
+
+/// The reading screen open on a Progress too long for a short terminal.
+fn long_reading() -> (EmporiumState, App, Instant, usize) {
+    let (mut state, mut app) = staged();
+    state.size = (80, 14);
+    let t = now();
+    press(&mut state, &mut app, KeyCode::F(5), t);
+    loaded(
+        &mut state,
+        &mut app,
+        1,
+        BrigadeReading {
+            plan: None,
+            decision: None,
+            progress: Some(progress_reading(1, 30)),
+        },
+        t,
+    );
+    let max = crate::reading::reading_max_scroll(app.reading().unwrap(), t, state.size);
+    assert!(max > 10, "the text must overflow for this test: {max}");
+    (state, app, t, max)
+}
+
+#[test]
+fn the_wheel_scrolls_the_reading_screen_the_way_the_keys_do_and_stays_inside_the_text() {
+    let (mut state, mut app, t, max) = long_reading();
+    let scroll = |app: &App| app.reading().unwrap().scroll();
+
+    // Up at the top: nothing above it.
+    wheel(&mut state, &mut app, MouseEventKind::ScrollUp, 40, 7, t);
+    assert_eq!(scroll(&app), 0);
+
+    // Down is the direction the Down key goes, three lines a notch like a pane's
+    // scrollback.
+    let cmds = wheel(&mut state, &mut app, MouseEventKind::ScrollDown, 40, 7, t);
+    assert!(cmds.is_empty());
+    assert_eq!(scroll(&app), SCROLL_NOTCH_LINES as usize);
+    wheel(&mut state, &mut app, MouseEventKind::ScrollDown, 40, 7, t);
+    assert_eq!(scroll(&app), 2 * SCROLL_NOTCH_LINES as usize);
+    wheel(&mut state, &mut app, MouseEventKind::ScrollUp, 40, 7, t);
+    assert_eq!(scroll(&app), SCROLL_NOTCH_LINES as usize);
+
+    // Not past the end, and a notch up from the end moves at once.
+    press(&mut state, &mut app, KeyCode::End, t);
+    wheel(&mut state, &mut app, MouseEventKind::ScrollDown, 40, 7, t);
+    assert_eq!(scroll(&app), max);
+    wheel(&mut state, &mut app, MouseEventKind::ScrollUp, 40, 7, t);
+    assert_eq!(scroll(&app), max - SCROLL_NOTCH_LINES as usize);
+
+    // Not above the top from a position nearer it than a notch.
+    press(&mut state, &mut app, KeyCode::Down, t);
+    press(&mut state, &mut app, KeyCode::Home, t);
+    press(&mut state, &mut app, KeyCode::Down, t);
+    wheel(&mut state, &mut app, MouseEventKind::ScrollUp, 40, 7, t);
+    assert_eq!(scroll(&app), 0);
+}
+
+#[test]
+fn the_wheel_scrolls_the_reading_screen_wherever_the_pointer_is() {
+    // The sidebar and the panes are behind it; a notch over where they would be
+    // moves the screen and neither of them.
+    let (mut state, mut app, t, _) = long_reading();
+    let cursor = app.selected_row().map(|row| row.id.clone());
+    for (column, row) in [(1, 3), (50, 3), (79, 13), (0, 0)] {
+        wheel(
+            &mut state,
+            &mut app,
+            MouseEventKind::ScrollDown,
+            column,
+            row,
+            t,
+        );
+    }
+    assert_eq!(
+        app.reading().unwrap().scroll(),
+        4 * SCROLL_NOTCH_LINES as usize
+    );
+    assert_eq!(app.selected_row().map(|row| row.id.clone()), cursor);
+}
+
+#[test]
+fn a_click_or_a_drag_on_the_reading_screen_does_nothing_and_a_wheel_reaches_no_pane() {
+    let (mut state, mut app, t, _) = long_reading();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+        MouseEventKind::Moved,
+    ] {
+        let cmds = wheel(&mut state, &mut app, kind, 40, 7, t);
+        assert!(cmds.is_empty(), "{kind:?}");
+    }
+    assert_eq!(app.reading().unwrap().scroll(), 0);
+    let cmds = wheel(&mut state, &mut app, MouseEventKind::ScrollDown, 40, 7, t);
+    assert!(!wrote_to_a_pane(&cmds));
+    assert!(app.reading().is_some(), "the screen is still open");
+}
+
+#[test]
+fn a_wheel_over_a_screen_that_has_nothing_to_scroll_does_nothing() {
+    let (mut state, mut app) = staged();
+    let t = now();
+    // Still loading, then a body that fits.
+    press(&mut state, &mut app, KeyCode::F(5), t);
+    wheel(&mut state, &mut app, MouseEventKind::ScrollDown, 40, 7, t);
+    assert_eq!(app.reading().unwrap().scroll(), 0);
+    loaded(&mut state, &mut app, 1, with_decision(None), t);
+    wheel(&mut state, &mut app, MouseEventKind::ScrollDown, 40, 7, t);
+    assert_eq!(app.reading().unwrap().scroll(), 0);
+}
+
+#[test]
+fn a_wheel_over_another_dialog_does_nothing() {
+    let (mut state, mut app) = staged();
+    app.open_confirm_close_planner_modal(1, "alpha".to_string());
+    // The first event of any kind settles the staged panes' sizes, which says
+    // nothing about the wheel; take it out of the way.
+    wheel(&mut state, &mut app, MouseEventKind::Moved, 40, 7, now());
+    let cmds = wheel(
+        &mut state,
+        &mut app,
+        MouseEventKind::ScrollDown,
+        40,
+        7,
+        now(),
+    );
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert!(matches!(
+        app.modal(),
+        Some(Modal::ConfirmClosePlanner { .. })
+    ));
 }
 
 #[test]

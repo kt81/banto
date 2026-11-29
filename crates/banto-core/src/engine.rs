@@ -9033,6 +9033,34 @@ fn add_worker(state: &mut EmporiumState, app: &mut App, brigade: &BrigadeConfig)
 /// muscle-memorized elsewhere carries over here.
 const SCROLL_NOTCH_LINES: isize = 3;
 
+/// A mouse event while a modal is open. Nothing reaches the panes or the
+/// sidebar behind it, and only the reading screen answers anything: its wheel
+/// scrolls it the way the keys do, [`SCROLL_NOTCH_LINES`] a notch like a pane's
+/// scrollback (it is lines of prose, which a sidebar's one-row-per-notch is not).
+/// The pointer's position is not asked, as it is not for the keys: the screen
+/// is modal and there is nothing else the wheel could mean. A click, a drag and
+/// every other modal do nothing.
+fn update_modal_mouse(
+    state: &EmporiumState,
+    app: &mut App,
+    mouse: MouseEvent,
+    now: Instant,
+) -> Vec<Cmd> {
+    let delta = match mouse.kind {
+        MouseEventKind::ScrollUp => -SCROLL_NOTCH_LINES,
+        MouseEventKind::ScrollDown => SCROLL_NOTCH_LINES,
+        _ => return Vec::new(),
+    };
+    let size = state.size;
+    let Some(reading) = app.reading_mut() else {
+        return Vec::new();
+    };
+    let max = reading_max_scroll(reading, now, size);
+    let at = reading.scroll().min(max);
+    reading.set_scroll(at.saturating_add_signed(delta).min(max));
+    Vec::new()
+}
+
 /// Dispatch one mouse event: sidebar click/scroll, or — over a pane — focus
 /// it (`Down(Left)` always moves focus, regardless of whether it wants
 /// mouse), then either forward the event as an SGR report or, for the
@@ -9073,7 +9101,7 @@ fn update_mouse(
         state.pending_quit = None;
     }
     if app.modal().is_some() {
-        return Vec::new();
+        return update_modal_mouse(state, app, mouse, now);
     }
     let _ = brigade;
     // A drag in progress owns every mouse event until it ends: nothing is
