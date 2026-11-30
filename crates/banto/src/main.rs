@@ -129,12 +129,6 @@ struct Cli {
     #[arg(long, global = true, hide = true)]
     parent_no_config: bool,
 
-    /// Accepted and ignored: banto has one UI, which is what this used to select.
-    /// Kept only so existing launch habits (shortcuts, scripts) keep working;
-    /// to be removed.
-    #[arg(long = "emporium", alias = "oodana", hide = true)]
-    _emporium: bool,
-
     #[command(subcommand)]
     command: Option<Command>,
 }

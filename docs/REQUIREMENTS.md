@@ -160,8 +160,8 @@ the message log, `banto list` and `banto versions`.
 
 "Chōba" remains only as the nickname of the session list on the left (the
 ledger); "emporium" as the name of the hosted-panes UI. `--emporium` and its
-alias `--oodana` are still accepted, do nothing, are hidden from `--help`, and
-are slated for removal.
+alias `--oodana` were removed in 0.5.0: clap now refuses both as unknown
+arguments.
 
 *Why* (the operator's reasons, 2026-11-13):
 

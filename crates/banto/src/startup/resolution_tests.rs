@@ -979,17 +979,18 @@ fn a_config_file_with_a_leftover_opener_section_starts_banto_on_every_path() {
     }
 }
 
-/// banto has one UI: `banto` alone starts it, `--emporium` and `--oodana` (what
-/// used to select it) are still accepted and mean nothing, and neither is
-/// advertised; the subcommand that supervised an external pane is gone.
+/// banto has one UI: `banto` alone starts it. `--emporium` and `--oodana` (what
+/// used to select it) are unknown arguments now, and the subcommand that
+/// supervised an external pane is gone; none of those words is advertised.
 #[test]
-fn the_one_ui_starts_without_a_flag_and_the_old_flags_are_accepted_and_hidden() {
+fn the_one_ui_starts_without_a_flag_and_the_removed_flags_are_refused() {
     use clap::CommandFactory as _;
+    use clap::error::ErrorKind;
 
     assert!(Cli::try_parse_from(["banto"]).unwrap().command.is_none());
     for flag in ["--emporium", "--oodana"] {
-        let cli = Cli::try_parse_from(["banto", flag]).unwrap();
-        assert!(cli.command.is_none(), "{flag}");
+        let error = Cli::try_parse_from(["banto", flag]).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{flag}");
     }
     let help = Cli::command().render_help().to_string();
     for word in ["emporium", "oodana", "_wrap", "opener"] {
