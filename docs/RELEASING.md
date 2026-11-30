@@ -54,8 +54,7 @@ the notes before rehearsing.
    program plays the old banto. Not in CI, only tested by hand: a new binary that
    does not run or hangs past 10 seconds (the run-before-replace refusal), links and
    junctions, the warning about more than one banto on `PATH`, the `PATH` hint and its
-   quoting, and the cleanup of stale staging files. The running-banto refusal is allowed
-   to fail on macOS (`continue-on-error`), so it is not a gate there.
+   quoting, and the cleanup of stale staging files.
 5. Attests the three archives (build provenance, `actions/attest`).
 6. Creates a **draft** release with the archives, `SHA256SUMS`, `install.sh` and
    `install.ps1`, using the committed notes file as its body.
@@ -84,46 +83,17 @@ exited 0 (observed on a scratch file); the exit code for a detection was not obs
 read the output rather than trust the code alone. Write down the definitions version
 (`(Get-MpComputerStatus).AntivirusSignatureVersion`).
 
-### b. Windows, as a user would get it
+Windows installation is checked before the draft by CI's `install.ps1` job on
+`windows-latest` and after publishing by the documented one-liner in section 4;
+SmartScreen's response to browser downloads is not checked for every release.
 
-Once per release, on a machine whose Defender has no exclusion covering the directory
-(check with `& "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -CheckExclusion -Path <dir>`,
-which fails with `0x80070005` unless the shell is elevated, so run that one step as
-administrator):
+macOS installation is checked before the draft by CI's `install.sh` job on
+`macos-latest`, which runs the archive's binary only as far as `--version`. Panes,
+file watch, drawing and input on macOS are covered by daily use of a build of main
+on the maintainer's Mac, not of the release's binary; Gatekeeper's response is not
+checked for every release.
 
-1. Download the Windows archive **with a browser** into that directory, so the file
-   carries the web's mark (SmartScreen).
-2. Extract it, run `banto.exe --version`, then start banto, once from a terminal and once
-   by double-clicking it in Explorer: for v0.1.0, SmartScreen spoke only when it was
-   started from Explorer. On a machine where a banto is already running on the same
-   database the start is refused (one banto per database), which still shows whether
-   Windows let it run.
-3. Run the documented install line in a plain PowerShell window. A draft's files are not
-   public, so the line as printed (`irm .../releases/latest/download/install.ps1 | iex`)
-   cannot reach them yet: download the draft's `install.ps1`, `SHA256SUMS` and the Windows
-   archive into one directory (with the browser, as above), set
-   `$env:BANTO_INSTALL_SOURCE` to that directory and `$env:BANTO_VERSION` to the tag, and
-   run `Get-Content -Raw .\install.ps1 | iex`, which is what `irm <url> | iex` does with
-   the same text. After publishing, run the line exactly as printed (section 4). On a
-   machine that already has banto installed this upgrades that install in place:
-   `BANTO_INSTALL_DIR` is ignored then (one banto per machine), so it cannot be pointed
-   at a scratch directory (v0.3.0's check upgraded the maintainer's install that way).
-4. Write down what Defender and SmartScreen said at each step, even if it was nothing.
-
-### c. macOS, on a real Mac
-
-CI only builds and runs the installer there. On a real Mac, install the draft the way the
-one-liner would (the one-liner itself cannot reach a draft's files): download the
-draft's `install.sh`, `SHA256SUMS` and the macOS archive into one directory with
-`gh release download v<version> --repo kt81/banto -p install.sh -p SHA256SUMS -p '*darwin*'`
-(the one-liner fetches with curl, not a browser, so a browser download is not the same
-test), then run `BANTO_INSTALL_SOURCE="$PWD" BANTO_VERSION=v<version> sh install.sh`. Note
-any Gatekeeper message, then check that a session starts in a pane and resumes
-(PTY launch), that the list updates when session files change (file watch), and that
-drawing and input behave. Record the results, and update the macOS line in the README's
-Install section.
-
-### d. If Defender flags anything
+### b. If Defender flags anything
 
 Do not publish. Submit the file at
 <https://www.microsoft.com/en-us/wdsi/filesubmission> as a software developer, and

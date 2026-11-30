@@ -65,6 +65,7 @@ jobs:
           # would need a musl cross toolchain.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+          # macOS runs no release binary beyond --version and has no manual gate; if the build or signing changes, run it once on a Mac before tagging.
           - os: macos-latest
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
@@ -245,11 +246,8 @@ jobs:
       # $STUBV (default "banto 0.0.1-stub") for --version and otherwise sleeps. A copy of
       # a system shell would be refused as "not a banto" before the running check is reached,
       # and the test would pass for the wrong reason, so the messages are checked too.
-      # macOS is allowed to fail here: it finds the process with lsof, which no run has
-      # exercised yet, and a wrong guess about it must not block a release.
       - name: install.sh refuses a running banto, and a file that is not a banto
         if: runner.os != 'Windows'
-        continue-on-error: ${{ runner.os == 'macOS' }}
         run: |
           set -eu
           home=$(mktemp -d)

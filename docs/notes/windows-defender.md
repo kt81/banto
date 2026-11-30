@@ -20,6 +20,7 @@ Also:
 - The **debug** build was not flagged.
 - The detection came with a Defender definitions update the same day.
 - The file was reported to Microsoft.
+- On 2026-11-30 the operator reported that Microsoft had judged the submitted binary clean.
 
 Defender acting on banto is therefore not a warning but the end of the process: banto
 hosts its sessions itself, so they end with it.
@@ -92,6 +93,19 @@ is unsigned.
 | The same exe double-clicked in Explorer | SmartScreen warned; Defender silent |
 | The same exe started from a terminal | unknown |
 | The draft's `install.ps1` | unknown |
+
+## 2026-11-30: v0.5.0
+
+Release run 46418367057 for tag `v0.5.0` at commit
+`ed7b33baf210ecc1eef81113566e89b2a53c23a5` succeeded in every job, including
+attestation and the draft.
+
+| Step | Result |
+|---|---|
+| The draft's `banto-v0.5.0-x86_64-pc-windows-msvc.zip` | SHA-256 `aa1423ab33259916421527cfc0ec55453cdabe1c96e4520e80fc2869a4a5cef3`, matching `SHA256SUMS` |
+| Extracted `banto.exe` | SHA-256 `E6DAACBE86AC8DA407E8BCD8C46AB8A8BF6F8E10BBB93CF49279F17058B76CFC` |
+| `MpCmdRun -Scan -ScanType 3 -File <exe> -DisableRemediation`, definitions 1.463.537.0 (updated 2026-11-30 09:53) | "found no threats", exit 0 |
+| `banto.exe --version` | `banto 0.5.0 (commit ed7b33baf210, schema 25)` |
 
 ## How to record the next one
 
