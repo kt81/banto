@@ -204,8 +204,16 @@ Ghostty needs `bell-features = system` for the bell to make a sound. v0.1.0 and
 v0.3.0 installed with `install.sh` with no Gatekeeper prompt. With v0.4.0 running,
 `install.sh` refused to replace it and installed once that banto had quit. A pane
 hang-up ends Claude and Codex in under a second, and a child that ignores it is
-force-killed 5 s later. Unchecked: a browser-downloaded binary (Gatekeeper) and
-terminals other than Ghostty.
+force-killed 5 s later. A browser-downloaded v0.4.0 was blocked by Gatekeeper until
+its quarantine attribute was removed. Terminal.app and iTerm2, each at its default
+settings (2026-11-30), draw banto correctly and run the prefix, and neither shows
+the desktop notification: both swallow the OSC 777 without printing anything.
+Terminal.app's bell bounces and badges the Dock icon but makes no sound until
+Audible bell is ticked (Profiles → Advanced → Bell); iTerm2's sounds at its defaults
+but neither bounces nor badges the icon. While Japanese text is being
+composed in Terminal.app, the rest of that line, the pane border included, is
+pushed right until the text is committed. The keys that need an iTerm2 setting are
+under Keys.
 
 ### One-line install
 
@@ -259,6 +267,13 @@ signed: a `banto.exe` downloaded with a browser and double-clicked in Explorer m
 SmartScreen's "Windows protected your PC", and "More info" → "Run anyway" starts it.
 Started from a terminal, or installed with `install.ps1`, v0.1.0 met no prompt on the
 maintainer's machine.
+
+On macOS, a browser-downloaded binary is quarantined and macOS refuses to open it,
+saying Apple could not verify it is free of malware. Remove the attribute with
+`xattr -d com.apple.quarantine banto` to run it. `install.sh` does not hit this. To
+replace a binary by hand on macOS, copy the new one beside the old and rename it over:
+a new build copied over the old file in place was killed at every start (exit 137),
+though its contents and signature were intact.
 
 Each archive also carries a build-provenance attestation that says which commit and
 workflow built it, and it is the only check here that says where the file came from.
@@ -354,6 +369,12 @@ process. Each session is then closed in turn and given up to 5 seconds to finish
 | … `x` | dismiss the focused Worker/Goinkyo from its brigade (confirm; it leaves for good, its session is kept); on a Director or a single session, the same as `x` on the list |
 
 In a pane, `Ctrl+J` is the newline that works in every terminal. `Shift+Enter` works where the terminal reports the Shift, and not where it sends a bare CR for it. `Alt+Enter` (`Option+Enter` on macOS) is a newline too, where the terminal sends it with the Alt.
+
+Terminal.app needs no setting for the pane keys: Shift+Enter, Option+Backspace and
+Option+←/→ work at its defaults. In iTerm2, Shift+Enter arrives as a plain Enter and
+submits, so the newline there is `Ctrl+J`, or Option+Enter once Profiles → Keys →
+Left Option key is set to Esc+. Until then Option+Backspace deletes one character;
+with Esc+ it deletes a word. Option+←/→ move by word at the defaults.
 
 With the mouse, drag a boundary between panes or tiles to resize, drag a stack tile
 by its title to move it, and use `[S]` (solo) or `[_]`/`[+]` (collapse/open) in a

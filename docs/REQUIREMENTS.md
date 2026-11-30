@@ -2835,10 +2835,12 @@ bell's, holding the byte count and whether the write worked, never the body.
 The setting is `osc777` (the default) or `off`, case-insensitive. The default
 writes it in every terminal, with no
 guess about which terminal is on the other end, because an OSC 777 a terminal does not
-understand is swallowed silently. That was read in the sources, not seen, for xterm,
-xterm.js (so VS Code), Alacritty, iTerm2, Windows Terminal at its default settings,
-conhost with VT processing on, tmux, GNU screen and the Linux console. Two cases are
-unverified: Terminal.app (closed source), and conhost with
+understand is swallowed silently. That was measured on Terminal.app and iTerm2, each at
+its default settings (the operator, 2026-11-30): `printf '\e]777;notify;banto;test\e\\'; echo END`
+printed only END in both, with no banner. It was read in the sources, not seen, for xterm,
+xterm.js (so VS Code), Alacritty, Windows Terminal at its default settings,
+conhost with VT processing on, tmux, GNU screen and the Linux console. One case is
+unverified: conhost with
 `ENABLE_VIRTUAL_TERMINAL_PROCESSING` off, where the raw bytes may print; banto
 already writes OSC 52 and OSC 8 there unconditionally, so this adds no new kind of
 exposure. Where it is shown: Ghostty 1.4.0 on macOS was measured (the operator,
@@ -3827,8 +3829,10 @@ ignores `SIGHUP` was sent the `SIGKILL` 4999-5005 ms after the hang-up and exite
 1-15 ms later as `Killed: 9`, with nothing of its process group left (four runs).
 macOS is checked less otherwise: CI builds it and runs the test suite on
 `macos-latest`, and one Apple silicon Mac has run banto in daily use in Ghostty 1.4.0
-(README, "macOS is in daily use"), but terminals other than Ghostty are unchecked
-there.
+(README, "macOS is in daily use"), and Terminal.app and iTerm2 were tried by hand at
+their default settings on 2026-11-30: drawing and the prefix work in both, and the
+keys work in Terminal.app and, once Left Option key is Esc+, in iTerm2, where
+Shift+Enter arrives as a plain Enter (the README's Keys section says which).
 
 *Why the Director's prefix-`x` changed (operator's decision, 2026-11-20).* It used
 to end only the Director's process. The operator's reason: a brigade with only its

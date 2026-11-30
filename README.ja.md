@@ -80,7 +80,7 @@ codex = "C:/tools/codex.exe"
 
 banto は Windows x64、Linux x64（glibc 2.35 以降）、Apple silicon の macOS で動きます。リリースは Ubuntu 22.04 でビルドされ、バイナリがそれより新しい glibc を必要とするとビルドが失敗します。Alpine のような musl のシステムはソースからビルドします。Intel Mac と Windows on ARM 向けのビルド済みバイナリはありません。
 
-macOS は日常的に使っています。2026-11-26 から、メンテナーは Apple silicon の Mac の Ghostty 1.4.0 で、main からビルドした banto を普段使いにしています。セッションの再開（banto の再起動をまたぐものも含む）、Claude と Codex の Worker と Goinkyo を含む Brigade、セッションファイルへの一覧の追従、ペインのキー（改行、単語の削除と移動、プレフィックス）、ペインからのテキストのコピー、ベルとデスクトップ通知が動いています。Ghostty でベルの音を鳴らすには `bell-features = system` が必要です。v0.1.0 と v0.3.0 は `install.sh` でインストールでき、Gatekeeper のプロンプトは出ませんでした。v0.4.0 を動かしたままでは `install.sh` が置き換えを拒否し、その banto を終了するとインストールできました。ペインをハングアップすると Claude も Codex も 1 秒以内に終了し、ハングアップを無視する子プロセスは 5 秒後に強制終了されます。まだ確認していないのは、ブラウザでダウンロードしたバイナリ（Gatekeeper）と、Ghostty 以外のターミナルです。
+macOS は日常的に使っています。2026-11-26 から、メンテナーは Apple silicon の Mac の Ghostty 1.4.0 で、main からビルドした banto を普段使いにしています。セッションの再開（banto の再起動をまたぐものも含む）、Claude と Codex の Worker と Goinkyo を含む Brigade、セッションファイルへの一覧の追従、ペインのキー（改行、単語の削除と移動、プレフィックス）、ペインからのテキストのコピー、ベルとデスクトップ通知が動いています。Ghostty でベルの音を鳴らすには `bell-features = system` が必要です。v0.1.0 と v0.3.0 は `install.sh` でインストールでき、Gatekeeper のプロンプトは出ませんでした。v0.4.0 を動かしたままでは `install.sh` が置き換えを拒否し、その banto を終了するとインストールできました。ペインをハングアップすると Claude も Codex も 1 秒以内に終了し、ハングアップを無視する子プロセスは 5 秒後に強制終了されます。ブラウザでダウンロードした v0.4.0 は、quarantine 属性を外すまで Gatekeeper に起動を拒否されました。Terminal.app と iTerm2 は、どちらも既定の設定で（2026-11-30）、描画は正しく、プレフィックスも動きます。デスクトップ通知はどちらにも出ません。OSC 777 は何も表示されずに捨てられます。Terminal.app のベルは Dock のアイコンを跳ねさせてバッジを付けますが、「オーディオベル」にチェックを入れるまで音は鳴りません（プロファイル → 詳細 → ベル）。iTerm2 のベルは既定のままで音が鳴りますが、Dock のアイコンは跳ねず、バッジも付きません。Terminal.app で日本語を変換中は、その行の残り（ペインの枠を含む）が、確定するまで右へ押し出されます。iTerm2 で設定が要るキーは、「キー」の節にあります。
 
 ### ワンライナーでインストール
 
@@ -113,6 +113,8 @@ curl -fsSL https://github.com/kt81/banto/releases/latest/download/install.sh | B
 ### 手動インストール
 
 お使いのプラットフォーム用のアーカイブと `SHA256SUMS` を、[Releases ページ](https://github.com/kt81/banto/releases)からダウンロードします。アーカイブ名は `banto-<tag>-x86_64-pc-windows-msvc.zip`、`banto-<tag>-x86_64-unknown-linux-gnu.tar.gz`、`banto-<tag>-aarch64-apple-darwin.tar.gz` です。アーカイブの sha256 を `SHA256SUMS` のその行と比べます（PowerShell では `(Get-FileHash <archive>).Hash`、Linux では `grep <archive> SHA256SUMS | sha256sum -c -`、macOS では `grep <archive> SHA256SUMS | shasum -a 256 -c -`）。そのあと、単一の `banto` / `banto.exe` を、banto の置き場にする唯一のディレクトリへ展開します。バイナリは署名されていません。ブラウザでダウンロードした `banto.exe` をエクスプローラーでダブルクリックすると、SmartScreen の "Windows protected your PC" が出ます。"More info" → "Run anyway" で起動できます。ターミナルから起動した場合や `install.ps1` でインストールした場合は、v0.1.0 ではメンテナーのマシンでプロンプトは出ませんでした。
+
+macOS では、ブラウザでダウンロードしたバイナリに quarantine 属性がつき、Apple がマルウェアを含まないことを検証できなかったとして起動を拒否されます。`xattr -d com.apple.quarantine banto` で属性を外すと起動できます。`install.sh` ではこの問題は起きません。macOS でバイナリを手で入れ替えるときは、新しいものを古いものの隣にコピーしてから、名前を変えて置き換えてください。古いファイルにそのまま上書きコピーした新しいビルドは、中身も署名も正しいのに、起動するたびに強制終了されました（exit 137）。
 
 各アーカイブには、どのコミットとワークフローがビルドしたかを示すビルド来歴の証明（attestation）も付いています。ファイルの出どころを示す、ここにある唯一の確認です。[GitHub CLI](https://cli.github.com/) で検証します。検証するのはアーカイブであって、そこから取り出した exe ではないので、展開する前に実行してください。
 
@@ -178,6 +180,8 @@ banto を終了し、同じインストール行を実行して、banto をま�
 | … `x` | フォーカス中の Worker/Goinkyo（ご隠居）を Brigade から外す（dismiss。確認あり。二度と Brigade には戻らず、セッションは残る）。Director や単独のセッションでは、一覧の `x` と同じ |
 
 ペインでは、どのターミナルでも改行になるのは `Ctrl+J` です。`Shift+Enter` は、ターミナルが Shift を報告する環境で使えます。Shift を付けても素の CR しか送らないターミナルでは使えません。`Alt+Enter`（macOS では `Option+Enter`）も、ターミナルが Alt 付きで送る環境では改行になります。
+
+Terminal.app では、ペインのキーに設定は要りません。Shift+Enter、Option+Backspace、Option+←/→ が既定のまま動きます。iTerm2 では、Shift+Enter は素の Enter として届いて送信になるので、改行には `Ctrl+J` を使うか、Profiles → Keys → Left Option key を Esc+ にして Option+Enter を使います。Esc+ にするまで Option+Backspace は 1 文字しか消さず、Esc+ にすると単語を削除します。Option+←/→ は既定のまま単語単位で移動します。
 
 マウスではペインやタイルの境界をドラッグしてサイズを変え、スタックのタイルはタイトルをドラッグして動かし、タイトル行の `[S]`（Solo）や `[_]`/`[+]`（折りたたむ/開く）を使えます。その行にはエージェント名と、busy、waiting、idle のいずれかも表示されます。
 
