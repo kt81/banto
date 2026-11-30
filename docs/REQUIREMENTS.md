@@ -3817,11 +3817,18 @@ documentation (not measured here) `ClosePseudoConsole` before Windows 11 24H2 (b
 with this, a `SIGKILL` (the PTY library's own killer only sends `SIGHUP`).
 Unverified: that an agent's `SessionEnd` hooks run for a session ended this way, which
 was not measured; and how an agent mid-turn answers a hang-up. The Linux half has run
-green under WSL, and the Unix hang-up timings were measured there. macOS is checked
-less: CI builds it and runs the test suite on `macos-latest`, and one Apple silicon Mac
-has run banto in daily use in Ghostty 1.4.0 (README, "macOS is in daily use"), but the
-hang-up and force-kill timings were not measured on macOS, and terminals other than
-Ghostty are unchecked there.
+green under WSL, and the Unix hang-up timings were measured there. On macOS
+(Darwin 27.2.0, Apple silicon, 2026-11-30, `ptydrv` through `PortablePtyHost`, no
+prompt sent): a hang-up ended a live Claude 2.1.332, about 30 s old, with exit code 129
+in 487-554 ms (four runs); a Claude hung up 2-8 s after starting took 819-1060 ms, and
+its `fullscreenBootPending` record was gone before it exited (three runs); Codex
+0.172.0 ended in 8-37 ms, killed by the `SIGHUP` itself (four runs); and a child that
+ignores `SIGHUP` was sent the `SIGKILL` 4999-5005 ms after the hang-up and exited
+1-15 ms later as `Killed: 9`, with nothing of its process group left (four runs).
+macOS is checked less otherwise: CI builds it and runs the test suite on
+`macos-latest`, and one Apple silicon Mac has run banto in daily use in Ghostty 1.4.0
+(README, "macOS is in daily use"), but terminals other than Ghostty are unchecked
+there.
 
 *Why the Director's prefix-`x` changed (operator's decision, 2026-11-20).* It used
 to end only the Director's process. The operator's reason: a brigade with only its

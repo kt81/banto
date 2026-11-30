@@ -201,9 +201,11 @@ restarts too), brigades with Claude and Codex Workers and a Goinkyo, the list
 following session files, the pane keys (newline, word delete and move, the prefix),
 copying text out of a pane, and the bell and the desktop notification work there;
 Ghostty needs `bell-features = system` for the bell to make a sound. v0.1.0 and
-v0.3.0 installed with `install.sh` with no Gatekeeper prompt. Unchecked: a
-browser-downloaded binary (Gatekeeper), the installers' refusal to replace a running
-banto, terminals other than Ghostty, and the pane hang-up and force-kill timings.
+v0.3.0 installed with `install.sh` with no Gatekeeper prompt. With v0.4.0 running,
+`install.sh` refused to replace it and installed once that banto had quit. A pane
+hang-up ends Claude and Codex in under a second, and a child that ignores it is
+force-killed 5 s later. Unchecked: a browser-downloaded binary (Gatekeeper) and
+terminals other than Ghostty.
 
 ### One-line install
 
@@ -306,9 +308,10 @@ the trust in the one case watched (2026-11-18); the evidence is in
 ### Upgrading
 
 Quit banto, run the same install line, start banto again (both installers refuse
-while a banto is running from the target file; untested on macOS). The first start
-migrates the database in place after copying it to `banto.db.before-v<N>` (see
-[Status & caveats](#status--caveats)); going back needs the older build and that copy.
+while a banto is running from the target file; `install.sh` was checked on macOS).
+The first start migrates the database in place after copying it to
+`banto.db.before-v<N>` (see [Status & caveats](#status--caveats)); going back needs the
+older build and that copy.
 
 ### Windows Defender
 

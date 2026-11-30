@@ -9,9 +9,9 @@ banto cannot see from outside, such as how long after a write the child answers.
 young Claude twice turns full-screen rendering off machine-wide.** The driver only
 logs `YOUNG` in `driver.log`; it does not refuse.
 
-Verified running on Windows. Builds on Unix and inherits banto-io's shutdown
-handling, but not run there. The control convention (files in `<ctl>/in/`) is not
-fixed: it is whatever the measurements needed, and may change.
+Verified running on Windows and on macOS (Apple silicon, Darwin 27.2.0). The control
+convention (files in `<ctl>/in/`) is not fixed: it is whatever the measurements
+needed, and may change.
 
 It starts the child with `banto_io::pty::PortablePtyHost` (the same PTY fork and
 spawn as banto's panes) and keeps the screen with `banto_core::screen::Screen`.
@@ -89,7 +89,8 @@ brigade, member and role. `CLAUDE_CODE_NO_FLICKER` is never added.
 ## Limits
 
 * The Unix hangup (SIGHUP) banto sends is in `banto-io`'s `Hangup` and is what this
-  calls, but it has not been run here.
+  calls. On macOS a `hangup` file ends a Claude or Codex in under a second, and for a
+  child that ignores SIGHUP the driver's kill lands at `--hangup-grace-ms`.
 * The driver answers no terminal queries (DSR/DA), as banto does not.
 * `screen.txt` is text only: no colours, attributes or cursor position.
 
