@@ -270,10 +270,7 @@ maintainer's machine.
 
 On macOS, a browser-downloaded binary is quarantined and macOS refuses to open it,
 saying Apple could not verify it is free of malware. Remove the attribute with
-`xattr -d com.apple.quarantine banto` to run it. `install.sh` does not hit this. To
-replace a binary by hand on macOS, copy the new one beside the old and rename it over:
-a new build copied over the old file in place was killed at every start (exit 137),
-though its contents and signature were intact.
+`xattr -d com.apple.quarantine banto` to run it. `install.sh` does not hit this.
 
 Each archive also carries a build-provenance attestation that says which commit and
 workflow built it, and it is the only check here that says where the file came from.

@@ -114,7 +114,7 @@ curl -fsSL https://github.com/kt81/banto/releases/latest/download/install.sh | B
 
 お使いのプラットフォーム用のアーカイブと `SHA256SUMS` を、[Releases ページ](https://github.com/kt81/banto/releases)からダウンロードします。アーカイブ名は `banto-<tag>-x86_64-pc-windows-msvc.zip`、`banto-<tag>-x86_64-unknown-linux-gnu.tar.gz`、`banto-<tag>-aarch64-apple-darwin.tar.gz` です。アーカイブの sha256 を `SHA256SUMS` のその行と比べます（PowerShell では `(Get-FileHash <archive>).Hash`、Linux では `grep <archive> SHA256SUMS | sha256sum -c -`、macOS では `grep <archive> SHA256SUMS | shasum -a 256 -c -`）。そのあと、単一の `banto` / `banto.exe` を、banto の置き場にする唯一のディレクトリへ展開します。バイナリは署名されていません。ブラウザでダウンロードした `banto.exe` をエクスプローラーでダブルクリックすると、SmartScreen の "Windows protected your PC" が出ます。"More info" → "Run anyway" で起動できます。ターミナルから起動した場合や `install.ps1` でインストールした場合は、v0.1.0 ではメンテナーのマシンでプロンプトは出ませんでした。
 
-macOS では、ブラウザでダウンロードしたバイナリに quarantine 属性がつき、Apple がマルウェアを含まないことを検証できなかったとして起動を拒否されます。`xattr -d com.apple.quarantine banto` で属性を外すと起動できます。`install.sh` ではこの問題は起きません。macOS でバイナリを手で入れ替えるときは、新しいものを古いものの隣にコピーしてから、名前を変えて置き換えてください。古いファイルにそのまま上書きコピーした新しいビルドは、中身も署名も正しいのに、起動するたびに強制終了されました（exit 137）。
+macOS では、ブラウザでダウンロードしたバイナリに quarantine 属性がつき、Apple がマルウェアを含まないことを検証できなかったとして起動を拒否されます。`xattr -d com.apple.quarantine banto` で属性を外すと起動できます。`install.sh` ではこの問題は起きません。
 
 各アーカイブには、どのコミットとワークフローがビルドしたかを示すビルド来歴の証明（attestation）も付いています。ファイルの出どころを示す、ここにある唯一の確認です。[GitHub CLI](https://cli.github.com/) で検証します。検証するのはアーカイブであって、そこから取り出した exe ではないので、展開する前に実行してください。
 
