@@ -46,10 +46,21 @@ pub fn key_to_bytes(key: &KeyEvent) -> Vec<u8> {
         // Alt without Ctrl sends ESC DEL, the bytes Ghostty 1.4.0 on macOS sends
         // for Option+Backspace (raw byte dump, 2026-11-26). Claude and Codex in a
         // pane delete a word on it; a bare DEL deleted one character. The Ctrl
-        // rule is the Alt+Enter one above. The arrows and Delete still drop Alt.
+        // rule is the Alt+Enter one above. Delete and Up/Down still drop Alt.
         KeyCode::Backspace if alt && !ctrl => out.extend_from_slice(b"\x1b\x7f"),
         KeyCode::Backspace => out.push(0x7f),
         KeyCode::Esc => out.push(0x1b),
+        // Alt without Ctrl sends the xterm modified arrow, `ESC [ 1 ; 3 D` / `C`,
+        // the bytes iTerm2 sends for Option+←/→ at its default settings (raw byte
+        // dump, 2026-11-30); crossterm reads them as Left/Right+ALT, and a bare
+        // `ESC [ D` moved a Claude or Codex cursor one character. Both agents
+        // under ptydrv on macOS (Claude 2.1.332, Codex 0.172.0) took these bytes
+        // as a word move, the same one `ESC b` / `ESC f` gives, which is what
+        // Ghostty and Terminal.app send. The Ctrl rule is the Alt+Enter one
+        // above, with Shift ignored as there; Ctrl+←/→ and the other arrows are
+        // unchanged.
+        KeyCode::Left if alt && !ctrl => out.extend_from_slice(b"\x1b[1;3D"),
+        KeyCode::Right if alt && !ctrl => out.extend_from_slice(b"\x1b[1;3C"),
         KeyCode::Left => out.extend_from_slice(b"\x1b[D"),
         KeyCode::Right => out.extend_from_slice(b"\x1b[C"),
         KeyCode::Up => out.extend_from_slice(b"\x1b[A"),
@@ -324,6 +335,48 @@ mod tests {
     fn arrows_are_csi() {
         assert_eq!(bytes(KeyCode::Up, Modifiers::NONE), b"\x1b[A");
         assert_eq!(bytes(KeyCode::Left, Modifiers::NONE), b"\x1b[D");
+    }
+
+    #[test]
+    fn an_alt_left_or_right_without_ctrl_is_the_modified_arrow() {
+        let alt_shift = Modifiers {
+            ctrl: false,
+            alt: true,
+            shift: true,
+        };
+        for mods in [Modifiers::ALT, alt_shift] {
+            assert_eq!(bytes(KeyCode::Left, mods), b"\x1b[1;3D", "{mods:?}");
+            assert_eq!(bytes(KeyCode::Right, mods), b"\x1b[1;3C", "{mods:?}");
+        }
+    }
+
+    #[test]
+    fn any_other_left_or_right_is_the_plain_arrow() {
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: false,
+        };
+        for mods in [
+            Modifiers::NONE,
+            Modifiers::SHIFT,
+            Modifiers::CONTROL,
+            ctrl_alt,
+        ] {
+            assert_eq!(bytes(KeyCode::Left, mods), b"\x1b[D", "{mods:?}");
+            assert_eq!(bytes(KeyCode::Right, mods), b"\x1b[C", "{mods:?}");
+        }
+    }
+
+    #[test]
+    fn an_alt_up_down_delete_still_drop_the_alt() {
+        for (code, plain) in [
+            (KeyCode::Up, &b"\x1b[A"[..]),
+            (KeyCode::Down, b"\x1b[B"),
+            (KeyCode::Delete, b"\x1b[3~"),
+        ] {
+            assert_eq!(bytes(code, Modifiers::ALT), plain, "{code:?}");
+        }
     }
 
     #[test]
