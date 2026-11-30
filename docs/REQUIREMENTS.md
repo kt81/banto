@@ -2859,6 +2859,35 @@ consequence is that a terminal which shows banners while its window is focused w
 show one for each ring too, and `off` is the way out; banto adds no focus gate of its
 own.
 
+**modifyOtherKeys, level 1, on Unix (operator's decision, 2026-11-30).** banto sends
+`CSI > 4 ; 1 m` right after it enters the alternate screen and `CSI > 4 ; 0 m` before it
+leaves it, in every terminal with no guess about which one is on the other end, the way
+the OSC 777 above is sent. The reset is the long form only: a terminal that drops the
+`>` reads `CSI 4 ; 0 m` as SGR underline-then-reset, where the short `CSI > 4 m` would
+read as SGR 4 and leave underline on. Nothing is written on Windows. Measured on one Mac
+(US keyboard, 2026-11-30; the keys were synthetic System Events events, and kana input
+was committed by the operator's hand): iTerm2 3.7.9 changes, and Ghostty 1.4.0 and
+Terminal.app do not. In iTerm2 Shift+Enter becomes distinct from Enter, which is what
+makes it a newline there, and a few Ctrl chords whose baseline was a control byte arrive
+as `CSI 27 ; mod ; code ~` instead: Ctrl+- (`1f`), Ctrl+Shift+/ (`7f`) and Ctrl+Shift+\
+(`1c`), plus Ctrl+, . ; = 1 9 0 and Ctrl+Shift+` whose baseline was the bare character.
+`ctrl_byte` maps the first three back to their bytes and has no arm for the rest, so a
+pane gets what it got before. A kana commit was unchanged in Ghostty and iTerm2, and in
+iTerm2 with Left Option at Normal Option+Enter and Option+Backspace sent the same bytes
+(`0d`, `7f`) with level 1 as without. The iTerm2 Ctrl chords above came out the same
+with Left Option at Normal and at Esc+. Ghostty sends CSI-u for Ctrl+- and Ctrl+Shift+\
+unasked, so before the arms a Ghostty pane got the literal character (a `-` for Ctrl+-
+in a Claude pane, seen by the operator); with them it gets the control byte, which is
+inferred from the bytes and not yet seen in a pane. Level 2 and the kitty protocol were
+rejected: they make banto the legacy encoder for every Ctrl and Alt chord on every
+layout and need an off switch, and a killed banto would leave Ctrl+C dead in the shell.
+A banto that is killed leaves level 1 on in its terminal, so Shift+Enter and Ctrl+-
+arrive as sequences at the shell until `reset`. One consequence for the prefix: in
+iTerm2 `=`, `1` and `9` pressed with Ctrl still held after the prefix arrive as the
+character with Ctrl, and `resolve_prefix_key` takes those only with no modifier (or
+Shift for `=`), so they stop firing; release Ctrl first. Not measured: kitty, WezTerm,
+Warp, VS Code's terminal, tmux and ssh.
+
 **One event, one ring.** The bell is rung for events, not for row marks, and does
 not depend on what the list shows (a search that hides the Director's row does not
 silence it). A member's wait rings once, when it is first announced: through its
@@ -3832,7 +3861,8 @@ macOS is checked less otherwise: CI builds it and runs the test suite on
 (README, "macOS is in daily use"), and Terminal.app and iTerm2 were tried by hand at
 their default settings on 2026-11-30: drawing and the prefix work in both, and the
 keys work in Terminal.app and, once Left Option key is Esc+, in iTerm2, where
-Shift+Enter arrives as a plain Enter (the README's Keys section says which).
+Shift+Enter is a newline through modifyOtherKeys level 1 (the README's Keys section
+says which).
 
 *Why the Director's prefix-`x` changed (operator's decision, 2026-11-20).* It used
 to end only the Director's process. The operator's reason: a brigade with only its

@@ -179,9 +179,9 @@ banto を終了し、同じインストール行を実行して、banto をま�
 | `Ctrl+B` … | tmux 風のプレフィックス（設定可能）。一覧からでもペインからでも使える。フォーカス、タイルの順序、折りたたみ、Solo、ペイン N への移動ができる。有効なあいだは、ステータスバーが全キーバインド表を表示する |
 | … `x` | フォーカス中の Worker/Goinkyo（ご隠居）を Brigade から外す（dismiss。確認あり。二度と Brigade には戻らず、セッションは残る）。Director や単独のセッションでは、一覧の `x` と同じ |
 
-ペインでは、どのターミナルでも改行になるのは `Ctrl+J` です。`Shift+Enter` は、ターミナルが Shift を報告する環境で使えます。Shift を付けても素の CR しか送らないターミナルでは使えません。`Alt+Enter`（macOS では `Option+Enter`）も、ターミナルが Alt 付きで送る環境では改行になります。
+ペインでは、どのターミナルでも改行になるのは `Ctrl+J` です。`Shift+Enter` は、ターミナルが Shift を報告する環境で使えます。Shift を付けても素の CR しか送らないターミナルでは使えません。macOS と Linux では、banto がどのターミナルにも Shift を報告するよう頼みます（xterm の modifyOtherKeys レベル 1）。iTerm2 で使えるのはこのためです。`Alt+Enter`（macOS では `Option+Enter`）も、ターミナルが Alt 付きで送る環境では改行になります。
 
-Terminal.app では、ペインのキーに設定は要りません。Shift+Enter、Option+Backspace、Option+←/→ が既定のまま動きます。iTerm2 では、Shift+Enter は素の Enter として届いて送信になるので、改行には `Ctrl+J` を使うか、Profiles → Keys → Left Option key を Esc+ にして Option+Enter を使います。Esc+ にするまで Option+Backspace は 1 文字しか消さず、Esc+ にすると単語を削除します。Option+←/→ は既定のまま単語単位で移動します。
+Terminal.app では、ペインのキーに設定は要りません。Shift+Enter、Option+Backspace、Option+←/→ が既定のまま動きます。iTerm2 では、Shift+Enter も改行になります。Option+Enter が改行になるのは、Profiles → Keys → Left Option key を Esc+ にしたときだけで、Normal のままでは素の Enter を送って送信になります。Esc+ にするまで Option+Backspace は 1 文字しか消さず、Esc+ にすると単語を削除します。Option+←/→ は既定のまま単語単位で移動します。
 
 マウスではペインやタイルの境界をドラッグしてサイズを変え、スタックのタイルはタイトルをドラッグして動かし、タイトル行の `[S]`（Solo）や `[_]`/`[+]`（折りたたむ/開く）を使えます。その行にはエージェント名と、busy、waiting、idle のいずれかも表示されます。
 

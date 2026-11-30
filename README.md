@@ -365,13 +365,13 @@ process. Each session is then closed in turn and given up to 5 seconds to finish
 | `Ctrl+B` … | tmux-style prefix (configurable), from the list or a pane: focus, tile order, collapse, solo, jump to pane N. While it is armed, the status bar shows the full binding table |
 | … `x` | dismiss the focused Worker/Goinkyo from its brigade (confirm; it leaves for good, its session is kept); on a Director or a single session, the same as `x` on the list |
 
-In a pane, `Ctrl+J` is the newline that works in every terminal. `Shift+Enter` works where the terminal reports the Shift, and not where it sends a bare CR for it. `Alt+Enter` (`Option+Enter` on macOS) is a newline too, where the terminal sends it with the Alt.
+In a pane, `Ctrl+J` is the newline that works in every terminal. `Shift+Enter` works where the terminal reports the Shift, and not where it sends a bare CR for it; on macOS and Linux banto asks every terminal to report it (xterm's modifyOtherKeys level 1), which is what makes it work in iTerm2. `Alt+Enter` (`Option+Enter` on macOS) is a newline too, where the terminal sends it with the Alt.
 
 Terminal.app needs no setting for the pane keys: Shift+Enter, Option+Backspace and
-Option+←/→ work at its defaults. In iTerm2, Shift+Enter arrives as a plain Enter and
-submits, so the newline there is `Ctrl+J`, or Option+Enter once Profiles → Keys →
-Left Option key is set to Esc+. Until then Option+Backspace deletes one character;
-with Esc+ it deletes a word. Option+←/→ move by word at the defaults.
+Option+←/→ work at its defaults. In iTerm2, Shift+Enter is a newline too. Option+Enter is
+one only once Profiles → Keys → Left Option key is set to Esc+; at Normal it sends a
+plain Enter and submits. Until then Option+Backspace deletes one character; with
+Esc+ it deletes a word. Option+←/→ move by word at the defaults.
 
 With the mouse, drag a boundary between panes or tiles to resize, drag a stack tile
 by its title to move it, and use `[S]` (solo) or `[_]`/`[+]` (collapse/open) in a

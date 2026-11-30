@@ -5133,19 +5133,34 @@ fn setup_terminal() -> Result<(Tui, FrameOutputHandle<Stdout>)> {
 
 fn enter_screen() -> Result<(Tui, FrameOutputHandle<Stdout>)> {
     let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        EnableBracketedPaste,
-        EnableFocusChange
-    )?;
+    write_enter_sequence(&mut stdout)?;
     let timings = Rc::new(CellRef::new(BackendTimings::default()));
     let (writer, frame_output) = FrameWriter::new(stdout, timings.clone());
     Ok((
         Terminal::new(TimedBackend::new(CrosstermBackend::new(writer), timings)?)?,
         frame_output,
     ))
+}
+
+// Level 1 made Shift+Enter distinct in iTerm2 3.7.9; Ghostty 1.4.0 and
+// Terminal.app 488.9 were unchanged. See docs/REQUIREMENTS.md for the choice
+// of level. If `>` is dropped, the long reset is SGR 4;0 (a no-op); the short
+// reset would leave underline on.
+#[cfg(unix)]
+const MODIFY_OTHER_KEYS_ON: &[u8] = b"\x1b[>4;1m";
+#[cfg(unix)]
+const MODIFY_OTHER_KEYS_OFF: &[u8] = b"\x1b[>4;0m";
+
+fn write_enter_sequence(out: &mut impl io::Write) -> io::Result<()> {
+    execute!(out, EnterAlternateScreen)?;
+    #[cfg(unix)]
+    out.write_all(MODIFY_OTHER_KEYS_ON)?;
+    execute!(
+        out,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )
 }
 
 fn restore_terminal() -> Result<()> {
@@ -5160,6 +5175,8 @@ fn restore_terminal() -> Result<()> {
 /// the cursor while drawing, and zsh does not re-show a hidden cursor at its
 /// prompt.
 fn write_restore_sequence(out: &mut impl io::Write) -> io::Result<()> {
+    #[cfg(unix)]
+    out.write_all(MODIFY_OTHER_KEYS_OFF)?;
     execute!(
         out,
         LeaveAlternateScreen,
@@ -10570,6 +10587,21 @@ mod tests {
     // API, not bytes, and fails on a buffer ("Initial console modes not set").
     #[cfg(unix)]
     #[test]
+    fn the_enter_sequence_sets_modify_other_keys_on_the_alternate_screen() {
+        let mut written = Vec::new();
+        write_enter_sequence(&mut written).unwrap();
+        let written = String::from_utf8(written).unwrap();
+        let enter = written
+            .find("\x1b[?1049h")
+            .expect("enters the alternate screen");
+        let set = written
+            .find("\x1b[>4;1m")
+            .expect("sets modifyOtherKeys level 1");
+        assert!(enter < set, "{written:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_restore_sequence_shows_the_cursor_on_the_main_screen() {
         let mut written = Vec::new();
         write_restore_sequence(&mut written).unwrap();
@@ -10578,6 +10610,8 @@ mod tests {
             .find("\x1b[?1049l")
             .expect("leaves the alternate screen");
         let show = written.find("\x1b[?25h").expect("shows the cursor");
+        let reset = written.find("\x1b[>4;0m").expect("resets modifyOtherKeys");
+        assert!(reset < leave, "{written:?}");
         assert!(leave < show, "{written:?}");
     }
 
