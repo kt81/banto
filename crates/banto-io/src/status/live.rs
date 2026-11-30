@@ -37,8 +37,9 @@ pub struct LiveSession {
     pub name: Option<String>,
     /// The process's own kernel-reported start time, as Claude Code recorded
     /// it (JSON key `procStart`) — on Linux/WSL this is `/proc/<pid>/stat`'s
-    /// `starttime` field (clock ticks since boot), confirmed by direct,
-    /// on-device comparison; its meaning on other platforms is unverified.
+    /// `starttime` field (clock ticks since boot), on Windows the creation
+    /// FILETIME, and on macOS the text of `ps -o lstart=` in UTC, each confirmed
+    /// by direct, on-device comparison.
     /// Kept as the raw string (never parsed here — this module's parsing is
     /// lenient by contract, and interpreting the value is
     /// `status::probe::SysinfoProbe::is_alive_matching`'s job), so a missing

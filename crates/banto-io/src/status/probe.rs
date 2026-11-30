@@ -80,10 +80,10 @@ impl SysinfoProbe {
     /// start time of, counts by pid alone. The start time is read once per entry
     /// and **only the entries it could not settle** go to the one batched
     /// [`Self::alive_pids`] refresh: asking `is_alive_matching` entry by entry
-    /// would fall back to a refresh of its own for each of them on a platform
-    /// with no readable start time, which is every one on macOS. A pid is in the
-    /// set if any entry naming it matches; Claude Code names each file after
-    /// its pid, so there is one.
+    /// would fall back to a refresh of its own for each entry the start time
+    /// does not settle (every one, on a platform with no readable start time).
+    /// A pid is in the set if any entry naming it matches; Claude Code names
+    /// each file after its pid, so there is one.
     pub fn alive_live_pids(entries: &[LiveSession]) -> HashSet<u32> {
         alive_from_entries(entries, identity_verdict, Self::alive_pids)
     }
@@ -122,11 +122,29 @@ pub(super) fn alive_from_entries(
 /// Whether `pid` is provably the process that recorded `proc_start`: `Some`
 /// when this platform could say, `None` when the recorded value does not parse or
 /// the start time cannot be read, and the caller must settle for liveness alone.
+/// Never a `Some(false)` for a value that could not be read: a false mismatch
+/// reads a running session as dead, and resuming it would fork its history.
 fn identity_verdict(pid: u32, proc_start: &str) -> Option<bool> {
-    let expected = proc_start.parse::<u64>().ok()?;
+    let expected = recorded_start(proc_start)?;
     match process_start(pid)? {
         Some(actual) => Some(actual == expected),
         None => Some(false),
+    }
+}
+
+/// The value to compare against [`process_start`] from the `procStart` a live
+/// file recorded, `None` when it is not in the form this platform's Claude Code
+/// writes. That form is the platform's: an integer on Windows and Linux, the
+/// text of `ps -o lstart=` on macOS ([`parse_lstart`]).
+fn recorded_start(proc_start: &str) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        parse_lstart(proc_start)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        proc_start.parse().ok()
     }
 }
 
@@ -194,9 +212,17 @@ impl ProcessProbe for SysinfoProbe {
     /// Windows compares the raw unsigned FILETIME from `GetProcessTimes`.
     /// This was checked directly on the operator's machine on 2026-11-10:
     /// the three live Claude `sessions/<pid>.json` `procStart` values were
-    /// bit-for-bit equal to their processes' creation FILETIMEs. Elsewhere,
-    /// or when either platform cannot obtain a comparable value, this falls
-    /// back to [`Self::is_alive`] — see the trait doc for why that is safe.
+    /// bit-for-bit equal to their processes' creation FILETIMEs.
+    ///
+    /// macOS records text, not a number: measured on Claude Code 2.1.332 on
+    /// 2026-11-30, all three live sessions' `procStart` equalled
+    /// `LC_ALL=C TZ=UTC ps -o lstart= -p <pid>` (`Mon Nov 30 03:43:04 2026` for
+    /// a process that JST read as 12:43:04), so it is UTC and whole seconds, and
+    /// that is as exact as the comparison can be. It is read as Unix seconds
+    /// ([`parse_lstart`]) against the kernel's own `pbi_start_tvsec`.
+    ///
+    /// Elsewhere, or when either side cannot obtain a comparable value, this
+    /// falls back to [`Self::is_alive`] — see the trait doc for why that is safe.
     fn is_alive_matching(&self, pid: u32, proc_start: &str) -> bool {
         identity_verdict(pid, proc_start).unwrap_or_else(|| self.is_alive(pid))
     }
@@ -212,7 +238,14 @@ fn process_start(pid: u32) -> Option<Option<u64>> {
         windows_process_start(pid)
     }
 
-    #[cfg(not(windows))]
+    // `Some(None)` is not offered here: a failed read says nothing about whether
+    // the process is alive, and the batched refresh will settle that.
+    #[cfg(target_os = "macos")]
+    {
+        macos_process_start(pid).map(Some)
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         read_proc_start_ticks(pid).map(Some)
     }
@@ -352,7 +385,7 @@ fn windows_process_start(pid: u32) -> Option<Option<u64>> {
 /// [`SysinfoProbe::is_alive_matching`]'s doc comment for why that matters
 /// here). Field indices below were cross-checked against a real
 /// `/proc/<pid>/stat` line on-device, not derived from documentation alone.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 fn parse_starttime_ticks(stat: &str) -> Option<u64> {
     let after_comm = stat.rsplit_once(')')?.1;
     // state(0) ppid(1) pgrp(2) session(3) tty(4) tpgid(5) flags(6) minflt(7)
@@ -371,7 +404,7 @@ fn parse_starttime_ticks(stat: &str) -> Option<u64> {
 /// by its platform-neutral unit tests on Windows, so Windows CI continues to
 /// type-check the pure parsing logic while avoiding an uncallable `/proc`
 /// read in its non-test build.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_proc_start_ticks(pid: u32) -> Option<u64> {
     parse_starttime_ticks(&proc_stat(pid)?)
 }
@@ -382,13 +415,115 @@ fn proc_stat(pid: u32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
 }
 
-/// No `/proc` on this non-Windows platform to read a start time from at all
-/// — always declines, deferring identity verification to
-/// [`SysinfoProbe::is_alive`]'s bare liveness check (see that method's doc
-/// comment for why that fallback direction is the safe one).
-#[cfg(all(not(target_os = "linux"), not(windows)))]
+/// No `/proc` on this platform (neither Linux, Windows nor macOS, which has
+/// its own read) to take a start time from: always declines, deferring identity
+/// verification to [`SysinfoProbe::is_alive`]'s bare liveness check (see that
+/// method's doc comment for why that fallback direction is the safe one).
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn proc_stat(_pid: u32) -> Option<String> {
     None
+}
+
+/// The kernel's start time for `pid`, in Unix seconds, from
+/// `proc_pidinfo(PROC_PIDTBSDINFO)`: one call for one pid, with no process table
+/// refresh. `None` when the call fails (no such process, or not allowed to
+/// look), when it answers about another pid, or when it reads 0: none of these
+/// is a start time to compare, and a decline leaves the pid alone to decide.
+#[cfg(target_os = "macos")]
+fn macos_process_start(pid: u32) -> Option<u64> {
+    let want = libc::c_int::try_from(pid).ok()?;
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: `proc_bsdinfo` is plain integers and byte arrays, so the zeroed
+    // value is valid. `proc_pidinfo` writes at most `size` bytes into it, and
+    // it is read only when the call reports it filled all of them.
+    let info = unsafe {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        let written = libc::proc_pidinfo(
+            want,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        if written != size {
+            return None;
+        }
+        info.assume_init()
+    };
+    (info.pbi_pid == pid && info.pbi_start_tvsec != 0).then_some(info.pbi_start_tvsec)
+}
+
+/// Unix seconds from the text `ps -o lstart=` prints under `LC_ALL=C TZ=UTC`,
+/// which is what macOS Claude Code records as `procStart`: `Mon Nov 30 03:43:04
+/// 2026`, five fields in UTC. `None` for anything else, and for 1970-01-01
+/// 00:00:00, which reads as 0.
+///
+/// Fields are split on any run of whitespace, so a day padded to two columns
+/// (`Sun Nov  1 00:00:00 2026`, which is how libc's `%c` pads one: measured with
+/// `date +%c`, no `ps` line had a day below 10 to look at) and the blanks `ps`
+/// pads the end with are read alike. The weekday must be a weekday name but is
+/// not checked against the date: a mismatch there cannot make two different
+/// instants read equal.
+#[cfg(any(target_os = "macos", test))]
+fn parse_lstart(text: &str) -> Option<u64> {
+    const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut fields = text.split_whitespace();
+    let (weekday, month, day, time, year) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
+    if fields.next().is_some() || !WEEKDAYS.contains(&weekday) {
+        return None;
+    }
+    let month = u32::try_from(MONTHS.iter().position(|name| *name == month)?).ok()? + 1;
+    let year: i64 = year.parse().ok()?;
+    let day: u32 = day.parse().ok()?;
+    if year < 1970 || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    let mut clock = time.split(':');
+    let (hour, minute, second) = (clock.next()?, clock.next()?, clock.next()?);
+    if clock.next().is_some() {
+        return None;
+    }
+    let hour: u64 = hour.parse().ok()?;
+    let minute: u64 = minute.parse().ok()?;
+    let second: u64 = second.parse().ok()?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = u64::try_from(days_from_civil(year, month, day)).ok()?;
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    (seconds != 0).then_some(seconds)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn days_in_month(year: i64, month: u32) -> u32 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days from 1970-01-01 to the given proleptic Gregorian date (month 1-12).
+#[cfg(any(target_os = "macos", test))]
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month_from_march = i64::from((month + 9) % 12);
+    let day_of_year = (153 * month_from_march + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 /// Whether `live_pid`'s own process ancestry — itself, then its parent, its
@@ -540,26 +675,31 @@ mod tests {
         assert_eq!(batch_sizes, vec![0]);
     }
 
-    /// The start time the platform records for the running test process, in the
-    /// form a live-state file records it, where it can be read at all.
-    #[cfg(any(windows, target_os = "linux"))]
-    fn own_recorded_start() -> String {
+    /// The start time the platform records for the running test process, `later`
+    /// units on, in the form a live-state file records it, where it can be read
+    /// at all.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    fn own_recorded_start(later: u64) -> String {
         let pid = std::process::id();
         #[cfg(windows)]
         let start = windows_process_start(pid).flatten();
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         let start = read_proc_start_ticks(pid);
-        start
-            .expect("this test process must have a readable start time")
-            .to_string()
+        #[cfg(target_os = "macos")]
+        let start = macos_process_start(pid);
+        let start = start.expect("this test process must have a readable start time") + later;
+        #[cfg(target_os = "macos")]
+        return format_lstart(start);
+        #[cfg(not(target_os = "macos"))]
+        return start.to_string();
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_real_alive_set_keeps_this_process_by_its_start_time_and_drops_a_recycled_pid() {
         let me = std::process::id();
-        let own = own_recorded_start();
-        let other_start = (own.parse::<u64>().unwrap() + 1).to_string();
+        let own = own_recorded_start(0);
+        let other_start = own_recorded_start(1);
         let entries = [recorded(me, Some(&own)), recorded(u32::MAX, Some(&own))];
         let alive = SysinfoProbe::alive_live_pids(&entries);
         assert!(alive.contains(&me));
@@ -667,6 +807,149 @@ mod tests {
         let stat = "1 (sh) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 \
                      not-a-number 0 0";
         assert_eq!(parse_starttime_ticks(stat), None);
+    }
+
+    // --- parse_lstart -------------------------------------------------------
+
+    /// The inverse of [`parse_lstart`], as `ps -o lstart=` prints it under
+    /// `LC_ALL=C TZ=UTC`, a day below 10 padded with a space.
+    fn format_lstart(seconds: u64) -> String {
+        const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let days = i64::try_from(seconds / 86_400).unwrap();
+        let rest = seconds % 86_400;
+        // Walk to the date by the same calendar the parser counts with.
+        let (mut year, mut month) = (1970_i64, 1_u32);
+        while days_from_civil(year + 1, 1, 1) <= days {
+            year += 1;
+        }
+        while month < 12 && days_from_civil(year, month + 1, 1) <= days {
+            month += 1;
+        }
+        let day = days - days_from_civil(year, month, 1) + 1;
+        format!(
+            "{} {} {day:2} {:02}:{:02}:{:02} {year}",
+            WEEKDAYS[usize::try_from(days % 7).unwrap()],
+            MONTHS[usize::try_from(month - 1).unwrap()],
+            rest / 3_600,
+            rest % 3_600 / 60,
+            rest % 60,
+        )
+    }
+
+    #[test]
+    fn parse_lstart_reads_what_ps_printed_on_the_measured_machine() {
+        // Measured: this exact text was a live session's `procStart`.
+        assert_eq!(
+            parse_lstart("Mon Nov 30 03:43:04 2026"),
+            Some(1_796_010_184)
+        );
+        // ps pads the end with blanks; the file does not.
+        assert_eq!(
+            parse_lstart("Mon Nov 30 03:43:04 2026    "),
+            Some(1_796_010_184)
+        );
+    }
+
+    #[test]
+    fn parse_lstart_reads_a_single_digit_day_padded_or_not() {
+        for text in ["Sun Nov  1 00:00:00 2026", "Sun Nov 1 00:00:00 2026"] {
+            assert_eq!(parse_lstart(text), Some(1_793_491_200), "{text:?}");
+        }
+        assert_eq!(
+            parse_lstart("Wed Dec  9 07:08:09 2026"),
+            Some(1_796_800_089)
+        );
+    }
+
+    #[test]
+    fn parse_lstart_counts_leap_days_and_century_years() {
+        assert_eq!(
+            parse_lstart("Sat Feb 29 12:00:00 2020"),
+            Some(1_582_977_600)
+        );
+        assert_eq!(parse_lstart("Tue Feb 29 23:59:59 2000"), Some(951_868_799));
+        assert_eq!(
+            parse_lstart("Mon Mar  1 00:00:00 2100"),
+            Some(4_107_542_400)
+        );
+        assert_eq!(
+            parse_lstart("Mon Feb 29 00:00:00 2100"),
+            None,
+            "not a leap year"
+        );
+        assert_eq!(parse_lstart("Sun Feb 29 00:00:00 2026"), None);
+    }
+
+    #[test]
+    fn parse_lstart_round_trips_every_day_of_a_leap_cycle_and_a_century_boundary() {
+        // One timestamp per day from 1999 through 2101 at an odd time of day.
+        let start = parse_lstart("Fri Jan  1 00:00:00 1999").unwrap();
+        let end = parse_lstart("Fri Jan  1 00:00:00 2101").unwrap();
+        for seconds in (start + 12_345..end).step_by(86_400) {
+            assert_eq!(
+                parse_lstart(&format_lstart(seconds)),
+                Some(seconds),
+                "{}",
+                format_lstart(seconds)
+            );
+        }
+    }
+
+    #[test]
+    fn parse_lstart_declines_what_it_cannot_read_and_reads_zero_as_nothing() {
+        for text in [
+            "",
+            "   ",
+            "1105463",
+            "Mon Nov 30 03:43:04",
+            "Mon Nov 30 03:43:04 2026 UTC",
+            "Mon Nov 30 03:43 2026",
+            "Mon Nov 30 03:43:04:05 2026",
+            "Mon November 30 03:43:04 2026",
+            "Mox Nov 30 03:43:04 2026",
+            "Mon Nov 31 03:43:04 2026",
+            "Mon Nov 0 03:43:04 2026",
+            "Mon Nov 30 24:00:00 2026",
+            "Mon Nov 30 03:60:00 2026",
+            "Mon Nov 30 03:43:60 2026",
+            "Mon Nov 30 03:43:04 1969",
+            "Mon Nov 30 03:43:04 20x6",
+            "Mon Nov 30 03:43:-4 2026",
+            "月 Nov 30 03:43:04 2026",
+            "Thu Jan  1 00:00:00 1970",
+        ] {
+            assert_eq!(parse_lstart(text), None, "{text:?}");
+        }
+        assert_eq!(parse_lstart("Thu Jan  1 00:00:01 1970"), Some(1));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reads_this_processs_start_and_confirms_it_by_the_recorded_text() {
+        let pid = std::process::id();
+        let start = macos_process_start(pid).expect("this process must have a start time");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(start <= now && now - start < 7 * 86_400, "{start} vs {now}");
+        assert!(SysinfoProbe.is_alive_matching(pid, &format_lstart(start)));
+        assert!(!SysinfoProbe.is_alive_matching(pid, &format_lstart(start + 1)));
+        assert!(!SysinfoProbe.is_alive_matching(pid, &format_lstart(start - 1)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_declines_for_a_pid_it_cannot_read_and_for_an_integer_procstart() {
+        // No such process: nothing to read, so nothing to call a mismatch.
+        assert_eq!(macos_process_start(u32::MAX), None);
+        assert_eq!(identity_verdict(u32::MAX, "Mon Nov 30 03:43:04 2026"), None);
+        // This platform does not record an integer, so one decides nothing.
+        assert_eq!(identity_verdict(std::process::id(), "1105463"), None);
+        assert!(SysinfoProbe.is_alive_matching(std::process::id(), "1105463"));
     }
 
     // --- SysinfoProbe::is_alive_matching -----------------------------------
