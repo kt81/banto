@@ -40,6 +40,12 @@ Four crates. The dependency direction is the discipline, not a preference —
 - `tools/measure` — not a crate: stdlib-only Python scripts that measure token use
   and review quality from transcripts and git, with synthetic-fixture tests; see
   `tools/measure/README.md` before running them, since they read real transcripts
+- `tools/keyprobe` — not a crate: stdlib-only Python that measures what a terminal
+  sends for a list of keys (`keyprobe.py`, run in the terminal under test) and,
+  on macOS, types them at Terminal.app, iTerm2 or Ghostty unattended
+  (`keydrive.py`, which sends keys only to a window carrying a one-off title
+  token); see `tools/keyprobe/README.md` before running the driver, since it
+  takes the keyboard. Results go to the system temp directory, never the repo
 
 ## Invariants (never violate)
 
