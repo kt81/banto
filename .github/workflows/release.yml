@@ -25,12 +25,15 @@ jobs:
   # banto --version prints the Cargo version, so a tag that disagrees would ship a binary
   # that names a different release than the page it is downloaded from. The comparison is
   # exact, prerelease suffix included: v0.2.0-rc.1 needs Cargo.toml at 0.2.0-rc.1. A dry run
-  # has no real tag and only reports the version.
+  # has no real tag but still checks the release notes for the Cargo version.
   check-tag:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Tag matches the version of the banto crate
+        id: version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "banto") | .version')
           test -n "$version"
@@ -39,6 +42,12 @@ jobs:
             echo "::error::tag $TAG does not match the banto crate version $version; fix Cargo.toml or tag again"
             exit 1
           fi
+          notes="docs/release-notes/v${version}.md"
+          if [ ! -f "$notes" ]; then
+            echo "::error::release notes are missing: $notes"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.target }})
@@ -415,7 +424,7 @@ jobs:
     # A dry run stops before this: there is no tag to attach a release to. success() is
     # written out so that no later edit of `needs` can leave this running after a failure.
     if: ${{ success() && startsWith(github.ref, 'refs/tags/') }}
-    needs: [checksums, install-test, attest]
+    needs: [check-tag, checksums, install-test, attest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -428,9 +437,10 @@ jobs:
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.check-tag.outputs.version }}
         run: |
           flags=""
           case "$TAG" in *-*) flags="--prerelease" ;; esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft $flags \
-            --title "banto $TAG" --generate-notes \
+            --title "banto $TAG" --notes-file "docs/release-notes/v${RELEASE_VERSION}.md" \
             dist/* install.sh install.ps1

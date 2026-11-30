@@ -13,7 +13,11 @@ checks below, and it publishes the exact files the workflow produced.
    the crate manifests to the new version as well. A
    `path` dependency with a `version` is checked against the version it finds, so they
    do not follow the workspace version by themselves.
-3. Commit, then tag `v<version>` and push the tag. The tag **must equal Cargo's version
+3. Write the release notes in English in `docs/release-notes/v<version>.md`, using the
+   Cargo version exactly, including any prerelease suffix (for example,
+   `docs/release-notes/v0.2.0-rc.1.md`). This file becomes the draft release body.
+4. Commit the version changes and release notes before tagging, then tag `v<version>`
+   and push the tag. The tag **must equal Cargo's version
    exactly**, prerelease suffix included: tag `v0.2.0-rc.1` needs version `0.2.0-rc.1`.
    The first job fails otherwise, because `banto --version` prints the Cargo version and
    a binary must not name a different release than the page it is downloaded from. A tag
@@ -23,11 +27,13 @@ checks below, and it publishes the exact files the workflow produced.
 
 You can rehearse everything except the draft without a tag: run the workflow by hand
 (`workflow_dispatch`). It uses a throwaway tag name and stops before attesting and
-drafting.
+drafting. It still checks for the notes file named after the Cargo version, so commit
+the notes before rehearsing.
 
 ## 2. What the workflow does
 
-1. Checks the tag against the `banto` crate's version.
+1. Checks the tag against the `banto` crate's version and requires the corresponding
+   release notes file (also on a tagless rehearsal).
 2. Builds `--release --locked` for `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`
    (on Ubuntu 22.04, so the glibc floor is 2.35; the step fails if the binary needs a
    newer one and writes the real floor to the job summary) and `aarch64-apple-darwin`,
@@ -52,7 +58,7 @@ drafting.
    to fail on macOS (`continue-on-error`), so it is not a gate there.
 5. Attests the three archives (build provenance, `actions/attest`).
 6. Creates a **draft** release with the archives, `SHA256SUMS`, `install.sh` and
-   `install.ps1`.
+   `install.ps1`, using the committed notes file as its body.
 
 ## 3. The gate before publishing
 
