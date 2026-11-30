@@ -685,7 +685,7 @@ fn a_held_reopen_is_dropped_when_it_no_longer_applies() {
             state.disbanding.insert(1);
         }),
         ("brigade closing", |state, _| {
-            state.closing.insert(1, now());
+            state.closing.insert(1, now().into());
         }),
         ("a process already there", |state, _| {
             state.screens.insert(key("w1"), Screen::new(6, 20));

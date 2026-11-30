@@ -145,6 +145,24 @@ impl SessionKey {
     }
 }
 
+/// A confirmed close has no cause; an automatic close carries its status reason.
+#[derive(Debug)]
+struct Closing {
+    since: Instant,
+    cause: Option<String>,
+    interrupted: Vec<String>,
+}
+
+impl From<Instant> for Closing {
+    fn from(since: Instant) -> Self {
+        Self {
+            since,
+            cause: None,
+            interrupted: Vec::new(),
+        }
+    }
+}
+
 /// Which side currently receives keyboard input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -160,20 +178,8 @@ pub enum Stage {
     Solo(SessionKey),
     Brigade {
         id: BrigadeId,
-        /// The Director's own key, authoritative — role no longer has to be
-        /// derived from position anywhere (`add_worker`, `update_disbanded`,
-        /// `PrefixAction::Kill`, `tile_label`
-        /// all read this instead of assuming `panes[0]`). `None` is a
-        /// legitimate state, not a gap to close: `stage_brigade` sets it
-        /// leniently from the store's own member row (no session id
-        /// recorded yet there → `None`), and a Director whose pane ends on its
-        /// own (its agent exited; `Stage::remove` clears this field the same
-        /// moment it drops that pane from `panes`) leaves a brigade
-        /// legitimately staged around its other members with the Director
-        /// simply unknown-for-now. (Prefix-`x` on a Director's tile is no way
-        /// there: it closes the whole brigade, see `PrefixAction::Kill`.) Every
-        /// consumer's own `None` behavior is its safe default, not an
-        /// error path — see each site's own doc.
+        /// The Director's key, if known. A stored member without a session ID
+        /// or a failed/missing open can leave it absent.
         director: Option<SessionKey>,
         /// Every staged pane, Director included. Order is display/geometry
         /// only now (`stage_tiles`'s master+stack layout, `FocusPane`'s
@@ -1611,7 +1617,7 @@ pub struct EmporiumState {
     /// follows (`unrequested_worker_exit`). Brigade ids are never reissued, so
     /// an entry never has to be taken back — except when the disband fails.
     disbanding: HashSet<BrigadeId>,
-    /// Brigades being closed, each with the moment the confirm was given: some of
+    /// Brigades being closed, each with the moment closing began: some of
     /// their panes are still ending, or a pane of theirs is still being opened.
     /// Closing ends every process the brigade hosts and deletes nothing, so unlike
     /// a disband it is over, and its entry is taken back by [`settle_closing`],
@@ -1620,8 +1626,9 @@ pub struct EmporiumState {
     /// created, relaunched, nudged or dismissed for having left, no quiet or
     /// waiting bell is rung for it, the Goinkyo is not respawned and the brigade
     /// cannot be staged: every exit in it is one banto asked for, and together
-    /// they are one line on the status bar.
-    closing: HashMap<BrigadeId, Instant>,
+    /// they are one line on the status bar. An automatic close adds its cause
+    /// and interrupted members to that line.
+    closing: HashMap<BrigadeId, Closing>,
     /// Workers whose removal from the store, after an exit nobody asked for, is
     /// in flight: never asked for twice, and the answer
     /// ([`Event::ExitedWorkerDismissed`]) carries the token, so it needs no
@@ -5114,8 +5121,8 @@ pub fn update(
         }
         Event::PtyExited { key, reason } => {
             state.unresolved_codex.remove(&key);
-            state.lost_output_waiting_for_exit.remove(&key);
-            update_pty_exited(state, app, brigade, key, reason, now)
+            let output_was_lost = state.lost_output_waiting_for_exit.remove(&key);
+            update_pty_exited(state, app, brigade, key, reason, output_was_lost, now)
         }
         Event::PtyOutputLost { key } => update_pty_output_lost(state, app, brigade, key, now),
         Event::PtyWriteDropped { key } => update_pty_write_dropped(state, key, now),
@@ -7884,14 +7891,37 @@ fn confirm_close_brigade_modal(state: &mut EmporiumState, app: &mut App, now: In
     };
     let brigade_id = *brigade_id;
     app.close_modal();
+    close_brigade(state, app, brigade_id, now, None)
+}
+
+/// `cause` distinguishes an automatic close from an operator-confirmed one.
+fn close_brigade(
+    state: &mut EmporiumState,
+    app: &App,
+    brigade_id: BrigadeId,
+    now: Instant,
+    cause: Option<String>,
+) -> Vec<Cmd> {
     let hosted = state.hosted_panes_of(brigade_id);
     if state.closing.contains_key(&brigade_id)
         || state.disbanding.contains(&brigade_id)
-        || hosted.is_empty()
+        || (hosted.is_empty() && state.pending_opens_of(brigade_id) == 0)
     {
         return Vec::new();
     }
-    state.closing.insert(brigade_id, now);
+    let interrupted = if cause.is_some() {
+        state.close_reading(app, brigade_id, now).not_idle
+    } else {
+        Vec::new()
+    };
+    state.closing.insert(
+        brigade_id,
+        Closing {
+            since: now,
+            cause,
+            interrupted,
+        },
+    );
     if matches!(&state.stage, Stage::Brigade { id, .. } if *id == brigade_id) {
         state.stage = Stage::Empty;
         state.settle_focus();
@@ -7918,23 +7948,51 @@ fn settle_closing(state: &mut EmporiumState, app: &App, now: Instant) {
         let left = state.hosted_panes_of(brigade_id).len() + state.pending_opens_of(brigade_id);
         let name = state.brigade_name(app, brigade_id);
         if left == 0 {
-            state.closing.remove(&brigade_id);
-            state.set_status(format!("{name} closed"), now);
+            let closing = state.closing.remove(&brigade_id).unwrap();
+            state.set_status(format!("{name} closed{}", closing_detail(&closing)), now);
         } else if state
             .closing
             .get(&brigade_id)
-            .is_some_and(|since| now.saturating_duration_since(*since) >= CLOSE_GIVE_UP)
+            .is_some_and(|since| now.saturating_duration_since(since.since) >= CLOSE_GIVE_UP)
         {
             // Not killed again, and the panes keep their expected-exit records:
             // if one does end later it is still an exit banto asked for.
-            state.closing.remove(&brigade_id);
+            let closing = state.closing.remove(&brigade_id).unwrap();
             let plural = if left == 1 { "" } else { "s" };
             state.set_status(
-                format!("{name}: {left} pane{plural} did not end after the close"),
+                format!(
+                    "{name}: {left} pane{plural} did not end after the close{}",
+                    closing_detail(&closing)
+                ),
                 now,
             );
         }
     }
+}
+
+fn closing_detail(closing: &Closing) -> String {
+    let mut detail = closing
+        .cause
+        .as_ref()
+        .map(|cause| format!(", {cause}"))
+        .unwrap_or_default();
+    if !closing.interrupted.is_empty() {
+        detail.push_str(&format!(
+            "; interrupted: {}",
+            closing.interrupted.join(", ")
+        ));
+    }
+    detail
+}
+
+fn unexpected_director(
+    state: &EmporiumState,
+    app: &App,
+    key: &SessionKey,
+    banto_asked: bool,
+) -> Option<BrigadeId> {
+    let id = state.directed_brigade(key)?;
+    (!banto_asked && !app.should_quit() && !state.closing.contains_key(&id)).then_some(id)
 }
 
 /// `x` on a list row: request the membership of the row, as Enter and `B` do —
@@ -10539,11 +10597,23 @@ fn update_spawn_failed(
     refusal: SpawnRefusal,
     now: Instant,
 ) -> Vec<Cmd> {
+    let director = unexpected_director(state, app, &key, state.expected_exits.contains_key(&key));
     state.unresolved_codex.remove(&key);
     state.pending_opens.remove(&key);
     let was_relaunch = state.relaunching.remove(&key);
     if was_relaunch {
         return relaunch_failed(state, app, key, error, refusal, now);
+    }
+    if let Some(id) = director
+        .filter(|id| !state.hosted_panes_of(*id).is_empty() || state.pending_opens_of(*id) > 0)
+    {
+        return close_brigade(
+            state,
+            app,
+            id,
+            now,
+            Some(format!("its Director failed to open: {error}")),
+        );
     }
     state.set_status(format!("failed to open: {error}"), now);
     Vec::new()
@@ -10846,8 +10916,8 @@ enum ExitHandling {
 ///   dismissing, disbanding, a Goinkyo's end — is not a process that fell over.
 /// - **banto still holds a screen for the pane.** A key whose pane was already
 ///   dealt with has nothing left to restart.
-/// - **It is a Worker.** The Director's own pane has two reopen paths of its
-///   own that run before this, and a Goinkyo's absence is answered by
+/// - **It is a Worker.** A Director's unexpected exit closes its brigade,
+///   and a Goinkyo's absence is answered by
 ///   `gather_goinkyo_observations` against the store rather than here.
 /// - **Its session resolves to a row**, because this restarts a session
 ///   rather than starting one. A Worker that never spoke has nothing to resume
@@ -11092,9 +11162,11 @@ fn update_pty_exited(
     brigade: &BrigadeConfig,
     key: SessionKey,
     reason: Option<PtyExitReason>,
+    output_was_lost: bool,
     now: Instant,
 ) -> Vec<Cmd> {
     let banto_asked = state.expected_exits.remove(&key).is_some();
+    let director = unexpected_director(state, app, &key, banto_asked);
     state.hangups.remove(&key);
     // Read before the unstage below takes the maps: an exit in a brigade that is
     // being closed is one of the panes the close ended, and says nothing itself.
@@ -11165,8 +11237,17 @@ fn update_pty_exited(
     }
     // One line for the whole brigade, said once its last pane is gone
     // ([`settle_closing`]); not one "session ended" per pane.
-    if in_closing_brigade {
+    if in_closing_brigade || output_was_lost {
         return Vec::new();
+    }
+    if let Some(id) = director
+        .filter(|id| !state.hosted_panes_of(*id).is_empty() || state.pending_opens_of(*id) > 0)
+    {
+        let cause = match &reason {
+            Some(reason) => format!("its Director exited ({})", reason.describe()),
+            None => "its Director exited".to_string(),
+        };
+        return close_brigade(state, app, id, now, Some(cause));
     }
     let title = app
         .row_for_id(key.as_str())
@@ -11232,7 +11313,8 @@ fn update_pty_output_lost(
     };
     let is_member = state.member_tokens.contains_key(&key);
     let was_expected = state.expected_exits.contains_key(&key);
-    let cmds = if was_expected {
+    let director = unexpected_director(state, app, &key, was_expected);
+    let mut cmds = if was_expected {
         Vec::new()
     } else {
         kill_pane(state, key.clone()).into_iter().collect()
@@ -11247,6 +11329,18 @@ fn update_pty_output_lost(
         .planner_pane
         .retain(|_, pane| *pane != key || pane.is_synthetic());
     if was_expected {
+        return cmds;
+    }
+    if let Some(id) = director
+        .filter(|id| !state.hosted_panes_of(*id).is_empty() || state.pending_opens_of(*id) > 0)
+    {
+        cmds.extend(close_brigade(
+            state,
+            app,
+            id,
+            now,
+            Some("its Director lost output".to_string()),
+        ));
         return cmds;
     }
     state.set_status(
@@ -31229,8 +31323,7 @@ mod tests {
 
     #[test]
     fn a_disband_ends_the_workers_of_a_brigade_whose_directors_pane_was_ended_alone_staged() {
-        // The old Director prefix-`x` and a Director that exited on its own both
-        // leave the Workers hosted and the stage with no Director to name.
+        // A missing Director row can leave Workers staged without its pane.
         let mut state = EmporiumState::new(PrefixKey::default());
         let w1 = host_member_pane(&mut state, 1, "w-1", "worker-1");
         let w2 = host_member_pane(&mut state, 1, "w-2", "worker-2");
@@ -32983,7 +33076,7 @@ mod tests {
     }
 
     #[test]
-    fn the_directors_own_pane_is_not_restarted_by_this() {
+    fn an_unexpected_director_exit_closes_the_brigade() {
         let (mut state, mut app) = staged_brigade_with_worker();
         let brigade = brigade_config();
         let director = SessionKey::from_id("dir");
@@ -33000,10 +33093,12 @@ mod tests {
         ));
 
         assert!(
-            cmds.is_empty(),
-            "the Director has its own reopen paths: {cmds:?}"
+            cmds.iter().any(
+                |cmd| matches!(cmd, Cmd::HangUpPty { key } if *key == SessionKey::from_id("w1"))
+            ),
+            "{cmds:?}"
         );
-        assert!(state.status.unwrap().contains("session ended"));
+        assert!(state.closing.contains_key(&1));
     }
 
     #[test]

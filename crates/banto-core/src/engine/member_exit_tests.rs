@@ -660,7 +660,7 @@ fn a_worker_of_a_brigade_that_is_not_staged_leaves_the_same_way() {
 }
 
 #[test]
-fn the_goinkyo_and_the_director_keep_the_outcome_they_always_had() {
+fn the_goinkyo_keeps_its_member_when_its_pane_ends() {
     // The Goinkyo: un-staged, its pane entry dropped, the row kept (a later
     // staging resumes it); nothing is removed.
     let (mut state, mut app) = brigade(&[]);
@@ -687,21 +687,6 @@ fn the_goinkyo_and_the_director_keep_the_outcome_they_always_had() {
     assert!(cmds.is_empty(), "{cmds:?}");
     assert!(state.goinkyo_pane.is_empty());
     assert!(matches!(&state.stage, Stage::Brigade { panes, .. } if !panes.contains(&goinkyo)));
-
-    // The Director: un-staged, `director` cleared, the row kept.
-    let cmds = without_resizes(exits(&mut state, &mut app, "dir", t));
-    assert!(cmds.is_empty(), "{cmds:?}");
-    assert!(matches!(
-        &state.stage,
-        Stage::Brigade { director: None, .. }
-    ));
-    assert!(
-        state
-            .status
-            .as_deref()
-            .unwrap()
-            .starts_with("session ended")
-    );
 }
 
 #[test]
@@ -844,19 +829,14 @@ fn the_exit_that_follows_lost_output_removes_nobody_either() {
 }
 
 #[test]
-fn lost_output_of_the_director_closes_its_pane_and_keeps_the_member() {
+fn lost_output_of_the_director_closes_the_brigade_and_keeps_members() {
     let (mut state, mut app) = brigade(&["w1"]);
     let cmds = without_resizes(output_lost(&mut state, &mut app, "dir", now()));
-    assert_eq!(cmds, vec![Cmd::HangUpPty { key: key("dir") }]);
-    assert!(matches!(
-        &state.stage,
-        Stage::Brigade { director: None, .. }
-    ));
-    assert!(
-        status(&state).starts_with("lost the output of"),
-        "{}",
-        status(&state)
-    );
+    for id in ["dir", "w1", "w2"] {
+        assert!(cmds.contains(&Cmd::HangUpPty { key: key(id) }), "{cmds:?}");
+    }
+    assert!(matches!(state.stage, Stage::Empty));
+    assert!(state.removing_exited.is_empty());
 }
 
 #[test]

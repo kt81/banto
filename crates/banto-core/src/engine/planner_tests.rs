@@ -361,7 +361,7 @@ fn a_brigade_being_closed_does_not_start_its_planner() {
     let mut scene = Scene::two_brigades(true);
     scene.stage_one();
     scene.join(1, PLANNER_NEW);
-    scene.state.closing.insert(1, scene.now);
+    scene.state.closing.insert(1, (scene.now).into());
     assert!(opens(&awaiting(&mut scene, 1)).is_empty());
 }
 
@@ -676,7 +676,7 @@ fn a_plan_is_not_closed_under_a_brigade_that_is_already_closing() {
     let mut scene = identified();
     focus_planner(&mut scene);
     prefix_x(&mut scene);
-    scene.state.closing.insert(1, scene.now);
+    scene.state.closing.insert(1, (scene.now).into());
     let cmds = press(&mut scene, KeyCode::Enter);
     assert!(cmds.is_empty(), "{cmds:?}");
     assert!(

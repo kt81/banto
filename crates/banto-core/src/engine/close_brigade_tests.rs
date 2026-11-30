@@ -551,7 +551,7 @@ fn escape_cancels_and_a_second_enter_is_no_second_close() {
 #[test]
 fn a_brigade_already_closing_or_being_disbanded_is_refused_with_a_line_not_a_dialog() {
     let (mut state, mut app) = staged();
-    state.closing.insert(1, now());
+    state.closing.insert(1, now().into());
     prefix_x_on(&mut state, &mut app, "dir", now());
     assert!(app.modal().is_none());
     assert!(status(&state).contains("already closing"));
@@ -617,20 +617,307 @@ fn the_exits_of_a_closed_brigade_are_one_status_line_and_remove_and_reopen_nobod
 }
 
 #[test]
-fn a_director_that_exits_on_its_own_is_the_same_as_ever() {
+fn an_unexpected_director_exit_closes_every_other_pane() {
     let (mut state, mut app) = staged();
     let t = now();
-    let cmds = without_resizes(exits(&mut state, &mut app, &key("dir"), t));
-    assert!(cmds.is_empty(), "{cmds:?}");
+    let goinkyo = host_goinkyo(&mut state, 1);
+    let planner = host(&mut state, "planner", PLANNER_TOKEN, 1);
+    let cmds = exits(&mut state, &mut app, &key("dir"), t);
+    let hung_up = kills(&cmds);
+    for pane in [&key("w1"), &key("w2"), &goinkyo, &planner] {
+        assert!(hung_up.contains(pane), "{pane:?}: {cmds:?}");
+    }
+    assert!(matches!(state.stage, Stage::Empty));
+    for pane in hung_up {
+        exits(&mut state, &mut app, &pane, t);
+    }
     assert!(
-        status(&state).contains("session ended"),
+        status(&state).contains("interrupted: "),
         "{}",
         status(&state)
     );
-    assert!(state.closing.is_empty());
     assert!(
-        matches!(&state.stage, Stage::Brigade { director: None, panes, .. } if panes.len() == 2)
+        status(&state).contains("worker-1 (unknown)"),
+        "{}",
+        status(&state)
     );
+    assert!(
+        status(&state).contains("its Director exited (exited normally)"),
+        "{}",
+        status(&state)
+    );
+}
+
+#[test]
+fn director_exit_during_new_formation_closes_workers_still_opening() {
+    let mut state = EmporiumState::new(PrefixKey::default());
+    let mut app = App::new(vec![row("dir")]);
+    let t = now();
+    let tokens: Vec<String> = ["worker-1", "worker-2"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    state.member_order.insert(1, tokens.clone());
+    state.pending_opens.insert(
+        key("dir"),
+        PendingOpen::BrigadeDirector {
+            brigade_id: 1,
+            worker_tokens: tokens,
+            cwd: PathBuf::from("/work"),
+            worker_agent: AgentKind::ClaudeCode,
+            worker_model: String::new(),
+            worker_effort: String::new(),
+        },
+    );
+    send(
+        &mut state,
+        &mut app,
+        Event::Spawned {
+            key: key("dir"),
+            agent: Some(AgentKind::ClaudeCode),
+        },
+        t,
+    );
+    let workers: Vec<SessionKey> = state.pending_opens.keys().cloned().collect();
+    assert_eq!(workers.len(), 2);
+    exits(&mut state, &mut app, &key("dir"), t);
+    assert!(state.closing.contains_key(&1));
+    for worker in workers {
+        let cmds = send(
+            &mut state,
+            &mut app,
+            Event::Spawned {
+                key: worker.clone(),
+                agent: Some(AgentKind::ClaudeCode),
+            },
+            t,
+        );
+        assert!(kills(&cmds).contains(&worker), "{cmds:?}");
+        exits(&mut state, &mut app, &worker, t);
+    }
+    assert!(status(&state).contains("its Director exited"));
+}
+
+#[test]
+fn director_failure_before_workers_spawn_closes_their_pending_opens() {
+    let (mut state, mut app) = staged();
+    let t = now();
+    for id in ["dir", "w1", "w2"] {
+        state.screens.remove(&key(id));
+        state.pending_opens.insert(
+            key(id),
+            PendingOpen::BrigadeMember {
+                brigade_id: 1,
+                first_turn: None,
+            },
+        );
+    }
+    send(
+        &mut state,
+        &mut app,
+        Event::SpawnFailed {
+            key: key("dir"),
+            error: "cannot open".into(),
+            refusal: Default::default(),
+            os_error: None,
+        },
+        t,
+    );
+    assert!(
+        state.closing.contains_key(&1),
+        "pending Workers must keep the close active"
+    );
+    for id in ["w1", "w2"] {
+        let cmds = send(
+            &mut state,
+            &mut app,
+            Event::Spawned {
+                key: key(id),
+                agent: None,
+            },
+            t,
+        );
+        assert!(kills(&cmds).contains(&key(id)), "{cmds:?}");
+        exits(&mut state, &mut app, &key(id), t);
+    }
+    assert!(status(&state).contains("its Director failed to open"));
+}
+
+#[test]
+fn codex_identifying_refusal_still_closes_with_the_reason() {
+    let (mut state, mut app) = staged();
+    state.screens.remove(&key("dir"));
+    let t = now();
+    let cmds = send(
+        &mut state,
+        &mut app,
+        Event::SpawnFailed {
+            key: key("dir"),
+            error: "Codex is still identifying; try again".into(),
+            refusal: SpawnRefusal::CodexIdentifying,
+            os_error: None,
+        },
+        t,
+    );
+    assert!(kills(&cmds).contains(&key("w1")));
+    for id in ["w1", "w2"] {
+        exits(&mut state, &mut app, &key(id), t);
+    }
+    assert!(status(&state).contains("Codex is still identifying; try again"));
+}
+
+#[test]
+fn late_exit_after_director_output_loss_keeps_the_close_status() {
+    let (mut state, mut app) = staged();
+    let t = now();
+    send(
+        &mut state,
+        &mut app,
+        Event::PtyOutputLost { key: key("dir") },
+        t,
+    );
+    for id in ["w1", "w2"] {
+        exits(&mut state, &mut app, &key(id), t);
+    }
+    let before = status(&state);
+    assert!(before.contains("its Director lost output"), "{before}");
+    exits(&mut state, &mut app, &key("dir"), t);
+    assert_eq!(status(&state), before);
+}
+
+#[test]
+fn director_identity_comes_from_membership_even_for_a_synthetic_key() {
+    let (mut state, mut app) = staged();
+    state.screens.remove(&key("dir"));
+    state.unstage(&key("dir"));
+    let synthetic = SessionKey::new_worker(1, DIRECTOR_TOKEN);
+    assert!(synthetic.is_synthetic());
+    state.screens.insert(synthetic.clone(), Screen::new(24, 80));
+    state
+        .member_tokens
+        .insert(synthetic.clone(), DIRECTOR_TOKEN.to_string());
+    state.member_brigades.insert(synthetic.clone(), 1);
+    assert_eq!(state.directed_brigade(&synthetic), Some(1));
+    let cmds = exits(&mut state, &mut app, &synthetic, now());
+    assert!(kills(&cmds).contains(&key("w1")), "{cmds:?}");
+    assert!(state.closing.contains_key(&1));
+}
+
+#[test]
+fn director_exit_while_wiring_does_not_close_workers() {
+    let (mut state, mut app) = staged();
+    let t = now();
+    kill_pane(&mut state, key("dir"));
+    state.pending_director_wiring = Some(PendingDirectorWiring {
+        director_row_id: "dir".into(),
+        brigade_id: 1,
+        worker_tokens: vec![],
+        cwd: PathBuf::from("/work"),
+        worker_agent: AgentKind::Codex,
+        worker_model: String::new(),
+        worker_effort: String::new(),
+    });
+    let cmds = exits(&mut state, &mut app, &key("dir"), t);
+    assert!(!kills(&cmds).contains(&key("w1")));
+    assert!(!state.closing.contains_key(&1));
+}
+
+#[test]
+fn director_exit_after_disband_confirm_does_not_close_workers() {
+    let (mut state, mut app) = staged();
+    let t = now();
+    app.open_confirm_disband_modal(1, "dir".to_string());
+    let cmds = press(&mut state, &mut app, KeyCode::Enter, t);
+    assert!(
+        cmds.iter()
+            .any(|cmd| matches!(cmd, Cmd::Store(StoreIntent::Disband { brigade_id: 1 })))
+    );
+    assert!(state.disbanding.contains(&1));
+    let cmds = exits(&mut state, &mut app, &key("dir"), t);
+    assert!(kills(&cmds).is_empty());
+    assert!(!state.closing.contains_key(&1));
+}
+
+#[test]
+fn director_output_loss_and_failed_open_close_the_brigade() {
+    for failed_open in [false, true] {
+        let (mut state, mut app) = staged();
+        let t = now();
+        let event = if failed_open {
+            state.screens.remove(&key("dir"));
+            Event::SpawnFailed {
+                key: key("dir"),
+                error: "no process".into(),
+                refusal: Default::default(),
+                os_error: None,
+            }
+        } else {
+            Event::PtyOutputLost { key: key("dir") }
+        };
+        let cmds = send(&mut state, &mut app, event, t);
+        let hung_up = kills(&cmds);
+        assert!(
+            hung_up.contains(&key("w1")) && hung_up.contains(&key("w2")),
+            "{cmds:?}"
+        );
+        for pane in [key("w1"), key("w2")] {
+            exits(&mut state, &mut app, &pane, t);
+        }
+        let expected = if failed_open {
+            "its Director failed to open: no process"
+        } else {
+            "its Director lost output"
+        };
+        assert!(status(&state).contains(expected), "{}", status(&state));
+    }
+}
+
+#[test]
+fn unexpected_director_guard_excludes_teardown_and_a_disbanded_director() {
+    let (mut state, mut app) = staged();
+    let director = key("dir");
+    assert_eq!(unexpected_director(&state, &app, &director, true), None);
+    state.closing.insert(1, now().into());
+    assert_eq!(unexpected_director(&state, &app, &director, false), None);
+    state.closing.clear();
+    state.disbanding.insert(1);
+    assert_eq!(unexpected_director(&state, &app, &director, false), None);
+    state.disbanding.clear();
+    app.request_quit();
+    assert_eq!(unexpected_director(&state, &app, &director, false), None);
+}
+
+#[test]
+fn director_exit_during_a_requested_reopen_does_not_close_workers() {
+    let (mut state, mut app) = staged();
+    let t = now();
+    assert!(kill_pane(&mut state, key("dir")).is_some());
+    state.pending_director_reopen = Some("dir".to_string());
+    let cmds = exits(&mut state, &mut app, &key("dir"), t);
+    assert!(!kills(&cmds).contains(&key("w1")));
+    assert!(!state.closing.contains_key(&1));
+}
+
+#[test]
+fn automatic_close_timeout_retains_its_cause() {
+    let (mut state, mut app) = staged();
+    let t = now();
+    exits(&mut state, &mut app, &key("dir"), t);
+    settle_closing(&mut state, &app, t + CLOSE_GIVE_UP);
+    assert!(status(&state).contains("did not end after the close"));
+    assert!(status(&state).contains("its Director exited"));
+}
+
+#[test]
+fn a_director_alone_ends_normally() {
+    let (mut state, mut app) = staged();
+    for pane in [key("w1"), key("w2")] {
+        state.screens.remove(&pane);
+        state.unstage(&pane);
+    }
+    let cmds = exits(&mut state, &mut app, &key("dir"), now());
+    assert!(kills(&cmds).is_empty());
+    assert!(status(&state).contains("session ended"));
 }
 
 #[test]
@@ -657,7 +944,7 @@ fn a_worker_of_a_closing_brigade_is_never_one_that_left_on_its_own() {
         unrequested_worker_exit(&state, &app, &w1, false),
         Some((1, "worker-1".to_string()))
     );
-    state.closing.insert(1, now());
+    state.closing.insert(1, now().into());
     assert_eq!(unrequested_worker_exit(&state, &app, &w1, false), None);
 }
 
@@ -798,7 +1085,7 @@ fn a_creation_held_for_a_closing_brigade_is_no_longer_wanted() {
     let (mut state, _app) = staged();
     state.member_order.insert(1, vec!["worker-9".to_string()]);
     assert!(creation_still_wanted(&state, 1, "worker-9"));
-    state.closing.insert(1, now());
+    state.closing.insert(1, now().into());
     assert!(!creation_still_wanted(&state, 1, "worker-9"));
 }
 

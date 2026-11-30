@@ -10864,7 +10864,7 @@ fn a_brigade_that_goes_quiet_while_being_closed_rings_no_bell_and_marks_nothing(
         let (mut state, mut app, director, worker, at) = quiet_fixture();
         let idle_from = busy_then_idle(&mut state, &mut app, &[&worker, &director], at);
         if closing {
-            state.closing.insert(1, idle_from);
+            state.closing.insert(1, (idle_from).into());
         }
         let cmds = sample(
             &mut state,
@@ -10892,7 +10892,7 @@ fn an_off_stage_worker_that_waits_while_its_brigade_is_closed_marks_no_row_and_r
         app.set_viewport_height(20);
         state.stage = Stage::Empty;
         if closing {
-            state.closing.insert(1, at);
+            state.closing.insert(1, (at).into());
         }
         let cmds = tick(&mut state, &mut app, at + SECOND);
         assert_eq!(rings(&cmds), usize::from(!closing), "closing {closing}");
@@ -10906,7 +10906,7 @@ fn the_relay_types_nothing_into_a_pane_of_a_brigade_being_closed() {
         let (mut state, mut app, director, worker, at) = quiet_fixture();
         let start = at + 20 * SECOND;
         if closing {
-            state.closing.insert(1, start);
+            state.closing.insert(1, (start).into());
         }
         let observation = || RelayObservation {
             unseen_batch: Default::default(),
@@ -10952,7 +10952,7 @@ fn a_request_that_lands_while_its_brigade_is_being_closed_is_kept_and_makes_no_n
         let (mut state, mut app, director, _worker, at) = request_fixture();
         tick(&mut state, &mut app, at + SECOND);
         if closing {
-            state.closing.insert(1, at + SECOND);
+            state.closing.insert(1, (at + SECOND).into());
         }
         store_request(1);
         let cmds = tick(&mut state, &mut app, at + 2 * SECOND);

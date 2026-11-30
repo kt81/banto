@@ -3755,9 +3755,9 @@ never ends alone from the keyboard: prefix-`x` on it closes the whole brigade,
 which keeps everyone ("Closing a brigade"). A Director leaves only by disbanding
 the brigade (`B`), which removes the whole cell: every Worker
 and the Goinkyo end with it, wherever their panes are hosted, on stage or not
-(each is picked by its own role, so a brigade whose Director's pane was ended
-earlier still ends its Workers; one whose open was still in flight ends when it
-appears), and the Director's pane, if it is open, stays open on its own as a solo
+(each is picked by its own role, so even when staging could not find the
+Director's session, the Workers still end; a pane whose open was in flight ends
+when it appears), and the Director's pane, if it is open, stays open on its own as a solo
 session (reached with Enter on its row, which shows the pane already running, never
 a second resume). Disbanding a brigade that is not on stage leaves whatever is
 showing. A **restart**
@@ -3775,8 +3775,8 @@ brigade is closing). Unread mail stays unread, so a reopened brigade can start
 working by itself, exactly as after a restart.
 
 Two gestures ask. Prefix-`x` on the Director's tile; and `x` on the Director's row
-in the list, which also reaches a brigade that is off stage or whose Director's pane
-is already gone — it needs only that some pane of the brigade is hosted, and says so
+in the list, which also reaches a brigade that is off stage or whose Director's
+session was missing during staging — it needs only that some pane of the brigade is hosted, and says so
 in the status line when none is. The list's `x` learns whether a row is a Director's
 from the same membership read Enter and `B` use. The confirmation is its own
 dialog: it says how many sessions end and names the ones not known to be idle, by
@@ -3810,9 +3810,9 @@ answers its hang-up is gone in under a second, one that is killed went within
 140-192 ms of the kill (in banto's pane log, six operator kills of idle panes; panes
 in the middle of a turn were not measured), so a close that settles at all does so
 in about five and a quarter seconds at worst. What an agent loses when it is ended in
-the middle of a turn has not been measured. Restarting only the Director
-is still possible: exit the agent inside its pane, then press Enter on its row
-(staging reuses the live Workers).
+the middle of a turn has not been measured. Restarting only the Director by exiting
+its process and pressing Enter on its row was removed by the operator's decision
+of 2026-11-30.
 
 **How a pane ends.** Every end banto asks for (prefix-`x` and the list's `x`, closing or
 disbanding a brigade, dismissing a Worker, ending a consultation, reopening or rewiring a
@@ -3877,10 +3877,32 @@ When it cannot — it never spoke, so there is no session row to resume, or it d
 again inside that minute — the Worker leaves the brigade (`Store::dismiss_worker`,
 no confirmation) and the status says so (`worker-5 exited — removed from the
 brigade`, `"impl" exited again — removed from the brigade`); a store failure says
-so and leaves the member. It is Workers only: a Director's or a Goinkyo's pane
-ending un-stages it and keeps the member, as before. It never fires for an exit
+so and leaves the member. It is Workers only: a Goinkyo's pane ending un-stages
+it and keeps the member; an unexpected Director exit closes the brigade as below. It never fires for an exit
 banto asked for (a kill, a dismissal, a disband, a close), while banto is quitting, for a
 brigade being disbanded or closed, twice for one member, or when the row is already gone.
+
+**Director pane loss (operator's decision, 2026-11-30).** An unexpected Director
+exit closes the brigade without a confirmation when other panes remain, preserving
+its members and Plan. The status gives the cause and identifies members whose
+turns were interrupted. The operator considers Workers left running without their
+Director an unacceptable inconsistency. At exit banto cannot distinguish Ctrl+D
+from a crash or automatic update; the operator chose to close in every case, so
+Workers' turns are interrupted even for crashes and updates. A 2026-11-30
+measurement on Windows 11 10.0.26300 with Claude 2.1.332, using
+`crates/banto/examples/ptydrv` through `PortablePtyHost` and a disposable
+`CLAUDE_CONFIG_DIR`, hung up panes 0.63–3.25 seconds after launch: all 16 exited
+with code 129 after 283–557 ms and cleared `fullscreenBootPending` from
+`.claude.json`; by contrast, `taskkill /F` at two seconds left it in both runs.
+Multiple young panes hung up together, a Claude mid-turn, and a young Claude
+forced down after the five-second grace were not measured. Automatic close has
+no minimum pane age. Exits banto requested,
+including closing, disbanding, quitting and rewiring, do not trigger this rule.
+A Director that is the only pane, with none still opening, ends as an ordinary
+session. If its open fails while other panes are hosted or still opening, banto
+closes those panes too. If staging cannot
+find the Director's session row at all, it still counts as missing and does not
+trigger this rule; deciding that before opening the other panes is separate work.
 
 **A pane whose output is lost.** The pane's output stream can end without the
 process having: the reader thread stops on any read error, and ConPTY and Unix
@@ -3898,7 +3920,8 @@ process remains tracked until the wait thread reports `PtyExited`; staging a
 brigade containing that pane is held until then, so it cannot resume the same
 session while the old process may still be alive. A requested kill remains an
 expected exit and does not dismiss the member. Nobody ever leaves a brigade on
-output loss alone.
+output loss alone. Unexpected output loss in the Director pane also closes the
+brigade when other panes are hosted, with the loss as the cause.
 
 A failed `child.wait()` does not establish that the process exited. The waiter
 tries to report `Unknown` as a nonterminal notification and retries after 250 ms;

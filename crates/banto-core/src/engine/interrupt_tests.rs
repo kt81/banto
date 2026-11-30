@@ -269,7 +269,7 @@ fn overlapping_facts_are_decided_in_the_documented_order() {
     // A brigade being closed beats a manual relay.
     let mut rig = self::rig();
     rig.config.relay = RelayMode::Manual;
-    rig.state.closing.insert(BRIGADE, rig.at);
+    rig.state.closing.insert(BRIGADE, (rig.at).into());
     let obs = claude(&rig, running_turn());
     let cmds = tick(&mut rig, vec![obs], vec![request(2)]);
     assert_eq!(recorded(&cmds), [(2, NoPane, Some(InterruptWhy::Closing))]);
@@ -341,7 +341,7 @@ fn a_member_with_no_live_pane_is_answered_with_the_reason() {
 
     // Its brigade is being closed.
     let mut rig = self::rig();
-    rig.state.closing.insert(BRIGADE, rig.at);
+    rig.state.closing.insert(BRIGADE, (rig.at).into());
     let obs = claude(&rig, running_turn());
     let cmds = tick(&mut rig, vec![obs], vec![request(1)]);
     assert_eq!(recorded(&cmds), [(1, NoPane, Some(Closing))]);
