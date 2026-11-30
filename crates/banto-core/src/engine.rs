@@ -7222,7 +7222,7 @@ fn update_key(
             state.status = None;
             let mods = key.modifiers;
             // Every plain-char binding below fires only with no modifier
-            // held (`'B'` alone is the exception: a shifted letter arrives
+            // held (uppercase bindings are the exception: a shifted letter arrives
             // as the already-uppercased `Char` *plus* `SHIFT` set, not a
             // bare `Char('b')`) — a Ctrl/Alt-modified char is never one of
             // these bindings, just noise (e.g. the default prefix `C-b`
@@ -7290,7 +7290,9 @@ fn update_key(
                     state.set_status(format!("showing {}", reveal.label()), now);
                     Vec::new()
                 }
-                (KeyCode::Char('D'), Modifiers::NONE) => unarchive_selected(state, app, now),
+                (KeyCode::Char('D'), Modifiers::NONE | Modifiers::SHIFT) => {
+                    unarchive_selected(state, app, now)
+                }
                 (KeyCode::Char('p'), Modifiers::NONE) => toggle_pin(app),
                 (KeyCode::Char('d'), Modifiers::NONE) => {
                     app.open_confirm_archive_modal();
@@ -31647,6 +31649,35 @@ mod tests {
 
         assert!(app.modal().is_none());
         assert_eq!(state.prefix_armed, None);
+    }
+
+    #[test]
+    fn shifted_capital_d_restores_the_selected_archived_session() {
+        for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let mut archived = row("buried");
+            archived.archived = true;
+            let mut app = app_with(vec![archived]);
+            app.cycle_reveal();
+            app.cycle_reveal();
+
+            let cmds = update(
+                &mut state,
+                &mut app,
+                &brigade_config(),
+                Event::Input(InputEvent::Key(KeyEvent::new(KeyCode::Char('D'), mods))),
+                test_instant(),
+            );
+
+            assert_eq!(
+                cmds,
+                vec![Cmd::Store(StoreIntent::Unarchive {
+                    id: "buried".to_string(),
+                    title: "buried".to_string(),
+                })],
+                "modifiers: {mods:?}"
+            );
+        }
     }
 
     #[test]
