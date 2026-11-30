@@ -29245,7 +29245,7 @@ mod tests {
     fn a_prefix_arms_on_every_spelling_of_its_physical_key() {
         // crossterm's Unix parser reads 0x1C..=0x1F as Ctrl+'4'..'7'; Windows
         // reports Ctrl+^ as Ctrl+Shift+'6'.
-        let arming: [(&str, KeyCode, Modifiers); 12] = [
+        let arming: [(&str, KeyCode, Modifiers); 13] = [
             ("C-\\", KeyCode::Char('4'), Modifiers::CONTROL),
             ("C-\\", KeyCode::Char('\\'), Modifiers::CONTROL),
             ("C-]", KeyCode::Char('5'), Modifiers::CONTROL),
@@ -29253,6 +29253,9 @@ mod tests {
             ("C-^", KeyCode::Char('6'), ctrl_shift()),
             ("C-^", KeyCode::Char('^'), Modifiers::CONTROL),
             ("C-_", KeyCode::Char('7'), Modifiers::CONTROL),
+            // iTerm2 and Ghostty report Ctrl+- as the character with Ctrl, and
+            // the baseline of that key is the byte `C-_` is.
+            ("C-_", KeyCode::Char('-'), Modifiers::CONTROL),
             ("C-4", KeyCode::Char('\\'), Modifiers::CONTROL),
             ("C-b", KeyCode::Char('B'), Modifiers::CONTROL),
             ("C-@", KeyCode::Char(' '), Modifiers::CONTROL),

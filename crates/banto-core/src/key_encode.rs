@@ -166,6 +166,19 @@ pub(crate) fn ctrl_byte(c: char) -> Option<u8> {
         ']' => Some(0x1d),
         '^' => Some(0x1e),
         '_' => Some(0x1f),
+        // Ctrl+-, Ctrl+Shift+/ and Ctrl+Shift+\ are 0x1f, 0x7f and 0x1c at a
+        // terminal's baseline, and iTerm2 3.7.9 reports them as
+        // `ESC[27;5;45~`, `ESC[27;6;63~` and `ESC[27;6;124~` under xterm's
+        // modifyOtherKeys level 1 (measured on a US keyboard); Ghostty
+        // 1.4.0 sends `ESC[45;5u` and `ESC[124;5u` unasked. Each arrives as the
+        // character with Ctrl, so these arms keep the pane on the baseline byte.
+        // Deliberately no arm for the rest of that table: Ctrl+, . ; = 1 9 0 had
+        // the bare character at baseline, so the bare character is the right
+        // answer here, and Ctrl+Shift+` has the bare 0x60, no control byte, where
+        // terminals disagree. Completing the table would change those keys.
+        '-' => Some(0x1f),
+        '?' => Some(0x7f),
+        '|' => Some(0x1c),
         // crossterm's Unix parser reads the bytes 0x1C..=0x1F as Ctrl+'4'..'7'
         // (xterm sends those same bytes for Ctrl+4..7), so a Ctrl+\ ] ^ _ pressed
         // on macOS or Linux arrives as a digit. Without these arms the Ctrl is
@@ -311,6 +324,42 @@ mod tests {
             shift: true,
         };
         assert_eq!(bytes(KeyCode::Char('6'), ctrl_shift), vec![0x1e]);
+    }
+
+    #[test]
+    fn ctrl_minus_question_mark_and_pipe_send_the_bytes_a_terminal_sends_at_baseline() {
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            alt: false,
+            shift: true,
+        };
+        // `?` and `|` are the shifted characters of `/` and `\`; Shift must not
+        // keep the control byte from being chosen.
+        for (c, byte) in [('-', 0x1f), ('?', 0x7f), ('|', 0x1c)] {
+            for mods in [Modifiers::CONTROL, ctrl_shift] {
+                assert_eq!(bytes(KeyCode::Char(c), mods), vec![byte], "{c:?} {mods:?}");
+            }
+        }
+        // Without Ctrl they stay characters.
+        for c in ['-', '?', '|'] {
+            assert_eq!(
+                bytes(KeyCode::Char(c), Modifiers::NONE),
+                c.to_string().into_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_with_a_character_that_has_no_control_byte_stays_that_character() {
+        // The baseline of these under Ctrl is the bare character (iTerm2 3.7.9,
+        // measured); `~` has no control byte either.
+        for c in ['~', ',', '.', ';', '=', '1', '9', '0', '`'] {
+            assert_eq!(
+                bytes(KeyCode::Char(c), Modifiers::CONTROL),
+                c.to_string().into_bytes(),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]
