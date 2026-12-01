@@ -2517,6 +2517,30 @@ be typed in either spelling there.
 The box is at most 20 rows by 80 columns, and the list scrolls to keep the
 highlighted row visible.
 
+**The group dialog** (`g`).
+
+The dialog is one input line over a list of rows, and Enter does what the
+highlighted row says, never anything else. A row is one of three kinds, told
+apart by what it is and not by the text drawn for it, so a group may be named
+anything:
+
+- **A group**: the existing groups whose name contains what is typed (any case),
+  alphabetical. Enter puts the session in it.
+- **Create**: `+ new group "<typed>"`, offered as the first row whenever
+  something is typed and no group has exactly that name. "Exactly" is byte for
+  byte, as the store's names are unique: "Banto" can be created beside "banto".
+  Enter creates the group and puts the session in it.
+- **Leave** (`(no group)`): offered last, only with nothing typed and only for a
+  session that is in a group. Enter takes it out of its group.
+
+The highlight starts, and starts again after every edit, on the group whose name
+is exactly what is typed, else the first group in the list, else the Create row.
+So a fragment and Enter join the first group that contains it, a name no group
+contains is created, and creating a name that is part of another group's
+("banto" beside "banto-dev") is Up, then Enter. With nothing typed and no groups
+there are no rows and Enter does nothing. Ctrl+R renames and Ctrl+X deletes the
+highlighted group; on the Create and Leave rows they do nothing.
+
 **Keys** (one table: the list's keys first, then what the panes add):
 
 | Key | Action |

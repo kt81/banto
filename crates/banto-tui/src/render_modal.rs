@@ -15,8 +15,8 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use banto_core::app::{
-    GroupJoinState, GroupRenameState, Modal, NewSessionState, WorkerAgentPickerState,
-    WorkerPickerField, WorkerPickerFor,
+    GroupJoinRowView, GroupJoinState, GroupRenameState, LEAVE_GROUP_LABEL, Modal, NewSessionState,
+    WorkerAgentPickerState, WorkerPickerField, WorkerPickerFor,
 };
 use banto_core::engine::CloseReading;
 use banto_core::reading::{ReadingState, Tone, reading_area, reading_lines, reading_text_size};
@@ -700,7 +700,8 @@ fn render_confirm_kill_modal(frame: &mut Frame, title: &str, dismisses: Option<&
 
 /// Render the `g` group-join dialog: a one-line new-group-name input (same
 /// input/cursor convention as the search box and the new-session modal)
-/// above a substring-filtered list of existing groups to pick from instead.
+/// above a row that creates the typed name, when no group has exactly that name,
+/// and a substring-filtered list of existing groups to pick from instead.
 /// Ctrl+R/Ctrl+X (rename/delete the highlighted group — `App::open_group_
 /// rename_modal`/`open_confirm_group_delete_modal`) are named in the bottom
 /// hint even though they only do something on an existing-group row: a chord
@@ -738,19 +739,33 @@ fn render_group_join_modal(frame: &mut Frame, state: &GroupJoinState, area: Rect
         frame.set_cursor_position(Position::new(cursor_x, input_area.y));
     }
 
-    let candidates = state.candidates();
-    if candidates.is_empty() {
+    let rows = state.rows();
+    if rows.is_empty() {
         frame.render_widget(
-            Paragraph::new("No matching groups \u{2014} Enter creates a new one.")
+            Paragraph::new("No groups yet \u{2014} type a name to create one.")
                 .style(Style::default().fg(Color::DarkGray)),
             list_area,
         );
         return;
     }
 
-    let items: Vec<ListItem> = candidates
+    let items: Vec<ListItem> = rows
         .iter()
-        .map(|candidate| ListItem::new(truncate_to_width(candidate, list_area.width)))
+        .map(|row| match row {
+            GroupJoinRowView::Group(name) => {
+                ListItem::new(truncate_to_width(name, list_area.width))
+            }
+            GroupJoinRowView::Leave => {
+                ListItem::new(truncate_to_width(LEAVE_GROUP_LABEL, list_area.width))
+            }
+            // Drawn so that it cannot be taken for a group, whatever the group
+            // is called: the action first, in its own colour.
+            GroupJoinRowView::Create(name) => ListItem::new(truncate_to_width(
+                &format!("+ new group \"{name}\""),
+                list_area.width,
+            ))
+            .style(Style::default().fg(Color::Green)),
+        })
         .collect();
     let list = List::new(items).highlight_style(Style::default().add_modifier(Modifier::REVERSED));
     let mut list_state = ListState::default();
@@ -1480,5 +1495,79 @@ mod tests {
         let (visible, cursor_col) = windowed_view("aあb", 2, 10);
         assert_eq!(visible, "aあb");
         assert_eq!(cursor_col, 3);
+    }
+
+    /// The `g` dialog for one session over groups with these names, `text` typed,
+    /// drawn into a 50x10 box: its text, and the style of the create row's `+`.
+    fn draw_group_dialog(groups: &[&str], text: &str) -> (String, Option<(Color, Modifier)>) {
+        use banto_core::model::{Activity, AgeBucket, SessionRow};
+
+        let session = SessionRow {
+            id: "a".to_string(),
+            agent: AgentKind::ClaudeCode,
+            title: Some("Alpha".to_string()),
+            cwd: None,
+            dialog_open: false,
+            activity: Activity::Idle(AgeBucket::Older),
+            is_agent: false,
+            preview: None,
+            mtime: std::time::SystemTime::UNIX_EPOCH,
+            size: 0,
+            source_archived: false,
+            archived: false,
+        };
+        let groups = groups
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (i as i64 + 1, name.to_string()))
+            .collect();
+        let mut app = App::new(vec![session]).with_groups(groups, Default::default());
+        app.set_viewport_height(10);
+        app.open_group_join_modal();
+        for c in text.chars() {
+            app.modal_push_char(c);
+        }
+        let Some(Modal::GroupJoin(state)) = app.modal() else {
+            panic!("expected an open group-join modal");
+        };
+        let area = Rect::new(0, 0, 50, 10);
+        let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
+        terminal
+            .draw(|frame| render_group_join_modal(frame, state, area))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text = buffer_text(&buffer);
+        // Every glyph here is one cell wide, so a char index is a column.
+        let create_style = text.lines().enumerate().find_map(|(y, line)| {
+            let x = line[..line.find("+ new group")?].chars().count();
+            let cell = buffer.cell((x as u16, y as u16))?;
+            Some((cell.fg, cell.modifier))
+        });
+        (text, create_style)
+    }
+
+    #[test]
+    fn group_dialog_draws_the_create_row_as_an_action_above_the_group_that_contains_the_name() {
+        let (text, create_style) = draw_group_dialog(&["banto-dev"], "banto");
+
+        let create = text.find("+ new group \"banto\"").expect(&text);
+        let group = text.find("banto-dev").expect(&text);
+        assert!(create < group, "the create row is above the group:\n{text}");
+        // Green, so it is not read as one more group name; not the highlighted
+        // row (that is the group), so not reversed.
+        let (color, modifier) = create_style.expect(&text);
+        assert_eq!(color, Color::Green);
+        assert!(!modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn group_dialog_with_nothing_to_choose_says_to_type_a_name() {
+        let (text, _) = draw_group_dialog(&[], "");
+
+        assert!(
+            text.contains("No groups yet \u{2014} type a name to create one."),
+            "{text}"
+        );
+        assert!(!text.contains("Enter creates a new one"), "{text}");
     }
 }

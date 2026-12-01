@@ -13806,6 +13806,7 @@ mod planner_tests;
 mod tests {
     use std::path::PathBuf;
 
+    use crate::app::GroupJoinRowView;
     use crate::config::GoinkyoAgentSetting;
     use crate::model::{Activity, StoredMemberLayout};
     use crate::screen::Screen;
@@ -17902,6 +17903,88 @@ mod tests {
         assert!(matches!(app.modal(), Some(Modal::GroupJoin(_))));
     }
 
+    /// The `g` dialog over one group, "banto-dev", with `text` typed: the create
+    /// row is above the group that contains it.
+    fn group_dialog_with_banto_dev(text: &str) -> (EmporiumState, App) {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = App::new(vec![row("a")])
+            .with_groups(vec![(1, "banto-dev".to_string())], HashMap::new());
+        app.set_viewport_height(10);
+        app.open_group_join_modal();
+        type_into_modal(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            test_instant(),
+            text,
+        );
+        (state, app)
+    }
+
+    #[test]
+    fn ctrl_r_and_ctrl_x_on_the_create_row_are_noops() {
+        let (mut state, mut app) = group_dialog_with_banto_dev("banto");
+        let brigade = brigade_config();
+        let now = test_instant();
+        press_key(&mut state, &mut app, &brigade, now, KeyCode::Up); // onto the create row
+        assert!(matches!(
+            app.modal_group_join_target(),
+            Some(GroupJoinTarget::New(_))
+        ));
+
+        for chord in ['r', 'x'] {
+            let cmds = update(&mut state, &mut app, &brigade, ctrl_key(chord), now);
+
+            assert!(cmds.is_empty());
+            assert!(
+                matches!(app.modal(), Some(Modal::GroupJoin(_))),
+                "Ctrl+{chord} names no group on the create row"
+            );
+        }
+    }
+
+    #[test]
+    fn confirming_the_create_row_issues_the_join_group_cmd_a_name_nobody_has_issues() {
+        let brigade = brigade_config();
+        let now = test_instant();
+        let creates_banto = vec![Cmd::Store(StoreIntent::JoinGroup {
+            session_id: "a".to_string(),
+            target: GroupJoinTargetData::New("banto".to_string()),
+        })];
+
+        // Through the create row, above the group that contains the name.
+        let (mut state, mut app) = group_dialog_with_banto_dev("banto");
+        press_key(&mut state, &mut app, &brigade, now, KeyCode::Up);
+        let through_the_row = press_enter(&mut state, &mut app, &brigade, now);
+        assert_eq!(through_the_row, creates_banto);
+        assert!(app.modal().is_none());
+
+        // The way it always was: no group contains the name, so the create row
+        // is the only one.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with_one_group();
+        app.open_group_join_modal();
+        type_into_modal(&mut state, &mut app, &brigade, now, "banto");
+        let alone = press_enter(&mut state, &mut app, &brigade, now);
+        assert_eq!(alone, creates_banto);
+        assert!(app.modal().is_none());
+    }
+
+    #[test]
+    fn enter_on_a_fragment_still_joins_the_group_that_contains_it() {
+        let (mut state, mut app) = group_dialog_with_banto_dev("banto");
+
+        let cmds = press_enter(&mut state, &mut app, &brigade_config(), test_instant());
+
+        assert_eq!(
+            cmds,
+            vec![Cmd::Store(StoreIntent::JoinGroup {
+                session_id: "a".to_string(),
+                target: GroupJoinTargetData::Existing(1, "banto-dev".to_string()),
+            })]
+        );
+    }
+
     #[test]
     fn confirming_group_rename_issues_a_rename_group_store_cmd_and_closes_the_modal() {
         let mut state = EmporiumState::new(PrefixKey::default());
@@ -17981,7 +18064,7 @@ mod tests {
         let Some(Modal::GroupJoin(gstate)) = app.modal() else {
             panic!("expected an open group-join modal");
         };
-        assert_eq!(gstate.candidates(), vec!["projects"]);
+        assert_eq!(gstate.rows(), vec![GroupJoinRowView::Group("projects")]);
     }
 
     #[test]
@@ -18008,8 +18091,8 @@ mod tests {
             panic!("expected an open group-join modal");
         };
         assert_eq!(
-            gstate.candidates(),
-            vec!["work"],
+            gstate.rows(),
+            vec![GroupJoinRowView::Group("work")],
             "a failed rename must not touch the cached name"
         );
     }
@@ -18036,7 +18119,7 @@ mod tests {
         let Some(Modal::GroupJoin(gstate)) = app.modal() else {
             panic!("expected an open group-join modal");
         };
-        assert!(gstate.candidates().is_empty());
+        assert!(gstate.rows().is_empty());
     }
 
     #[test]

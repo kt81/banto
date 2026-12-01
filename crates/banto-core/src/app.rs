@@ -247,14 +247,15 @@ pub struct GroupJoinState {
     /// Every existing group, alphabetical (same order as `App::groups`) —
     /// captured once when the modal opens.
     candidates: Vec<(GroupId, String)>,
-    /// What the user has typed so far (a new group name, unless it matches
-    /// an existing one — see [`Self::target`]).
+    /// What the user has typed so far: the name [`GroupJoinRow::Create`] would
+    /// give a new group, and what the group rows are filtered by.
     input: String,
     /// Char-index position of the text cursor within `input` (0..=its char
     /// length); see [`Self::push_char`]/[`Self::move_cursor_left`] etc.
     cursor: usize,
-    /// The rows currently offered, in display order — the groups whose name
-    /// contains `input` (case-insensitive), plus [`GroupJoinRow::Leave`]
+    /// The rows currently offered, in display order — [`GroupJoinRow::Create`]
+    /// first when the input names no existing group exactly, the groups whose
+    /// name contains `input` (case-insensitive), then [`GroupJoinRow::Leave`]
     /// when it applies.
     filtered: Vec<GroupJoinRow>,
     /// Selected position within `filtered`.
@@ -270,7 +271,23 @@ pub struct GroupJoinState {
 enum GroupJoinRow {
     /// The group at this index in `candidates`.
     Group(usize),
+    /// Make a new group named after the input and put the session in it.
+    Create,
     /// Take the session out of its group without putting it in another.
+    Leave,
+}
+
+/// A row of the group-join dialog as the renderer sees it: which kind it is, and
+/// the text a group row or the create row stands for. What a row *says* is the
+/// renderer's; what Enter does with it is [`GroupJoinTarget`]'s, decided by the
+/// variant alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupJoinRowView<'a> {
+    /// An existing group, by name.
+    Group(&'a str),
+    /// Create a group with this name, the input as typed.
+    Create(&'a str),
+    /// Leave the session's group; drawn as [`LEAVE_GROUP_LABEL`].
     Leave,
 }
 
@@ -314,15 +331,41 @@ impl GroupJoinState {
             .filter(|(_, (_, name))| needle.is_empty() || name.to_lowercase().contains(&needle))
             .map(|(i, _)| GroupJoinRow::Group(i))
             .collect();
+        // Byte for byte, not folded like the filter: the store's names are
+        // unique byte for byte (`groups.name`), so "Banto" is a new group
+        // beside "banto".
+        let exact = self
+            .candidates
+            .iter()
+            .position(|(_, name)| *name == self.input);
+        // Without it a name that is part of an existing one ("banto" beside
+        // "banto-dev") could never be created: the filter keeps the longer
+        // group on offer and Enter would join it. First, so that it is one Up
+        // from wherever the highlight starts.
+        if !self.input.is_empty() && exact.is_none() {
+            self.filtered.insert(0, GroupJoinRow::Create);
+        }
         // Offered only with the input empty, and last. Typing means the user
         // is naming a group — an existing one or a new one — and a row that
         // removed them from their group instead would be reachable by typing
-        // a name that happens to match its label. Last, so the selection this
-        // resets to is a group whenever there is one.
+        // a name that happens to match its label. Last, so the highlight below
+        // is a group whenever there is one.
         if self.grouped && self.input.is_empty() {
             self.filtered.push(GroupJoinRow::Leave);
         }
-        self.selected = 0;
+        // The group the input spells out, else the first group, else — nothing
+        // typed matches — the row that creates it, so Enter on a name nobody has
+        // used creates it. A fragment still joins the first group it is part of;
+        // creating is the one row up.
+        self.selected = self
+            .filtered
+            .iter()
+            .position(|row| matches!(row, GroupJoinRow::Group(i) if Some(*i) == exact))
+            .or_else(|| {
+                (self.filtered.iter()).position(|row| matches!(row, GroupJoinRow::Group(_)))
+            })
+            .or_else(|| (self.filtered.iter()).position(|row| matches!(row, GroupJoinRow::Create)))
+            .unwrap_or(0);
     }
 
     fn push_char(&mut self, c: char) {
@@ -388,38 +431,38 @@ impl GroupJoinState {
         &self.input
     }
 
-    /// The rows on offer, in display order: existing group names matching
-    /// the input, alphabetical, then [`LEAVE_GROUP_LABEL`] when leaving is
-    /// offered.
-    pub fn candidates(&self) -> Vec<&str> {
+    /// The rows on offer, in display order: the create row when the input is
+    /// not the name of a group, the existing groups whose name contains the
+    /// input, alphabetical, then the leave row when leaving is offered.
+    pub fn rows(&self) -> Vec<GroupJoinRowView<'_>> {
         self.filtered
             .iter()
             .map(|row| match row {
-                GroupJoinRow::Group(i) => self.candidates[*i].1.as_str(),
-                GroupJoinRow::Leave => LEAVE_GROUP_LABEL,
+                GroupJoinRow::Group(i) => GroupJoinRowView::Group(self.candidates[*i].1.as_str()),
+                GroupJoinRow::Create => GroupJoinRowView::Create(&self.input),
+                GroupJoinRow::Leave => GroupJoinRowView::Leave,
             })
             .collect()
     }
 
-    /// Position within [`Self::candidates`] that's highlighted, or `None`
-    /// when nothing matches.
+    /// Position within [`Self::rows`] that's highlighted, or `None` when there
+    /// are no rows (nothing typed, no groups, nothing to leave).
     pub fn selected(&self) -> Option<usize> {
         (!self.filtered.is_empty()).then_some(self.selected)
     }
 
-    /// What confirming right now would do: join the highlighted existing
-    /// group if any match, otherwise create a new one named after the raw
-    /// input (`None` if that's empty too — nothing to confirm).
+    /// What confirming right now would do: exactly what the highlighted row
+    /// says. `None` when there is no row, which is when there is nothing to
+    /// confirm.
     fn target(&self) -> Option<GroupJoinTarget> {
-        match self.filtered.get(self.selected) {
-            Some(GroupJoinRow::Group(i)) => {
+        Some(match self.filtered.get(self.selected)? {
+            GroupJoinRow::Group(i) => {
                 let (id, name) = &self.candidates[*i];
-                return Some(GroupJoinTarget::Existing(*id, name.clone()));
+                GroupJoinTarget::Existing(*id, name.clone())
             }
-            Some(GroupJoinRow::Leave) => return Some(GroupJoinTarget::Leave),
-            None => {}
-        }
-        (!self.input.is_empty()).then(|| GroupJoinTarget::New(self.input.clone()))
+            GroupJoinRow::Create => GroupJoinTarget::New(self.input.clone()),
+            GroupJoinRow::Leave => GroupJoinTarget::Leave,
+        })
     }
 }
 
@@ -5156,7 +5199,7 @@ mod tests {
             panic!("expected an open group-join modal");
         };
         // Alphabetical, same as `with_groups` sorts them.
-        assert_eq!(state.candidates(), vec!["play", "work"]);
+        assert_eq!(state.rows(), vec![V::Group("play"), V::Group("work")]);
         assert_eq!(state.session_id(), "a");
 
         app.close_modal();
@@ -5194,6 +5237,8 @@ mod tests {
 
     // --- leaving a group (the `(no group)` row) ---------------------------
 
+    type V<'a> = GroupJoinRowView<'a>;
+
     fn app_with_one_group() -> App {
         let mut app = App::new(vec![row("a", "Alpha", "")])
             .with_groups(vec![(1, "work".to_string())], HashMap::new());
@@ -5211,17 +5256,17 @@ mod tests {
             panic!("expected an open group-join modal");
         };
         assert_eq!(
-            state.candidates(),
-            vec!["work"],
+            state.rows(),
+            vec![V::Group("work")],
             "a row that would do nothing is worse than no row"
         );
     }
 
     #[test]
     fn leaving_is_offered_last_so_opening_and_confirming_never_removes_a_group() {
-        // The reason it is last: the selection resets to the top on every
-        // refilter, so a first-position row would make `g` then Enter — the
-        // fastest thing a hand does — mean "take this out of its group".
+        // The reason it is last: the highlight starts on the first group on
+        // every refilter, so a first-position row would make `g` then Enter —
+        // the fastest thing a hand does — mean "take this out of its group".
         let mut app = app_with_one_group();
         app.set_session_group_cache("a", 1, "work".to_string());
 
@@ -5230,7 +5275,7 @@ mod tests {
         let Some(Modal::GroupJoin(state)) = app.modal() else {
             panic!("expected an open group-join modal");
         };
-        assert_eq!(state.candidates(), vec!["work", LEAVE_GROUP_LABEL]);
+        assert_eq!(state.rows(), vec![V::Group("work"), V::Leave]);
         assert_eq!(state.selected(), Some(0));
         assert!(matches!(
             app.modal_group_join_target(),
@@ -5270,7 +5315,8 @@ mod tests {
         let Some(Modal::GroupJoin(state)) = app.modal() else {
             panic!("expected an open group-join modal");
         };
-        assert!(state.candidates().is_empty(), "{:?}", state.candidates());
+        // Only the row that creates it: no Leave row, and nothing else matches.
+        assert_eq!(state.rows(), vec![V::Create("notes")]);
         match app.modal_group_join_target() {
             Some(GroupJoinTarget::New(name)) => assert_eq!(name, "notes"),
             other => panic!("typing names a group: {other:?}"),
@@ -5293,7 +5339,176 @@ mod tests {
         let Some(Modal::GroupJoin(state)) = app.modal() else {
             panic!("expected an open group-join modal");
         };
-        assert_eq!(state.candidates(), vec!["work", LEAVE_GROUP_LABEL]);
+        assert_eq!(state.rows(), vec![V::Group("work"), V::Leave]);
+    }
+
+    // --- creating a group whose name is part of another's (the create row) ---
+
+    /// The `g` dialog for session `a`, opened over groups with these ids and
+    /// names.
+    fn group_dialog(groups: &[(GroupId, &str)]) -> App {
+        let groups = groups.iter().map(|(id, n)| (*id, n.to_string())).collect();
+        let mut app = App::new(vec![row("a", "Alpha", "")]).with_groups(groups, HashMap::new());
+        app.set_viewport_height(10);
+        app.open_group_join_modal();
+        app
+    }
+
+    fn type_into_group_dialog(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.modal_push_char(c);
+        }
+    }
+
+    fn group_dialog_state(app: &App) -> &GroupJoinState {
+        let Some(Modal::GroupJoin(state)) = app.modal() else {
+            panic!("expected an open group-join modal");
+        };
+        state
+    }
+
+    fn join_target_is_new(app: &App, name: &str) -> bool {
+        matches!(app.modal_group_join_target(), Some(GroupJoinTarget::New(n)) if n == name)
+    }
+
+    #[test]
+    fn a_name_inside_an_existing_one_is_created_with_up_then_enter() {
+        let mut app = group_dialog(&[(1, "banto-dev")]);
+
+        type_into_group_dialog(&mut app, "banto");
+
+        let state = group_dialog_state(&app);
+        assert_eq!(
+            state.rows(),
+            vec![V::Create("banto"), V::Group("banto-dev")]
+        );
+        // A fragment and Enter still join the first group it is part of.
+        assert_eq!(state.selected(), Some(1));
+        assert!(matches!(
+            app.modal_group_join_target(),
+            Some(GroupJoinTarget::Existing(1, name)) if name == "banto-dev"
+        ));
+        // Creating the name is the one row up.
+        app.modal_select_prev();
+        assert!(join_target_is_new(&app, "banto"));
+        // Typing on starts the highlight over on the group.
+        type_into_group_dialog(&mut app, "-");
+        assert_eq!(group_dialog_state(&app).selected(), Some(1));
+    }
+
+    #[test]
+    fn a_name_that_is_a_whole_group_highlights_that_group_not_the_first_to_contain_it() {
+        // Sorted, "banto-dev" comes first and also contains "dev".
+        let mut app = group_dialog(&[(1, "banto-dev"), (2, "dev")]);
+
+        type_into_group_dialog(&mut app, "dev");
+
+        let state = group_dialog_state(&app);
+        assert_eq!(state.rows(), vec![V::Group("banto-dev"), V::Group("dev")]);
+        assert_eq!(state.selected(), Some(1));
+        assert!(matches!(
+            app.modal_group_join_target(),
+            Some(GroupJoinTarget::Existing(2, name)) if name == "dev"
+        ));
+    }
+
+    #[test]
+    fn an_exact_name_offers_no_create_row_but_a_name_that_differs_in_case_does() {
+        // The store keeps names unique byte for byte, so "Banto" is a new group
+        // next to "banto".
+        let mut app = group_dialog(&[(1, "banto")]);
+
+        type_into_group_dialog(&mut app, "banto");
+        assert_eq!(group_dialog_state(&app).rows(), vec![V::Group("banto")]);
+
+        for _ in "banto".chars() {
+            app.modal_backspace();
+        }
+        type_into_group_dialog(&mut app, "Banto");
+        let state = group_dialog_state(&app);
+        assert_eq!(state.rows(), vec![V::Create("Banto"), V::Group("banto")]);
+        assert_eq!(
+            state.selected(),
+            Some(1),
+            "the fragment rule: join the match"
+        );
+        app.modal_select_prev();
+        assert!(join_target_is_new(&app, "Banto"));
+    }
+
+    #[test]
+    fn a_name_no_group_contains_is_the_only_row_and_is_highlighted() {
+        let mut app = group_dialog(&[(1, "work")]);
+
+        type_into_group_dialog(&mut app, "brand-new");
+
+        let state = group_dialog_state(&app);
+        assert_eq!(state.rows(), vec![V::Create("brand-new")]);
+        assert_eq!(state.selected(), Some(0));
+        assert!(join_target_is_new(&app, "brand-new"));
+
+        // Nor does it need a group to exist at all.
+        let mut app = group_dialog(&[]);
+        type_into_group_dialog(&mut app, "first");
+        assert_eq!(group_dialog_state(&app).rows(), vec![V::Create("first")]);
+        assert!(join_target_is_new(&app, "first"));
+    }
+
+    #[test]
+    fn nothing_typed_and_nothing_to_choose_has_no_rows_and_nothing_to_confirm() {
+        let app = group_dialog(&[]);
+
+        let state = group_dialog_state(&app);
+        assert!(state.rows().is_empty());
+        assert_eq!(state.selected(), None);
+        assert!(app.modal_group_join_target().is_none());
+    }
+
+    #[test]
+    fn the_create_row_and_the_leave_row_are_never_offered_together() {
+        let mut app = group_dialog(&[(1, "work")]);
+        app.set_session_group_cache("a", 1, "work".to_string());
+        app.close_modal();
+        app.open_group_join_modal();
+
+        let rows_with = |app: &App| {
+            let rows = group_dialog_state(app).rows();
+            (
+                rows.iter().any(|r| matches!(r, V::Create(_))),
+                rows.contains(&V::Leave),
+            )
+        };
+        assert_eq!(rows_with(&app), (false, true), "nothing typed: only Leave");
+        // Every prefix of a name that ends as the group's own, and beyond it.
+        for c in "work-x".chars() {
+            app.modal_push_char(c);
+            let (create, leave) = rows_with(&app);
+            assert!(!leave, "typing takes Leave away");
+            assert_eq!(
+                create,
+                group_dialog_state(&app).input() != "work",
+                "Create is there unless the input is a group's whole name"
+            );
+        }
+        for _ in "work-x".chars() {
+            app.modal_backspace();
+        }
+        assert_eq!(rows_with(&app), (false, true), "emptied: Leave is back");
+    }
+
+    #[test]
+    fn rename_and_delete_do_nothing_on_the_create_row() {
+        let mut app = group_dialog(&[(1, "banto-dev")]);
+        type_into_group_dialog(&mut app, "banto");
+        app.modal_select_prev(); // onto the create row
+
+        app.open_group_rename_modal();
+        assert!(matches!(app.modal(), Some(Modal::GroupJoin(_))));
+        app.open_confirm_group_delete_modal();
+        assert!(
+            matches!(app.modal(), Some(Modal::GroupJoin(_))),
+            "the create row names no group to rename or delete"
+        );
     }
 
     #[test]
@@ -5308,8 +5523,8 @@ mod tests {
             panic!("expected an open group-join modal");
         };
         assert_eq!(
-            state.candidates(),
-            vec!["work"],
+            state.rows(),
+            vec![V::Group("work")],
             "no longer grouped, so nothing to leave — and the group itself stays on offer"
         );
     }
@@ -5327,7 +5542,7 @@ mod tests {
             panic!("expected an open group-join modal");
         };
         // The session is in a group now, so leaving one is on offer too.
-        assert_eq!(state.candidates(), vec!["work", LEAVE_GROUP_LABEL]);
+        assert_eq!(state.rows(), vec![V::Group("work"), V::Leave]);
         app.close_modal();
 
         // Joining a brand-new group id adds it to the known-groups cache.
@@ -5336,7 +5551,10 @@ mod tests {
         let Some(Modal::GroupJoin(state)) = app.modal() else {
             panic!("expected an open group-join modal");
         };
-        assert_eq!(state.candidates(), vec!["play", "work", LEAVE_GROUP_LABEL]);
+        assert_eq!(
+            state.rows(),
+            vec![V::Group("play"), V::Group("work"), V::Leave]
+        );
     }
 
     // --- renaming/deleting a group from the `g` dialog (Ctrl+R/Ctrl+X) -----
@@ -5444,7 +5662,7 @@ mod tests {
         let Some(Modal::GroupJoin(state)) = app.modal() else {
             panic!("expected an open group-join modal");
         };
-        assert_eq!(state.candidates(), vec!["aaa", "aaa-then"]);
+        assert_eq!(state.rows(), vec![V::Group("aaa"), V::Group("aaa-then")]);
     }
 
     #[test]
@@ -5459,10 +5677,10 @@ mod tests {
             panic!("expected an open group-join modal");
         };
         assert!(
-            state.candidates().is_empty(),
+            state.rows().is_empty(),
             "the deleted group is gone, and session \"a\" (now ungrouped) has nothing left \
              to leave either: {:?}",
-            state.candidates()
+            state.rows()
         );
     }
 
@@ -5590,6 +5808,6 @@ mod tests {
         let Some(Modal::GroupJoin(state)) = app.modal() else {
             panic!("expected an open group-join modal");
         };
-        assert_eq!(state.candidates(), vec!["alpha", "zeta"]);
+        assert_eq!(state.rows(), vec![V::Group("alpha"), V::Group("zeta")]);
     }
 }
