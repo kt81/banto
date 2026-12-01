@@ -1006,6 +1006,16 @@ a Goinkyo that ask for the same word are two answers and two lines.
 The effort has no resolution step: whatever the fields or the config hold goes into
 the `-c` as it is.
 
+**The default Worker briefing and its sources.** The default `worker_prompt` asks a
+Worker to report what it checked and how, and to say which source each claim about
+the repository rests on: `git show HEAD:<path>` for what is committed, and the
+working tree only for files the Director has asked it to edit or review. It does not
+forbid the working tree: a tree can be mid-write, and reading one as if it were
+settled misleads a brigade, but a Worker has to be able to review a change before it
+is committed. A `worker_prompt` set in `config.toml` replaces the whole default.
+"Decision (2026-11-14): the default Worker briefing says where each claim rests, not
+that the working tree is forbidden" says why.
+
 **Role briefing delivery differs by product.** `director_prompt`,
 `worker_prompt`, and `goinkyo_prompt` all render the same template,
 substituting `{brigade}` (the brigade id), `{token}` (this member's own
