@@ -79,13 +79,13 @@ use session::{activity_tag, load_rows, thresholds_from};
 struct Cli {
     /// Override the Claude home directory (default: config, else
     /// $CLAUDE_CONFIG_DIR, else ~/.claude). Read-only: banto never writes
-    /// under this path.
+    /// under this path. A leading ~ is the home directory.
     #[arg(long, global = true, value_name = "PATH")]
     claude_home: Option<PathBuf>,
 
     /// Override the Codex home directory (default: config, else
     /// $CODEX_HOME, else ~/.codex). Read-only: banto never writes under
-    /// this path.
+    /// this path. A leading ~ is the home directory.
     #[arg(long, global = true, value_name = "PATH")]
     codex_home: Option<PathBuf>,
 
@@ -93,7 +93,8 @@ struct Cli {
     /// $BANTO_CONFIG and the XDG/~/.config/platform-default search. Every
     /// config file must parse or banto does not start; this one must also
     /// exist (a bad path is a startup error, not a silent fallback to
-    /// defaults), where a file banto looks for itself may be absent.
+    /// defaults), where a file banto looks for itself may be absent. A
+    /// leading ~ is the home directory.
     #[arg(
         long,
         global = true,

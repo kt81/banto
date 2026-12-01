@@ -146,9 +146,10 @@ conversation text; still real session metadata, so keep them out of any reposito
   (`[brigade."claude"]`), which banto reads (a dotted key comes back under its dotted
   name, which nothing looks up). A file written that way reads as if the keys were
   absent, so section 4 expects the built-ins. An explicit file (`--config FILE`, else
-  `$BANTO_CONFIG`, even when empty) is used as it is: when it is missing, section 4 says
-  so and the built-in defaults are used, as banto's strict startup would refuse to run
-  and not read another file. Without one, the first of `$XDG_CONFIG_HOME/banto/` and
+  `$BANTO_CONFIG`, even when empty) is used after a leading `~` or `~/` (`~\` on Windows)
+  is read as the home directory, as banto reads it (`~user` is not expanded): when it is
+  missing, section 4 says so and the built-in defaults are used, as banto's strict startup
+  would refuse to run and not read another file. Without one, the first of `$XDG_CONFIG_HOME/banto/` and
   `~/.config/banto/` that exists, then `%APPDATA%\banto\` on Windows or Application
   Support on macOS. An empty string in the file means banto passes no flag, read as
   nothing expected; then the built-in defaults, copied from

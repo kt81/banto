@@ -483,6 +483,8 @@ When banto writes a notification, the banner names the session or brigade by its
 
 `--claude-home`/`--codex-home` and the `claude_home`/`codex_home` keys change which home banto lists and resumes from. They do not change what the agent in a pane reads, because banto never sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`: that agent uses the variable, or `~/.claude` / `~/.codex`. When the two differ, or the variable is a relative path, banto says so once at startup on the status line, naming both locations.
 
+A leading `~` is your home directory in `claude_home`, `codex_home`, `db_path`, `data_dir` and the `[agent_binaries]` entries, in `--config`, `--claude-home`, `--codex-home` and `--data-dir`, and in `$BANTO_CONFIG` and `$BANTO_DATA_DIR`. banto expands it itself, because PowerShell hands `~/x` over as typed. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `~user` are not expanded. If no home directory can be found, a `~` is a startup error; write `./~/x` for a directory really named `~`.
+
 ## Further reading
 
 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) holds the design and requirements,

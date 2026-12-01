@@ -78,25 +78,53 @@ pub fn is_path_like(input: &str, rules: PathRules) -> bool {
     drive || (first == Some('\\') && second == Some('\\'))
 }
 
-/// The directory `input` names: `~` read as `home` where it is spelled as one,
-/// then written back through [`Path::components`], which drops repeated and
-/// trailing separators and the `.` segments, so `C:/a\\b/` and `C:\a\b` are the
-/// same value and the one string every later comparison and title uses.
+/// What [`expand_home`] found in a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HomeExpansion {
+    /// Not a home spelling: `~user`, `~x`, or no `~` at all. The caller keeps
+    /// the text as written.
+    NotHome,
+    /// `~` alone or `~` and a separator, read as the home directory.
+    Expanded(PathBuf),
+    /// A home spelling with no home directory to read it as. Keeping it would
+    /// name a directory really called `~`, a different place from the one meant,
+    /// so what refusing it looks like is the caller's to decide.
+    HomeUnknown,
+}
+
+/// `input` with a leading `~` or `~` and a separator replaced by `home`. The rest
+/// is joined after its leading separators are trimmed, so `~//x` is `<home>/x`
+/// and never the `/x` that `join` makes of an absolute rest. Nothing else is
+/// touched: no separator is respelled and nothing is collapsed, so a path
+/// written one way stays that way (the collapsing is [`resolve`]'s).
+pub fn expand_home(input: &str, home: Option<&Path>, rules: PathRules) -> HomeExpansion {
+    let Some(rest) = tilde_rest(input, rules) else {
+        return HomeExpansion::NotHome;
+    };
+    let Some(home) = home else {
+        return HomeExpansion::HomeUnknown;
+    };
+    let rest = rest.trim_start_matches(|c| rules.is_separator(c));
+    HomeExpansion::Expanded(if rest.is_empty() {
+        home.to_path_buf()
+    } else {
+        home.join(rest)
+    })
+}
+
+/// The directory `input` names: `~` read as `home` where it is spelled as one
+/// ([`expand_home`]), then written back through [`Path::components`], which drops
+/// repeated and trailing separators and the `.` segments, so `C:/a\\b/` and
+/// `C:\a\b` are the same value and the one string every later comparison and
+/// title uses.
 ///
 /// The separator rules of the *host* decide how `components` reads the rest;
 /// `rules` only decides where `~` is a home. With no home known, `~` stays as
 /// typed and the directory check reports it as the missing directory it is.
 pub fn resolve(input: &str, home: Option<&Path>, rules: PathRules) -> PathBuf {
-    let expanded = match (tilde_rest(input, rules), home) {
-        (Some(rest), Some(home)) => {
-            let rest = rest.trim_start_matches(|c| rules.is_separator(c));
-            if rest.is_empty() {
-                home.to_path_buf()
-            } else {
-                home.join(rest)
-            }
-        }
-        _ => PathBuf::from(input),
+    let expanded = match expand_home(input, home, rules) {
+        HomeExpansion::Expanded(path) => path,
+        HomeExpansion::NotHome | HomeExpansion::HomeUnknown => PathBuf::from(input),
     };
     expanded.components().collect()
 }
@@ -314,6 +342,29 @@ mod tests {
         assert_eq!(resolve("a/~", Some(home), UNIX), PathBuf::from("a/~"));
         // `\` is no separator on Unix, so `~\a` is a name and not the home.
         assert_eq!(resolve("~\\a", Some(home), UNIX), PathBuf::from("~\\a"));
+    }
+
+    #[test]
+    fn expand_home_says_which_of_three_a_path_is_and_respells_nothing() {
+        let home = Path::new("/h/me");
+        let expanded = |text: &str, rules| match expand_home(text, Some(home), rules) {
+            HomeExpansion::Expanded(path) => path,
+            other => panic!("{text}: {other:?}"),
+        };
+        assert_eq!(expanded("~", UNIX), PathBuf::from("/h/me"));
+        // The rest is joined as written: no collapsing, a trailing separator
+        // kept. That is what `resolve` adds on top.
+        assert_eq!(expanded("~/a//b/", UNIX), Path::new("/h/me").join("a//b/"));
+        assert_eq!(expanded("~//a", UNIX), Path::new("/h/me").join("a"));
+        assert_eq!(expanded("~\\a", WIN), Path::new("/h/me").join("a"));
+        for text in ["~me/a", "a/~", "./~/a", "/x", "", "~\\a"] {
+            let rules = if text == "~\\a" { UNIX } else { WIN };
+            assert_eq!(expand_home(text, Some(home), rules), HomeExpansion::NotHome);
+            assert_eq!(expand_home(text, None, rules), HomeExpansion::NotHome);
+        }
+        for text in ["~", "~/", "~/a"] {
+            assert_eq!(expand_home(text, None, UNIX), HomeExpansion::HomeUnknown);
+        }
     }
 
     #[test]

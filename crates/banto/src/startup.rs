@@ -12,6 +12,18 @@
 //! An empty path is left as it is (it has never named the working directory), and
 //! so is every relative path when the working directory cannot be read.
 //!
+//! A leading `~` (alone, or followed by a separator) in a path banto reads is the
+//! home directory, and is expanded before anything else looks at the path
+//! ([`expand_tilde`]): in `claude_home`, `codex_home`, `db_path`, `data_dir` and
+//! the two `[agent_binaries]` entries of the config, in `--config`,
+//! `--claude-home`, `--codex-home`, `--db-path` and `--data-dir`, and in
+//! `BANTO_CONFIG` and `BANTO_DATA_DIR`. PowerShell hands all of these over
+//! unexpanded, so without this a `~/x` would be the directory `~` under the
+//! working directory. The agents' own variables (`CLAUDE_CONFIG_DIR`,
+//! `CODEX_HOME`) and `XDG_CONFIG_HOME` are not expanded: banto must read what the
+//! agent reads. With no home known, a strict resolution refuses a `~` and the
+//! hook's lenient one takes that path as absent.
+//!
 //! The data directory has four sources, in this order: the hidden `--data-dir`
 //! flag (what a parent hands down), `BANTO_DATA_DIR`, the config's `data_dir`,
 //! the platform's `<data_local>/banto`. It is refused when empty or inside an
@@ -33,6 +45,7 @@ use anyhow::{Context, Result};
 
 use banto_core::config::Config;
 use banto_core::model::AgentKind;
+use banto_core::path_completion::{HomeExpansion, PathRules, expand_home};
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_home::CodexHome;
 use banto_io::config as io_config;
@@ -240,8 +253,8 @@ impl Resolved {
     /// The database to open. An empty path is an error here, before anything is
     /// opened or created: sqlite would take it for an anonymous temporary
     /// database and the session would silently not persist. Only an empty path
-    /// is refused; a whitespace-only one is a (legal) file name, as every other
-    /// path key in the config is taken as written. A path inside an agent's home
+    /// is refused; a whitespace-only one is a (legal) file name, kept as written
+    /// (a leading `~` was read before this, by [`expand_tilde`]). A path inside an agent's home
     /// is refused too: opening it would create a file there. Resolution itself
     /// carries on past both (`list` and `versions` open no store); this is the
     /// one door every command that does open it goes through, the hook included.
@@ -399,6 +412,96 @@ fn absolute(path: &Path, cwd: Option<&Path>) -> PathBuf {
     }
 }
 
+/// Read a leading `~` in `slot` as the home directory, once, where the path
+/// enters banto. After this every path is either as written or expanded, and
+/// nothing downstream ([`absolute`], the agent-home guards, the child hand-off)
+/// has to know that `~` was ever a thing: an unexpanded `~/x` would reach
+/// [`absolute`] as the relative path it looks like and become `<cwd>/~/x`, which
+/// the shell would have expanded had the operator not been in PowerShell or
+/// quoted it.
+///
+/// With no home known the choice has to be made here: once `<cwd>/~/x` is
+/// absolute it cannot be told from a directory really named `~`. A strict
+/// resolution refuses, naming `written_in` and the way to write that directory
+/// (`./~/x`); a lenient one (the hook, which must never fail the operator's agent)
+/// takes the slot as absent rather than as written.
+///
+/// A path that is not UTF-8 is left as written: the rule reads text, and a `~`
+/// that follows no valid text is not one banto means.
+fn expand_tilde(
+    slot: &mut Option<PathBuf>,
+    home: Option<&Path>,
+    strictness: Strictness,
+    written_in: impl FnOnce() -> String,
+) -> Result<()> {
+    let Some(text) = slot.as_deref().and_then(Path::to_str) else {
+        return Ok(());
+    };
+    match expand_home(text, home, PathRules::NATIVE) {
+        HomeExpansion::NotHome => {}
+        HomeExpansion::Expanded(path) => *slot = Some(path),
+        HomeExpansion::HomeUnknown => match strictness {
+            Strictness::Strict => anyhow::bail!(
+                "{} is {text}, which starts with `~`, but no home directory is known to read \
+                 it as: give an absolute path, or write `./{text}` for a directory really \
+                 named `~`",
+                written_in()
+            ),
+            Strictness::Lenient => *slot = None,
+        },
+    }
+    Ok(())
+}
+
+/// [`expand_tilde`] over the five path flags and the two variables of banto's
+/// own that name a path. Not the agents' variables (`CLAUDE_CONFIG_DIR`,
+/// `CODEX_HOME`: banto has to see what the agent sees, and the agent does not
+/// expand them) and not `XDG_CONFIG_HOME`.
+fn expand_inputs(inputs: &Inputs, strictness: Strictness) -> Result<Inputs> {
+    let mut inputs = inputs.clone();
+    let home = inputs.env.home.clone();
+    for (slot, name) in [
+        (&mut inputs.cli_config, "`--config`"),
+        (&mut inputs.cli_claude_home, "`--claude-home`"),
+        (&mut inputs.cli_codex_home, "`--codex-home`"),
+        (&mut inputs.cli_db_path, "`--db-path`"),
+        (&mut inputs.cli_data_dir, "`--data-dir`"),
+        (&mut inputs.env.banto_config, "`BANTO_CONFIG`"),
+        (&mut inputs.env.banto_data_dir, "`BANTO_DATA_DIR`"),
+    ] {
+        expand_tilde(slot, home.as_deref(), strictness, || name.to_string())?;
+    }
+    Ok(inputs)
+}
+
+/// [`expand_tilde`] over the config's four path keys and the two
+/// `[agent_binaries]` entries. A binary that is a bare name stays one (it is
+/// looked up on `PATH`), and only a `~` spelling changes.
+fn expand_config(
+    config: &mut Config,
+    home: Option<&Path>,
+    strictness: Strictness,
+    config_file: &ConfigFile,
+) -> Result<()> {
+    let file = match config_file {
+        ConfigFile::File(file) => format!(" in {}", file.display()),
+        ConfigFile::None => String::new(),
+    };
+    for (slot, key) in [
+        (&mut config.claude_home, "claude_home"),
+        (&mut config.codex_home, "codex_home"),
+        (&mut config.db_path, "db_path"),
+        (&mut config.data_dir, "data_dir"),
+        (&mut config.agent_binaries.claude, "agent_binaries.claude"),
+        (&mut config.agent_binaries.codex, "agent_binaries.codex"),
+    ] {
+        expand_tilde(slot, home, strictness, || {
+            format!("the config key `{key}`{file}")
+        })?;
+    }
+    Ok(())
+}
+
 /// How strictly a config file is loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strictness {
@@ -440,7 +543,24 @@ pub fn mcp_refusal_message(error: &io_config::ConfigError) -> String {
 
 /// Resolve the config, then everything the config can override.
 pub fn resolve(inputs: &Inputs, strictness: Strictness) -> Result<(Config, Resolved)> {
-    let (config, config_file) = resolve_config(inputs, strictness)?;
+    // The one place `~` is read, for flags and variables here and for the config's
+    // keys as soon as it is loaded; everything below sees expanded paths only.
+    let inputs = &expand_inputs(inputs, strictness)?;
+    let (mut config, config_file) = resolve_config(inputs, strictness)?;
+    // A process the parent started has been handed the parent's answers, which
+    // override the config's keys, so a `~` it cannot read there (its own
+    // environment lost the home) is not worth stopping for: the parent read it.
+    let for_config = if inputs.handed_over() {
+        Strictness::Lenient
+    } else {
+        strictness
+    };
+    expand_config(
+        &mut config,
+        inputs.env.home.as_deref(),
+        for_config,
+        &config_file,
+    )?;
     let cwd = inputs.cwd.as_deref();
     // A process the parent started was given the parent's answers; where the
     // parent had none of its own (it could determine no Codex home), the child
@@ -991,3 +1111,6 @@ mod data_dir_tests;
 
 #[cfg(test)]
 mod resolution_tests;
+
+#[cfg(test)]
+mod tilde_tests;

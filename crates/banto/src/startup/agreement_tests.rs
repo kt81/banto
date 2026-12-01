@@ -116,12 +116,17 @@ impl World {
     /// resolves, from its own working directory and the environment of the
     /// world — with no `BANTO_CONFIG` unless the test says it was inherited.
     fn resolve_argv(&self, argv: &[String], inherited_config: Option<&str>) -> Result<Resolved> {
+        let mut env = self.child_env();
+        env.banto_config = inherited_config.map(PathBuf::from);
+        self.resolve_argv_in(argv, env)
+    }
+
+    /// [`Self::resolve_argv`] in an environment of the test's own making.
+    fn resolve_argv_in(&self, argv: &[String], env: Env) -> Result<Resolved> {
         let mut full = vec!["banto".to_string()];
         full.extend(argv.iter().cloned());
         let cli = Cli::try_parse_from(&full)
             .unwrap_or_else(|err| panic!("the child's argv does not parse: {err}\n{full:?}"));
-        let mut env = self.child_env();
-        env.banto_config = inherited_config.map(PathBuf::from);
         let inputs = Inputs {
             cli_config: cli.config.clone(),
             cli_claude_home: cli.claude_home.clone(),
@@ -140,6 +145,11 @@ impl World {
     fn resolve_hook(&self, given: &[(String, String)], inherited_config: Option<&str>) -> Resolved {
         let mut env = self.child_env();
         env.banto_config = inherited_config.map(PathBuf::from);
+        self.resolve_hook_in(given, env)
+    }
+
+    /// [`Self::resolve_hook`] in an environment of the test's own making.
+    fn resolve_hook_in(&self, given: &[(String, String)], mut env: Env) -> Resolved {
         for (key, value) in given {
             match key.as_str() {
                 "BANTO_CONFIG" => env.banto_config = Some(PathBuf::from(value)),
@@ -420,6 +430,56 @@ fn children_of_a_parent_started_from_a_relative_banto_config_resolve_what_it_did
     }
     let hook = world.resolve_hook(&invocations.hook_env, inherited);
     assert_agrees("_hook", &parent, &hook, false);
+}
+
+/// A `~` in the parent's config is the parent's home, expanded once there. What
+/// a child is handed is absolute, so a child whose home is another directory, or
+/// that has none (the `_mcp` of a pane whose environment lost it), settles on the
+/// directories its parent did, and does not stop on a `~` in a config key its
+/// parent's flags already overrode.
+#[test]
+fn a_tilde_in_the_parents_config_is_settled_by_the_parent_and_not_read_again() {
+    let world = World::new();
+    let config = world.root.join("tilde.toml");
+    std::fs::write(
+        &config,
+        "data_dir = \"~/shared data\"\nclaude_home = \"~/claude home\"\ncodex_home = \"~/codex home\"\n",
+    )
+    .unwrap();
+    let inputs = Inputs {
+        cli_config: Some(config),
+        env: world.env(),
+        cwd: Some(world.parent_cwd.clone()),
+        ..Inputs::default()
+    };
+    let (_, parent) = resolve(&inputs, Strictness::Strict).unwrap();
+    let home = world.root.join("fake home");
+    assert_eq!(parent.data_dir, Some(home.join("shared data")));
+    assert_eq!(parent.claude_home, Some(home.join("claude home")));
+    assert_eq!(parent.codex_home, Some(home.join("codex home")));
+
+    let invocations = invocations(&parent);
+    let other_home = Env {
+        home: Some(world.root.join("another home")),
+        ..world.child_env()
+    };
+    let no_home = Env {
+        home: None,
+        ..world.child_env()
+    };
+    for (home_label, env) in [("another home", other_home), ("no home", no_home)] {
+        for (label, argv) in [
+            ("claude _mcp", &invocations.claude_mcp),
+            ("codex _mcp", &invocations.codex_mcp),
+        ] {
+            let child = world
+                .resolve_argv_in(argv, env.clone())
+                .unwrap_or_else(|err| panic!("{label} with {home_label} cannot start: {err:#}"));
+            assert_agrees(&format!("{label} with {home_label}"), &parent, &child, true);
+        }
+        let hook = world.resolve_hook_in(&invocations.hook_env, env);
+        assert_agrees(&format!("_hook with {home_label}"), &parent, &hook, false);
+    }
 }
 
 /// Paths whose names hold a double quote, an apostrophe, a space and a backslash

@@ -93,6 +93,25 @@ def config_candidates(env=None, home=None, platform=None):
     return out
 
 
+def expand_home(path, home=None, platform=None):
+    """`path` with a leading `~` read as banto reads it (`expand_home` in
+    crates/banto-core/src/path_completion.rs): `~` alone, or `~` and a separator (`/`, and `\\` where
+    it is one, as on Windows), and nothing else. `~user` is not a home, which is where this parts from
+    os.path.expanduser. The rest is joined after its leading separators are dropped. A path that is
+    not a home spelling comes back as it was; None when it is one and no home is known (banto's
+    strict startup refuses that)."""
+    platform = sys.platform if platform is None else platform
+    seps = "/\\" if platform == "win32" else "/"
+    if not path.startswith("~") or (len(path) > 1 and path[1] not in seps):
+        return path
+    if not home:
+        home = os.path.expanduser("~")
+        if home == "~":
+            return None
+    rest = path[1:].lstrip(seps)
+    return os.path.join(home, rest) if rest else home
+
+
 _KEY_RX = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*(.*?)\s*$")
 
 
@@ -136,9 +155,10 @@ def load_expected(config_path=None, env=None, home=None, platform=None):
     configured default, and one line saying where it came from. An empty string in config.toml is
     banto's escape hatch (no flag is passed): it reads as nothing expected.
 
-    An explicit path (--config here, else $BANTO_CONFIG, even when empty) is used as it is, as banto
-    uses it: a missing one is not replaced by a file found elsewhere. banto's strict startup refuses
-    to run then; this reads the built-in defaults and says so."""
+    An explicit path (--config here, else $BANTO_CONFIG, even when empty) is used, as banto uses it,
+    after a leading `~` is read as the home (`expand_home`): a missing one is not replaced by a file
+    found elsewhere. banto's strict startup refuses to run then; this reads the built-in defaults and
+    says so."""
     env = os.environ if env is None else env
     if config_path is not None:
         explicit, label = config_path, "--config"
@@ -148,7 +168,11 @@ def load_expected(config_path=None, env=None, home=None, platform=None):
         explicit, label = None, None
     path, note = None, ""
     if explicit is not None:
-        if os.path.isfile(explicit):
+        written = explicit
+        explicit = expand_home(explicit, home, platform)
+        if explicit is None:
+            note = f"{label} is {written}, which starts with `~`, but no home directory is known; banto would not start; built-in defaults used"
+        elif os.path.isfile(explicit):
             path = explicit
         else:
             note = f"{label} names a missing file ({explicit}); banto would not start; built-in defaults used"

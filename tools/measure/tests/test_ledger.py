@@ -234,6 +234,30 @@ worker_model = "elsewhere"
         _, note = what_ran.load_expected(None, env={"BANTO_CONFIG": ""}, home=home, platform="linux")
         self.assertIn("BANTO_CONFIG names a missing file", note)                # empty is an explicit path, as in banto
 
+    def test_an_explicit_path_reads_a_leading_tilde_as_banto_does(self):
+        """`~`, `~/x` (and `~\\x` only on Windows) are the home; `~user` is not, unlike
+        os.path.expanduser; no home known is not an expansion at all."""
+        home = os.path.join(os.sep, "h")
+        self.assertEqual(what_ran.expand_home("~", home, "linux"), home)
+        self.assertEqual(what_ran.expand_home("~/a//b", home, "linux"), os.path.join(home, "a//b"))
+        self.assertEqual(what_ran.expand_home("~//a", home, "linux"), os.path.join(home, "a"))
+        self.assertEqual(what_ran.expand_home("~\\a", home, "win32"), os.path.join(home, "a"))
+        for text, platform in [("~me/a", "linux"), ("a/~", "linux"), ("./~/a", "win32"), ("~\\a", "linux"), ("", "linux")]:
+            self.assertEqual(what_ran.expand_home(text, home, platform), text)
+
+    def test_a_tilde_config_path_is_found_under_the_home(self):
+        home = tempfile.mkdtemp(prefix="measure-home-")
+        self.addCleanup(synth.rmtree, home)
+        cfg = self._put(_path(home, "c.toml"), '[brigade]\nworker_effort = "low"\n')
+        expected, note = what_ran.load_expected("~/c.toml", env={}, home=home, platform="linux")
+        self.assertEqual(expected["worker"], ("sonnet", "low"))
+        self.assertIn(cfg, note)
+        expected, _ = what_ran.load_expected(None, env={"BANTO_CONFIG": "~/c.toml"}, home=home, platform="linux")
+        self.assertEqual(expected["worker"], ("sonnet", "low"))
+        # Not a home spelling: the file named `~me` under the working directory, which is missing.
+        _, note = what_ran.load_expected("~me/c.toml", env={}, home=home, platform="linux")
+        self.assertIn("--config names a missing file (~me/c.toml)", note)
+
     def test_no_config_anywhere_means_the_built_in_defaults(self):
         home = tempfile.mkdtemp(prefix="measure-home-")
         self.addCleanup(synth.rmtree, home)

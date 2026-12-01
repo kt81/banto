@@ -2487,8 +2487,10 @@ be typed in either spelling there.
   directories are filtered by. The line itself keeps the `~` as typed.
   `~user` is not expanded, and with no home known `~` stays a literal name: Tab
   on a lone `~` then does nothing.
-  Environment variables are not expanded. (Paths in `config.toml` do not take
-  `~` either: that is a separate gap.)
+  Environment variables are not expanded. The paths banto is given at startup
+  take `~` by the same rule, except that there no home known stops banto
+  rather than leaving the `~` as a name (see "Child processes find the
+  parent's files").
 - **Tab.** With a row highlighted, Tab writes that row into the line as a
   directory: a trailing separator is added (the one typed in the line, else the
   row's own; none when the row already ends in one). The line is then a path, so
@@ -4594,7 +4596,24 @@ any path when the working directory cannot be read, is left as given — except
 that an empty `db_path` is a startup error for every command that opens the store,
 naming the key and the config file, rather than a silently non-persistent session;
 `_hook` then runs as it does with no store: no briefing, nothing recorded) and
-hands the result on. The data directory is resolved the same way, once, and is
+hands the result on. A leading `~` (alone, or before a separator; `\` counts
+where it is one) in a path banto reads is the home directory, read once where the
+path enters: the config's `claude_home`, `codex_home`, `db_path`, `data_dir` and
+the two `[agent_binaries]` entries, the flags `--config`, `--claude-home`,
+`--codex-home`, `--db-path` and `--data-dir`, and the variables `BANTO_CONFIG` and
+`BANTO_DATA_DIR`. A shell does not do it for banto: `--data-dir=~/x` reaches it
+unexpanded from PowerShell 7, Windows PowerShell 5.1 and Git Bash (measured on
+Windows 11, 2026-12-01), and `$env:BANTO_DATA_DIR = "~/x"` is the string as
+written. Unread, `~/x` was the directory `~` under the working directory, and a
+`data_dir` or home written that way never met the check against the agents'
+homes below. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_CONFIG_HOME` are not
+expanded (banto has to read what the agent reads), `~user` is not a home, and an
+`[agent_binaries]` bare name is still a `PATH` lookup. With no home known the UI
+and `_mcp` refuse a `~`, naming where it was written and the way to write a
+directory really named `~` (`./~/x`); `_hook` takes that key or variable as unset.
+A child is handed absolute paths, so it reads no `~` its parent expanded (and a
+handed-over process takes a `~` in its own config as unset rather than stopping).
+The data directory is resolved the same way, once, and is
 what the default database (`<data dir>/banto.db`) hangs off, so a database named
 elsewhere does not move it. Its sources, first hit wins: the hidden `--data-dir`
 flag, `BANTO_DATA_DIR` (empty means unset), the top-level `data_dir` key of
