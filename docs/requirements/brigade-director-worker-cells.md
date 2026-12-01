@@ -1300,7 +1300,10 @@ which showed him that you are waiting, not the question); use the
 agent's own question picker only when no Worker is running. Since 2026-11-26 the
 default prompt also says that in its own pane the Director writes only answers and
 decision requests, and records a Worker's report, what it did next and the state of the
-work in Progress with `update_progress` (when state changes, not on every report); the
+work in Progress with `update_progress` (when state changes, not on every report); a
+turn banto started (a nudge, a relayed message) is not the operator speaking, and when
+it leaves nothing for the operator the Director ends it after `update_progress`, or with
+no call at all when nothing changed; the
 two places that said to "tell the operator in one line" (after delegating, after
 keeping work) say "record that in Progress", and so do the consultation paragraph's
 two sentences (that it consulted; that it went against the Goinkyo's advice). These apply to the

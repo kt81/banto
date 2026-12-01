@@ -422,7 +422,13 @@ same `tools/list`:
   (preface and headers included), and moves the cursor only past those. When mail is
   left, the result ends with the line `[banto] N more message(s) waiting. Call
   check_messages again to read them.`, which `tools/measure` keeps out of the last
-  message's body. The cursor is the only page state, so the tool takes no argument.
+  message's body. To a Director the preface also says that when banto started the turn
+  (its nudge) and not the operator, nobody is waiting for an answer: it writes nothing
+  for the operator unless that changes what they must decide, records a change in the
+  state of the work with `update_progress`, and ends the turn. The sentence is
+  conditional because a Director may read its mail in the middle of a turn the operator
+  started, and then the operator is waiting. The nudge's own line is the same for every
+  role, so it carries none of this. The cursor is the only page state, so the tool takes no argument.
   Why: Codex 0.172.0 cuts any tool output above about 40,000 bytes of UTF-8, keeping the
   head and the tail and dropping the middle without an error (measured on 2026-11-27;
   ASCII is cut near 40,000 characters, Japanese near 13,000 to 15,000, and no setting
@@ -523,12 +529,32 @@ same `tools/list`:
   screen says the question is in the pane. It does not block, is not named as an ask,
   and its result claims no bell or notification, true whether `request_attention` is on
   or off; a second call while one is open is a new request and replaces the question.
+  The question has the request's lifetime: the operator's Enter in the Director's pane
+  clears it with the request, and disbanding or deleting the brigade deletes it. Control
+  and invisible characters are dropped from it.
   See "Decision (2026-11-15)" and "Decision (2026-11-26)".
 - `update_progress(stage, tasks?)` — Director-only, checked as
-  `request_decision` is: replaces the brigade's Progress with what it sent, whole or not
-  at all. A task may carry `outside_plan` (a boolean); a key the tool does not list, and
-  the removed `off_plan`, are refused ("Decision (2026-11-30): a task outside the Plan"). Its result tells the Director the write was recorded and that it may end its
-  turn with no text for the operator. See "Decision (2026-11-26)".
+  `request_decision` is: replaces the brigade's Progress, the state of its work, with
+  what it sent, whole or not at all. `stage` (required) is one line naming the phase;
+  `tasks` are `{id, state, note?, outside_plan?}` in the order to show them, `state`
+  one of `todo`, `doing`, `blocked`, `done`, `dropped`, ids unique. Progress shows the
+  latest state and not a history, so a Director sends everything that still matters,
+  and calls the tool when state changes, not on every report. `outside_plan` (a
+  boolean) marks a task that is not the open Plan's work; a key the tool does not list,
+  and the removed `off_plan`, are refused ("Decision (2026-11-30): a task outside the
+  Plan"). *Limits,* counted in characters and not columns: `stage` 80, a task `id` 16, a
+  task `note` 200, at most 40 tasks. A limit exceeded is refused with the field and the
+  limit named and nothing is written, not cut. Control and invisible characters are
+  dropped and every field is folded to one line, the language kept as written. A stage
+  stored over its limit is still read and drawn, cut by width.
+  *Stored* as one row per brigade ("Module layout"): every write counts, a write that
+  changes nothing included, because its time says when the Director last looked;
+  disbanding or deleting the brigade deletes the row, dismissing a Worker does not touch
+  it; the write checks in its own transaction that the caller is still the brigade's
+  Director. Its result tells the Director the write was recorded and that it may end its
+  turn with no text for the operator. The stage is drawn on the Director's tile and the
+  rest on the reading screen (**The Director's stage line.** and **The reading
+  screen.** in "The emporium: hosted panes"). See "Decision (2026-11-26)".
 - `open_planner(title, request, known?)`, `close_planner(result)` — Director-only;
   `read_plan(part?)` — every member, in parts when the view is long (item 8 of "Decision
   (2026-11-26): the Planner"); `write_plan(body, summary)` and `release_plan` —

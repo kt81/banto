@@ -464,7 +464,7 @@ highlighted group; on the Create and Leave rows they do nothing.
 | `F2` | Move focus between the list and the panes |
 | `F3` | Make the next pane of the staged brigade the current one (collapsed tiles are skipped); pressed from the list, the keyboard stays on the list |
 | `F4` | Switch the quiet bell between silent-while-the-pane-that-went-quiet-is-focused, a Director's or a lone session's (the default), and ringing there too (bell only, no mark); says which in the status line, and a standing `BELL ALWAYS` badge shows left of the counts while it is on. One keystroke from the list or from a pane, taken by banto like `F2`/`F3` and never forwarded to the agent; with a modal or the search box open the key goes to that, and with the prefix armed it is an unbound prefix key (no toggle), as for `F2`/`F3` |
-| `F5` | Open the reading screen ("The reading screen" in "Decision (2026-11-26)"): a read-only modal with a brigade's open decision and its Progress. From a pane it reads the staged brigade; from the list, the selected row's brigade (a Director's, or a hosted member's), otherwise the staged one; with none, a status line says so and nothing opens. It stages and resumes nobody. Taken by banto like `F2`/`F3`/`F4` and never forwarded to the agent (it used to reach a pane as no bytes); with a modal or the search box open the key goes to that |
+| `F5` | Open the reading screen (**The reading screen.** below): a read-only modal with a brigade's open decision and its Progress. From a pane it reads the staged brigade; from the list, the selected row's brigade (a Director's, or a hosted member's), otherwise the staged one; with none, a status line says so and nothing opens. It stages and resumes nobody. Taken by banto like `F2`/`F3`/`F4` and never forwarded to the agent; with a modal or the search box open the key goes to that |
 | `q`/`Esc` (list focused) | Quit — at once when every hosted session is known to be idle (or none is hosted); otherwise the first press only shows the sessions it counts, each with its reason, for example `Esc again to quit — 2 not idle: a (unknown), b (busy)`, background commands as `(bg)` or `2 in background: x, y` (the forms and the naming are in "Is it idle? (the quit question)") and a second `q`/`Esc` within 3 seconds quits, since quitting ends every hosted process. N counts hosted sessions (staged or off-stage, collapsed tiles included) that are not known idle; "Is it idle? (the quit question)" below says what that is. Any other key, a mouse press, the focus leaving the list, every session becoming known idle or the window running out drops the prompt silently. Esc stays one of the two keys because an IME swallows `q`. Once quitting is decided the status line reads `Closing — ending N session(s)…` until the process exits. |
 | prefix chord (`Ctrl+B` default, `[keys] prefix` in config.toml; matched as below), from sidebar or pane, then: | |
 | … `o`/`Tab` | cycle focus through sidebar and panes |
@@ -580,6 +580,62 @@ not a reversed default-colour tab, so that the focused tile's reversed cyan stay
 brightest block on screen (the focused title became a tab on 2026-08-09 because
 border colour alone did not show focus). The border and button colours were left as
 they are.
+
+**The Director's stage line.** The bottom border row of the Director's tile shows the
+stage of the brigade's Progress, with its age, when one is written:
+`└─ ▸ 5m Phase 2 の実機確認待ち ───┘`. The tile is the one whose member token is the
+Director's, wherever it stands in the stack; a Worker's tile never carries it, and the
+Director's list row carries no stage: it shows the tag or the cwd. It is a chip: one
+space of padding each side, the whole chip on the named `DarkGray` background, the
+marker and the age in `Gray` on it and the stage in the terminal's own text colour; the
+rest of the row is the border, with one cell of border between the left corner and the
+chip. The age is the time since the stage was written, on the clock of the list's age
+column. The stage is cut by display width with `…`, by grapheme, so a wide character or a
+flag is kept or cut whole; the chip, padding included, is at most the tile's width less
+eleven (the two corners, the cell after the left one and eight cells of border at the
+right end), so the row still reads as a border. Nothing is drawn when the brigade has no
+Progress or the tile is under three rows high. *Why the tile and not the list row:* the
+sidebar is 36 columns until moved and a stage may be 80 characters. *Why a chip, and the cell:* seen in a live run on
+2026-11-26, a bare line right under a busy Claude statusline read as part of that
+statusline, and with the background but flush against the corner the chip's `▸` fell in
+the column of the `⏵⏵` that opens the statusline's own line above; one cell of border
+moves it off that column and two were more than needed. A long stage turns the chip into
+a band across the row (in that run, about 40 Japanese characters did), so the `update_progress`
+description asks for a few words naming the phase and the detail in the tasks.
+
+**The reading screen.** `F5` opens a read-only modal over the list, up to 100 columns
+wide with a two-column margin. It shows one brigade's open decision and its Progress,
+and after them the Plan section ("Decision (2026-11-26): the Planner", item 11).
+*Which brigade:* from a pane, the staged one; from the list, the brigade of the selected
+row when it belongs to one (a Director's row, or a hosted member's), otherwise the staged
+one; with none, the status line says `no brigade to read: select a Director or stage a
+brigade first` and nothing opens. A brigade that is not staged can be read, and opening
+the screen stages and resumes nobody. *Content, top to bottom:* Decision (how long ago
+it was requested and its question; or that the question is in the Director's own pane,
+when the request carried none; or that no decision is open) and Progress (when it
+was last written, the stage, and each task as its state word, id and note; or that none
+has been written yet; while a Plan version is in force the tasks marked `outside_plan`
+are drawn apart, under their own heading). Ages are told as of the moment of drawing, so
+they advance while the screen stays open. The text wraps by display width (a Japanese
+line breaks at half as many characters), and a hanging indent keeps a long note under
+its text and not under its state word. Each task state has its own colour: grey `todo`,
+yellow `doing`, red `blocked`, green `done`, dark grey `dropped`; the waiting magenta
+is not one of them, because it means "wants the operator" everywhere else.
+*Keys:* `Up`/`k`, `Down`/`j`, `PgUp`, `PgDn`, `Home` and `End` scroll, never past the
+text; `Esc` closes; with a decision open, `Enter` closes the screen and goes to the
+Director's pane the way `Enter` on the Director's row does (a brigade nothing hosts is
+staged and its Director resumed), and says `the Director's session is not in the list
+yet` in the status line when that row is not in the list; `A` approves a drafted Plan
+("Decision (2026-11-26): the Planner", item 9). Any other key does nothing and reaches no
+pane. A refresh keeps the scroll position, and the position is pulled back when the text
+has become shorter. *Feeding:* the screen is read from the store when it opens and again
+whenever the open request, the Progress or the Plan of that brigade changed, as the
+tick's facts show it (the request's number, Progress's write count, and the Plan's
+newest version and state); while it is closed
+nothing is read. A reading that arrives for another brigade, or for a decision the
+operator has already answered, is dropped. A store read that fails is shown on the screen
+with its reason (`Could not read this brigade: …`); on the tick it leaves that brigade's
+Progress out for that tick, and does not hide the brigade itself.
 
 **Size floor.** A hosted pane's screen and its PTY are never smaller than 2 rows × 2
 columns (`MIN_ROWS`/`MIN_COLS` in `banto-core`'s `screen.rs`; a freshly spawned pane
