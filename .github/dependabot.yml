@@ -1,9 +1,11 @@
 version: 2
 
-# Actions only. Crate advisories come from the repository's Dependabot alerts and security
-# updates, which need no entry here. Routine cargo bumps are left out on purpose: the
-# pending ones include portable-pty-psmux and unicode-width, whose effect on the panes only
-# a live check on the operator's machine can judge, and that check comes before a commit.
+# Actions only. Dependabot alerts and security updates need no entry here, but they read
+# only GitHub's reviewed advisories that are tied to a crate; an advisory that is only in
+# RustSec reaches us through .github/workflows/audit.yml. Routine cargo bumps are left out
+# on purpose: the pending ones include portable-pty-psmux and unicode-width, whose effect
+# on the panes only a live check on the operator's machine can judge, and that check comes
+# before a commit.
 updates:
   - package-ecosystem: github-actions
     directory: /

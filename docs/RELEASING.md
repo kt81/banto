@@ -66,6 +66,11 @@ it without writing.
 
 ## 3. The gate before publishing
 
+The Audit run of the version commit must be green: the bump changes `Cargo.lock`, so
+pushing it to `main` starts one ([audit.yml](../.github/workflows/audit.yml)); if only the
+tag was pushed, run it by hand with the tag as `ref`. If it is red, bump the crate (a new
+tag, as below), or write the reason in `.cargo/audit.toml` and ignore the advisory there.
+
 Do these on the draft's own files. **Never rebuild between the gate and publishing**: what
 you checked must be the bytes users get. If a check fails, fix the cause and start again
 with a new tag; do not edit the draft's assets. A run that fails before it drafts has put

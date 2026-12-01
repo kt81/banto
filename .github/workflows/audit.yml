@@ -1,0 +1,49 @@
+name: Audit
+
+# Checks Cargo.lock against RustSec. Dependabot alerts cannot stand in for this: they read
+# only GitHub's reviewed advisories that are tied to a crate, and RUSTSEC-2026-0459
+# (libsqlite3-sys) sat in GitHub's database as an unreviewed one with no crate attached, so
+# no alert came.
+#
+# Only a vulnerability fails the run, which is cargo-audit's default. unsound and
+# unmaintained are printed as warnings: failing on them would force bumps of crates we pull
+# in only indirectly (lru through ratatui, rustix through crossterm), and a bump there is
+# something the operator checks live first.
+#
+# Pushes are limited to those that change Cargo.lock so an advisory that is waiting for a
+# bump does not sound again on every unrelated push; the weekly run is what repeats it.
+#
+# cargo-audit itself is not pinned. The advisory database moves daily and an old binary
+# can fail to read a newer entry and turn red for no reason, and Dependabot cannot follow
+# the version of a `cargo install`. The job has contents: read and nothing else, no
+# secrets and no artifacts, so an unpinned tool has little to take.
+#
+# Not covered: crossterm and vt100-psmux come from git (our forks), and an advisory on the
+# crates.io crate of the same name is not matched against them. A green run says nothing
+# about those two.
+#
+# A failure reaches the maintainer as GitHub's "workflow run failed" email.
+on:
+  schedule:
+    - cron: "17 23 * * 0" # Monday 08:17 JST
+  push:
+    branches: [main]
+    paths: [Cargo.lock]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "commit or tag to audit"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit

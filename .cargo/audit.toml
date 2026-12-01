@@ -1,0 +1,8 @@
+# Read by cargo-audit (the Audit workflow, .github/workflows/audit.yml).
+#
+# An advisory is a reason to bump the crate. The bump is made like any other dependency
+# change: one that can alter how the panes look is checked live on the operator's machine
+# first. While that waits, put the advisory's ID in `ignore` with the reason beside it, and
+# take it out again once the bump has landed.
+[advisories]
+ignore = []
