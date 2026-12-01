@@ -955,6 +955,7 @@ fn a_dismissal_answer_reloads_whether_or_not_the_pane_was_staged() {
     app.set_hidden_member_ids(hidden(&["g1"]));
     // The Goinkyo's pane is not one of the staged ones.
     state.pending_dismiss = Some(key("g1"));
+    state.pending_dismiss_member = Some((1, "goinkyo".to_string()));
     let cmds = without_resizes(send(
         &mut state,
         &mut app,
@@ -973,6 +974,7 @@ fn a_dismissal_that_failed_reloads_nothing() {
     let (mut state, mut app) = brigade(&["g1"]);
     app.set_hidden_member_ids(hidden(&["g1"]));
     state.pending_dismiss = Some(key("g1"));
+    state.pending_dismiss_member = Some((1, "goinkyo".to_string()));
     let cmds = without_resizes(send(
         &mut state,
         &mut app,

@@ -1599,8 +1599,8 @@ pub struct EmporiumState {
     /// whether `StoreIntent::DismissWorker` was built immediately (a
     /// synthetic key) or needed the [`PendingMembership::DismissWorker`]
     /// round trip first — and taken by [`update_worker_dismissed`] once
-    /// `Event::WorkerDismissed` lands, so a failed or foreign dismissal
-    /// never leaves it stale for a later, unrelated one.
+    /// `Event::WorkerDismissed` of the brigade [`Self::pending_dismiss_member`]
+    /// names lands; another brigade's result leaves it alone.
     pending_dismiss: Option<SessionKey>,
     /// The `(brigade, token)` that dismissal will remove from the store,
     /// stashed beside [`Self::pending_dismiss`] where the intent is built.
@@ -12184,9 +12184,11 @@ fn update_exited_worker_dismissed(
 /// [`update_disbanded`], which clears every Worker at once, this touches
 /// only the one the operator picked. `EmporiumState::pending_dismiss`
 /// (stashed by [`confirm_kill_modal`] before this round trip was requested)
-/// says which pane that is; taken here regardless of outcome so a failed or
-/// foreign dismissal never leaves it stale for a later, unrelated
-/// `WorkerDismissed`. The Director and any other Workers stay exactly as
+/// says which pane that is; taken here whether the dismissal succeeded or
+/// failed, but only by the result of the brigade it was captured in, so a result
+/// that belongs to another dismissal (confirmed earlier, still queued behind this
+/// one) cannot remove this one's pane or spend its entry. The Director and any
+/// other Workers stay exactly as
 /// staged; `Stage::remove` clamps `focused` the same way any other pane
 /// removal does. The kill only fires if the pane was actually found staged
 /// for this brigade — same "already gone, nothing to kill" tolerance as
@@ -12200,18 +12202,27 @@ fn update_worker_dismissed(
     result: Result<(HashSet<String>, HashSet<String>), String>,
     now: Instant,
 ) -> Vec<Cmd> {
+    // Only a result for the brigade the dismissal was captured in may spend
+    // it, the pane and the member alike. Another brigade's result touches
+    // neither entry nor that brigade's weights: its token can be spelled the
+    // same (`worker-2` exists in every brigade), and the pane it would remove
+    // is one still waiting for its own answer. The member is what names the
+    // brigade and is captured before the intent is built, so an entry without
+    // one is a dismissal still on its membership round trip: nothing of it has
+    // been sent, and any result that arrives is someone else's.
+    let captured = matches!(
+        &state.pending_dismiss_member,
+        Some((captured, _)) if *captured == brigade_id
+    );
+    if !captured {
+        if let Err(err) = result {
+            state.set_status(format!("failed to dismiss worker: {err}"), now);
+        }
+        return Vec::new();
+    }
+    let member = state.pending_dismiss_member.take().map(|(_, token)| token);
     let Some(key) = state.pending_dismiss.take() else {
         return Vec::new();
-    };
-    // Only a result for the brigade the dismissal was captured in may spend
-    // the captured member. Another brigade's result touches neither the
-    // entry nor that brigade's weights: its token can be spelled the same
-    // (`worker-2` exists in every brigade).
-    let member = match &state.pending_dismiss_member {
-        Some((captured, _)) if *captured == brigade_id => {
-            state.pending_dismiss_member.take().map(|(_, token)| token)
-        }
-        _ => None,
     };
     match result {
         Ok((hidden, directors)) => {
@@ -30685,10 +30696,6 @@ mod tests {
         state.pending_dismiss_member = Some((1, "worker-3".to_string()));
         state.pending_dismiss = Some(SessionKey::from_id("w3"));
         update(&mut state, &mut app, &brigade, dismissed(2), now);
-        // `pending_dismiss` is spent by any result (see the function's own
-        // doc); the member is not, so restate the pending dismissal the way
-        // the confirm dialog would, as a second dismissal in brigade 1.
-        state.pending_dismiss = Some(SessionKey::from_id("w3"));
 
         update(&mut state, &mut app, &brigade, dismissed(1), now);
 
@@ -30716,6 +30723,127 @@ mod tests {
             state.pending_dismiss_member,
             Some((2, "worker-3".to_string()))
         );
+    }
+
+    #[test]
+    fn another_brigades_result_does_not_remove_the_pane_waiting_for_its_own() {
+        // Brigade 1's `w3` is being dismissed and its answer is still on the
+        // way; brigade 2's answer, confirmed earlier, comes in first.
+        let (mut state, mut app, brigade, now) = two_brigades_with_a_worker_3_each();
+        let w3 = SessionKey::from_id("w3");
+        state.pending_dismiss = Some(w3.clone());
+        state.pending_dismiss_member = Some((1, "worker-3".to_string()));
+
+        let cmds = update(&mut state, &mut app, &brigade, dismissed(2), now);
+
+        // (The first update also re-lays the stage out; that is not this answer.)
+        assert!(
+            !cmds
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { .. } | Cmd::Reload)),
+            "brigade 2's answer is not brigade 1's: {cmds:?}"
+        );
+        assert_eq!(state.pending_dismiss, Some(w3.clone()), "still waiting");
+        assert_eq!(
+            state.pending_dismiss_member,
+            Some((1, "worker-3".to_string()))
+        );
+        assert!(
+            matches!(&state.stage, Stage::Brigade { panes, .. } if panes.contains(&w3)),
+            "the pane stays until its own answer"
+        );
+        assert_eq!(state.status, None, "no dismissal is announced yet");
+
+        // Its own answer then removes it, with nothing restated in between.
+        let cmds = update(&mut state, &mut app, &brigade, dismissed(1), now);
+
+        assert!(
+            cmds.iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { key } if *key == w3)),
+            "{cmds:?}"
+        );
+        assert!(
+            matches!(&state.stage, Stage::Brigade { panes, .. } if !panes.contains(&w3)),
+            "and its tile goes"
+        );
+        assert_eq!(state.pending_dismiss, None);
+        assert_eq!(state.pending_dismiss_member, None);
+    }
+
+    #[test]
+    fn a_dismissal_confirmed_while_another_brigades_answer_is_queued_still_lands() {
+        // The order the event loop produces: a store answer goes to the back of
+        // the queue, so a confirm that is already in it runs first. Brigade 2's
+        // Worker is dismissed (its intent runs at once: the key names it), then
+        // `w3` of the staged brigade 1 is confirmed (it needs a membership round
+        // trip first). The answers then arrive as 2's, the membership, 1's.
+        let (mut state, mut app, brigade, now) = two_brigades_with_a_worker_3_each();
+        let w3 = SessionKey::from_id("w3");
+        let enter = || {
+            Event::Input(InputEvent::Key(KeyEvent::new(
+                KeyCode::Enter,
+                Modifiers::NONE,
+            )))
+        };
+        let other = SessionKey::new_worker(2, "worker-9");
+        app.open_confirm_kill_modal(
+            other.as_str().to_string(),
+            "worker-9".to_string(),
+            Some("worker-9".to_string()),
+        );
+        let cmds = update(&mut state, &mut app, &brigade, enter(), now);
+        assert!(
+            cmds.contains(&Cmd::Store(StoreIntent::DismissWorker {
+                brigade_id: 2,
+                token: "worker-9".to_string(),
+            })),
+            "{cmds:?}"
+        );
+        app.open_confirm_kill_modal(
+            "w3".to_string(),
+            "w3".to_string(),
+            Some("worker-3".to_string()),
+        );
+        update(&mut state, &mut app, &brigade, enter(), now);
+
+        update(&mut state, &mut app, &brigade, dismissed(2), now);
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::MembershipResolved {
+                session_id: "w3".to_string(),
+                membership: Some((1, "worker-3".to_string(), BrigadeRole::Worker)),
+                members: None,
+                layout: None,
+                names: Vec::new(),
+            },
+            now,
+        );
+        assert!(
+            cmds.contains(&Cmd::Store(StoreIntent::DismissWorker {
+                brigade_id: 1,
+                token: "worker-3".to_string(),
+            })),
+            "{cmds:?}"
+        );
+        let cmds = update(&mut state, &mut app, &brigade, dismissed(1), now);
+
+        assert!(
+            cmds.iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { key } if *key == w3)),
+            "the answer for `w3` removes `w3`: {cmds:?}"
+        );
+        assert!(
+            matches!(&state.stage, Stage::Brigade { panes, .. } if !panes.contains(&w3)),
+            "its tile goes"
+        );
+        assert!(
+            !state.brigade_layouts[&1]
+                .row_weights
+                .contains_key("worker-3")
+        );
+        assert_eq!(state.brigade_layouts[&2].row_weights["worker-3"], 99);
     }
 
     #[test]
@@ -31080,6 +31208,7 @@ mod tests {
             focused: 1,
         };
         state.pending_dismiss = Some(w1.clone());
+        state.pending_dismiss_member = Some((1, "worker-1".to_string()));
         let mut app = app_with(vec![row("dir"), row("w1"), row("w2")])
             .with_hidden_member_ids(["w1".to_string(), "w2".to_string()].into_iter().collect());
         assert_eq!(app.filtered_len(), 1); // only "dir" visible before dismissal
@@ -31120,6 +31249,7 @@ mod tests {
             focused: 1,
         };
         state.pending_dismiss = Some(w1);
+        state.pending_dismiss_member = Some((1, "worker-1".to_string()));
         let mut app = app_with(vec![row("dir"), row("w1")]);
         let brigade = brigade_config();
         let now = test_instant();
@@ -33400,6 +33530,7 @@ mod tests {
         let brigade = brigade_config();
         let worker = SessionKey::from_id("w1");
         state.pending_dismiss = Some(worker.clone());
+        state.pending_dismiss_member = Some((1, "worker-1".to_string()));
 
         let kill = update_worker_dismissed(
             &mut state,
