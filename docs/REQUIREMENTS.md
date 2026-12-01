@@ -92,15 +92,16 @@ answer the outer terminal's own DSR/DA queries — that traffic belongs to
 ConPTY probing banto's real terminal, not the hosted child; answering it
 leaks garbage into the child's stdin).
 
-This is the **emporium** mode (大店, *oodana* — `banto --emporium` / `--oodana`):
+This is the **emporium** (大店, *oodana*; until 0.5.0 a mode chosen with
+`banto --emporium` / `--oodana`, both since removed):
 a persistent sidebar plus one or more sessions hosted as live embedded
 panes, up to and including brigade Director/Worker multi-session cells that
 banto itself wires together over its own MCP server and keeps talking via
 an auto-relay (see "The emporium: hosted panes", "Brigade (Director/Worker cells)", "MCP
 mediation server", and "Auto-relay" below). The chōba is unaffected and
 stays in-place-first per the 2026-07-20 decision; the emporium is a
-separate, additional top-level mode (`--emporium`), not a replacement for
-it — see the 2026-07-26 decision below, which freezes the chōba precisely
+separate, additional top-level mode (`--emporium`, removed in 0.5.0), not a
+replacement for it — see the 2026-07-26 decision below, which freezes the chōba precisely
 because new capability now belongs here instead.
 
 Formalized architecturally as `docs/DISCIPLINE.md`'s TEA / sans-IO
