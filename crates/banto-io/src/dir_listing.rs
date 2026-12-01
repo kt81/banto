@@ -79,7 +79,10 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    /// Linux only: APFS refuses to create a name that is not UTF-8 (EILSEQ,
+    /// "Illegal byte sequence", on CI's macos-latest), so there the case
+    /// cannot be built.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_name_that_is_not_utf8_is_left_out() {
         use std::ffi::OsStr;
