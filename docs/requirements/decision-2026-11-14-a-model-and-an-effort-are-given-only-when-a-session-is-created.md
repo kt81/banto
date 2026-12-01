@@ -64,6 +64,9 @@ It was turned down because it overwrites what the operator changed in the sessio
   session: it comes from the user's own Claude settings, saved per model, then the
   model's default; an Enter in `/effort` or the `/model` picker saves the level to
   those settings, `s` applies it to the session only, and `--effort` is for one run.
+- *Read in Claude Code's 2.1.333 bundle (not run):* the settings key `effortLevel`
+  takes `low`, `medium`, `high` or `xhigh`, and any other value reads back as unset,
+  so `max` cannot be saved to Claude's settings and holds for one process only.
 - *Measured on Claude Code 2.1.223, 2026-08-06:* `--effort low` once, then a resume
   with no flag, reverted to the operator's global effort setting; `--model haiku`
   once, then a resume with no flag, stayed on Haiku.
