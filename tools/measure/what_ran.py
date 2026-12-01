@@ -36,9 +36,10 @@ _MIN_TS = datetime.min.replace(tzinfo=timezone.utc)
 # the built-in until then, so with no config.toml those sessions read as a difference.
 BUILT_IN = {"worker": ("sonnet", "high"), "goinkyo": ("opus", "xhigh")}
 CONFIG_KEYS = {"worker": ("worker_model", "worker_effort"), "goinkyo": ("goinkyo_model", "goinkyo_effort")}
-# These four live in `[brigade.claude]` (a decision of 2026-11-23, docs/REQUIREMENTS.md); the flat
-# `[brigade]` spelling is still read by banto, with the table winning, and so is it here. A Codex
-# Worker's `[brigade.codex]` keys are not read: the ledger's roles are Claude sessions.
+# These four live in `[brigade.claude]` ("Decision (2026-11-23): per-product settings live in product
+# tables", under docs/requirements/); the flat `[brigade]` spelling is still read by banto, with the
+# table winning, and so is it here. A Codex Worker's `[brigade.codex]` keys are not read: the
+# ledger's roles are Claude sessions.
 CLAUDE_TABLE = "brigade.claude"
 
 

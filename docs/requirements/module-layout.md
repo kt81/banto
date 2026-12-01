@@ -66,12 +66,13 @@ that rebuilds `brigade_members` must copy it), and, on `brigades`, `request_text
 `request_seq` and `request_at_ms`, a Director's open decision request (NULL, 0 and NULL
 are "none"; `request_text` holds the constant `open` while one is open; one per
 brigade, on `brigades` so that disbanding deletes it; `request_decision`, "Decision
-(2026-11-15)"). v24 added `brigades.request_question` (nullable TEXT; the question a
-Director attached to its open request, with that column's lifetime: set by the
-request, cleared by the answer, deleted with the brigade; NULL is "no question", which
-is every request made before v24) and the `brigade_progress` table (one row per
-brigade: `stage`, `tasks` as JSON text and `off_plan`, a column kept and no longer read since
-2026-11-30 (a write sets it to `'[]'`), `seq` counting the writes,
-`updated_at_ms`), deleted with its brigade and left alone when a Worker is dismissed
-("Decision (2026-11-26)").
+(2026-11-15): a Director can tell the operator it is waiting, without stopping"). v24
+added `brigades.request_question` (nullable TEXT; the question a Director attached to its
+open request, with that column's lifetime: set by the request, cleared by the answer,
+deleted with the brigade; NULL is "no question", which is every request made before v24)
+and the `brigade_progress` table (one row per brigade: `stage`, `tasks` as JSON text and
+`off_plan`, a column kept and no longer read since 2026-11-30 (a write sets it to `'[]'`),
+`seq` counting the writes, `updated_at_ms`), deleted with its brigade and left alone when
+a Worker is dismissed ("Decision (2026-11-26): Progress, the decision's question, and the
+reading screen").
 

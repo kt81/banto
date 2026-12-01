@@ -155,9 +155,9 @@ themselves.
 **Interrupting a Worker's turn — `interrupt_worker` (the gate replaced the Esc 2026-11-24).** A
 message is pulled with `check_messages`, which a Worker calls only when its current turn
 ends, so a task the Director had cancelled, or one the operator's new information changed,
-ran to its end and cost tokens and time. The operator's rulings: the Director does the
-stopping, as an MCP tool; he stops a Worker himself with Ctrl+C in its pane; banto adds no
-mechanism to keep his input out of this; and banto types no keystroke into a pane for it.
+ran to its end and cost tokens and time. The design: the Director does the stopping, as an
+MCP tool; the operator stops a Worker with Ctrl+C in its pane; banto adds no mechanism to
+keep the operator's input out of this; and banto types no keystroke into a pane for it.
 banto first pressed Esc into the pane (settled 2026-11-22). It was removed because a typed
 key is operator input forged on the operator's behalf (DISCIPLINE §3) and the cut call read
 in the Worker's transcript as refused by the user. What replaced it is a refusal of the

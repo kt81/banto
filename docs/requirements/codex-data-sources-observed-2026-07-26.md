@@ -172,7 +172,7 @@ both speak and disagree the pane is not known to be any product, and neither is 
 pane they both leave silent; for such a pane the rollout decides, as for one that
 never reported, and nothing is laid over the list (what the pane said is kept and
 counts again if it becomes known to be Codex). A pane of another product is never
-read this way. Why (found in review): a remembered "is Codex" could be up to a tick
+read this way. Why: a remembered "is Codex" could be up to a tick
 stale after a list reload and let an old report decide. Two parser details. The
 terminal parser keeps the sequence number and fifteen more `;`-separated parameters,
 so text after the fifteenth `;` of a payload never arrives (a conforming report has

@@ -171,10 +171,10 @@ once; the data directory sweep does (see "Working files of ended members"
 below), and the next consultation overwrites it in the meantime.
 
 **The Goinkyo's session is archived, and named, when its row goes.** Once the row is
-deleted nothing hides the session any more, and it would come back to the list as
-an ordinary row titled with banto's own first prompt ("[banto] This pane just
-started as your brigade's Goinkyo."); the operator had been burying every one of
-them by hand with `d`. So `Store::dismiss_worker` and `Store::delete_brigade`
+deleted nothing hides the session any more, and it would come back to the list as an
+ordinary row titled with banto's own first prompt ("[banto] This pane just started as your
+brigade's Goinkyo."), and every one of them would have to be buried by hand with `d`. So
+`Store::dismiss_worker` and `Store::delete_brigade`
 (a disband takes an open consultation with it) insert the id into the `archived`
 table in the same transaction that deletes the row, with the statement
 `archive_session` uses, so an id already archived keeps its first archive time.
@@ -519,10 +519,10 @@ high-water mark at that poll, not associations that might appear later. File
 identity and a decreasing maximum log id detect some replacements or resets,
 but not an in-place rewrite and refill. These behaviors have synthetic test
 coverage; the original disappearance has not been reproduced in the field.
-On 2026-11-16, after restarting the prepared banto, the operator observed that
-brigade 23's title was correct and that the Director remained visible when they
-created a new brigade named Testing. This observation does not establish the
-cause of the earlier disappearance or reproduce its unspecified full sequence.
+An observation of 2026-11-16, after restarting the prepared banto: brigade 23's title was
+correct and the Director remained visible when a new brigade named Testing was created. It
+does not establish the cause of the earlier disappearance or reproduce its unspecified
+full sequence.
 
 **Member identity.** Each member gets a banto-owned `member_token`
 (`"director"`, `"worker-1"`, `"worker-2"`, ...) rather than being keyed by its
@@ -650,8 +650,7 @@ answers its hang-up is gone in under a second, one that is killed went within
 in the middle of a turn were not measured), so a close that settles at all does so
 in about five and a quarter seconds at worst. What an agent loses when it is ended in
 the middle of a turn has not been measured. Restarting only the Director by exiting
-its process and pressing Enter on its row was removed by the operator's decision
-of 2026-11-30.
+its process and pressing Enter on its row is not offered (2026-11-30).
 
 **How a pane ends.** Every end banto asks for (prefix-`x` and the list's `x`, closing or
 disbanding a brigade, dismissing a Worker, ending a consultation, reopening or rewiring a
@@ -703,9 +702,8 @@ keys work in Terminal.app and, once Left Option key is Esc+, in iTerm2, where
 Shift+Enter is a newline through modifyOtherKeys level 1 (the README's Keys section
 says which).
 
-*Why the Director's prefix-`x` changed (operator's decision, 2026-11-20).* It used
-to end only the Director's process. The operator's reason: a brigade with only its
-Director gone is, from that moment, broken.
+*Why the Director's prefix-`x` changed (2026-11-20).* It used to end only the Director's
+process, and a brigade with only its Director gone is, from that moment, broken.
 
 **A Worker that ends on its own.** An exit banto did not ask for (a crash, an
 agent updating itself, Ctrl+D in the pane) — one whose *process is known to have
@@ -721,12 +719,12 @@ it and keeps the member, and so does a Planner's (**A Planner that ends on its o
 banto asked for (a kill, a dismissal, a disband, a close), while banto is quitting, for a
 brigade being disbanded or closed, twice for one member, or when the row is already gone.
 
-**Director pane loss (operator's decision, 2026-11-30).** An unexpected Director
+**Director pane loss (2026-11-30).** An unexpected Director
 exit closes the brigade without a confirmation when other panes remain, preserving
 its members and Plan. The status gives the cause and identifies members whose
-turns were interrupted. The operator considers Workers left running without their
-Director an unacceptable inconsistency. At exit banto cannot distinguish Ctrl+D
-from a crash or automatic update; the operator chose to close in every case, so
+turns were interrupted. Workers left running without their Director would be an
+inconsistency banto does not accept. At exit banto cannot distinguish Ctrl+D from a crash
+or automatic update, so it closes in every case and
 Workers' turns are interrupted even for crashes and updates. A 2026-11-30
 measurement on Windows 11 10.0.26300 with Claude 2.1.332, using
 `crates/banto/examples/ptydrv` through `PortablePtyHost` and a disposable
@@ -958,7 +956,7 @@ waiting joins it, so a formation's Workers still share one read; a new round sta
 only when nothing is held, so at most one round is waiting at a time. An answer for
 a round with nothing waiting changes nothing: one given up, one a disband emptied,
 one already answered, one never asked for, or one carrying no round at all (a
-recording from before the field existed loads it as 0). *Why (found in review):*
+recording from before the field existed loads it as 0). *Why:*
 without the round, a late answer to an abandoned read released the next read's
 creations with the wrong result.
 
@@ -975,8 +973,8 @@ opens, and by staging. Staging does not issue again a resume whose key is alread
 flight: the shell refuses to resume a session that is already running, and its
 refusal would clear the first open's pending entry; that member arrives as an
 ordinary spawn. A roster that knows the member's session still resumes it even when
-a fresh creation is held, and the held creation is then dropped at its answer. *Why
-(found in review):* first, a member whose pane had been re-keyed to its session id
+a fresh creation is held, and the held creation is then dropped at its answer. *Why:*
+first, a member whose pane had been re-keyed to its session id
 looked pane-less to a check made under the placeholder key and would have been
 created a second time; then, a held creation was released beside a resume whose pane
 had not arrived yet.
@@ -1001,8 +999,8 @@ arrives (`creation_still_wanted`): the brigade exists and is not being disbanded
 closed, the member is still on its roster, and it is not open or being opened under
 any key. Otherwise it is dropped, silently, together with what opening it would have
 registered. A successful disband or a confirmed close drops that brigade's held
-creations at once, without waiting for the answer. *Why
-(found in review):* the answer used to release every held creation unconditionally,
+creations at once, without waiting for the answer. *Why:* the answer used to release every
+held creation unconditionally,
 so a brigade disbanded in between got a Worker opened for it. The Director's spawn,
 which opens the Workers of a brigade just formed, asks the same question before it
 opens them. A round that gets no answer within 15 s (`CODEX_CATALOG_GIVE_UP`,
@@ -1027,7 +1025,7 @@ what happened:
    catalog `priority`, then the slug itself; a model the catalog hides never wins a
    family match, though it can still be asked for by its exact slug. The status says
    `codex worker: terra → gpt-6.1-terra`.
-4. Nothing matches: passed as given, since he may know a slug this binary's catalog
+4. Nothing matches: passed as given, since the operator may know a slug this binary's catalog
    lacks, and the API then decides. The status says `codex worker: "X" is not in
    Codex's model list — passed as given`.
 5. The catalog could not be read (no Codex found, a non-zero exit, a timeout, output
@@ -1293,11 +1291,12 @@ only work, a correction to work in flight, and a stop whenever its work may stil
 running (since 2026-11-22 with the clause that, for a Claude Worker, `interrupt_worker`
 has banto refuse its next tool calls until it reads such a correction or stop;
 reworded when the Esc was dropped), and (since
-2026-11-15) three points about reaching the operator: banto itself tells him when
-the brigade has gone quiet, so do not announce completion; when he alone can decide
-and work stops on it, write it in your own output first and then call `request_decision` with
+2026-11-15) three points about reaching the operator: banto itself tells the operator when
+the brigade has gone quiet, so do not announce completion; when only the operator can
+decide and work stops on it, write it in your own output first and then call
+`request_decision` with
 that same text as `question` (before 2026-11-26: write it in the pane and call the tool,
-which showed him that you are waiting, not the question); use the
+which showed the operator that you are waiting, not the question); use the
 agent's own question picker only when no Worker is running. Since 2026-11-26 the
 default prompt also says that in its own pane the Director writes only answers and
 decision requests, and records a Worker's report, what it did next and the state of the
@@ -1317,8 +1316,8 @@ placeholder was added for names: the template still substitutes only `{brigade}`
 Four levels of how readily the Director consults the Goinkyo *on its own
 initiative*; at every level it also consults when the operator asks. A paragraph
 banto owns, not the template, tells it so. It is appended after the rendered
-`director_prompt` — the shipped one or the operator's own — so an operator who
-writes his own template still gets it. The values:
+`director_prompt` — the shipped one or the operator's own — so an operator who writes
+their own template still gets it. The values:
   - `"off"`: do not call `consult_goinkyo` on your own initiative, only when the
     operator asks. A consultation already open is finished and dismissed as usual.
   - `"disputes"`: consult (kind `arbitration`) for a disagreement with a Worker
@@ -1327,7 +1326,7 @@ writes his own template still gets it. The values:
   - `"design"` (the default): `disputes`, and also consult (kind `design`) before
     the shape of a *lasting change* is settled — something later work will rest on
     or the operator will live with, or a change in what existing behaviour is
-    meant to be. A shape the operator stated himself, one more of a kind that
+    meant to be. A shape the operator stated in their own words, one more of a kind that
     already exists, a mechanical edit and a plain repair need none. When the
     operator approved a shape without a consultation, it stands.
   - `"decisions"`: `design`, and also consult (giving the courses weighed as
@@ -1372,12 +1371,13 @@ delivered instead of withheld — see "Delivered once" above. A running Director
 never sees a change; the operator's immediate lever is to tell it in its pane, in
 one line.
 
-*Size.* The paragraph counts toward Codex's spill limit above. Measured: `off` 479
-bytes, `disputes` 1,144, `design` 2,368, `decisions` 3,311. The shipped default
-template, the `decisions` paragraph and the addendum, with a full roster (eight
-Workers and a Goinkyo), come to 8,471 bytes, and a test keeps that under 9,900.
-A custom template near the limit can be pushed over by text the operator did not
-write.
+*Size.* The paragraph counts toward Codex's spill limit above. Measured on 2026-12-01 by
+the test that holds the limit, run with `cargo test -p banto --bin banto
+briefing::tests::the_codex -- --nocapture`: `off` 482 bytes, `disputes` 1,152, `design`
+2,567, `decisions` 3,319. The shipped default template, the `decisions` paragraph, the
+Planner paragraph at `auto` and the addendum, with a full roster (eight Workers and a
+Goinkyo), come to 9,892 bytes, and the test keeps that under 9,900. A custom template near
+the limit can be pushed over by text the operator did not write.
 
 **The Planner.** A Planner is a fourth role, token `planner`: a session that works a
 Plan out with the operator in its own pane, writes it down for the operator's approval

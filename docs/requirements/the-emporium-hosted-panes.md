@@ -91,7 +91,7 @@ process id. `dirty` says whether the sources the binary was built from — `crat
 `Cargo.toml` and `Cargo.lock` — differed from that commit when it was built: `yes` for
 a tracked change or an untracked file there, `no` for neither, `unknown` when there is
 no `.git` two levels above the crate or git failed. Ignored files and files outside
-those sources (docs, CI) do not count. It exists because the operator builds his daily
+those sources (docs, CI) do not count. It exists because the operator builds their daily
 banto from a working tree, where the commit alone names where the edits started. It
 is recomputed whenever anything under those sources changes; a tracked file deleted
 with nothing else changed is, on Windows, noticed one build late (measured on a
@@ -198,8 +198,8 @@ brigade's stack changes only when the operator moves a tile: not by the brigade
 leaving the stage and coming back, not by a restart, not by a pane exiting and
 being relaunched, not by which pane happens to arrive first. It is decided in one
 place, re-applied whenever the pane list is rebuilt or extended: first the
-places the operator gave (a per-brigade preference by member token), then, for
-members he never placed, the order they joined the brigade, then — for a member
+places the operator gave (a per-brigade preference by member token), then, for members the
+operator never placed, the order they joined the brigade, then — for a member
 the engine has not learned yet — the bottom. So a brigade nobody has rearranged
 shows its Workers in the order they joined, the Goinkyo after whoever joined
 before it, and a member that joins later (a Worker added, a consultation
@@ -269,102 +269,90 @@ word and those decisions agree about a wait because both take it from
 `displayed_activity`. The quit question, the quiet watch and the relay read neither
 the word nor `displayed_activity`: the first two read `quiescence_of` (a Codex
 pane's own report, else the shell's sample), the relay its own observation, so a
-member's live-file word shown for a pane with no list row changes none of them. History: the strip once read the raw rows and showed "alive"
-for a Codex pane that was reporting `working`, found in the operator's trial; later
-the strip and the title took the activity only from the row, so a row-less Codex
-pane showed no word while the quit question already treated it as not idle, found in
-review; a Claude Worker that had not run a turn showed none either, until its live
-file became the third source of `displayed_activity`; and until 2026-11-15 the title
-read `displayed_activity` itself. The product shown is the row's, else the one the
-relay resolved for the member. For Codex, whose session files record neither
-busy nor waiting, the word comes from the pane's own report once it has made one
-(`blocked` reads waiting, `working` busy, `idle`, `done` and `error` idle; "Codex
-data sources") and until then from the shell's sample. The two body rows read `←
-<age> <first line of the last message sent to this member>` and `→ <age> <first line
-of the last message this member sent>`, from banto's own brigade message store, read
-without touching any read cursor (a glance
-is not a delivery), counting only messages past the member's own join point
-(`brigade_members.joined_after_id`, schema v18: so a new member shows no broadcast
-sent before it joined, and a new Goinkyo shows none of the previous consultation's
-lines, even before its first observation, since what the relay read about the
-previous one is forgotten when a consultation ends and when the next is summoned; a
-member from before v18 has no bound) and re-read only when a message has been
-appended; each is reduced at the store to its first non-empty line with control
-characters removed and cut to 200 characters, then clipped to the row by display
-width, and blank when there is none. A collapsed tile that is waiting for the
-operator still shows the waiting colour on its border. A tile's `[S]` button (or
-`z`) *solos* it, as on an audio mixer: every other stack tile is shown collapsed
-until the solo is turned off (the master tile has an `[S]` button too, and no
-collapse button: soloing it collapses the whole stack, which then narrows as
-described below). Turning the solo off brings back exactly what had been collapsed
-one by one (the solo is an overlay on those choices, never a rewrite; it is
-unrelated to the single-session "solo" stage). `M` clears both. Both buttons sit
-right-aligned in every stack tile's title row, only where the row has room for the
-label, a gap and both. When every stack tile is collapsed the stack stays the
+member's live-file word shown for a pane with no list row changes none of them. The
+product shown is the row's, else the one the relay resolved for the member. For Codex,
+whose session files record neither busy nor waiting, the word comes from the pane's own
+report once it has made one (`blocked` reads waiting, `working` busy, `idle`, `done` and
+`error` idle; "Codex data sources") and until then from the shell's sample. The two body
+rows read `← <age> <first line of the last message sent to this member>` and `→ <age>
+<first line of the last message this member sent>`, from banto's own brigade message
+store, read without touching any read cursor (a glance is not a delivery), counting only
+messages past the member's own join point (`brigade_members.joined_after_id`, schema v18:
+so a new member shows no broadcast sent before it joined, and a new Goinkyo shows none of
+the previous consultation's lines, even before its first observation, since what the relay
+read about the previous one is forgotten when a consultation ends and when the next is
+summoned; a member from before v18 has no bound) and re-read only when a message has been
+appended; each is reduced at the store to its first non-empty line with control characters
+removed and cut to 200 characters, then clipped to the row by display width, and blank
+when there is none. A collapsed tile that is waiting for the operator still shows the
+waiting colour on its border. A tile's `[S]` button (or `z`) *solos* it, as on an audio
+mixer: every other stack tile is shown collapsed until the solo is turned off (the master
+tile has an `[S]` button too, and no collapse button: soloing it collapses the whole
+stack, which then narrows as described below). Turning the solo off brings back exactly
+what had been collapsed one by one (the solo is an overlay on those choices, never a
+rewrite; it is unrelated to the single-session "solo" stage). `M` clears both. Both
+buttons sit right-aligned in every stack tile's title row, only where the row has room for
+the label, a gap and both. When every stack tile is collapsed the stack stays the
 right-hand column but narrows to a width of its own (the "collapsed stack width", 36
-columns until moved, per brigade; a width in columns, not a share, since a strip
-needs a fixed amount of room to be readable on any terminal) and the master takes
-the rest; the strips stack from the top in order and the space below them is left
-empty (at four rows each a 24-row terminal holds 5 collapsed Workers and a 40-row
-one 9, the stack being the terminal's rows less the status bar's one; one more and
-every strip gives a little rather than the last being dropped, down to the title row
-alone at one row; below one row a tile is not drawn at all: a tile with no rows or
-no columns, which a stack with more tiles than rows has, draws nothing and owns no
-button, label or drop slot (`layout::is_empty`), and keeps its place in the order
-and in the focus ring. *Why:* found in review: such a tile was placed on the next
-tile's top row and its buttons were still built, so a press on a visible tile's
-`[S]` or minimise button could resolve to the invisible one, and with the status on
-the title row it would also have painted over its neighbour. Known and not fixed:
-focus cycling (F3) can land on such an invisible tile). The master is never narrower
-there than in the ordinary split at the same width (the strips can be narrower than
-the ordinary stack, never wider), so whatever fit on it before — its title with its
-`[S]` button — still fits. Opening any tile returns to the ordinary master share.
-Dragging the master/stack edge sets whichever of the two preferences is in force
-(the collapsed width while every tile is collapsed, the master's share otherwise);
-the master's PTY is resized once on entering and once on leaving that state. A
-collapsed tile is not focusable (the focus ring, F3 and the arrows skip it; the pane
-number opens it first); its label still moves it. A collapsed tile's child is not
-resized, since a repaint into a grid of a row or two would wreck the screen the
-operator comes back to; it is sized when it opens. The row resize handle lies
-between expanded neighbours and rewrites only their weights. **Putting the sizes
-back** (prefix + `=`, from the sidebar or a pane, on a staged brigade). Forgets
-every row weight the layout holds for the brigade — staged members' and off-stage
-ones' alike, so a member reopened later brings no old height back — and returns the
-master share and the collapsed stack width to their defaults. It leaves the
-arrangement alone: stack order, collapsed flags, solo, display names and join order
-are not sizes, and the sidebar width is a window-level preference of a different
-layer, not part of any brigade. Like the other layout operations it ends a drag or
-move in progress; the panes are resized once, only where a tile's size really
-changes, and one layout save is written when something changed. A brigade already at
-its defaults changes and saves nothing and says so (`sizes already at their
-defaults`); with no brigade staged, or a single session, it is refused (`prefix: no
-brigade layout to reset`). The case that prompted it: a Worker added later takes the
-mean of the others' heights, so weights set when a brigade had two Workers leave one
-tile much smaller than the rest once it has four. **What is kept across a restart.**
-Everything arranged above, and the quiet bell's switch, is stored in banto's own
-sqlite store and comes back the next time banto runs: the sidebar width (table
-`ui_prefs`, key `sidebar_width`) and, in the same table, the quiet bell's switch
-(key `bell_when_focused`, `1` or `0`; any other stored value reads as no preference,
-which is off — see "The quiet brigade's bell") and the agent the Worker picker was
-last confirmed with (key `last_worker_agent`, `claude` or `codex`; any other stored
-value, a product a newer build wrote included, reads as none stored, and the picker
-then opens on the Director's own product; no schema change: it is one more row of
-`ui_prefs`); per brigade, the master share, the collapsed stack width and the soloed
-member (columns on `brigades`); per member, its place in the stack order, its row
-weight and its collapsed flag (columns on `brigade_members`). NULL means "no
-preference, use the default". The per-member values live on the member's own row on
-purpose: a dismissed member's row is deleted, so its arrangement goes with it, which
-bounds what is kept and keeps a later member under the same token (only the
-Goinkyo's is reused, by its next consultation) from inheriting it; disbanding the
-brigade deletes the rest. A brigade's arrangement is read together with its roster
-when it is staged, so the first PTY sizes are already the stored ones; it is written
-(the whole snapshot, one transaction) at the moment it actually changes — a
-committed resize or move, a collapse, a solo, restore-all, a size reset — and never
-for a gesture that changed nothing, and never from a draw or a tick. What the run
-already holds wins over a read of the store. Stored values are preferences like any
-other: out-of-range ones read as "no preference", and what is used is clamped to the
-terminal at use, never rewritten. A write that fails is silent, as a failed pin is.
-A Worker added later gets the mean of the others' height.
+columns until moved, per brigade; a width in columns, not a share, since a strip needs a
+fixed amount of room to be readable on any terminal) and the master takes the rest; the
+strips stack from the top in order and the space below them is left empty (at four rows
+each a 24-row terminal holds 5 collapsed Workers and a 40-row one 9, the stack being the
+terminal's rows less the status bar's one; one more and every strip gives a little rather
+than the last being dropped, down to the title row alone at one row; below one row a tile
+is not drawn at all: a tile with no rows or no columns, which a stack with more tiles than
+rows has, draws nothing and owns no button, label or drop slot (`layout::is_empty`), and
+keeps its place in the order and in the focus ring. *Why:* such a tile was placed on the
+next tile's top row and its buttons were still built, so a press on a visible tile's `[S]`
+or minimise button could resolve to the invisible one, and with the status on the title
+row it would also have painted over its neighbour. Known and not fixed: focus cycling (F3)
+can land on such an invisible tile). The master is never narrower there than in the
+ordinary split at the same width (the strips can be narrower than the ordinary stack,
+never wider), so whatever fit on it before — its title with its `[S]` button — still fits.
+Opening any tile returns to the ordinary master share. Dragging the master/stack edge sets
+whichever of the two preferences is in force (the collapsed width while every tile is
+collapsed, the master's share otherwise); the master's PTY is resized once on entering and
+once on leaving that state. A collapsed tile is not focusable (the focus ring, F3 and the
+arrows skip it; the pane number opens it first); its label still moves it. A collapsed
+tile's child is not resized, since a repaint into a grid of a row or two would wreck the
+screen the operator comes back to; it is sized when it opens. The row resize handle lies
+between expanded neighbours and rewrites only their weights. **Putting the sizes back**
+(prefix + `=`, from the sidebar or a pane, on a staged brigade). Forgets every row weight
+the layout holds for the brigade — staged members' and off-stage ones' alike, so a member
+reopened later brings no old height back — and returns the master share and the collapsed
+stack width to their defaults. It leaves the arrangement alone: stack order, collapsed
+flags, solo, display names and join order are not sizes, and the sidebar width is a
+window-level preference of a different layer, not part of any brigade. Like the other
+layout operations it ends a drag or move in progress; the panes are resized once, only
+where a tile's size really changes, and one layout save is written when something changed.
+A brigade already at its defaults changes and saves nothing and says so (`sizes already at
+their defaults`); with no brigade staged, or a single session, it is refused (`prefix: no
+brigade layout to reset`). The case that prompted it: a Worker added later takes the mean
+of the others' heights, so weights set when a brigade had two Workers leave one tile much
+smaller than the rest once it has four. **What is kept across a restart.** Everything
+arranged above, and the quiet bell's switch, is stored in banto's own sqlite store and
+comes back the next time banto runs: the sidebar width (table `ui_prefs`, key
+`sidebar_width`) and, in the same table, the quiet bell's switch (key `bell_when_focused`,
+`1` or `0`; any other stored value reads as no preference, which is off — see "The quiet
+brigade's bell") and the agent the Worker picker was last confirmed with (key
+`last_worker_agent`, `claude` or `codex`; any other stored value, a product a newer build
+wrote included, reads as none stored, and the picker then opens on the Director's own
+product; no schema change: it is one more row of `ui_prefs`); per brigade, the master
+share, the collapsed stack width and the soloed member (columns on `brigades`); per
+member, its place in the stack order, its row weight and its collapsed flag (columns on
+`brigade_members`). NULL means "no preference, use the default". The per-member values
+live on the member's own row on purpose: a dismissed member's row is deleted, so its
+arrangement goes with it, which bounds what is kept and keeps a later member under the
+same token (only the Goinkyo's is reused, by its next consultation) from inheriting it;
+disbanding the brigade deletes the rest. A brigade's arrangement is read together with its
+roster when it is staged, so the first PTY sizes are already the stored ones; it is
+written (the whole snapshot, one transaction) at the moment it actually changes — a
+committed resize or move, a collapse, a solo, restore-all, a size reset — and never for a
+gesture that changed nothing, and never from a draw or a tick. What the run already holds
+wins over a read of the store. Stored values are preferences like any other: out-of-range
+ones read as "no preference", and what is used is clamped to the terminal at use, never
+rewritten. A write that fails is silent, as a failed pin is. A Worker added later gets the
+mean of the others' height.
 
 **The new-session dialog.**
 
@@ -562,16 +550,12 @@ collapsed-body rule: a collapsed
 Director cannot exist today. On the Director's list row (whenever its brigade has an
 open request, staged or not) the tag is on line two in place of the cwd, only when it
 fits beside the agent label and a two-cell gap, and otherwise the row is as it was.
-*Why:* the operator asked for the status on the open tile's title, then for the
-collapsed tile to use the same row (item 10 of "Decision (2026-11-13): quitting asks
-about what could be lost; a quiet brigade rings"), then on 2026-11-22 for the output
-age to come off the row. *Why the age is not on it:* the reason it had been kept,
-that for Codex it was the only liveness signal, had lapsed when a Codex tile got its
-word from the pane's own report. *Why
+The status is on the open tile's title, and the collapsed tile uses the same row (item 10 of "Decision (2026-11-13): quitting asks about what could be lost; a quiet
+brigade rings"). *Why the age is not on it:* the age was kept only as Codex's one liveness signal; that lapsed when a Codex tile got its word from the pane's own report. *Why
 the status is on the right:* so the words line up down a stack of tiles instead of
 starting wherever each label happens to end. *Why the label is a tab in every state:*
-the operator reported on 2026-11-22 that with three or more open tiles stacked on the
-Worker side their title rows were hard to pick out. Measured on their terminal theme
+with three or more open tiles stacked on the Worker side their title rows were hard to
+pick out (2026-11-22). Measured on their terminal theme
 (Tokyo Night Moon, sampled from `docs/assets/emporium-brigade.png`), an unfocused
 frame is 1.80:1 against the background, where the rules Claude draws inside its own
 pane are 3.87:1, and a label that was plain default-foreground text read as one more
@@ -838,7 +822,7 @@ idle or not, since all of them are about to be ended, and the last frame is alwa
 presented, never skipped as unchanged. Terminal close, a fatal error and a panic
 are not quits in this sense and draw nothing of the kind.
 
-**Attention.** Two things tell the operator that a pane wants him, and a host bell
+**Attention.** Two things tell the operator that a pane wants their attention, and a host bell
 comes with the second. A *mark*: a staged pane is in the mark set, and its border is
 drawn in the waiting colour (magenta) unless it is the focused tile (below), while
 the session list shows its session as Waiting — a Claude Code session whose live
@@ -866,7 +850,7 @@ whatever the focus. The sidebar's title counts the visible Waiting sessions of
 either product (`banto · waiting N`). The bell rings for the *ring set*: the display
 set minus a Claude session that is Waiting only because a dialog is open
 (`waitingFor` exactly `dialog open`). Such a session is shown, counted and marked
-like any Waiting one, but does not ring: it is the operator's own doing and he is
+like any Waiting one, but does not ring: it is the operator's own doing and they are
 looking at it. If its reason later becomes anything else while it is still waiting,
 it enters the ring set and rings once at that moment; a pane latched by a BEL rings
 whatever else it is (a quiet fire, a brigade's or a lone session's, has its own
@@ -884,7 +868,8 @@ dialog the operator opened neither marks nor rings, as everywhere. A session in 
 brigade has no Director, so when its pane is not on stage and its child rang BEL
 while it was not effectively focused, its own row gets the dot and counts in
 `waiting N` and the bell rings once, with the banner `"<title>" rang the bell`
-(until 2026-11-27 nothing announced it: "Decision (2026-11-27)"). A quiet brigade's
+(until 2026-11-27 nothing announced it: "Decision (2026-11-27): a session outside any
+brigade that goes quiet rings and marks too"). A quiet brigade's
 fire, or a Director's decision request with `request_attention` on, marks the row
 the same way whether or not the brigade is on stage (and the Director's tile, if it
 is, since the tile reads the same Waiting row); the mark counts in `waiting N`,
@@ -892,9 +877,10 @@ which the request's tag alone, once the mark is gone, does not. The row's mark i
 display only: a set kept apart from the session's own activity, so the tile's word,
 the quit question, the quiet watch and the relay never read it. It is memory only,
 so a restart starts with none, and it ends when the operator is effectively focused
-on that Director's pane, the focus a BEL latch is cleared by: staging the brigade
-puts him there, so staging clears a quiet fire's or a request's mark in the update
-that stages it (the request's tag stays, "Decision (2026-11-15)"). A session in no
+on that Director's pane, the focus a BEL latch is cleared by: staging the brigade puts the
+operator there, so staging clears a quiet fire's or a request's mark in the update
+that stages it (the request's tag stays, "Decision (2026-11-15): a Director can tell the
+operator it is waiting, without stopping"). A session in no
 brigade that went quiet is marked in the same set, by its own row (and its own
 tile, which reads the Waiting row), and the mark ends when the operator is
 effectively focused on that pane, is dropped with the pane, and is dropped if the
@@ -961,7 +947,7 @@ consequence is that a terminal which shows banners while its window is focused w
 show one for each ring too, and `off` is the way out; banto adds no focus gate of its
 own.
 
-**modifyOtherKeys, level 1, on Unix (operator's decision, 2026-11-30).** banto sends
+**modifyOtherKeys, level 1, on Unix (2026-11-30).** banto sends
 `CSI > 4 ; 1 m` right after it enters the alternate screen and `CSI > 4 ; 0 m` before it
 leaves it, in every terminal with no guess about which one is on the other end, the way
 the OSC 777 above is sent. The reset is the long form only: a terminal that drops the
@@ -1029,8 +1015,8 @@ banto-hosted pane as focused whatever the operator is looking at). The two names
 added since were not part of that measurement, and Codex's own approval heuristics
 decide how often an approval is asked at all.
 
-**The quiet brigade's bell.** The operator's reason: a brigade going quiet is the
-moment his input is wanted, and it is rare enough to deserve a sound. It rings the
+**The quiet brigade's bell.** *Why:* a brigade going quiet is the moment the operator's
+input is wanted, and it is rare enough to deserve a sound. It rings the
 same host bell under the same cooldown as the mechanism above, and marks through a
 record of its own (see *Effect* below) rather than through a pane's latch.
 
@@ -1071,7 +1057,7 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   dropped when the new one is spawned (the relay's record is kept), and a key rename
   keeps what the process had, including its start; the Director is covered like any
   member, and a pane with no recorded start has no grace to wait out. *Why,
-  measured:* in the operator's trial on 2026-11-13 (event recording), opening a
+  measured:* in an event recording of 2026-11-13, opening a
   brigade of resumed sessions rang the bell about 5 seconds later with no work done:
   resumed Claude sessions read not idle for one to two seconds while starting (run
   A: all idle 6.1 s after a spawn at 2.1 s; run B: all idle 3.2 s after a spawn at
@@ -1108,7 +1094,7 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   `waitingFor` exactly `dialog open` reads unknown ("Is it idle?"), so it holds the
   quiet stretch and never arms the bell by itself. Why: before, opening and closing
   `/model` in an idle brigade made the member read waiting, then not idle, which
-  armed the brigade, and the quiet bell rang five seconds after he closed it
+  armed the brigade, and the quiet bell rang five seconds after the dialog was closed
   (confirmed by a test on the old engine). Known limit: a brigade with a dialog left
   open cannot go quiet until it is closed. Not measured: a permission prompt's
   `waitingFor`, a dialog the product opens by itself (it would read the same), a
@@ -1149,8 +1135,8 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   request*, below), so one record per brigade covers both. Not while the Director's
   pane is effectively focused (the selected pane and banto's window focused) — there
   every turn the Director ends would otherwise ring; with the window in the
-  background it marks and rings, and with `F4` on the bell rings while he is in the
-  pane. A fired brigade is spent either way: being in the Director's pane does not
+  background it marks and rings, and with `F4` on the bell rings while the operator is in
+  the pane. A fired brigade is spent either way: being in the Director's pane does not
   save the ring for when the operator leaves it. The mark ends when the operator
   reaches the Director's pane, which staging the brigade does, without a second
   ring; the record of a brigade whose Director is no longer hosted, or that is
@@ -1163,8 +1149,8 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   observation is about the pane banto itself holds for that member: the pane is
   hosted and banto's own membership for it is the same brigade and the same member
   token. Any other observation is ignored by the bell — for "Director observed" and
-  for "unread mail" alike — and so only delays it; the reason, found in review, is
-  that one taken at face value could mark a brigade as observed, or mail as unread,
+  for "unread mail" alike — and so only delays it; the reason is that one taken at face
+  value could mark a brigade as observed, or mail as unread,
   through a pane that is not that member (a tick gathered just before a session-id
   change the core has already applied). In a tick without that observation — a
   roster that could not be read, or the brigade gone from the store by any path —
@@ -1247,12 +1233,12 @@ record of its own (see *Effect* below) rather than through a pane's latch.
     (**Attention**, *On stage and off*).
   - *Known costs:* a permission wait within 3 seconds of a quiet ring is marked but
     silent, with no banner; focus is judged at the fire, so leaving a pane within 5
-    seconds of a turn he watched end rings for it; a solo Codex pane keeps the key of
+    seconds of a turn the operator watched end rings for it; a solo Codex pane keeps the key of
     its first thread ("Codex data sources", *Not covered*), so the mark and the
     banner may name the old thread.
 - *The principle:* the bell decides only from what the tick observed. Why: a
   remembered "unread" or "exists" could hold or ring forever once the thing it
-  described could no longer be checked (found in review).
+  described could no longer be checked.
 - *The switch:* the function key `F4` — one keystroke from the list or from a pane,
   taken by banto like `F2`/`F3` and not forwarded to the agent — toggles "ring even
   while the Director's pane is focused", or a lone session's pane (above) — the bell
@@ -1262,10 +1248,10 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   `quiet bell: off, it stays silent while a Director's or a lone session's pane is
   focused`), and while it is on the badge `BELL ALWAYS` stands on the status bar. It is persisted (`ui_prefs`, key `bell_when_focused`; see "What is
   kept across a restart") and is off by default and when the stored value is
-  unusable. It is deliberately a runtime switch and not a `config.toml` key: whether
-  the operator wants the sound depends on what he is doing, and he wants to change
-  it while running. It is a function key rather than a prefix chord because he wants
-  to flip it casually, in one keystroke, while working.
+  unusable. It is deliberately a runtime switch and not a `config.toml` key: whether the
+  sound is wanted depends on what the operator is doing, and it is changed while running.
+  It is a function key rather than a prefix chord so that it can be flipped casually, in
+  one keystroke, while working.
 - *Known limits:* the rule trusts each product's own report. A Codex member is read
   from its pane's report when it has made one (so work left running after its turn
   reads working, per the Codex source; not yet observed on a real session) and

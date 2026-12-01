@@ -26,7 +26,8 @@ the domain files each item points at.
    `update_progress` entry of "MCP mediation server"; the schema paragraph of "Module
    layout".
 4. **`request_decision` takes an optional `question`, read on the reading screen and
-   nowhere else.** This revises item 5 of "Decision (2026-11-15)", which kept the text
+   nowhere else.** This revises item 5 of "Decision (2026-11-15): a Director can tell the
+   operator it is waiting, without stopping", which kept the text
    off the rows because neither row is wide enough to read a sentence; the reading
    screen is wide enough. The list row and the title row keep the fixed `▸ decision`
    tag. The question has the request's lifetime, and without one the screen says the

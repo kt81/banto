@@ -540,7 +540,9 @@ same `tools/list`:
   The question has the request's lifetime: the operator's Enter in the Director's pane
   clears it with the request, and disbanding or deleting the brigade deletes it. Control
   and invisible characters are dropped from it.
-  See "Decision (2026-11-15)" and "Decision (2026-11-26)".
+  See "Decision (2026-11-15): a Director can tell the operator it is waiting, without
+  stopping" and "Decision (2026-11-26): Progress, the decision's question, and the
+  reading screen".
 - `update_progress(stage, tasks?)` — Director-only, checked as
   `request_decision` is: replaces the brigade's Progress, the state of its work, with
   what it sent, whole or not at all. `stage` (required) is one line naming the phase;
@@ -575,7 +577,8 @@ same `tools/list`:
   Director. Its result tells the Director the write was recorded and that it may end its
   turn with no text for the operator. The stage is drawn on the Director's tile and the
   rest on the reading screen (**The Director's stage line.** and **The reading
-  screen.** in "The emporium: hosted panes"). See "Decision (2026-11-26)".
+  screen.** in "The emporium: hosted panes"). See "Decision (2026-11-26): Progress, the
+  decision's question, and the reading screen".
 - `open_planner(title, request, known?)` — Director-only: opens the brigade's Planner and
   its Plan ("The Planner." in "Brigade"). `title` is checked as a
   consultation's is (reduced, at most 24 display columns, refused when nothing visible is
