@@ -316,7 +316,8 @@ keeps what it last used, so a Goinkyo reopened after a restart is on its own
 model and the effort from the operator's own settings (Claude's, for a Claude
 Goinkyo; a Codex Goinkyo's launch never carries either on a resume), not the
 creation flag;
-"Decision (2026-11-14)"). A Goinkyo that was never discovered
+"Decision (2026-11-14): a model and an effort are given only when a session is
+created"). A Goinkyo that was never discovered
 (its pane died before it had a session id) does *not* reopen through that
 path — `stage_brigade`'s undiscovered-member branch is Worker-only — but
 stays a fresh-spawn candidate for the ordinary tick mechanism above for as
@@ -881,7 +882,8 @@ stays whatever that agent's own settings say.
 `worker_effort` and `goinkyo_model` and `goinkyo_effort` (each under
 `[brigade.claude]` and under `[brigade.codex]`) apply when a member's
 session is created, and never when one is
-reopened (decision 2026-11-14 above). In the code `launch::SessionStart` is either
+reopened ("Decision (2026-11-14): a model and an effort are given only when a
+session is created"). In the code `launch::SessionStart` is either
 `Resume(id)`, which has no field for either, or `Create { model, effort }`; the
 emporium's `build_open_launch` drops them for a resume whatever its caller hands it.
 The creation sites are forming a brigade, adding a Worker (`b`), a Worker whose
@@ -894,7 +896,8 @@ own pane; Claude warns about an invalid effort and ignores it); for Codex `-m
 <slug>` and `-c model_reasoning_effort="<level>"`, the level quoted as a TOML string
 and not checked (Codex knows its levels), among the `-c` overrides, ahead of the
 brigade's own. An empty or whitespace-only value passes nothing; any other is
-trimmed and passed as it is.
+trimmed and passed as it is. A Director gets neither flag: no setting names its
+model or effort.
 
 **A Codex model as a family word.** `worker_model` and `goinkyo_model` under
 `[brigade.codex]` (and the picker's Model field) are a slug or a family word, and a word has to meet the installed Codex's

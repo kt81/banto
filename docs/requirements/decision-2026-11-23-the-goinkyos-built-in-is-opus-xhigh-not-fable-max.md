@@ -1,12 +1,12 @@
 # Decision (2026-11-23): the Goinkyo's built-in is `opus` / `xhigh`, not `fable` / `max`
 
 Decision of the operator, 2026-11-23, after a Goinkyo design consultation about what
-the Goinkyo should run on. It supersedes the Goinkyo half of item 3 of "Decision
-(2026-11-14): a model and an effort are given only when a session is created"
-(Goinkyo `fable` / `max`); the Worker and Codex built-ins in that item stand, and so
-do items 1, 2 and 4. `goinkyo_model` and `goinkyo_effort` keep their meaning: given
-only when the Goinkyo's session is created, `""` passes no flag. Only the built-in
-values changed, and `fable` and `max` remain what a `config.toml` can ask for.
+the Goinkyo should run on. It replaces the Goinkyo's pair (`fable` / `max`) in item 3
+of "Decision (2026-11-14): a model and an effort are given only when a session is
+created"; the Worker and Codex built-ins in that item stand, and so do items 1, 2
+and 4. `goinkyo_model` and `goinkyo_effort` keep their meaning: given only when the
+Goinkyo's session is created, `""` passes no flag. Only the built-in values
+changed, and `fable` and `max` remain what a `config.toml` can ask for.
 
 *Why, by where each reason comes from.*
 
