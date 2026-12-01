@@ -257,16 +257,19 @@ is (the same word and colour as the list's live dot). Not read: the list row's o
 activity, which for a pane of this banto's means "no live process proven" and
 changes only on a reload, and the quit question's 3-second recent-input window, a
 safety margin that would make the word flicker with every key. The marks, the
-Waiting count, the bell and the relay still read the older decision,
+Waiting count and the bell still read the older decision,
 `EmporiumState::displayed_activity` (a believed Codex report, else the session
 list's row for the pane, else what a Claude member's live file said this tick as the
-relay observed it, else none; "Decision (2026-11-14): a tile's word…" in the entry
+relay observed it, else none; "Decision (2026-11-15): a tile's word…" in the entry
 below), and are kept apart from the word on purpose: they ask whether a pane is
 *known* to be waiting, and its being unknown for a moment (a renamed pane whose row
 has not arrived) is what keeps an announced wait from ringing again when the row
 does, while a word has to answer for every pane. Apart from that one window, the
 word and those decisions agree about a wait because both take it from
-`displayed_activity`. History: the strip once read the raw rows and showed "alive"
+`displayed_activity`. The quit question, the quiet watch and the relay read neither
+the word nor `displayed_activity`: the first two read `quiescence_of` (a Codex
+pane's own report, else the shell's sample), the relay its own observation, so a
+member's live-file word shown for a pane with no list row changes none of them. History: the strip once read the raw rows and showed "alive"
 for a Codex pane that was reporting `working`, found in the operator's trial; later
 the strip and the title took the activity only from the row, so a row-less Codex
 pane showed no word while the quit question already treated it as not idle, found in
@@ -539,7 +542,8 @@ columns) a plain label such as `worker-1` still leaves room for `Claude · idle`
 15-cell label such as `実装 (worker-1)` for the word alone, and a label of 19 cells
 or more, such as `レビュー (worker-11)` (20), for no status at all. The widths at
 which the steps fall are in the tests, not here. There is no output age on the row:
-it left on 2026-11-22 (decision 11 in the decision entry). Every tile's label is a
+it left on 2026-11-22 (item 11 of "Decision (2026-11-13): quitting asks about what
+could be lost; a quiet brigade rings"). Every tile's label is a
 tab: reversed cyan when the tile is focused (a collapsed tile never is), reversed
 yellow while it is being moved, otherwise black on grey; the status never has a
 background. A Director's open decision request puts the fixed tag `▸ decision`, in
@@ -553,10 +557,11 @@ Director cannot exist today. On the Director's list row (whenever its brigade ha
 open request, staged or not) the tag is on line two in place of the cwd, only when it
 fits beside the agent label and a two-cell gap, and otherwise the row is as it was.
 *Why:* the operator asked for the status on the open tile's title, then for the
-collapsed tile to use the same row ("One title row for every tile" in the decision
-entry), then on 2026-11-22 for the output age to come off the row. *Why the age is
-not on it:* the reason it had been kept, that for Codex it was the only liveness
-signal, had lapsed when a Codex tile got its word from the pane's own report. *Why
+collapsed tile to use the same row (item 10 of "Decision (2026-11-13): quitting asks
+about what could be lost; a quiet brigade rings"), then on 2026-11-22 for the output
+age to come off the row. *Why the age is not on it:* the reason it had been kept,
+that for Codex it was the only liveness signal, had lapsed when a Codex tile got its
+word from the pane's own report. *Why
 the status is on the right:* so the words line up down a stack of tiles instead of
 starting wherever each label happens to end. *Why the label is a tab in every state:*
 the operator reported on 2026-11-22 that with three or more open tiles stacked on the

@@ -145,7 +145,8 @@ pub fn title_status_parts(data: &StripData, room: usize) -> Vec<(String, Color)>
 /// There is no output age here, on purpose. It was dropped at the operator's
 /// request, and the reason once given for keeping it (that for Codex it was the
 /// only liveness signal) lapsed when a Codex tile got a word from the pane's own
-/// report; do not add it back for Codex (`docs/REQUIREMENTS.md`, decision 11).
+/// report; do not add it back for Codex (item 11 of
+/// `docs/requirements/decision-2026-11-13-quitting-asks-about-what-could-be-lost-a-quiet-brigade-rings.md`).
 fn status_ladder(data: &StripData) -> Vec<Vec<(String, Color)>> {
     let agent: Part = data
         .agent

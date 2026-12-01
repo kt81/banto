@@ -212,7 +212,7 @@ another thread than the member's would mislead, and nothing in the stream says
 which. Sub-records are dropped, so sub-agent activity is still not tracked (a Codex
 parent's turn ends without waiting for its children). The `?` query is not answered;
 that is the one thing that would make Claude Code report over the same protocol
-(from the 2.1.323 bundle, read and not run; see the decision entry's "Not done").
+(from the 2.1.323 bundle, read and not run).
 
 **Directory trust** (`crate::directory_trust`, advisory-only, read-only): banto
 reads Claude Code's own record of whether it has been told to trust a directory
