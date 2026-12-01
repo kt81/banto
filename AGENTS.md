@@ -7,7 +7,7 @@ sessions as live embedded panes (the "emporium" is the name of that
 hosted-panes side, and of the shop metaphor). banto opens no session outside its
 own panes.
 
-The canonical design/requirements document is `docs/REQUIREMENTS.md`. Always read it before starting work.
+The design and requirements start at `docs/REQUIREMENTS.md`: read it before starting work, then read the files under `docs/requirements/` that describe the behaviour you are about to change.
 The architecture discipline (TEA / sans-IO: Event → State + Cmd, I/O at the edges) is `docs/DISCIPLINE.md` — new code must land inside it.
 
 `CLAUDE.md` is a symlink to this file, not a second document — more than one

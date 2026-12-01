@@ -1,47 +1,103 @@
 # banto — Requirements & Design
 
-A resident TUI tool that manages local Claude Code and Codex session
-history with Claude-Desktop-like listing and grouping, and resumes a
-selected session in a pane banto hosts itself: the session list (the chōba,
-the ledger) on the left, live embedded sessions on the right. One UI, no
-other way of opening a session. Windows-first.
+## What banto is
 
-Name origin: 番頭 (bantō) — the head clerk of a traditional Japanese shop, who
-stays on the premises and directs and watches over the guests (sessions).
+banto (番頭, bantō: the head clerk of a traditional Japanese shop) is a full-screen
+terminal program that lists every Claude Code and Codex session on the machine and
+runs the ones you open in panes it hosts itself. There is one UI:
+
+- **The list** (the chōba, "the ledger") on the left: every session, read from the
+  files Claude Code keeps under `~/.claude` and the index Codex keeps under `~/.codex`.
+  banto never writes to either. Search, pin, group, archive, start a new session.
+- **The panes** (the emporium) on the right: a session you pick is resumed in a pane
+  banto owns, and stays alive in the background when you switch away. A session already
+  running anywhere else is refused, never started twice, because resuming a running
+  session forks its history.
+- **Brigades**: a session made a Director gets Worker sessions beside it. banto wires
+  every member to its own MCP server (`banto _mcp`), relays their messages, and wakes
+  an idle member that has mail. The Director can also consult the Goinkyo (an advisor
+  session), open a Planner (a session that works a Plan out with the operator), record
+  Progress and ask the operator for a decision; the Plan, the Progress and the question
+  are read on the reading screen (`F5`).
+
+banto writes only to its own config file and data directory (an SQLite database for
+groups, pins, brigades, messages and plans). Windows is the first platform; the same
+code builds and is tested on Linux and macOS. The invariants every change keeps are in
+`AGENTS.md`; the architecture discipline (Event → State + Cmd, I/O at the edges) is in
+`docs/DISCIPLINE.md`.
+
+This file is the entry: read it whole, then the files below that answer the question
+in front of you.
+
+## Writing here
+
+These rules hold for this file and every file under `docs/requirements/`. Text written
+before them is not chased down; it is rewritten when the entry it sits in is.
+
+What this document holds
+- What banto does, as someone using it or talking to it can observe: keys, words on
+  screen, config keys and defaults, tool contracts, what is stored and for how long.
+- Why, in a sentence or two beside the behaviour, stated about the product: not who
+  asked for it or what they said.
+- What was measured about the outside world, as the conclusion with its date and
+  version; the run itself goes in `docs/notes/`.
+- What is known not to be covered: not measured, inferred, unsupported.
+
+What it does not hold
+- How the code does it (functions, locks, columns, constants): that is a comment at
+  the code. Name the module and stop.
+- How it came to be (since, until then, later the same day): git holds that. A
+  decision that reverses another is a new dated entry; the old one gets one status line.
+- The same behaviour twice. A decision entry says what was decided, why, and what was
+  rejected, and points at the one place the behaviour is written.
 
 ## Sections
 
-- [MVP requirements](requirements/mvp-requirements.md)
-- [Architecture decision (2026-07-19)](requirements/architecture-decision-2026-07-19.md)
-- [Architecture decision (2026-07-20): in-place as the default action](requirements/architecture-decision-2026-07-20-in-place-as-the-default-action.md)
-- [Architecture decision (2026-07-22): the emporium — banto becomes a multiplexer](requirements/architecture-decision-2026-07-22-the-emporium-banto-becomes-a-multiplexer.md)
-- [Architecture decision (2026-07-26): the chōba is feature-frozen](requirements/architecture-decision-2026-07-26-the-choba-is-feature-frozen.md)
-- [Architecture decision (2026-11-13): one UI — the chōba is retired as a mode](requirements/architecture-decision-2026-11-13-one-ui-the-choba-is-retired-as-a-mode.md)
-- [Decision (2026-11-13): quitting asks about what could be lost; a quiet brigade rings](requirements/decision-2026-11-13-quitting-asks-about-what-could-be-lost-a-quiet-brigade-rings.md)
-- [Decision (2026-11-14): a model and an effort are given only when a session is created](requirements/decision-2026-11-14-a-model-and-an-effort-are-given-only-when-a-session-is-created.md)
-- [Decision (2026-11-14): an off-stage brigade speaks through its Director's row](requirements/decision-2026-11-14-an-off-stage-brigade-speaks-through-its-directors-row.md)
-- [Decision (2026-11-14): the default Worker briefing says where each claim rests, not that the working tree is forbidden](requirements/decision-2026-11-14-the-default-worker-briefing-says-where-each-claim-rests.md)
-- [Decision (2026-11-14): work given to a session is a key or a paste, not every event forwarded to it](requirements/decision-2026-11-14-work-given-to-a-session-is-a-key-or-a-paste.md)
-- [Decision (2026-11-14): start-up is not work](requirements/decision-2026-11-14-start-up-is-not-work.md)
-- [Decision (2026-11-15): a tile's word is busy, waiting or idle, never alive](requirements/decision-2026-11-15-a-tiles-word-is-busy-waiting-or-idle-never-alive.md)
-- [Decision (2026-11-15): a Director can tell the operator it is waiting, without stopping](requirements/decision-2026-11-15-a-director-can-tell-the-operator-it-is-waiting-without-stopping.md)
-- [Decision (2026-11-15): a background command is named, not hidden](requirements/decision-2026-11-15-a-background-command-is-named-not-hidden.md)
-- [Decision (2026-11-23): the Goinkyo's built-in is `opus` / `xhigh`, not `fable` / `max`](requirements/decision-2026-11-23-the-goinkyos-built-in-is-opus-xhigh-not-fable-max.md)
-- [Decision (2026-11-23): per-product settings live in product tables](requirements/decision-2026-11-23-per-product-settings-live-in-product-tables.md)
-- [Decision (2026-11-26): Progress, the decision's question, and the reading screen](requirements/decision-2026-11-26-progress-the-decisions-question-and-the-reading-screen.md)
-- [Decision (2026-11-26): the Planner](requirements/decision-2026-11-26-the-planner.md)
-- [Decision (2026-11-30): a task outside the Plan](requirements/decision-2026-11-30-a-task-outside-the-plan.md)
-- [Decision (2026-11-27): a session outside any brigade that goes quiet rings and marks too](requirements/decision-2026-11-27-a-session-outside-any-brigade-that-goes-quiet-rings-and-marks.md)
-- [Goinkyo's product: `goinkyo_agent` (2026-11-23)](requirements/goinkyos-product-goinkyo-agent-2026-11-23.md)
-- [Data sources (measured 2026-07-19, Claude Code 2.1.215)](requirements/data-sources-measured-2026-07-19-claude-code-2-1-215.md)
-- [Codex data sources (observed 2026-07-26, this machine's installed Codex CLI)](requirements/codex-data-sources-observed-2026-07-26.md)
-- [The `agents` setting](requirements/the-agents-setting.md)
-- [Module layout](requirements/module-layout.md)
-- [The emporium: hosted panes](requirements/the-emporium-hosted-panes.md)
-- [Brigade (Director/Worker cells)](requirements/brigade-director-worker-cells.md)
-- [MCP mediation server](requirements/mcp-mediation-server.md)
-- [Auto-relay](requirements/auto-relay.md)
-- [Activity indicator](requirements/activity-indicator.md)
-- [Stack](requirements/stack.md)
-- [Phases](requirements/phases.md)
-- [Risks](requirements/risks.md)
+### How banto behaves
+
+- [The emporium: hosted panes](requirements/the-emporium-hosted-panes.md): What the session list and hosted panes show and do: layout, keys, tile titles, idle and busy words, the quit question, bells and notifications.
+- [Brigade (Director/Worker cells)](requirements/brigade-director-worker-cells.md): How a Director, its Workers and a Goinkyo are formed, named, configured, briefed, resumed and ended, and what each `[brigade]` key does.
+- [MCP mediation server](requirements/mcp-mediation-server.md): How banto launches its stdio MCP server for each member, what it stores, and the contract of every tool a member can call.
+- [Auto-relay](requirements/auto-relay.md): When banto wakes an idle Director or Worker to read unread mail, how Claude and Codex are woken, and how a Worker's turn is interrupted.
+- [Activity indicator](requirements/activity-indicator.md): How a session's busy, waiting or idle mark is chosen from the live file, the pane's own report and the transcript, in priority order.
+- [Goinkyo's product: `goinkyo_agent` (2026-11-23)](requirements/goinkyos-product-goinkyo-agent-2026-11-23.md): Which agent product a Goinkyo runs as, how the `goinkyo_agent` key resolves, and what differs for a Codex Goinkyo.
+- [The `agents` setting](requirements/the-agents-setting.md): Which agent products banto discovers sessions for, and how the `agents` config string is read and refused.
+
+### Decisions
+
+- [Architecture decision (2026-11-13): one UI — the chōba is retired as a mode](requirements/architecture-decision-2026-11-13-one-ui-the-choba-is-retired-as-a-mode.md): Why banto has one UI, the session list beside hosted panes, and what left with the retired chōba mode: in-place resume, tmux, psmux and Windows Terminal opening, `_wrap`.
+- [Decision (2026-11-13): quitting asks about what could be lost; a quiet brigade rings](requirements/decision-2026-11-13-quitting-asks-about-what-could-be-lost-a-quiet-brigade-rings.md): When quitting asks and what its prompt counts, and why a quiet brigade rings: the same-day decisions about when banto speaks up, and the steps after them.
+- [Decision (2026-11-14): a model and an effort are given only when a session is created](requirements/decision-2026-11-14-a-model-and-an-effort-are-given-only-when-a-session-is-created.md): Why a model and an effort flag go only to a newly created session, never to a resume, and which built-in defaults that left.
+- [Decision (2026-11-14): an off-stage brigade speaks through its Director's row](requirements/decision-2026-11-14-an-off-stage-brigade-speaks-through-its-directors-row.md): How a brigade that is not on stage reaches the operator: its Director's row in the list, and a quiet bell while another brigade is open.
+- [Decision (2026-11-14): the default Worker briefing says where each claim rests, not that the working tree is forbidden](requirements/decision-2026-11-14-the-default-worker-briefing-says-where-each-claim-rests.md): Why the default Worker briefing asks which source each claim rests on, instead of forbidding the working tree.
+- [Decision (2026-11-14): work given to a session is a key or a paste, not every event forwarded to it](requirements/decision-2026-11-14-work-given-to-a-session-is-a-key-or-a-paste.md): What counts as work given to a session, a key or a paste and never a mouse event, for the quit question and the quiet watch.
+- [Decision (2026-11-14): start-up is not work](requirements/decision-2026-11-14-start-up-is-not-work.md): Why a ten-second start-up grace keeps a new process's not-idle reading from arming the quiet watch, and what ends the grace early.
+- [Decision (2026-11-15): a tile's word is busy, waiting or idle, never alive](requirements/decision-2026-11-15-a-tiles-word-is-busy-waiting-or-idle-never-alive.md): Why a tile reads busy, waiting or idle and never alive, whichever agent runs in it.
+- [Decision (2026-11-15): a Director can tell the operator it is waiting, without stopping](requirements/decision-2026-11-15-a-director-can-tell-the-operator-it-is-waiting-without-stopping.md): How a Director uses `request_decision` to say it waits on the operator without stopping, and how the request is shown and cleared.
+- [Decision (2026-11-15): a background command is named, not hidden](requirements/decision-2026-11-15-a-background-command-is-named-not-hidden.md): Why a Claude session with only a background command running reads idle with a `bg` mark, not busy.
+- [Decision (2026-11-23): the Goinkyo's built-in is `opus` / `xhigh`, not `fable` / `max`](requirements/decision-2026-11-23-the-goinkyos-built-in-is-opus-xhigh-not-fable-max.md): Why a Goinkyo's built-in model and effort (`goinkyo_model`, `goinkyo_effort`) are `opus` and `xhigh`, not `fable` and `max`.
+- [Decision (2026-11-23): per-product settings live in product tables](requirements/decision-2026-11-23-per-product-settings-live-in-product-tables.md): Why settings read by one product moved into `[brigade.claude]` and `[brigade.codex]` tables, which keys moved, and where the tables sit in config.toml.
+- [Decision (2026-11-26): Progress, the decision's question, and the reading screen](requirements/decision-2026-11-26-progress-the-decisions-question-and-the-reading-screen.md): What Progress, a Director's decision question and the reading screen (F5) are, and what the default Director prompt sends there instead of its pane.
+- [Decision (2026-11-26): the Planner](requirements/decision-2026-11-26-the-planner.md): How a Planner and its Plan work: when a Director opens one, how a Plan is drafted, versioned, approved, reviewed and closed.
+- [Decision (2026-11-27): a session outside any brigade that goes quiet rings and marks too](requirements/decision-2026-11-27-a-session-outside-any-brigade-that-goes-quiet-rings-and-marks.md): Why a hosted session in no brigade rings and marks when it goes quiet, and how that follows the bell-always setting.
+- [Decision (2026-11-30): a task outside the Plan](requirements/decision-2026-11-30-a-task-outside-the-plan.md): How a Progress task marked `outside_plan` runs in parallel with a Plan and no longer blocks closing it.
+
+### What was measured outside banto
+
+- [Data sources (measured 2026-07-19, Claude Code 2.1.215)](requirements/data-sources-measured-2026-07-19-claude-code-2-1-215.md): Where Claude Code keeps sessions, titles and live state on disk, what each file means, and how banto reads and identifies them.
+- [Codex data sources (observed 2026-07-26, this machine's installed Codex CLI)](requirements/codex-data-sources-observed-2026-07-26.md): Where Codex keeps threads, rollouts and live state, how banto discovers and watches them, and what the pane's own report (OSC 7501) says.
+
+### How it is built
+
+- [Module layout](requirements/module-layout.md): Which crate holds what, along the boundary between the pure core and the I/O edges.
+- [Stack](requirements/stack.md): The Rust edition and the crates banto builds on.
+
+### History
+
+- [MVP requirements](requirements/mvp-requirements.md): The first list of what banto had to do, and the scope later layered on it.
+- [Architecture decision (2026-07-19)](requirements/architecture-decision-2026-07-19.md): The original choice of a launcher with no multiplexer of its own; superseded by the 2026-07-22 entry.
+- [Architecture decision (2026-07-20): in-place as the default action](requirements/architecture-decision-2026-07-20-in-place-as-the-default-action.md): Why in-place resume was the default action; superseded by the one-UI decision.
+- [Architecture decision (2026-07-22): the emporium — banto becomes a multiplexer](requirements/architecture-decision-2026-07-22-the-emporium-banto-becomes-a-multiplexer.md): Why banto became a multiplexer after all, and the spike that showed it viable; its wording on modes is superseded.
+- [Architecture decision (2026-07-26): the chōba is feature-frozen](requirements/architecture-decision-2026-07-26-the-choba-is-feature-frozen.md): Why the chōba was frozen, and the incident of a policy sentence misread; moot since the one-UI decision.
+- [Phases](requirements/phases.md): The build order, and what each phase shipped.
+- [Risks](requirements/risks.md): The one risk still tracked, JSONL format changes, and how it is contained.
