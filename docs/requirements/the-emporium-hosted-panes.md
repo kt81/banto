@@ -552,7 +552,13 @@ the waiting colour, after everything: `label ── Claude · busy · ▸ decisi
 `word · ▸ decision` (`word · bg · ▸ decision` for a background pane), then the tag
 alone; the tag is never cut and has no ellipsis, and when it does not fit the status
 is drawn as if there were no request. Only a Director's tile ever shows it, and it
-stays while that pane is focused. There is no collapsed-body rule: a collapsed
+stays while that pane is focused, and goes only when the operator sends Enter into
+that Director's pane: the key that submits what was typed, which reaches the child as a
+carriage return. Another key, a paste, a mouse event, a focus change, Shift+Enter,
+Alt+Enter, Ctrl+J, an Enter into another pane and a relay wake do not clear it.
+Clearing removes the tag and clears the stored request only if it is still that
+request, so a newer one is never wiped. Disbanding the brigade drops it. There is no
+collapsed-body rule: a collapsed
 Director cannot exist today. On the Director's list row (whenever its brigade has an
 open request, staged or not) the tag is on line two in place of the cwd, only when it
 fits beside the agent label and a two-cell gap, and otherwise the row is as it was.
@@ -1020,8 +1026,8 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   whatever the operator is doing in another brigade; the ring is made when the
   record is made, so a second fire under a mark still standing (not yet looked at)
   records nothing new and is silent. A Director's decision request makes the same
-  record with its own cause and spends this watch's next quiet point ("Decision
-  (2026-11-15)"), so one record per brigade covers both. Not while the Director's
+  record with its own cause and spends this watch's next quiet point (*A decision
+  request*, below), so one record per brigade covers both. Not while the Director's
   pane is effectively focused (the selected pane and banto's window focused) — there
   every turn the Director ends would otherwise ring; with the window in the
   background it marks and rings, and with `F4` on the bell rings while he is in the
@@ -1056,6 +1062,29 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   and the count starts over when observations return; a Director hosted before its
   session is discovered is not observed, so its brigade is not judged until
   discovery completes.
+- *A decision request* ("Decision (2026-11-15): a Director can tell the operator it is
+  waiting, without stopping"): a request is *new* only when its sequence number is
+  above the highest this run has acted on. A request that already stood when this run
+  first saw its brigade is silent: its tag is drawn again after a restart (on its
+  Director's list row even for a brigade nothing hosts yet) and it neither rings nor
+  marks. A brigade formed in this run has seen nothing, so a request stored before the
+  first tick that visits it is new. A second request is new again and rings again; the
+  same request seen again does nothing, and a request the operator has answered is not
+  brought back by a late or failed clear. A request the store cannot read in a tick is
+  left as it was: an unreadable store neither blanks a request the operator has not
+  answered nor invents one. A new request with `request_attention` on and the Director
+  hosted spends the brigade's next quiet point: the next moment every hosted member
+  has been idle for the settle time passes in silence (no ring, no record, no mark),
+  whether or not a fire was due, and after it the watch works as before. The spending
+  survives the not-idle readings of the stretch in progress and banto's own nudges,
+  and ends early when the operator sends a key or a paste (the Enter that answers
+  included) into a pane of that brigade, the Planner's pane excepted: from then on the
+  stretch is the operator's and its end rings. A second request spends again. A
+  Director that is not hosted spends nothing, and the spending goes when no Director
+  pane of the brigade is hosted, so a reopened Director's first stretch of work is
+  announced as usual; a Worker's relaunch keeps it. With the key off a request is the
+  tag only: no record, no mark, no bell, and no quiet point spent. The rest is the
+  *Effect* bullet above.
 - *A session in no brigade* (2026-11-27, "Decision (2026-11-27): a session outside any
   brigade that goes quiet rings and marks too"):
   - *Watched:* every hosted pane, Claude or Codex, that is not a live member: banto's

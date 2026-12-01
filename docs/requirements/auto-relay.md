@@ -65,6 +65,17 @@ of several brigades are grouped so each name is said once (`worker-1, worker-3 o
 "A" and worker-2 of "B"`). The brigade number is an identifier for agents and for
 banto's own plumbing; the operator is never shown it where a title is known.
 
+Everywhere banto shows text someone else wrote (a brigade's or a member's name, a
+session title, the first line of a message, the names in the quit question, the
+nudge's prompt, the list's titles and paths, dialog text, a Plan's or Progress's
+text, a decision's question on the reading screen), any run of zero-width
+characters, such as combining marks, is cut to eight, whether or not the text needed
+shortening: a zero-width character costs no column, so a width limit alone does not
+stop an unbounded run. Real text stacks two or three. Not covered: a line that reaches
+the screen by a route that uses none of the cleaning and cutting helpers (the routes
+have not all been enumerated), and a string cut in the middle of a cluster from the
+left, which can still begin with marks whose letter was cut off.
+
 The nudge notice also says what prompted it — the sender and first line of the
 newest message addressed to the nudged member: `relay: nudged director of "Fix
 the relay draft guard" ← worker-3: stage 2 is done`. The line is cut to at most
