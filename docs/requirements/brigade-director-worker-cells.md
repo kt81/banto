@@ -1,0 +1,1324 @@
+# Brigade (Director/Worker cells)
+
+A brigade is an internal operational cell of one Director session and its
+Worker sessions (formed with at least one; dismissing Workers can later leave
+it with none), hosted together as tiled panes in the emporium
+(`crates/banto-io/src/store/migrations.rs` v4 migration comment). It is a
+separate concept from groups (the user's own project/phase filing): a brigade
+is a live operational unit, not a filing category. A session belongs to at
+most one brigade, and a brigade has exactly one Director — both are "layered
+in code, not a schema constraint" (same comment, verbatim).
+
+**A third role, Goinkyo, exists in `BrigadeRole` and the messaging rules
+below** — the retired elder called back in to arbitrate a Director/Worker
+disagreement or to think a design or a course through, addressable by name but never a broadcast recipient (see
+`send_to_peer` below). A Director calls one in with the `consult_goinkyo`
+MCP tool (see "MCP mediation server" below), which files a written
+consultation request and creates the member row; once a tick observes that
+row with no session id yet, it is auto-spawned the same way a fresh Worker
+is, for any brigade whose Director's pane is hosted, on stage or not (a Claude
+Goinkyo reads `[brigade.claude] goinkyo_model`/`goinkyo_effort`/
+`goinkyo_permission_mode`/`goinkyo_disallowed_tools` below, a Codex one
+`[brigade.codex] goinkyo_model`/`goinkyo_effort` and nothing else; the model and the
+effort only because this is a creation, see "Model and effort: only when a session is
+created"), briefed from `goinkyo_prompt` with
+`{request}` substituted for the consultation file's path. The spawn is
+attempted at most once per consultation (`EmporiumState::goinkyo_pane`, one
+guard per brigade, mapped
+to the `SessionKey` that spawn used): a failed attempt is not retried
+automatically. A tick looks at every brigade the store lists and every one banto
+has a Goinkyo pane recorded for, and spawns only where the Director's pane is
+hosted; a Goinkyo row of a brigade nobody is running, left by an earlier run, is
+not started at startup. The working directory is the
+Director's, read from its roster row as staging reads it (`.` when that row is
+not resolved yet). The pane is the Goinkyo's from the moment it is spawned, under
+its placeholder key: both ownership maps (its token and its brigade) are written
+with the open, so the quiet-bell watch counts it and holds the brigade's bell
+while its first turn is expected, staging the brigade once the pane has landed finds it
+instead of counting the member missing (staged in the instant between the spawn
+and its landing, the status line still counts it missing, though the pane joins
+the stage when it lands), and a wait of its own shows on its Director's row. A row with no pane
+(no hosted Director) stays outside the quiet watch, as before. A spawn that fails
+leaves no watch behind. Not measured yet: a Goinkyo off stage that stops
+at Claude's directory-trust dialog may read as unknown, which holds the quiet bell,
+so nothing would ring for that brigade until someone answers the dialog.
+
+**Worker tokens.** A Worker's token (`worker-N`) is its identifier — what every
+address, preference and store row is keyed by — and is never reused within a
+brigade, in the manner of `AUTOINCREMENT`: the brigade remembers the highest Worker
+number ever issued (`brigades.worker_seq`, schema v16), and the next Worker is
+`max(that, the highest `worker-<n>` among its current members) + 1`, chosen and
+inserted by `Store::add_worker` in one `BEGIN IMMEDIATE` transaction (two processes
+adding at once get different numbers). Formation goes through the same counter (N
+Workers leave it at N), as does the emporium's add-worker, and numbers stop at nine
+digits — the largest the parser reads back — after which adding is refused ("this
+brigade has run out of Worker numbers"), a stored counter outside the range being
+clamped to it (negative reads as 0, above reads as the bound); they are the only
+paths that create a Worker row. So dismissing the highest-numbered Worker, or every
+Worker, does not hand a number back, and a dismissed middle Worker leaves a gap that
+stays. A brigade older than the counter has it backfilled with the highest
+`worker-<n>` among its current members; the numbers of Workers dismissed before that
+were never recorded, so such a brigade can hand one of those out once. A disbanded
+brigade's counter goes with it; a new brigade has a new id and starts at 1. Between
+them these keep apart the placeholder keys that creations are made under,
+`new-worker::<brigade>::<token>`: brigade ids are never reused (`brigades.id` is
+`AUTOINCREMENT`, and a store test pins that a deleted brigade's id is not issued
+again) and a Worker's number is not handed out twice within a brigade, so two
+Workers never share a placeholder key. The exceptions are the ones named here: a
+brigade older than the counter can hand out, once, a number that a Worker dismissed
+before the counter existed held (the Worker it belonged to is gone, so it is a reuse
+of a number, not of a live key — inferred, not tested), and a hand-edited store. The
+Goinkyo's `new-worker::<brigade>::goinkyo` is the same key for each consultation,
+one after another, never at once: there is one spawn guard per brigade. The
+Goinkyo's token is the fixed `goinkyo` and *is* reused, by each consultation
+(`dismiss_goinkyo`, then consult again, is a new member under the same token), so
+everything filed under a dismissed member's token — layout, order, names, mail — is
+still forgotten on dismissal: that bounds what is kept and keeps the next `goinkyo`
+from inheriting it.
+
+**Display names.** A member's token is its identifier and never changes. On top of it a Worker can have a *display name*, given by the
+Director whenever it likes and changeable at any time (`name_member`, below), so
+that the Director, its Workers and the operator can keep track of what a Worker
+is for. Only a Worker can be named. The name lives in
+`brigade_members.display_name` (schema v16, nullable, on the member's own row, so
+a dismissed member's name goes with it). The
+write is one store operation (`Store::name_member`): a single `BEGIN IMMEDIATE`
+transaction reads the roster, finds the member by token, checks it is a Worker,
+applies the rule and writes — so while it holds the write lock no other process can
+dismiss or add a member between the read and the write, and two namings to one name
+cannot both win (the second is refused it as taken). A name cannot land on a
+replacement Worker, since a Worker's token is never reused; addressing by token is
+the Director's only handle, as in `send_to_peer`. One
+rule decides what a name may be (`banto_core::member_name`): reduced like any
+text someone else wrote (`display_text`: one line, control and format characters
+dropped), trimmed, at most 24 display columns, not empty (empty input clears the
+name), no ASCII double quote (a name is shown inside quotes), no square bracket
+(`[`, `]` delimit the message header `[from worker-3 "impl" — to you]`, which is
+provenance an agent reads, so a name can never close it), not equal — in any
+case — to another member's name in the same brigade, and not a token or
+anything that looks like one (`director`, `goinkyo`, `worker-<digits>`, or any
+member's token). The tool refuses a name that breaks it, with the reason; every
+reader applies the rule again — the store's roster reads and its single-member read
+alike, and the core on everything it is told by an event (a brigade's names are
+resolved as a roster before they are installed, join order deciding) — so a stored
+or stated value that fails it, old data or a hand-edited row, reads as no name, and
+of two members holding the same name only the one that joined first does. The
+characters a name may not contain, and why each, are listed in the
+`banto_core::member_name` module doc.
+
+`goinkyo_permission_mode` defaults to `"auto"`, not Claude's own default of
+`"manual"`: nobody is at an unattended Goinkyo's keyboard to answer a
+permission prompt, and `manual` (like `"plan"`, whose own design still exits
+through a human approval at the end) reliably stops there. Not a guarantee
+of unattended operation either — Claude Code falls back to its ordinary
+confirmation flow after repeated denials even under `"auto"`, and that flow
+stops the same way `"manual"` does.
+
+`goinkyo_disallowed_tools` defaults to `"Edit,Write,NotebookEdit"`
+(`--disallowedTools`), passed on a resume too, not just a fresh spawn — same
+reasoning as `goinkyo_permission_mode` above, since which tools a Goinkyo
+may use is a property of the role, not of whether this particular launch
+happens to be fresh or resumed. It exists because `"auto"` changed what
+"unattended" means: under `"manual"` an edit stopped for approval nobody was
+there to give, under `"auto"` it doesn't, so an unattended Goinkyo could now
+write to the same working tree the Director is using without anyone having
+agreed to that. Not containment — Bash stays available, so this is a
+deterrent against that drift, not a defense against a hostile session — and
+not free: it also blocks whatever a scratchpad or memory write would use.
+
+The briefing alone is not a turn: Claude Code does nothing with a system
+prompt until it receives one. So the Goinkyo is created with a fixed, ASCII-only
+first prompt (`GOINKYO_FIRST_PROMPT`) as the positional argument of its command
+line, after every flag and past a `--` (measured: a prompt straight after
+`--mcp-config <path>` is refused as a value of that flag), and no key is typed into the pane. A Codex Goinkyo gets the same
+sentence after `-C <cwd>` ("What a Codex Goinkyo is" above). A resume carries none,
+as it carries no `model` or `effort`.
+
+The prompt counts as work given at spawn, and the pane is watched until its first
+turn is confirmed. A Claude Goinkyo is identified by its live file before any turn,
+so discovery says nothing here: its session row showing a first user message
+confirms it (a slash command run in the pane, `/model` or `/help`, gives the
+session a row with no preview before any turn, and confirms nothing), as does its
+live file reading `busy` (the file saying so, not a pane that merely is not idle,
+which `waiting` is as well). A Codex Goinkyo is confirmed by discovery. If neither
+has happened 15 s after its process started, the status line says so once
+(`<name>: its first prompt started no turn 15s after launch — answer what the pane
+shows, or type its first line yourself`; for a Codex pane whose own report showed a
+turn, `<name>: took its first turn but was not identified — banto's hook did not
+run, most likely because Codex does not trust it`) and the brigade's bell is no
+longer held for it. Nothing is typed or retried. While the watch stands the relay
+does not nudge the member: a nudge would be a turn of its own and hide whether the
+first prompt started one, and the relay observes only members with a session id.
+A Claude Worker never needs a first prompt: the operator gives it its own first
+turn by typing into its pane themselves, which nobody does for an unattended
+Goinkyo.
+
+**Ending a consultation** removes the Goinkyo's member row, which releases
+the guard above and — the next time a tick observes a brigade in use (its
+Director hosted, or a Goinkyo pane recorded for it; on stage or not) with no
+Goinkyo row at all — kills whatever pane was tracked for it (and unstages it
+when it is staged), the same way dismissing a Worker already closes its pane. Two ways
+to end one: the Director's own `dismiss_goinkyo` MCP tool (see "MCP
+mediation server" below), or the operator picking Dismiss from the
+prefix-`x` confirm dialog on the Goinkyo's own pane — the same one-step
+dismissal a Worker's pane has. Both end in the same store operation
+(`Store::dismiss_worker(brigade, "goinkyo")`); the MCP tool then relies on the
+next tick finding the row gone, while the operator's path also unstages the
+pane at once and forgets what the core kept for the token — the tick's later
+`NoGoinkyo` still releases the one-shot spawn guard and asks to end a pane that
+is already on its way out (a no-op: one request, one deadline). Neither removes the consultation's request file at
+once; the data directory sweep does (see "Working files of ended members"
+below), and the next consultation overwrites it in the meantime.
+
+**The Goinkyo's session is archived, and named, when its row goes.** Once the row is
+deleted nothing hides the session any more, and it would come back to the list as
+an ordinary row titled with banto's own first prompt ("[banto] This pane just
+started as your brigade's Goinkyo."); the operator had been burying every one of
+them by hand with `d`. So `Store::dismiss_worker` and `Store::delete_brigade`
+(a disband takes an open consultation with it) insert the id into the `archived`
+table in the same transaction that deletes the row, with the statement
+`archive_session` uses, so an id already archived keeps its first archive time.
+The role and the id are read from the row inside that transaction, never from the
+token the caller passed: the exited-Worker path comes through `dismiss_worker`
+too, and a Worker's session is never archived. The row is then listed only at the
+archive level (`a`), marked as any archived row is, and `D` restores one session.
+Because the archive is part of the removal, the core asks for a reload with every
+answer that un-hides the row (the prefix-`x` answer and the disband answer
+always; the answers that merely refresh the hidden set — a member's session being
+recorded, an exited Worker's removal — when an id left it, which is how a
+consultation the Director ended from its own process is marked): the mark is only
+ever set by a reload, and without one the row would be listed unmarked until the
+next. The tick that finds a Director-ended consultation's row gone and releases
+its pane asks for one too — once per consultation, since only the tick that finds
+a pane still tracked gets that far — so its session does not stay hidden until
+some unrelated reload. A Goinkyo whose pane had already died is not tracked any
+more, so it gets no such reload: its session waits for the next one (any
+transcript write under the agent homes brings it, the filesystem watch debounced
+by 250ms) and is hidden at every reveal level until then. A reload reads the hidden member ids before the archive
+marks: the dismissal writes both in one transaction, and this order can only ever
+see an id hidden and archived (stale), never unhidden and unmarked.
+
+This is always on and has no setting: it is the operator's standing instruction
+(2026-11-20) for what a dismissed consultation leaves behind. Three things follow
+from how it is done:
+
+- The `archived` table holds one fact per session and cannot tell the
+  operator's `d` from banto's archive. The `consultations` table can: a session
+  listed there had its consultation ended by banto, which archived it in that same
+  transaction, and the record stays when `D` removes the archived row. So an
+  archived session with no `consultations` row is the operator's own `d` (or an
+  old or unnamed consultation, below). Nothing yet lists "every consultation" as
+  one action; `D` restores the sessions one at a time.
+- Some Goinkyo sessions stay unarchived and show as ordinary rows: one
+  dismissed before a session id was bound to its row (it has no session to bury
+  yet), and an *earlier* id of one whose session moved in place — `/clear` in its
+  pane replaces the id its row holds (`MemberSessionForked`), and only the id the
+  row holds at removal is archived. The operator buries those with `d`.
+- A wrong binding archives the wrong session. A Claude pane's session is bound
+  by the process id its live file names; only when that finds nothing does
+  discovery falls back to a session that appeared in the pane's directory since
+  it was spawned (`poll_discovery`). A session the operator started in the same
+  directory in that window could be bound to the Goinkyo, and would be archived
+  at its dismissal; it is not deleted, and `D` restores it.
+
+**A consultation's title.** The Director gives each consultation a `title` when it
+files it (`consult_goinkyo`), which is stored on the Goinkyo's member row
+(`brigade_members.consult_title`, written in the transaction that adds the row).
+Deleting the row would lose it, so the transaction that archives the session
+(`archive_goinkyo_sessions`, in `Store::dismiss_worker` and `Store::delete_brigade`)
+also copies the session id, the title and the time into `consultations`, only for a
+row that has a session id and a title, with `ON CONFLICT DO NOTHING` like the archive.
+The title is not stored on `archived` because `D` deletes that row, and restoring
+the session is exactly when the name is wanted.
+
+Every load of the session list, the startup one and each reload, then names those
+sessions: `apply_consultation_titles` sets the title of a session that has a
+`consultations` row to "Goinkyo: <title>", the label being code
+(`banto_core::consultation::CONSULT_TITLE_LABEL`), not stored data, so the word can
+change later. It acts on the sessions as the provider found them, before they become
+list rows, because it needs one fact the rows no longer carry
+(`SessionMeta::title_is_custom`) and `SessionRow` is unchanged. Search matches the
+title like any other, so typing "goinkyo" lists every consultation. The precedence is
+the operator's own `/rename` (a Claude `custom-title` record, which sets
+`title_is_custom` and is never replaced), then banto's title, then what the provider
+derived (Claude's `ai-title`, the first user message). `title_is_custom` is `false`
+for every Codex session: Codex's title is already a pick among three sources and
+nothing in the chosen string says whether a person wrote it, so a consultation's
+title always applies to a Codex session. A title is recorded against the session id
+alone, whichever product the Goinkyo ran as, so a Codex Goinkyo is named like a
+Claude one. Of the `goinkyo_*` settings only `goinkyo_permission_mode` and
+`goinkyo_disallowed_tools` are Claude-only (Claude flags, left off a Codex launch);
+the model and the effort are read per product (`goinkyo_model_for`,
+`goinkyo_effort_for`). The title is read before the hidden ids and the archive marks,
+so a dismissal landing in between yields a session archived and not yet named in that
+load, never named and not archived; the next reload has both.
+
+The limit of 24 columns is the member display name's (`MEMBER_NAME_COLUMNS`, which has
+to fit a tile's title row), and with the 9-column label the whole is 33, inside the
+34 the list has at the default sidebar width (36 less the border). A row has fewer
+columns than that for the title: the fixed slots (dot, pin and role) are 8 columns in
+the flat view and 5 when the list is grouped, the gap before the age is at least 2,
+and the age is 2 or 3 columns ("5m", "now", "12m"). The title therefore gets 21 to 22
+columns flat and 24 to 25 grouped, and a row shows 12 to 13 (flat) or 15 to 16
+(grouped) columns of the Director's words behind the label; 12 and 15 are the
+figures that always hold, and the tool's description quotes them. A limit that fit
+there would be 12, too few to say what a consultation is about, so the description
+instead tells the Director to put what identifies it first. Only the 9 + 24 ≤ 34
+arithmetic is pinned by a test; the row widths are read from the list's layout.
+
+`banto list` does not name them: it reads the sessions with no store, so it prints
+the provider's title for a consultation's session, not "Goinkyo: <title>".
+
+The naming covers what the archive covers, and no more: a consultation filed before
+v20 (no title), one dismissed before its session id was bound (no session to name), and
+an id the session was moved away from (the earlier id after `/clear` or
+`MemberSessionForked`; only the id the row holds at the end is named) keep the
+provider's title. Those are the same gaps as the archive's.
+
+That dialog decides in two separate stages, not one, both role-based now:
+*whether the confirm dismisses* anything reads the focused pane's member token
+in a staged brigade (a Worker's or the Goinkyo's, never the Director's) — not
+the pane's position, and not whether the Director's own pane is currently known:
+a Worker is plainly a Worker either way. (Not dismissed, the confirm only ends
+the process: a single non-brigade session, and a pane of a staged brigade the core
+holds no member token for. The Director's own pane never opens this dialog: its
+prefix-`x` is the close dialog ("Closing a brigade"), decided by the same token. A
+Director that survives its brigade's disband keeps its token and leads nothing, so
+it is a single session to this key.) `panes`' own order is display-only and best-effort (a convenience
+`update_spawned` attempts on arrival, director-first when it can, never
+load-bearing): `Store::brigade_members`' `ORDER BY` puts the Director
+first and the common formation path preserves that into `panes`, but a
+resume where the Director's own pane needs a fresh `Cmd::OpenEmbedded`
+while another member's is already open can still append them out of that
+order (see `engine.rs`'s `stage_brigade`/`update_spawned`) — this no longer
+matters for correctness, only for which pane a fresh operator's eye lands
+on first. *Whether a confirmed Dismiss actually deletes anything* is a
+separate, later check on the member's real role from the store
+(`update_membership_resolved`), which refuses for a Director regardless of
+what the dialog showed — and, like an answer that names no member at all, now
+says so in the status instead of doing nothing — still the check that actually
+guards deletion; the two stages agreeing is what closes the old UX gap
+(Dismiss missing, or offered, on the wrong pane) that a position-derived
+first stage used to risk. A disband is noticed a tick later too: the
+brigade's roster reads as empty, so its Goinkyo row reads as gone, the guard is
+released and the end names a pane the disband already ended (a repeat: it asks for
+no second hang-up and keeps the first deadline).
+**Reopening a
+brigade around an already-discovered Goinkyo (one that already has a
+session id, resolvable to a real row) already works**, for free, through
+the same resumed-member path a Director's or Worker's own closed pane
+reopens through (`stage_brigade`) — `--permission-mode` and
+`--disallowedTools` carry on a resume as on a fresh spawn (a Worker's
+`--autocompact` does too, `worker_autocompact` above), because they answer
+"who's here to click 'allow'" and "what may this role attempt", not "what should
+this session think with"; `--model` and `--effort` do not (2026-11-14: a session
+keeps what it last used, so a Goinkyo reopened after a restart is on its own
+model and the effort from the operator's own settings (Claude's, for a Claude
+Goinkyo; a Codex Goinkyo's launch never carries either on a resume), not the
+creation flag;
+"Decision (2026-11-14)"). A Goinkyo that was never discovered
+(its pane died before it had a session id) does *not* reopen through that
+path — `stage_brigade`'s undiscovered-member branch is Worker-only — but
+stays a fresh-spawn candidate for the ordinary tick mechanism above for as
+long as the brigade's Director is hosted (a creation, so it gets its model and effort).
+
+**A third case — a stranded Goinkyo — sits between those two.** A Claude
+Goinkyo can have a session id (its own discovery already ran once) that still
+resolves to no row: Claude Code writes no `projects/*.jsonl` transcript
+until a session's first turn, so a Goinkyo that never got as far as its first
+turn (closed, or the operator's machine restarted, before it ran one)
+has a real id but nothing `app.row_for_id` can find — permanently, not just
+this tick. Left alone this reads as `missing` forever: the session id never
+clears on its own, so the ordinary tick mechanism's `AwaitingSpawn` check
+(which only fires on no session id at all) never sees this member as
+spawnable again — a consultation the operator can't restart short of
+dismissing it outright and filing a new one. `stage_brigade` now resets the
+session id back to `None` for exactly this case, which lets the next tick's
+`AwaitingSpawn` restart the very same consultation (its request file
+outlives this, kept until dismissal) through the ordinary spawn path — the
+Goinkyo analog of a Worker's own disposable, respawnable design. The one
+trap this has to dodge: a pane can be alive under the id key already
+(`Cmd::RekeyPty` renamed it) while `app`'s own row list simply hasn't caught
+up yet with the not-yet-written transcript — that Goinkyo isn't stranded at
+all, just momentarily unresolved, and resetting its session id in that
+window would sever a *live* member from the row identifying it: its own
+`_mcp` connection resolves who's calling through `brigade_of_session`,
+keyed on that same session id, so clearing it would break `send_to_peer`/
+`check_messages` for a Goinkyo still mid-consultation. `stage_brigade` tells
+the two apart by checking whether a live pane already answers to that key;
+if one does, it's reused, not reset.
+
+A Codex Goinkyo is not stranded this way, and has a gap of its own. Codex writes a
+session's `threads` row and rollout at its first persist, which is the first
+prompt's turn, and banto discovers the session 1.03-1.17 s after that in all 8
+measured runs (measured when the line was typed into the pane), so a Codex
+Goinkyo's id resolves to a row from discovery on and a re-stage takes the ordinary
+resume path, which carries no first prompt. (`threads.created_at` is a creation
+stamp 2.6-3.8 s before the file exists, not the time the row was written.) What is
+left is a window of up to ~40 ms, measured: in 3 of the 8 runs discovery came 25-39
+ms before Codex had written the briefing and first-prompt records of that same
+turn. A banto restart or a pane death inside it ends the turn before the
+first-prompt record exists, and the re-stage resumes the Goinkyo without a first
+prompt. Nothing handles that;
+`a_codex_goinkyo_restaged_before_its_first_turn_is_recorded_is_resumed_without_a_first_prompt`
+pins it as the current behaviour.
+
+**Formation.** `B` on a selected session appoints it Director and auto-spawns
+`workers` (config, default 1, clamped 1..=8) fresh Workers beside it. `b` spawns
+one more Worker into the currently-staged brigade. `B` on an existing Director
+opens a disband confirmation instead (Workers cannot be promoted to Director
+directly).
+
+Forming (or adding to) a brigade can pass through up to three sequential
+confirm gates before anything is actually formed (`crates/banto-core/src/
+engine.rs`; at most one is ever open at once). Each is independently skipped
+when its own condition doesn't apply, so most presses of `B` show none of
+them:
+
+1. **The Director-to-be's own pane is already open.** Brigade wiring (MCP
+   config for Claude, `-c mcp_servers.banto.*`/hook overrides for Codex — see
+   "MCP mediation server" below) only ever travels through that launch's own
+   argv, so a pane opened before formation can't carry it.
+   `Modal::ConfirmDirectorReopen` — Enter kills that pane and re-issues
+   formation only once the process is confirmed gone by `Event::PtyExited`.
+   Lost output alone does not confirm that the process exited; banto waits
+   for the wait thread before reopening it. Esc cancels the whole
+   attempt. Placed first, ahead of the other two, because it is both the
+   most disruptive of the three (running work in that pane is lost) and the
+   cheapest to abort (nothing has been picked or written yet) — asking the
+   operator to pick a Worker product first, only to then say the pane is
+   about to restart anyway, would be backwards.
+2. **`[brigade] worker_agent = "select"`.** `Modal::WorkerAgentPicker` asks, before
+   there is anything to form or add, which product the Workers about to be created
+   run as, and which model and effort they are created with; both `B` (forming) and
+   `b` (adding one) open it, and its title says which: ` New Brigade — Workers —
+   Claude ` / ` Add Worker — Codex `, with `Enter form` or `Enter add` in its hint
+   (`Enter form|add Tab field Shift-Tab agent Esc cancel`). It opens on the agent
+   confirmed last time, stored in `ui_prefs` (`last_worker_agent`; one value for
+   both pickers and every brigade, written once, when it changes), or on the
+   Director's own product when none is stored, with that agent's defaults in two
+   one-line fields, Model and Effort. Tab (or Up/Down) moves between them; Shift-Tab
+   changes the agent and refills both fields from the new agent's defaults,
+   discarding what was typed; a field that is empty or only spaces passes no flag,
+   any other text is trimmed and passed as typed, unvalidated. A Codex model stays
+   as typed (`terra`): it is resolved to a slug when the session is created.
+   Confirming creates those Workers with what the fields hold, once: only the agent
+   is stored. With any other `worker_agent` there is no picker and the Workers get
+   the resolved product's configured defaults.
+3. **The Director's product or the resolved Worker product is Codex, and
+   banto's own hook doesn't look trusted.** The Director is briefed by the
+   same hook as a Worker, so a Codex Director with Claude Workers (`worker_agent
+   = "claude"`, or `"select"` and Claude picked) is checked as much as Codex
+   Workers under a Claude Director. A Claude Director with Claude Workers is not
+   checked.
+   `Modal::ConfirmCodexTrust` — Enter opens a solo pane running
+   Codex's own trust-review startup and abandons this formation attempt
+   outright, rather than waiting to resume it: Codex records trust as a hash
+   of its own hook command, which banto has no way to reproduce or compare
+   against (`banto_io::codex_trust`'s module doc), so it cannot tell whether
+   an approval in that pane actually took — treating an unverifiable
+   "probably fine" as ground truth is a mistake this project has paid for
+   before. The operator presses `B` again once done. (Skipped, formation
+   proceeding anyway with a status-line notice instead, on the one Codex
+   installation banto cannot brief regardless of trust: its own executable
+   path contains a space, which Codex's own hook launcher can't run a
+   command from.)
+
+A residual race the operator's own choices don't cover — something else
+reopens the Director's pane in the gap between gate 1 confirming and the
+store round trip actually forming the brigade — is handled without asking:
+`update_brigade_formed` kills and rewires that pane unconditionally rather
+than leaving a Director with no wiring at all.
+
+**Unidentified Codex panes.** A newly created Codex pane may have no session id
+until its first turn. While any such pane is unidentified, banto holds Codex
+resumes, and formation or staging that would resume a Codex member, until
+discovery or process exit resolves the uncertainty. If formation has already
+been saved when this uncertainty appears, the brigade stays saved and the
+operator is told so first ("Brigade saved — ", or they form it again and it
+is saved twice), then what the pane is waiting for (below). This guard
+reduces the risk of an unknown pane and a resumed session sharing a history.
+
+Decision (2026-11-23): the refusal brings the pane that causes it forward. The
+guard itself is not loosened (no timeout, no "open anyway"): until the pane is
+named, a second resume of its session could be the double resume the guard
+exists to stop. What changed is how it refuses. These entrances turn the
+operator away for an unidentified pane — a Codex resume from the list, staging a
+brigade with a Codex member that has no pane, forming a brigade (the `B` key,
+its Director reopen, its trust check, and the saved brigade's staging) with a
+Codex Director while one waits, and `x` on a Codex row with no
+pane (which used to say "has no open pane", false when the pane is open and just
+not tied to the row) — and all of them, and the shell's own guard on a Codex
+resume, are one answer. It names the pane, shows it and gives it the keys (a lone
+pane takes the stage; a pane on the stage is focused, its tile opened if it was
+collapsed; a brigade member's brigade stays where it is), marks its tile title
+` · unidentified`, and says on the status line that banto cannot yet tell which
+session that pane is (it may be the very row that was asked for, so it is never
+called another session): close it with the prefix chord and `x`, then press Enter
+on the row again — the conversation stays in the list, and a row's resume
+carries its id, so it is identified for certain — or send the pane's first
+message. For a brigade member the line names the Worker and its brigade and
+says to try again in a moment first, since its first turn's hook identifies it,
+and then, for a hook that never lands (an untrusted directory, a path with a
+space, a store that cannot be written), to remove it with the prefix chord and
+`x` on its tile: a Worker is disposable. With several unidentified panes, the one already on
+the stage is named, otherwise the one that has waited longest. The mark is only
+for a pane that a refusal named, and goes when the pane is identified or exits;
+panes that identify in seconds are never marked.
+
+A Codex Worker that exits on its own while a pane is unidentified is not turned
+away, because nobody asked: its reopen is held. Its tile stays on the stage,
+empty, and its place in the roster is untouched; the status line says that the
+Worker's restart is held and which pane it waits for, and that pane's tile gets
+the same mark. Nothing moves on the stage or in focus (an automatic event never
+steals either). When no Codex pane is unidentified any more, the reopen is made,
+once, at the end of that same update, and the relaunch cooldown starts then, not
+when the Worker exited. It is checked again just before: if the key has a
+process, the member was removed or renumbered, its brigade is closing or being
+disbanded, or its row cannot be resumed, the hold is dropped and nothing else
+happens. Which brigade is on the stage by then is not asked: a Worker of a brigade
+that is not shown is reopened when nothing waits, so it is when something did.
+Enter on the held tile is the operator asking, and brings the pane
+it waits for onto the stage like a refusal; other keys are not forwarded to a
+tile that has no process. If the shell turns the reopen away anyway for a pane
+its own tracking knows of and the core does not, it goes back to being held, and
+is made again only after an event that can change what the shell tracks (a pane
+ending, a pane identified), never on a tick, and once after each such event.
+Enter on that tile, when no pane is unidentified in the core's view (so there is
+no cause to bring forward), makes the reopen again at once: the operator's way
+out of a wait that no event ends. Closing the brigade or dismissing the Worker
+drops the hold.
+(No path to that state was found other than a window of one drain of the event
+queue, which that rule covers; the rule is there so that a state not found cannot
+make the reopen spin.) A reopen whose process cannot be started removes the
+Worker from its brigade exactly as one that exited twice is, with the reason in
+the status line: a frame with no process behind it and a name on the roster that
+nobody can reach is worse than a Worker that left. Any other reason it fails
+(the banto executable was replaced while it ran, the MCP configuration could not
+be written, the session is already running in another pane) says so and leaves
+the frame and the roster, as any failed open does, for restaging to reopen.
+
+For a solo Codex creation, discovery snapshots the Codex log database before
+spawn and associates later log rows with the spawned PID and its process start
+time; the unique associated thread must also be a new session in the pane's
+cwd. Already claimed identities are excluded. An unavailable, replaced, or
+ambiguous source leaves the pane unidentified rather than guessing. No
+discovery has a timeout: a tracker lives as long as its pane and ends only when
+the pane is identified or goes away. A brigade member is identified by the
+identity its first turn's hook records, so that turn identifies it whenever it
+happens and whoever takes it — banto's own first prompt or one the operator types.
+While the first prompt has started no turn (the pane is stopped at a dialog), the
+pane stays unidentified and the guard above stays on; the operator is told after
+15 s, by the first-turn notice, not by a discovery timeout.
+
+Solo attribution requires the PTY child PID to identify the Codex process; a
+wrapper or absent PID can leave the pane unresolved. Process start times have
+seconds resolution. Uniqueness covers associations through the caught-up log
+high-water mark at that poll, not associations that might appear later. File
+identity and a decreasing maximum log id detect some replacements or resets,
+but not an in-place rewrite and refill. These behaviors have synthetic test
+coverage; the original disappearance has not been reproduced in the field.
+On 2026-11-16, after restarting the prepared banto, the operator observed that
+brigade 23's title was correct and that the Director remained visible when they
+created a new brigade named Testing. This observation does not establish the
+cause of the earlier disappearance or reproduce its unspecified full sequence.
+
+**Member identity.** Each member gets a banto-owned `member_token`
+(`"director"`, `"worker-1"`, `"worker-2"`, ...) rather than being keyed by its
+session id — a Worker is formed by banto *before* its agent product assigns it
+a session id (it's auto-spawned), so the id has to be a nullable, filled-in-later
+column (`brigade_members.session_id`) rather than the primary identity
+(`crates/banto-io/src/store/migrations.rs` v7/v12 migration comments — v7
+named the column `claude_session_id`; v12 renamed it back to `session_id` once
+Codex became a second product it has to hold). The token is stable for the
+member's lifetime in the brigade; its session id is not (unknown until
+discovered, never reused across brigades).
+
+**A freshly-spawned Codex Worker has no session id to discover until it runs
+a turn.** Unlike Claude Code, which publishes `sessions/<pid>.json` the
+moment it starts, an idle Codex process with nothing typed into it never
+fires its `SessionStart` hook, never gets a `threads` row, never writes a
+rollout file — there is nothing for discovery to find yet. So banto gives it its
+first turn: the core creates the Worker with a fixed, ASCII-only first prompt
+(`CODEX_WORKER_FIRST_PROMPT`, naming banto) as the positional argument of its own
+command line, after `-C <cwd>`, and types nothing into the pane. Like `model` and
+`effort` it is a creation-time value: a resumed Worker is given none. It is ASCII
+because it travels as an argument, through `codex.cmd` on Windows, where
+multibyte arguments were not verified. The turn it starts is what fires the
+hook; the hook's own stdin carries the real session id, which `banto _hook`
+records (`store::record_briefing`) for `poll_discovery`'s
+`codex_briefed_session_id` to pick up. Only a briefing recorded at or after the
+moment the pane's process was spawned counts: the column is never cleared, so a
+member resumed or re-staged still holds the previous process's session id, and
+taking that one would identify the fresh pane as the old session on the first
+poll (the pane rekeyed to the old id, its first-turn watch dropped as confirmed,
+the relay reading the old rollout). A briefing with no recorded time cannot show
+it is newer and is ignored.
+
+In the same `Spawned` banto stamps the prompt as work given to that process
+(`last_prompted`, at the process start, which `was_given_work` counts with `>=`),
+and watches the pane (`FirstTurnWatch`) until its first turn is confirmed: for a
+Codex pane, by discovery. Nothing is written into the pane and nothing is retried.
+If the session is not discovered 15 s after the process started
+(`FIRST_TURN_NOTICE_AFTER`), the status line says so once, and which sentence
+depends on what the pane reported. A pane whose own OSC 7501 report has shown
+`done` or `error` took a turn and was not identified: `<name>: took its first turn
+but was not identified — banto's hook did not run, most likely because Codex does
+not trust it` (a Codex Worker is found only through the hook's own record).
+Otherwise: `<name>: its first prompt started no turn 15s after launch — answer
+what the pane shows, or type its first line yourself`, since a first-run dialog or
+a trust question prints nothing while it waits. `working` confirms nothing and
+never ends the watch, since Codex reports it while it starts as well. It does
+change which notice is true: measured with a positional prompt, Codex prints no
+report while a start-up dialog waits and reports `working` as the first turn
+starts, 1-2 s after launch, so a pane whose last report is still `working` at
+15 s is mid-turn and not stopped at a dialog. Nothing is said and the notice is
+not spent then; when the turn ends in `done` or `error` and the pane is still
+unidentified, the first sentence above is the one said. The notice is held back
+while another status is showing, and then the member is no longer counted as
+expected (the brigade's bell is no longer held for it); the entry stays, since a
+first turn taken later still ends it by discovery. The trust registries gate
+nothing here (see "Directory trust"). A positional prompt waits out a first-run
+dialog and its turn runs once the dialog is answered (measured,
+`docs/notes/codex-wake-spike-2026-11-23.md`).
+
+**Lifecycle.** A Worker is disposable. Prefix-`x` on a Worker's (or the Goinkyo's)
+tile asks once and *dismisses* it: it leaves the brigade for good — membership,
+read cursor, and any mail addressed specifically to it, all gone — and its pane
+ends; its session itself is not deleted (it can still be resumed on its own).
+There is no "close the pane but keep the member": one with no pane has no tile to
+act on, and too many tiles is what collapse and solo are for. A Director's tile
+never ends alone from the keyboard: prefix-`x` on it closes the whole brigade,
+which keeps everyone ("Closing a brigade"). A Director leaves only by disbanding
+the brigade (`B`), which removes the whole cell: every Worker
+and the Goinkyo end with it, wherever their panes are hosted, on stage or not
+(each is picked by its own role, so even when staging could not find the
+Director's session, the Workers still end; a pane whose open was in flight ends
+when it appears), and the Director's pane, if it is open, stays open on its own as a solo
+session (reached with Enter on its row, which shows the pane already running, never
+a second resume). Disbanding a brigade that is not on stage leaves whatever is
+showing. A **restart**
+keeps everyone: staging reopens every member there is (resuming its session, or a
+fresh spawn for a Worker with nothing to resume).
+
+**Closing a brigade.** Every process the brigade hosts ends — the Director, the
+Workers and a Goinkyo in consultation, on stage or not — and nothing is deleted:
+the brigade, its members and their session ids, its mail and read cursors, open
+requests and a consultation in progress all stay, and the close itself writes
+nothing to the store. Afterwards it is as after a restart: Enter on the Director's
+row stages it and resumes everyone, a Goinkyo in consultation included (it stays a
+member, is not dismissed and not archived, and is not started again while the
+brigade is closing). Unread mail stays unread, so a reopened brigade can start
+working by itself, exactly as after a restart.
+
+Two gestures ask. Prefix-`x` on the Director's tile; and `x` on the Director's row
+in the list, which also reaches a brigade that is off stage or whose Director's
+session was missing during staging — it needs only that some pane of the brigade is hosted, and says so
+in the status line when none is. The list's `x` learns whether a row is a Director's
+from the same membership read Enter and `B` use. The confirmation is its own
+dialog: it says how many sessions end and names the ones not known to be idle, by
+the quit question's own classification and wording ("Is it idle? (the quit
+question)"), narrowed to this brigade's panes so the two cannot disagree. It is read
+when drawn and again when Enter is pressed, not taken when the dialog opened. Enter
+closes, Esc cancels. The panes counted are the ones the core's ownership map
+(`member_brigades`) gives to the brigade and that have a screen, which is what
+`hosted_panes_of` returns: a member opened alone from the list, with no ownership
+entry, is a single session to it.
+
+A brigade on stage empties the stage and hands the focus back to the list; one off
+stage leaves what is showing and the focus alone. While the close is under way
+(`closing`, the transient sibling of `disbanding`) the brigade cannot be staged
+(a status line says it is still closing), nothing of it is created, relaunched,
+nudged, dismissed for having left or rung for (a `request_decision` that lands
+meanwhile stays in the store and makes no bell and no mark), and a pane that was
+still being opened is ended the moment it appears. A Worker whose addition the
+store answers after the confirm is recorded in the roster and not started: it is
+created afresh the next time the brigade is opened, as after a restart. The exits
+are folded into one status line, `<name> closed`, said when the last pane has gone.
+What the panes left queued — held Codex creations, the
+hold and unreadable-input clocks — is dropped at the confirm, because nothing
+between it and the exits may act on it (a disband drops the same for the panes it
+ends, by the same code). Every pane is ended as "How a pane ends" below says: hung up,
+then killed five seconds later if it is still there. An end that does not take is
+silent, so a close does not wait for ever: ten seconds after the confirm
+(`CLOSE_GIVE_UP`) it gives up, once, with a line saying how many panes did not end.
+It ends nothing again; the brigade can be closed or staged once more. A pane that
+answers its hang-up is gone in under a second, one that is killed went within
+140-192 ms of the kill (in banto's pane log, six operator kills of idle panes; panes
+in the middle of a turn were not measured), so a close that settles at all does so
+in about five and a quarter seconds at worst. What an agent loses when it is ended in
+the middle of a turn has not been measured. Restarting only the Director by exiting
+its process and pressing Enter on its row was removed by the operator's decision
+of 2026-11-30.
+
+**How a pane ends.** Every end banto asks for (prefix-`x` and the list's `x`, closing or
+disbanding a brigade, dismissing a Worker, ending a consultation, reopening or rewiring a
+Director, a duplicate found at staging, a pane whose output was lost) is the same two
+steps, for every agent and every pane, however old. First a hang-up
+(`Cmd::HangUpPty`): the pane's terminal is closed as closing an ordinary window closes
+it, so the agent runs its own shutdown. Then, if the pane has not exited five
+seconds later (`PANE_END_GRACE`, kept in the core's state per pane and checked on
+whatever event comes next, so on the tick at the latest), a kill (`Cmd::KillPty`):
+`TerminateProcess` on Windows, `SIGKILL` to the child's process group elsewhere. An
+exit seen before the deadline drops it, and a second request while one is pending is
+neither a second hang-up nor a later deadline. Quit does the same for every pane at
+once and waits for the same five seconds in all (`SHUTDOWN_GRACE`); there the event
+loop has already ended, and what runs on a thread of its own is the master drop.
+*Why (2026-11-21):* Claude Code 2.1.330 writes a "fullscreen boot
+pending" record into `~/.claude.json` at each launch and removes it only when it runs
+its shutdown; a Claude killed within about ten seconds of starting leaves the record,
+and two of them make it turn its fullscreen renderer off machine-wide, which breaks
+drag-select in every Claude pane. Closing a brigade 6.5 s after its five panes had been
+reopened did exactly that (each pane then ended with `TerminateProcess(handle, 1)`).
+Measured on 2026-11-22 through banto-io's own `PortablePtyHost` on Windows 10.0.26300
+with Claude 2.1.330: a hang-up ended a live Claude with exit code 129 in 767-813 ms
+(four runs), and a fullscreen one hung up after 5 s removed its own record. The five
+seconds are not derived: per Microsoft's documentation (read in a design consultation,
+not measured here) they are about what Windows gives a console client told its console
+is closing, and about six times the measured exit. A hang-up does not hide the pane while it lasts: the
+tile stays until the exit event (or, when the output closes first and the exit does not
+follow within a second, the lost-output path unstages it and holds the key against a
+second resume), Enter on its row reuses the pane, and a reopen waits for the exit
+event. Dropping the PTY master is what hangs a Windows pane up, and per Microsoft's
+documentation (not measured here) `ClosePseudoConsole` before Windows 11 24H2 (build
+26100) waits for the process to exit, so the drop is done on a thread of its own. On Unix the hang-up is `SIGHUP` to the process group and the force, new
+with this, a `SIGKILL` (the PTY library's own killer only sends `SIGHUP`).
+Unverified: that an agent's `SessionEnd` hooks run for a session ended this way, which
+was not measured; and how an agent mid-turn answers a hang-up. The Linux half has run
+green under WSL, and the Unix hang-up timings were measured there. On macOS
+(Darwin 27.2.0, Apple silicon, 2026-11-30, `ptydrv` through `PortablePtyHost`, no
+prompt sent): a hang-up ended a live Claude 2.1.332, about 30 s old, with exit code 129
+in 487-554 ms (four runs); a Claude hung up 2-8 s after starting took 819-1060 ms, and
+its `fullscreenBootPending` record was gone before it exited (three runs); Codex
+0.172.0 ended in 8-37 ms, killed by the `SIGHUP` itself (four runs); and a child that
+ignores `SIGHUP` was sent the `SIGKILL` 4999-5005 ms after the hang-up and exited
+1-15 ms later as `Killed: 9`, with nothing of its process group left (four runs).
+macOS is checked less otherwise: CI builds it and runs the test suite on
+`macos-latest`, and one Apple silicon Mac has run banto in daily use in Ghostty 1.4.0
+(README, "macOS is in daily use"), and Terminal.app and iTerm2 were tried by hand at
+their default settings on 2026-11-30: drawing and the prefix work in both, and the
+keys work in Terminal.app and, once Left Option key is Esc+, in iTerm2, where
+Shift+Enter is a newline through modifyOtherKeys level 1 (the README's Keys section
+says which).
+
+*Why the Director's prefix-`x` changed (operator's decision, 2026-11-20).* It used
+to end only the Director's process. The operator's reason: a brigade with only its
+Director gone is, from that moment, broken.
+
+**A Worker that ends on its own.** An exit banto did not ask for (a crash, an
+agent updating itself, Ctrl+D in the pane) — one whose *process is known to have
+exited*, which is the wait thread's report and nothing else — is relaunched in
+place when it can be:
+the Worker has a session to resume and did not already die within the last minute.
+When it cannot — it never spoke, so there is no session row to resume, or it died
+again inside that minute — the Worker leaves the brigade (`Store::dismiss_worker`,
+no confirmation) and the status says so (`worker-5 exited — removed from the
+brigade`, `"impl" exited again — removed from the brigade`); a store failure says
+so and leaves the member. It is Workers only: a Goinkyo's pane ending un-stages
+it and keeps the member; an unexpected Director exit closes the brigade as below. It never fires for an exit
+banto asked for (a kill, a dismissal, a disband, a close), while banto is quitting, for a
+brigade being disbanded or closed, twice for one member, or when the row is already gone.
+
+**Director pane loss (operator's decision, 2026-11-30).** An unexpected Director
+exit closes the brigade without a confirmation when other panes remain, preserving
+its members and Plan. The status gives the cause and identifies members whose
+turns were interrupted. The operator considers Workers left running without their
+Director an unacceptable inconsistency. At exit banto cannot distinguish Ctrl+D
+from a crash or automatic update; the operator chose to close in every case, so
+Workers' turns are interrupted even for crashes and updates. A 2026-11-30
+measurement on Windows 11 10.0.26300 with Claude 2.1.332, using
+`crates/banto/examples/ptydrv` through `PortablePtyHost` and a disposable
+`CLAUDE_CONFIG_DIR`, hung up panes 0.63–3.25 seconds after launch: all 16 exited
+with code 129 after 283–557 ms and cleared `fullscreenBootPending` from
+`.claude.json`; by contrast, `taskkill /F` at two seconds left it in both runs.
+Multiple young panes hung up together, a Claude mid-turn, and a young Claude
+forced down after the five-second grace were not measured. Automatic close has
+no minimum pane age. Exits banto requested,
+including closing, disbanding, quitting and rewiring, do not trigger this rule.
+A Director that is the only pane, with none still opening, ends as an ordinary
+session. If its open fails while other panes are hosted or still opening, banto
+closes those panes too. If staging cannot
+find the Director's session row at all, it still counts as missing and does not
+trigger this rule; deciding that before opening the other panes is separate work.
+
+**A pane whose output is lost.** The pane's output stream can end without the
+process having: the reader thread stops on any read error, and ConPTY and Unix
+disagree about whether an exit also produces an end of stream. So that end is not
+taken for an exit. The shell gives the wait thread one second (a bounded,
+non-blocking wait inside the per-pane poll, `OUTPUT_LOST_GRACE` in
+`crates/banto/src/embedded/session.rs`) to report the process's end; if it does,
+it is an exit as above. If it does not, banto reports `Event::PtyOutputLost`
+instead, and core closes the unreadable tile, asks the process to end, and **keeps
+the member** — nothing is removed from the store and nothing is relaunched in
+place (a reader that fails at once would loop, and relaunching while the old
+process may still run would resume one session twice). The status says so
+(`lost the output of worker-5 — pane closed; it stays in the brigade`), and the
+process remains tracked until the wait thread reports `PtyExited`; staging a
+brigade containing that pane is held until then, so it cannot resume the same
+session while the old process may still be alive. A requested kill remains an
+expected exit and does not dismiss the member. Nobody ever leaves a brigade on
+output loss alone. Unexpected output loss in the Director pane also closes the
+brigade when other panes are hosted, with the loss as the cause.
+
+A failed `child.wait()` does not establish that the process exited. The waiter
+tries to report `Unknown` as a nonterminal notification and retries after 250 ms;
+its one-slot queue bounds pending notifications. After a subsequent wait error,
+a dropped receiver stops further retries. Only a returned exit code or signal
+confirms a live exit. If wait keeps failing after output loss, the process and
+resume guard remain tracked until a later confirmed exit. A historical
+`PtyExited` event with `Unknown` still follows the existing exit fold on replay.
+
+**Config** (`crates/banto-core/src/config.rs`, `[brigade]` in config.toml):
+
+```rust
+pub struct BrigadeConfig {
+    pub workers: u32,               // auto-spawned per cell, clamped 1..=8, default 1
+    pub claude: ClaudeBrigadeConfig, // [brigade.claude]: the Claude-only settings, each an Option (None = not set) — see below
+    pub codex: CodexBrigadeConfig,   // [brigade.codex]: the Codex-only settings, each an Option — see below
+    pub worker_agent: WorkerAgentSetting, // Inherit (default) | Select | Claude | Codex — see below
+    pub worker_autocompact: String, // a Worker's auto-compact window, every launch; "auto", 100000..=1000000 or ""; default 250000; Claude --autocompact, Codex -c model_auto_compact_token_limit
+    pub relay: RelayMode,           // Auto | Manual, default Auto — see "Auto-relay" below
+    pub request_attention: bool,    // a Director's decision request also marks and rings, like a quiet fire; default true, read at start; false = the tag only
+    pub director_prompt: String,    // role briefing template for the Director
+    pub goinkyo_consult: String,    // how readily a Director consults the Goinkyo: "off" | "disputes" | "design" | "decisions"; default "design"; "" = no paragraph — see "Role briefings" below
+    pub worker_prompt: String,      // role briefing template for each Worker
+    pub goinkyo_prompt: String,     // role briefing template for a Goinkyo; also substitutes {request}
+    pub goinkyo_agent: GoinkyoAgentSetting, // Inherit (default) | Claude | Codex — see "Goinkyo's product" below; a Codex Goinkyo gets none of the Claude settings in `claude`, and its own two in `codex`
+    pub planner_agent: PlannerAgentSetting, // Inherit (default) | Claude | Codex — see "Decision (2026-11-26): the Planner" item 14; fixed per Planner when it opens
+    pub message_log: bool,          // append every brigade message to a plain-text file under banto's data dir (see "Message log" below); default false
+    // The legacy flat spellings, still read; each holds its legacy value, or the built-in when the file writes none:
+    pub worker_model: String,       // = [brigade.claude] worker_model
+    pub worker_effort: String,      // = [brigade.claude] worker_effort
+    pub worker_permission_mode: String, // = [brigade.claude] worker_permission_mode
+    pub goinkyo_model: String,      // = [brigade.claude] goinkyo_model
+    pub goinkyo_effort: String,     // = [brigade.claude] goinkyo_effort
+    pub goinkyo_permission_mode: String, // = [brigade.claude] goinkyo_permission_mode
+    pub goinkyo_disallowed_tools: String, // = [brigade.claude] goinkyo_disallowed_tools
+    pub worker_model_codex: String, // = [brigade.codex] worker_model
+    pub worker_effort_codex: String, // = [brigade.codex] worker_effort
+    #[serde(skip)]
+    pub legacy_keys: Vec<&'static str>, // which of those the file wrote, filled by banto_io::config::load
+}
+
+pub struct ClaudeBrigadeConfig {    // [brigade.claude]; every field Option<String>
+    pub worker_model: Option<String>,       // --model for a NEW Claude Worker only (never a resume); "" = no flag; built-in "sonnet"
+    pub worker_effort: Option<String>,      // --effort for a NEW Claude Worker only; "" = no flag; built-in "high"
+    pub worker_permission_mode: Option<String>, // --permission-mode for an auto-spawned Worker; "" = no flag; built-in "auto"
+    pub goinkyo_model: Option<String>,      // --model for a NEW Goinkyo only; "" = no flag; built-in "opus"
+    pub goinkyo_effort: Option<String>,     // --effort for a NEW Goinkyo only; "" = no flag; built-in "xhigh"
+    pub goinkyo_permission_mode: Option<String>, // --permission-mode for an auto-spawned Goinkyo; "" = no flag; built-in "auto"
+    pub goinkyo_disallowed_tools: Option<String>, // --disallowedTools for an auto-spawned Goinkyo; "" = no flag; built-in "Edit,Write,NotebookEdit"
+}
+
+pub struct CodexBrigadeConfig {     // [brigade.codex]; every field Option<String>
+    pub worker_model: Option<String>,       // -m for a NEW Codex Worker only, a slug or a family word; "" = no flag; built-in "terra"
+    pub worker_effort: Option<String>,      // -c model_reasoning_effort for a NEW Codex Worker only; "" = no flag; built-in "high"
+    pub goinkyo_model: Option<String>,      // -m for a NEW Codex Goinkyo only, a slug or a family word; "" = no flag; built-in "" (no legacy key)
+    pub goinkyo_effort: Option<String>,     // -c model_reasoning_effort for a NEW Codex Goinkyo only; "" = no flag; built-in "" (no legacy key)
+}
+```
+
+The two tables and the legacy keys they replaced are described in "Decision
+(2026-11-23): per-product settings live in product tables". Below, a setting is
+named by its key alone, as the paragraphs were written; `[brigade.claude]` and
+`[brigade.codex]` (and the comments in the listing above) say which table holds it.
+Wherever one is read, the table's value, then the legacy key's, then the built-in
+applies.
+
+`worker_agent` decides which product a brigade's Workers run as, independent of the
+Director's own product: `Inherit` (default) matches the Director's; `Claude`/`Codex`
+fix it regardless; `Select` defers the choice to formation gate 2 above. The model
+and effort settings come in pairs per product, `worker_model`/`worker_effort` under
+`[brigade.claude]` and under `[brigade.codex]`, independent of each other, since the
+two products don't share a model namespace or an effort vocabulary: one shared field
+could never default sensibly for both at once. A key absent from
+the file is banto's built-in for that key alone (the built-ins name no version:
+`sonnet`/`high`, `terra`/`high`, and the Goinkyo's `opus`/`xhigh`); every model and
+effort value is trimmed (`config::flag_value`, the one rule for the file, the
+built-ins, the picker, either product's Worker and the Goinkyo alike): empty or only
+spaces passes no flag, so a new member starts on the operator's own default for that
+product, and anything else is passed as the trimmed text, unvalidated.
+
+`worker_permission_mode` defaults to `"auto"`, same flag and same rationale
+as `goinkyo_permission_mode` above — a Worker's own operator is no more
+watching every pane than an unattended Goinkyo's — carried on a resume too,
+not just a fresh spawn, for the same reason. Unlike the Goinkyo, a Worker has
+no `worker_disallowed_tools` counterpart: editing the working tree is what a
+Worker is for, so there is nothing here for a denylist to guard against.
+Codex has no `--permission-mode` equivalent, so this only ever reaches a Claude
+Worker's argv — a Codex Worker's `worker_permission_mode` is computed the same as
+any other Worker's (`RoleLaunch::of` does not gate it by product) but is dropped
+downstream, in `build_open_launch`, the same place that already drops
+`disallowed_tools` for Codex. (A Codex Worker does get its effort, at creation, as
+`-c model_reasoning_effort`; that is not a `--permission-mode`-style role flag and
+is not computed there.)
+
+`worker_autocompact` is passed on every launch, a resume included, as
+`worker_permission_mode` is and unlike the model and effort below: it is a launch
+flag, and banto does not count on a resumed session remembering it. Default
+`250000`. Claude Workers get `--autocompact <value>`; Codex Workers get `-c
+model_auto_compact_token_limit=<n>`. Codex uses that key only to lower its
+threshold, and clamps it to 90% of the model's window, so a larger value changes
+nothing (for example, the window is 500k for gpt-6.1-terra, whose default threshold
+is 450k, and 272k for the gpt-6 and gpt-5.6 families, whose default is 244.8k; these
+are examples, not a list banto keeps). These Codex facts come from reading codex-cli
+0.169.0's help and its upstream source, not from running it. One resumed Codex
+thread was watched, on 2026-11-16: a Worker resumed with 250000, whose previous turn
+had ended at 288k of a 475k window, compacted before the first model call of its
+next turn. The default threshold there is 450k by the source, and the same thread's
+earlier compaction had come at 448k; no run without the override was made to
+compare. Accepted: `"auto"`, which gives Claude `--autocompact auto` and Codex
+nothing; an integer from 100000 to 1000000, which goes to both agents; or `""`,
+which passes nothing to either. Any other value, a TOML float included, is refused
+when the file is read (`` `worker_autocompact` does not take "abc"; it takes "auto",
+an integer from 100000 to 1000000, or "" (no flag) ``; a boolean, float, list or
+table gets `toml`'s own `invalid type … expected an integer or a string`). The
+value in the message is escaped and cut to 40 characters. A
+Director and a Goinkyo never get it, whichever agent they run, so their compaction
+stays whatever that agent's own settings say.
+
+**Model and effort: only when a session is created.** `worker_model` and
+`worker_effort` and `goinkyo_model` and `goinkyo_effort` (each under
+`[brigade.claude]` and under `[brigade.codex]`) apply when a member's
+session is created, and never when one is
+reopened (decision 2026-11-14 above). In the code `launch::SessionStart` is either
+`Resume(id)`, which has no field for either, or `Create { model, effort }`; the
+emporium's `build_open_launch` drops them for a resume whatever its caller hands it.
+The creation sites are forming a brigade, adding a Worker (`b`), a Worker whose
+process died before its session was discovered (created again from the configured
+defaults, not from the picker), and a Goinkyo's spawn. The resume sites pass
+neither: staging a brigade again, relaunching a member, reopening a solo session or
+a Director. For Claude the flags are `--model <model>` and `--effort <level>`,
+neither checked here (an unknown model fails at the first API call, in the Worker's
+own pane; Claude warns about an invalid effort and ignores it); for Codex `-m
+<slug>` and `-c model_reasoning_effort="<level>"`, the level quoted as a TOML string
+and not checked (Codex knows its levels), among the `-c` overrides, ahead of the
+brigade's own. An empty or whitespace-only value passes nothing; any other is
+trimmed and passed as it is.
+
+**A Codex model as a family word.** `worker_model` and `goinkyo_model` under
+`[brigade.codex]` (and the picker's Model field) are a slug or a family word, and a word has to meet the installed Codex's
+catalog before it can be passed, because Codex has no alias for `-m`. The core holds
+the Worker's (or a Goinkyo's) `Cmd::OpenEmbedded`, asks the shell for the catalog
+(`Cmd::ReadCodexCatalog { round }`: `codex debug models --bundled`, run through the
+`[agent_binaries]` entry or `codex` on the path, standard input closed, standard
+error dropped, at most 5 s and 8 MiB of output, on the event loop's thread, so the
+screen can stand still for as long as that bound), and releases it when
+`Event::CodexCatalogRead { round, result }` answers with the output or the reason
+there is none. Nothing is kept between reads, because the catalog belongs to a
+binary that replaces itself when Codex updates.
+
+Each read is a round, counted from 1, and its answer echoes the round and releases
+only the creations waiting for that round. A creation requested while a round is
+waiting joins it, so a formation's Workers still share one read; a new round starts
+only when nothing is held, so at most one round is waiting at a time. An answer for
+a round with nothing waiting changes nothing: one given up, one a disband emptied,
+one already answered, one never asked for, or one carrying no round at all (a
+recording from before the field existed loads it as 0). *Why (found in review):*
+without the round, a late answer to an abandoned read released the next read's
+creations with the wrong result.
+
+No creation is issued, held or released for a member that is already open or being
+opened (`member_open_or_opening`): a hosted pane under any key mapped to it, decided
+by brigade and member token (`member_has_pane`), not by the placeholder key the
+creation was made for; or an open in flight under any such key, issued and not yet
+answered by `Spawned` or `SpawnFailed`, or held (`opening_member`: a brigade
+member's is named by the ownership maps, written before the open is issued, a
+Director's by its pending entry). A resume in flight counts, not only a creation.
+The one question is asked by `open_worker`, by the release of a held creation (not
+counting that creation's own pending entry), by the Workers a Director's arrival
+opens, and by staging. Staging does not issue again a resume whose key is already in
+flight: the shell refuses to resume a session that is already running, and its
+refusal would clear the first open's pending entry; that member arrives as an
+ordinary spawn. A roster that knows the member's session still resumes it even when
+a fresh creation is held, and the held creation is then dropped at its answer. *Why
+(found in review):* first, a member whose pane had been re-keyed to its session id
+looked pane-less to a check made under the placeholder key and would have been
+created a second time; then, a held creation was released beside a resume whose pane
+had not arrived yet.
+
+A Goinkyo's creation is held the same way and is the one member whose token and
+placeholder key every consultation reuses (`new-worker::<id>::goinkyo`). Two things
+keep a dismissed consultation from opening the next one's Goinkyo twice or
+untracked. The tick that sees the row gone (`NoGoinkyo`) drops that member's held
+creation and releases the one-shot guard on the placeholder key
+(`forget_unopened_worker`), so the next consultation asks for its own round; and a
+release lets only the last held creation of a member through, because
+`creation_still_wanted` does not count a creation's own key and could not tell two
+apart. A dismissal and a new consultation inside one tick are not seen as an end:
+the new row simply has no session yet, so the creation already held is the one that
+opens. *Why (found by a test written first):* with the drop removed,
+a consultation dismissed and asked again while the read was out opened the first
+consultation's command and left the pane out of `goinkyo_pane`, so a later dismissal
+could not close it.
+
+A held creation is carried out only if it is still wanted when its round's answer
+arrives (`creation_still_wanted`): the brigade exists and is not being disbanded or
+closed, the member is still on its roster, and it is not open or being opened under
+any key. Otherwise it is dropped, silently, together with what opening it would have
+registered. A successful disband or a confirmed close drops that brigade's held
+creations at once, without waiting for the answer. *Why
+(found in review):* the answer used to release every held creation unconditionally,
+so a brigade disbanded in between got a Worker opened for it. The Director's spawn,
+which opens the Workers of a brigade just formed, asks the same question before it
+opens them. A round that gets no answer within 15 s (`CODEX_CATALOG_GIVE_UP`,
+counted from the first tick that sees a creation held, and started afresh with each
+new round; three times the command's own bound) is treated as unreadable, case 5
+below, and the status says `no answer after 15s`: an answer that late is one that is
+not coming, and without the bound the held Workers would stay held for the rest of
+the run, since a read is asked for only when none is held.
+
+The command's output is read leniently: a leading byte-order mark (Windows tools
+write one), blank lines and log lines before the JSON are tolerated, and of each
+model only `slug`, `visibility` and `priority` are read, the other fields ignored.
+`banto_core::codex_model::resolve` decides, by five cases, and the status bar says
+what happened:
+
+1. A model that is empty or only spaces: no `-m`, no read, nothing said.
+2. The catalog lists exactly that slug: passed as it is, nothing said.
+3. The word is one whole `-`-separated token of one or more visible slugs, ignoring
+   case (`terra` is in `gpt-6.1-terra` and not in `gpt-6.1-terrain`): the newest of
+   them is passed. Newest means the highest version (the first token made of digits
+   and dots, compared as numbers, so `10.0 > 9.9 > 6.1 > 6 = 6.0`), then the lower
+   catalog `priority`, then the slug itself; a model the catalog hides never wins a
+   family match, though it can still be asked for by its exact slug. The status says
+   `codex worker: terra → gpt-6.1-terra`.
+4. Nothing matches: passed as given, since he may know a slug this binary's catalog
+   lacks, and the API then decides. The status says `codex worker: "X" is not in
+   Codex's model list — passed as given`.
+5. The catalog could not be read (no Codex found, a non-zero exit, a timeout, output
+   that is not a catalog, or no answer within 15 s). A request holding a digit is
+   taken for a slug and passed as it is (`codex worker: could not read Codex's model
+   list (<why>) — "X" passed as given`); a bare family word is not passed at all, so
+   Codex uses its own default model (`… "X" not resolved, so no -m: Codex uses its
+   own default model`). By Codex's own rule that default is the first picker-visible
+   model of its catalog, which in the catalog read on 2026-11-14 is `gpt-6.1-sol`,
+   not Terra.
+
+Several Workers created together with different words are each resolved and each
+said, joined with `; `. The picker's Codex model is shown as typed in all of this.
+The status line begins `codex goinkyo:` instead of `codex worker:` for a Goinkyo's
+resolution: `codex_model::resolve` is given the role and names it, and a Worker and
+a Goinkyo that ask for the same word are two answers and two lines.
+The effort has no resolution step: whatever the fields or the config hold goes into
+the `-c` as it is.
+
+**Role briefing delivery differs by product.** `director_prompt`,
+`worker_prompt`, and `goinkyo_prompt` all render the same template,
+substituting `{brigade}` (the brigade id), `{token}` (this member's own
+token), and `{peers}` (a comma-joined list of its addressable peers); a
+Goinkyo's template also substitutes `{request}` (the path to the
+consultation request `consult_goinkyo` filed — see "Brigade" above), left
+alone in the other two roles' templates the same way any unrecognized
+`{...}` is. An empty template means no briefing at all, deliberately a
+*setting* and not a constant: without one, a cell exists only in banto's
+data model and the operator's own screen, and a Director handed three MCP
+tool names with no notion that it leads a cell mostly never uses them. Only
+how the rendered text reaches the member differs by product:
+- **Claude**: on the launch argv, `--append-system-prompt <rendered>` — and, on a
+  resume, `--system-prompt-snapshot off` when the session's own transcript says
+  the text would otherwise never be read.
+
+  **A resumed Claude member does not read the argv text on its own.** Claude Code
+  began recording the system prompt in 2.1.265, and `--system-prompt-snapshot`
+  exists from 2.1.267 (both from the changelog; the behaviour below was measured
+  on 2.1.326, print mode, synthetic sessions). banto therefore needs a Claude
+  Code of at least 2.1.267 for a resumed member: an older one would be expected
+  to reject the unknown flag and fail the launch loudly, which has **not been
+  verified** against an old binary. Claude records the system prompt on a
+  conversation's first request, as an `attachment` record whose
+  `attachment.type` is `prompt_snapshot` and whose `attachment.systemPrompt` is a
+  list of text sections, banto's appended briefing being the last one and
+  byte-equal to the argv text. Every later request reuses that recorded prompt,
+  `--resume` included, and **a resumed launch's own `--append-system-prompt` text
+  is ignored** — so a session that already had a turn before it was appointed
+  Director never got its briefing, and a changed template never reached a
+  resumed member. `--system-prompt-snapshot off` makes Claude render the prompt
+  on every request instead: the new text then reaches the model, and the cache
+  stays stable for as long as the text does not change. It does not re-record,
+  though, so the transcript keeps the old copy. After a compaction (a `system`
+  record with `subtype` `compact_boundary`) the next launch *without* the flag
+  records its own text afresh. Snapshots are written when a conversation is
+  created (before and after its first request) and on the first request after a
+  compaction; resumed turns wrote none. (An earlier version of this section, and
+  of the code, relied on a check against 2.1.219 that the text applies to a
+  `--resume` as to a fresh launch; for these sessions it does not.)
+
+  banto's rule, applied at each launch of a Claude brigade member (Director,
+  Worker, Goinkyo) that is passed a briefing
+  (`crates/banto-io/src/claude_briefing.rs`, called where
+  `crates/banto/src/embedded/emporium.rs` builds the launch):
+  - A creation never gets the flag: it records what it is given.
+  - A resume reads the session's own transcript, read-only
+    (`<claude home>/projects/<project>/<session id>.jsonl`; banto never writes
+    under the agent's home), from its end, in a bounded window (1 MiB, growing to
+    32 MiB; bytes after the last newline are ignored), and walks complete lines
+    backwards to the *first* of two records. Records of a subagent
+    (`isSidechain: true`) and of any other type are walked past. Four real
+    interactive transcripts (up to 127 MB) had the newest such record never more
+    than about 12 MB from the end; a session with none within the bound gets
+    the flag, which is redundant at worst. Every project folder holding the
+    session id is read, since which copy Claude resumes from is unmeasured, and
+    one that needs the flag is enough; no transcript at all needs it too.
+    - A `prompt_snapshot`: its last section against the briefing about to be
+      passed. Equal: launch as before. Different: add `--system-prompt-snapshot
+      off`. `{peers}` is a hole in that comparison that matches only what a
+      roster can render to — "none yet", or member tokens joined by `, `, a token
+      being one or more of `[A-Za-z0-9_-]`, the characters banto's own tokens
+      (`director`, `goinkyo`, `worker-<n>`) are made of — and the text around it
+      must match exactly. A changed roster alone must not cost the flag; but a
+      hole that took any text would also step over a sentence the operator has
+      since deleted from the template right after `{peers}`, leaving the member
+      on the rule it was meant to lose. The grammar lives beside `render` in
+      `crates/banto/src/briefing.rs`. A hole is looked at for at most 4096 bytes
+      and a comparison gives up after a fixed number of steps, so that a
+      transcript built to be slow to match cannot hold a launch; both read as "a
+      different briefing", which costs a redundant flag.
+    - A compact boundary (`type` `system` and `subtype` `compact_boundary`, both
+      exact): launch as before; the next default launch records its own text.
+    - Anything else gets the flag: the bound reached, a missing or unreadable
+      file, a line that does not parse, a snapshot of a shape this reader does
+      not know, or the start of the file with neither record. **Not finding a
+      snapshot is never read as "there is nothing to disagree with"**; only a
+      boundary newer than any snapshot proves that. An upstream rename of either
+      record therefore costs a redundant flag, never a member silently left on a
+      stale briefing.
+  - A launch with no briefing (an empty template), a session outside a brigade,
+    and Codex are not touched.
+
+  Because `off` never re-records, a member stays on `off` until its first
+  relaunch after its next compaction: each launch in between reads the same
+  transcript, so the answer changes only when the launch text does (a template
+  edited back to the recorded text needs the flag no longer). Two levers follow
+  for the operator:
+  compacting a session just before appointing it Director avoids the flag
+  entirely (the Director's first launch then records the briefing itself), and
+  `/compact` inside a member ends its `off` period. And a cost: while a member is
+  on `off`, a launch text that differs from the previous launch's (a roster change
+  at relaunch, an edited template) changes the rendered system prompt, which
+  rewrites the cached context once; launches with unchanged text do not.
+- **Codex has no equivalent flag.** Its briefing instead rides banto's own
+  `SessionStart` hook: every Codex member's launch adds a `-c
+  hooks.SessionStart=[...]` override naming `<banto executable> _hook` as
+  the hook command — byte-identical across every member and every launch,
+  deliberately, since Codex hashes that literal command string to decide
+  whether to trust it, and a launch carrying member identity in the command
+  itself would make every member's hook need its own separate approval.
+  Identity instead travels through `BANTO_BRIGADE`/`BANTO_MEMBER`/
+  `BANTO_ROLE` in the environment, which the hook process inherits.
+  `banto _hook` (`crates/banto/src/hook.rs`) renders the same template
+  (`crates/banto/src/briefing.rs`) and returns it as the turn's
+  `additionalContext` — unless the session already holds it, see "Delivered
+  once, not on every resume" below — appending a Codex-only addendum: banto's own
+  MCP tools are deferred from Codex's own tool list until called by name,
+  and Codex's own developer prompt otherwise casts the model as the primary
+  agent of a different, unrelated multi-agent feature — measured end to end
+  in `docs/notes/codex-briefing-spike.md`. So the addendum names every tool
+  the member's role may call: the three any member has plus `read_plan`, and to a Director
+  only, its own eight (`request_decision`, `update_progress`, `name_member`,
+  `consult_goinkyo`, `dismiss_goinkyo`, `interrupt_worker`, `open_planner`,
+  `close_planner`). Until 2026-11-16 it named
+  only the three, so a Codex Director was never told the four it had then; a test checks
+  every advertised tool against the two lists.
+
+  **Delivered once, not on every resume.** Codex stores every
+  `additionalContext` a hook returns as a developer message and replays all of
+  them on resume, so answering every firing piled identical copies into a
+  member's history (measured on a synthetic Codex 0.169.0 session: one copy at
+  startup, then two, then three across two `exec resume` runs; real Worker
+  rollouts held up to four live copies of a 4956-character text). A launch-time
+  `developer_instructions` override did not refresh on resume either, so it is
+  not a way round. A compaction drops every earlier copy, and the
+  `SessionStart` Codex then queues (source `compact`) runs only at the start of
+  the next regular turn, so a process that ends first never runs it: measured,
+  a compaction followed by an exit leaves zero copies until something delivers
+  again. The briefing therefore has to be delivered whenever the live history
+  may lack it, and withheld only on proof that it holds it. The rule
+  (`banto_io::codex_briefing`; `crates/banto/src/hook.rs` applies it):
+  - A firing whose `source` is anything but `resume` (`startup`, `compact`,
+    `clear`, `fork`, absent, or a value banto does not know) delivers, and
+    reads nothing.
+  - On `resume` the hook reads the end of the session's rollout, at the
+    `transcript_path` Codex gives it on stdin — read-only, at most the last 32
+    MiB, in windows that grow from 1 MiB — ignoring whatever follows the last
+    newline (that is the process still writing it), and walks the complete lines
+    backwards. A `compacted` record or a `thread_rolled_back` event delivers: the
+    history was rewritten after any copy behind it. A developer message holding
+    the rendered briefing, character for character, as one `input_text` part
+    suppresses it: the hook prints `{}`. A developer message that is a banto
+    briefing with other text — one containing the addendum's final sentence,
+    below — delivers: the briefing changed since,
+    for instance because the operator edited a template or `goinkyo_consult`,
+    and the older copy is not what the member should hold. A real change
+    therefore costs one extra copy in the history, which the addendum's last
+    sentence covers. Every other record, a developer message that is not a banto
+    briefing (another hook's context, a briefing from before banto ended its
+    text with that sentence) and a record of a type banto has never seen
+    included, is walked past — the walk is the second line behind the `source`
+    rule, and treating an unfamiliar record as doubt would switch it off the day
+    Codex adds a kind. This is why the sentence is the very last thing in every
+    Codex briefing: whatever banto appends goes before the addendum.
+  - Everything else delivers: no or unreadable `transcript_path`, any I/O
+    error, a complete line that is not JSON, a walk that ends without a
+    decision (whether the window was capped or reached the start of the file).
+    A copy further back than the window is delivered again — one extra copy, not
+    an unbounded read on the session's startup path.
+  - **A briefing over the spill limit is never suppressed.** Codex stores a hook
+    context longer than about 10,000 *bytes* (upstream counts `ceil(bytes / 4)`
+    approximate tokens against 2,500) as a truncated preview plus a pointer to a
+    temp file. The stored preview never equals the rendered text, so such a
+    briefing is delivered on every resume: copies accumulate again for that
+    case, and the member sees only the preview. Measured on a synthetic session:
+    9,900 ASCII characters stored whole, 10,500 stored as a preview of about
+    10,100 characters with the pointer. Because the limit is in bytes, a Japanese
+    template of about 3,500 characters is already over it; the shipped defaults
+    are well under. The consultation paragraph a Director is given after its
+    template (`goinkyo_consult`, above) and the addendum count toward it, so a
+    custom template near the limit can be pushed over by text the operator did
+    not write. A spilled preview keeps the tail of the text and puts a
+    "Full hook output saved to:" line after it, so the addendum's sentence is near
+    its end, not at it; the walk looks for the sentence anywhere in a developer
+    message, so it recognises the preview as a banto briefing of some other text
+    and delivers (an older exact copy behind it must not suppress). That the
+    preview keeps the tail is from a synthetic reproduction, not re-measured on
+    a real Codex.
+  - `briefed_at` is recorded on every firing that carries a `session_id` on its
+    stdin, for a member whose brigade and token the environment gives and while
+    the store opens — a withheld firing included. It says the hook fired for the
+    member (Codex's discovery reads it), not that text was printed.
+  - **A Codex member is never silently unbriefed.** Codex runs a hook only if it
+    trusts it, and a hook that does not run says nothing anywhere. Codex trusts one
+    banto executable path at a time (measured 2026-11-17 with a synthetic
+    `CODEX_HOME` on Codex 0.169.0), and banto can run from two, so trust can be lost
+    without the operator doing anything; and the formation check (gate 3 above) is
+    only as good as `hook_trust_state`'s reading of `config.toml` — it reads
+    `Primed` when some `<session-flags>` `session_start` record holds a hash, not
+    when that record matches this executable. "Never silent" means one of two
+    notices, each said once:
+    - *A member whose session banto knows.* For a hosted Codex member (any role)
+      whose pane has shown a turn since its process was spawned, and whose row's
+      `briefed_at` is older than that spawn or empty, the status line says
+      `codex: no briefing reached <member> — banto's hook did not run, most likely
+      because Codex does not trust it (Codex trusts one banto.exe path at a time)`,
+      once per launch. It names no key: the only way to Codex's trust-review pane is
+      gate 3, which is reached by `B`, and `B` on a session that is not a Director
+      forms a brigade (and on a Director disbands one), so pointing at it would
+      send the operator into a side effect. A direct entry to the review pane is
+      undecided.
+    - *A fresh Codex Worker.* Its only discovery source is the hook, so a hook that
+      did not run leaves it without a session id and it never reaches the notice
+      above. The first-turn notice for a turn that ran with the Worker still
+      unidentified says why: `<name>: took its first turn but was not identified —
+      banto's hook did not run, most likely because Codex does not trust it` (above).
+    The pane showed a turn when its own OSC 7501 report said `done` or `error` —
+    never `working`, which also blips at start-up and at `/new`, `/clear` and
+    `/resume`. The core latches that per pane (`EmporiumState::codex_turn_ran`),
+    cleared when the pane spawns, so a sticky report need not be caught on a
+    particular tick and a relaunch starts again; an interrupted turn can end in
+    neither, so the first notice can be late, not early. The shell compares
+    `briefed_at` with the moment the pane's process was spawned
+    (`PtyHandle::spawned_at`, the same `>=` comparison as the session-id discovery
+    above) every tick and hands the core the answer with the observation
+    (`RelayObservation::briefed_since_launch`); the core only decides from a latch
+    an earlier tick set, since the tick that sees `done` may hold a roster read from
+    before the hook wrote its row. It waits for a free status line rather than
+    overwriting one. This reads, and does not change, how the briefing is
+    delivered. Not covered by the first notice: a member whose session id banto has
+    not yet learned has no observation (the second notice is the one for a fresh
+    Worker; a Codex Director or Goinkyo in that state is not covered).
+  - A complete line that is valid JSON but not an object, or whose `type` is not
+    a string, counts as a line that does not parse: it delivers.
+  - The addendum ends with one sentence for the cases the rule cannot prove:
+    if the conversation holds more than one banto briefing, the most recent one is
+    current and replaces the earlier ones.
+
+The shipped defaults tell a Director to delegate independent, parallelizable work to
+its Workers via `send_to_peer` and keep genuinely sequential work itself, that it
+can name a Worker with `name_member` when it gives it a standing role, to send a Worker
+only work, a correction to work in flight, and a stop whenever its work may still be
+running (since 2026-11-22 with the clause that, for a Claude Worker, `interrupt_worker`
+has banto refuse its next tool calls until it reads such a correction or stop;
+reworded when the Esc was dropped), and (since
+2026-11-15) three points about reaching the operator: banto itself tells him when
+the brigade has gone quiet, so do not announce completion; when he alone can decide
+and work stops on it, write it in your own output first and then call `request_decision` with
+that same text as `question` (before 2026-11-26: write it in the pane and call the tool,
+which showed him that you are waiting, not the question); use the
+agent's own question picker only when no Worker is running. Since 2026-11-26 the
+default prompt also says that in its own pane the Director writes only answers and
+decision requests, and records a Worker's report, what it did next and the state of the
+work in Progress with `update_progress` (when state changes, not on every report); the
+two places that said to "tell the operator in one line" (after delegating, after
+keeping work) say "record that in Progress", and so do the consultation paragraph's
+two sentences (that it consulted; that it went against the Goinkyo's advice). These apply to the
+default prompt only: an operator's own `director_prompt` does not get them. That policy
+is intentionally a setting the operator can change, not a fixed behavior. (No
+placeholder was added for names: the template still substitutes only `{brigade}`,
+`{token}`, `{peers}` and, for a Goinkyo, `{request}`.)
+
+**How readily a Director consults the Goinkyo — `[brigade] goinkyo_consult`.**
+Four levels of how readily the Director consults the Goinkyo *on its own
+initiative*; at every level it also consults when the operator asks. A paragraph
+banto owns, not the template, tells it so. It is appended after the rendered
+`director_prompt` — the shipped one or the operator's own — so an operator who
+writes his own template still gets it. The values:
+  - `"off"`: do not call `consult_goinkyo` on your own initiative, only when the
+    operator asks. A consultation already open is finished and dismissed as usual.
+  - `"disputes"`: consult (kind `arbitration`) for a disagreement with a Worker
+    that one more exchange has not settled, contradictory reports no check can
+    decide between, or a choice the Director cannot make. Nothing else.
+  - `"design"` (the default): `disputes`, and also consult (kind `design`) before
+    the shape of a *lasting change* is settled — something later work will rest on
+    or the operator will live with, or a change in what existing behaviour is
+    meant to be. A shape the operator stated himself, one more of a kind that
+    already exists, a mechanical edit and a plain repair need none. When the
+    operator approved a shape without a consultation, it stands.
+  - `"decisions"`: `design`, and also consult (giving the courses weighed as
+    `alternatives`) whenever the Director itself chooses one course over another in
+    the work: which of several fixes, what to leave out, what to advise the
+    operator to do first. A choice about how it runs the brigade does not count.
+    At this level an approval does not stand in for a consultation.
+  - Every level also says to file an operator-requested consultation as
+    `arbitration` for a disagreement or an impasse and `design` otherwise, and to
+    tell the operator in one line when it goes against what the Goinkyo advised.
+
+**banto enforces none of them.** Every level, `off` included, is an instruction in
+the Director's briefing that moves how often it consults, not a guarantee: `off` is
+an instruction, not a lock, and `consult_goinkyo` works at `off` exactly as at
+any other level. A Director can consult at `off` and can fail to consult at
+`decisions`. The tool is never refused for this setting and `tools/list` is
+unchanged. The paragraph's wording is code, in one place
+(`crates/banto/src/briefing.rs`, each sentence written once and the levels are
+joins of them), which `crate::briefing::compose` calls for both products, so the
+Claude and Codex Directors cannot be told different things.
+
+How the value is read:
+  - It is a string, and `goinkyo_consult = false` is refused like any wrong type.
+    Case and surrounding spaces do not matter.
+  - Anything that is not a level (or empty) is refused when the file is read:
+    `` `goinkyo_consult` does not take "decision"; it takes "off", "disputes",
+    "design", "decisions" or "" (no paragraph) ``, under the line and column
+    `toml` reports. Nothing reads it as the built-in any more.
+  - `""` (or only spaces) is no paragraph at all, the file's usual empty-string
+    convention: the operator who wants none of banto's policy text writes it.
+  - The paragraph needs a template to follow. **With an empty `director_prompt`
+    the setting does nothing, `off` included**: a Claude Director then launches
+    with no briefing flag at all and a Codex Director gets only the addendum, so
+    `off` cannot be expressed without a briefing. Workers and the Goinkyo never get it.
+
+*When a change takes effect.* The UI reads the config once when banto starts, and
+a Claude Director gets the level in its launch argv, so after an edit **restart
+banto** and the Director is relaunched with it. A Codex Director's `banto _hook`
+re-reads the file at every firing (a fresh process each time), so its next
+`SessionStart` picks an edit up without a restart; a changed briefing is then
+delivered instead of withheld — see "Delivered once" above. A running Director
+never sees a change; the operator's immediate lever is to tell it in its pane, in
+one line.
+
+*Size.* The paragraph counts toward Codex's spill limit above. Measured: `off` 479
+bytes, `disputes` 1,144, `design` 2,368, `decisions` 3,311. The shipped default
+template, the `decisions` paragraph and the addendum, with a full roster (eight
+Workers and a Goinkyo), come to 8,471 bytes, and a test keeps that under 9,900.
+A custom template near the limit can be pushed over by text the operator did not
+write.
+

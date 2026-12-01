@@ -1,0 +1,340 @@
+# Auto-relay
+
+A Director↔Worker exchange pulls each message's text through MCP. With the
+relay in `auto`, unread mail can wake an idle recipient for a turn over its
+whole context. Claude is woken by an asyncRewake hook and Codex through
+`codex queue`; neither wake types into a pane. The relay observes every hosted
+brigade pane, including off-stage panes. It requires consecutive idle samples,
+observes a cooldown and an attempt cap, and holds a wake while its first-turn
+watch is active. A wake can fail or be held, so a send is not proof
+that the recipient read the message. The busy Worker's interrupt is described
+under "Interrupting a Worker's turn" below.
+
+## Waking a Claude member
+
+Under automatic relay, every Claude member gets SessionStart and Stop hooks and
+a PostToolUse hook limited to `mcp__banto__check_messages`. Each starts the
+same `_wake` waiter with a 24-hour hook timeout; a Worker also gets the interrupt
+gate. Manual relay adds no settings file. The waiter opens only the current schema
+of banto's database and never an agent home. Each new waiter supersedes the old
+one. The UI issues a wake by incrementing the member's counter; the waiter polls
+in immediate transactions, consumes all issued wakes together, and exits 2 with
+the fixed check-messages instruction on stderr only when mail remains unread.
+An issue made before a waiter starts remains available for it. A consumed wake
+with no unread mail is silent.
+
+The store answers each issue with success or failure. A pending answer is not a
+receipt; a failed write returns the wake to free, does not consume an attempt,
+and is reported on the status line. Once the write succeeds, its ten-second
+receipt window begins. An issued wake counts as nudged until the waiter consumes
+it. If ten seconds pass without a receipt, banto holds further wakes and tells the operator once to ask
+the member to check its messages. A late receipt or the mail being read releases
+the hold; a not-idle reading does not. Retries for still-unread mail remain
+subject to the relay cooldown and attempt cap.
+
+A member whose first turn is still expected is not woken: a wake would start a
+turn of its own and hide whether the first prompt started one. The hold lasts as
+long as the first-turn watch, including after its notice.
+
+When a known Codex pane has enabled Win32 input mode (`CSI ? 9001 h`), banto
+forwards exactly Shift+Enter and Ctrl+J as Win32 key
+press and release records. The pane's own mode is tracked
+until `CSI ? 9001 l`; this is not inferred from another pane. The spawn event
+records the launched agent even before a new session is indexed. Its agent field
+is optional for older replays; an unconflicted session row or member fact can
+also establish identity. Conflicting known identities disable this encoding.
+Without that
+mode, for non-Codex panes, and for other modifier
+combinations, the existing key encoding applies. In particular, the legacy
+Shift+Enter encoding is a line feed.
+
+Every status that names a brigade member — the wake and first-turn notices — names the brigade the way the
+operator knows it, by its Director's *current* session title in quotes:
+`relay: nudged worker-2 of "Fix the relay draft guard"`. The title is reduced
+first — control characters, escape sequences and invisible format characters
+(bidi overrides, zero-width joiners) are dropped, an ASCII `"` inside it becomes
+`'`, and a title or name that reduces to nothing counts as absent — then cut to one
+line of at most 28 display columns (an ellipsis when cut, never between a letter
+and its combining mark or inside a flag); when the Director's
+session is not known or has no title, the title the brigade was formed under is
+used (empty when the Director's row had none then, which is stored as an empty
+name, never the row's id), and only when neither exists the number
+(`worker-2 of brigade 7`). Members
+of several brigades are grouped so each name is said once (`worker-1, worker-3 of
+"A" and worker-2 of "B"`). The brigade number is an identifier for agents and for
+banto's own plumbing; the operator is never shown it where a title is known.
+
+The nudge notice also says what prompted it — the sender and first line of the
+newest message addressed to the nudged member: `relay: nudged director of "Fix
+the relay draft guard" ← worker-3: stage 2 is done`. The line is cut to at most
+60 display columns (an ellipsis when cut); with no message to quote the notice is
+the short form, never an arrow with nothing after it. Only the nudge notice
+carries this; how often and how long a status shows is unchanged.
+
+**Waking a Codex member (through its queue; replaces the Codex gate of 2026-11-19).**
+A Codex member is never typed into by the relay. When the relay would nudge it
+(idle for `RELAY_IDLE_STREAK_REQUIRED` ticks with mail waiting, subject to the
+cooldown and the attempt cap), banto runs `codex queue --thread <session id>
+--message <the nudge sentence>` through the binary the member was launched with,
+off the event loop, on one thread, one request at a time
+(`Cmd::QueueCodexMessage`; the answer comes back as `Event::CodexMessageQueued` in
+a later loop iteration). Codex then starts a turn with the sentence by itself, so a
+picker, a dialog or a draft in the composer is not touched. A queued message starts its turn up to 10 s after the queue is
+made (a 10 s beat; measured, `docs/notes/codex-wake-spike-2026-11-23.md`), at once
+after a turn of the operator's ends (about 12 ms after an Esc-interrupted one), about
+0.3 s after a start-up dialog is answered, and about 1.5 s after `codex resume`
+loads a thread that had the message queued.
+
+A wake left queued is delivered when its thread is next loaded: inside banto, or by
+a plain `codex resume` outside banto. Banto cannot take it back.
+
+The wake is judged only by what the member does, read from the member's own idle
+reading (the rollout's, as for any member), never from the reading the Claude path
+adjusts for a line banto has in flight, and never from ids the queue or the rollout
+carry. Within 20 s (`CODEX_WAKE_WINDOW`), counted from when the answer to `codex
+queue` arrived and not from when it was asked for, the wake is received if the
+member reads not idle (a turn of the operator's counts) or its unread mail is gone.
+Still idle when the window ends, or unreadable (its idle state cannot be taken),
+it is not received, since a received wake needs evidence: the member is put on
+hold and the operator is told once, with no cause named, because a message accepted and not
+taken up looks the same whether a dialog is up, Codex is slow or the queue is stuck:
+`relay: woke <member> but nothing happened — look at its pane, answer what it shows,
+or type it a word`. A held member is not woken again for that mail. The hold ends
+only when the member reads not idle on a tick after the hold began, or its mail is
+read. A pane that exits and is put back by banto's own relaunch of a Worker (the
+reopen after an agent updated itself) keeps the hold, since the message is in the
+thread and not in the pane; any other exit (the Director's, the Goinkyo's, a brigade
+being closed, a pane the operator closed) takes the member off the stage and drops
+the wake with it, and so do leaving the brigade and unstaging. The next pane then
+starts with no wake and no attempts, and what keeps it from waking a thread whose
+earlier message is still queued is the 5 s start guard below. Mail that
+arrives while a member is held changes nothing. A held member's mail does not hold
+the brigade-quiet bell; a wake that is out (asked for, or inside its window) does,
+and the quit question counts it as a nudge (`QuitReason::Nudged`).
+
+A second wake for the same unread mail waits until the member has read idle for a
+whole window with no break since its last not-idle reading (a message queued behind
+a turn of the operator's starts when that turn ends, and a member seen idle for a
+couple of ticks in between is not one the first wake missed), as well as the
+cooldown and the attempt cap. The first needs the usual idle ticks only, and so does the
+first after the member's unseen batch changed (it read a page, or newer mail arrived):
+that mail has not been woken for. A Codex
+process younger than 5 s (`CODEX_WAKE_START_GUARD`) is not counted idle: a message
+queued earlier flows about 1.5 s after the thread loads. That guard does not cover a
+dialog that is up when a pane is reopened (a queued message then flows when it is
+answered, however long that takes) or a thread that was interrupted before it
+exited; neither is measured.
+
+How an unsuccessful `codex queue` is treated depends on what is known. A non-zero
+exit queued nothing, so the wake may be asked for again under the same limits, and
+the status line says the exit code and what Codex said. A process killed at its 5 s
+timeout, an exit 0 with output banto does not recognise (Codex probably queued it),
+and a `codex` that cannot be started at all each put the member on hold with a notice
+that says which it was: the first two may or may not be queued, and a retry could
+deliver twice; the last cannot be helped by trying again. None falls back to typing.
+An answer that never comes puts the member on hold after 30 s
+(`CODEX_QUEUE_ANSWER_GIVE_UP`), so a lost answer ends. The queue's `message_id`,
+`client_id` and `turn_trigger` are not read back.
+
+`[brigade].relay` in config.toml (`RelayMode`, default `Auto`) toggles this
+off (`Manual`) for an operator who would rather prompt `check_messages`
+themselves.
+
+**Interrupting a Worker's turn — `interrupt_worker` (the gate replaced the Esc 2026-11-24).** A
+message is pulled with `check_messages`, which a Worker calls only when its current turn
+ends, so a task the Director had cancelled, or one the operator's new information changed,
+ran to its end and cost tokens and time. The operator's rulings: the Director does the
+stopping, as an MCP tool; he stops a Worker himself with Ctrl+C in its pane; banto adds no
+mechanism to keep his input out of this; and banto types no keystroke into a pane for it.
+banto first pressed Esc into the pane (settled 2026-11-22). It was removed because a typed
+key is operator input forged on the operator's behalf (DISCIPLINE §3) and the cut call read
+in the Worker's transcript as refused by the user. What replaced it is a refusal of the
+Worker's next tool calls by a Claude Code `PreToolUse` hook (measured in
+`docs/notes/claude-wake-spike-2026-11-23.md`). The tool is listed under "MCP mediation
+server". It delivers `text` as an ordinary message, pulled and framed like any other; the
+text never goes through the pane.
+
+*What it can and cannot do.* It cannot stop a turn. A turn that calls no tool runs to its
+end, and a call already running is not cut. What it does is refuse the Worker's *next*
+tool calls: each is answered with a note to read its mail, and the refused call never
+runs. The tool's description says all of this, so the Director weighs it before using it:
+use it when the next steps of a turn cost more than refusing them. If the stop is the
+operator's wish, the Director's text should say so: the inbox framing ranks text relayed
+by another AI below a direct prompt.
+
+*The gate.* One file per hosted Claude Worker whose relay is on (`gated_member` in
+`crates/banto/src/embedded/emporium.rs`), written at every launch beside its MCP config
+under the same name family (`<brigade>-<token>.settings.json`, swept with the member), and
+passed as `--settings` before `--mcp-config`. It holds one `PreToolUse` hook, with no
+matcher so that it sees every tool and a subagent's calls too. The hook is of type
+`mcp_tool`: it calls `interrupt_gate` of the server named `banto`, which is the Worker's
+own `_mcp`, with `tool_name` and `agent_id` (empty for the main agent, set for a
+subagent); it is listed in `tools/list` like any tool of the server, and its description says
+it is not for a model to call, so none does. The Director, the Goinkyo, a Codex
+member and a Worker under a manual relay get no file, so no hook that could slow or fail
+them. The hook has a short timeout, because its default is ten minutes and one wedged
+`_mcp` would hold every call of a Worker for that long; every failure of the gate (an
+error, a timeout, a server that has exited) lets the call through. It sets no
+`onFailure: block`, and no tool is disabled, so a broken gate can never stop a Worker.
+
+*What the gate decides* (`gate_decision` in `crates/banto/src/mcp.rs`; each rule is pinned
+by a test), in this order:
+1. A caller that is not a Worker of its brigade is let through.
+2. With no unread interrupt for this Worker, everything is let through and every count is
+   forgotten, except a subagent's `check_messages`, which is refused (with or without an
+   unread interrupt): the mail is the main agent's, and a subagent that pulled it would
+   advance the cursor and leave its parent nothing to read. A newer unread interrupt than
+   the one being watched starts every count again.
+3. With one unread, a subagent's `check_messages` is refused with the subagent's reason,
+   outside the count: it uses up none of that subagent's refusals and writes no word,
+   before and after the cap opens.
+4. banto's own tools (`mcp__banto__*`) are always let through: reading the mail is how
+   the refusals end, and nothing else is on an allowlist.
+5. Any other call is refused until it has been refused 3 times for that `agent_id`; the
+   cap is the same for the main agent and for a subagent, and a hand-back
+   (`SubagentHandback`) or a tool search counts like any call. After that the agent's calls
+   go through. 3 is what was measured: a Worker that has to search for a deferred
+   `check_messages` spends one refusal on the search.
+A failure to read the store lets every call through, a subagent's `check_messages` too.
+The counts live in the memory of the Worker's `_mcp` and nowhere else. A restarted `_mcp`
+forgets them, at worst three more refusals, and never a wrong one. Reading the message is
+what ends the refusals at once, whatever the counts say. A `check_messages` page that stops
+short of it (older mail fills the page) is not reading it, and reading an earlier page neither
+clears nor resets the counts. A Worker that keeps calling `check_messages` is never refused for
+it and is let through on the page that carries the interrupt; the refusal note tells it to keep
+calling until the result stops saying more is waiting. A Worker that reads one page and goes on
+with other tools is refused three times and let through on the fourth, with the interrupt still
+unread: an interrupt behind more than a page of older unread mail can be overtaken. That was
+accepted. The cursor is one number, so putting the interrupt first would mean skipping the older
+mail or keeping a read state per message (a migration), and Director-to-Worker mail measured at
+about 10 KB at most per delivery, so a full page of older unread mail ahead of an interrupt is
+rare.
+
+*Storage.* The message and the interrupt request are written in one transaction: the
+request is a property of the message row, which needed schema migration v21 on
+`brigade_messages`: `interrupt` (INTEGER NOT NULL DEFAULT 0) is the request, and
+`interrupt_outcome` (TEXT) stays NULL until a decision is written; a non-NULL value also
+means the request is taken. Two processes write it, and the table of which word may be
+written over which is one `match` on the enum (`InterruptOutcome::replaceable`, pinned by a
+test). The UI decides first, over NULL only (and it still decides a request the gate wrote
+first: the tick lists the rows with no word, and those with only `gated` or `capped`
+that are unread, once per request), with `read`, `no-pane`, `relay-manual`,
+`codex` or `armed`; it can see what is hosted and the configuration, which the Worker's
+`_mcp` cannot. The Worker's `_mcp` writes `gated` (over NULL or `armed`, at a refusal) and
+`capped` (over NULL, `armed` or `gated`, when the cap lets the *main agent's* call
+through; a subagent that reaches the cap leaves the word at `gated`, because the Worker
+itself has not been let through). The gate never reads the word. A row an older banto wrote
+(`pressed`, `stopped` and the like) reads as no word; no row was migrated. The tool
+waits up to about 2 s for the UI's first decision; without one it answers "queued, not
+decided yet; `brigade_status` shows what followed", and if the row is gone because the
+member was dismissed, or its brigade disbanded, meanwhile it says the member is gone.
+
+*When banto decides.* In the UI process, once, on the first tick that sees the request.
+Writing the word marks the request taken, and the gather reports untaken requests
+whatever the member's read cursor says, because a Worker can pull the message before the
+UI looks. A tick on which the store cannot be read decides nothing and forgets nothing it
+decided before. The same tick resets the member's nudge cooldown and attempts, so that the
+nudge which delivers the message is not held back by the 60 s cooldown. The first rule
+that applies decides (`judge_interrupt` in `crates/banto-core/src/engine.rs`; the order is
+pinned by a test):
+- `read` — the Worker had already read the message.
+- `no-pane` — no hosted pane to arm: its brigade is closing (`closing`), no pane is
+  hosted for the member (`not-running`), a hang-up is already queued (`ending`), or the
+  pane is not ready to be judged (`starting`: an open pane with no session id yet, or a
+  product not resolved yet). A pane that is still starting may well carry the hook, so the
+  gate can refuse a call while the word says `no-pane`: the word is the UI's judgement at
+  one moment, never the gate's input.
+- `relay-manual` — the relay is `manual`, so the Worker has no gate; the message is
+  delivered when it next pulls.
+- `codex` — a Codex Worker has no gate; the message is ordinary mail.
+- `armed` — a hosted Claude Worker with the relay on: its next tool calls are refused.
+  It is a promise made at launch, not something observed: if the operator's settings
+  disable hooks (`disableAllHooks`, say), the gate refuses nothing and nothing says so.
+  Unmeasured.
+The reason of a `no-pane` goes on the pane-log line of the outcome's store intent (`why=`)
+as that one fixed word, never into the column.
+
+*Nothing is typed.* The wake hook can reach a Worker that has no tool call left in
+its turn; a turn that calls no tool is never gated. The things the Esc needed are gone
+with it: the 300 ms quiet time after a key, the Enter-only repair of a restored nudge line,
+and the reading of the input line for an interrupt.
+
+*What the operator sees.* The status line says on the tick that arms it: `relay: <worker>
+got an interrupt`, followed by the first line of the message reduced as the nudge
+notice's is. It does not say the Worker is being refused: that is only true once the gate
+has refused a call, and a request seen again after a restart may be past the cap. Nothing is read
+from the pane for this, so no notice and no log line quotes a screen.
+
+*What the Worker and the Director see.* When the gate refused a call for the message (the
+word is `gated` or `capped`) and the word was in the store by the time the Worker pulled,
+the Worker's inbox header for that message says so, after `to you`; a Worker that pulls
+before any refusal is told nothing, and `armed` and every other word get no suffix. For
+`gated`: ` — banto refused tool calls in your session so that you would read this; those
+calls never ran, and the refusal was banto's, not the user's`. For `capped`: ` — banto
+refused tool calls in your session so that you would read this, then let the work go on
+unread; the refused calls never ran, and what ran after them ran past this message`. "In your
+session" is deliberate: a row can be `gated` by a subagent's refusals alone. The refusal
+reasons are in `crates/banto/src/mcp.rs`, in three forms (the main agent's, a subagent's,
+and a subagent's `check_messages` while nothing is unread); none holds the number of
+refusals. One more sentence about it lives in the `check_messages` tool description, not in
+the Worker briefing, because an operator's own `worker_prompt` would have lost a sentence
+placed in the briefing: "A message whose header says banto refused tool calls for it is an
+interrupt from your Director: the refused calls never ran, and it was banto refusing, not the
+user, so decide from the message whether to make them again." Whether the description
+is read depends on the product. Claude Code defers MCP tools and shows names only until a
+member loads them, so `check_messages` carries `_meta: {"anthropic/alwaysLoad": true}`
+("MCP mediation server"); the key takes effect for a session Claude Code starts with it,
+and a session started earlier and resumed keeps its earlier deferral (observed on four
+sessions, 2.1.330, 2026-11-22; cause unverified), so a member created before this build
+reads the description only once it is a new session. Codex defers MCP tools too, and only a
+Claude Worker has a gate, so only a Claude member is ever told by that header.
+`brigade_status` shows, for each unread interrupt of a Worker, its word and how long ago it
+was sent ("not decided yet" until the UI writes one) and nothing once the message is read:
+the witness of delivery is the unread flag, never the input line. A request that stays
+unread stops refusing once the main agent has been refused the cap and its calls go through
+(`capped`); until then it keeps refusing. The Director sees it in `brigade_status` and can
+end it by sending the Worker something it reads.
+
+The operator is told when an interrupt sits unread while its Worker keeps working, as the
+cue to stop it by hand: each tick, for each unread interrupt whose member's hosted pane was
+observed not idle (an unknown reading says nothing, and an idle Worker has nothing to stop)
+and which was sent at least 30 s ago, the status line says so, whatever the word. Only the
+status line: no tile mark, no bell, nothing stored, and no key named. It is shown as any
+reminder is (5 s, again after 25 s of ordinary line, never over another message), one
+interrupt per showing, never-shown first and oldest first, with its age as of that showing
+and the first line of the message after `←`:
+
+- `relay: <who>: interrupt unread for <age><tail> ← <first line>`. `<who>` is the member
+  and its brigade (`worker-7 of "name"`), so the line identifies the brigade even off
+  stage. The Director is not named: only a Director sends interrupts.
+  `<age>` is `45s`, `2m` or `1h 5m`, truncated, never rounded up. The first line comes
+  last so that a line too long for the window loses only that. `<tail>` by word: `armed` or
+  no word `, no tool call since` ("no tool since" is what the gate being there amounts to: a
+  call would have been refused and the word would be `gated`); `gated` `, a tool call was
+  refused`; `capped` `, went on past the refusals`; `codex` `, a Codex turn cannot be
+  interrupted`; `relay-manual` `, relay is manual`; `no-pane` nothing, because that word
+  says nothing about tools. No line says what to do: the notice is the cue the operator
+  asked for.
+
+When it ends is when the condition does: the Worker reads it, goes idle, or loses its pane,
+and the showings stop. Once, for an interrupt that was shown at least once and then read
+while its member is still on the roster, the line is `relay: <who> read the
+interrupt`; nothing for one that was never shown or whose Worker was dismissed. The ids
+shown are kept in memory only, dropped when the row leaves a list that was read (a list that
+could not be read says nothing and ends nothing), and after a restart the age is still in
+the store, so the notice resumes by itself. The one query behind the UI's decision and this
+notice is `pending_interrupts`, which lists every unread request with its word and whether
+the UI still has to decide it. `brigade_status` says nothing of whether the operator was
+told: it reports the store's facts, and what was shown is not one.
+
+*Measured.* The gate is measured in `docs/notes/claude-wake-spike-2026-11-23.md` (Claude
+Code, 2026-11-23): an empty answer lets a call run and a deny object refuses it; a refused
+call is recorded as a hook error and not as a refusal by the user; every failure of the
+gate lets the call through; the hook fires for a subagent's calls with its `agent_id`;
+the cap of 3. The Esc that this replaced was measured on Claude Code 2.1.330 on 2026-11-22
+(a lone `0x1b` stops a turn in about 120 ms; mid-tool it reads as refused by the user; two
+Escs at idle open the Rewind selector) and those figures stay true of a user's own Esc.
+
+*Not measured.* A Codex Worker's calls are not gated: Codex has no such hook. Nothing
+here was measured on macOS or Linux.
+
