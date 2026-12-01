@@ -548,15 +548,28 @@ same `tools/list`:
   one of `todo`, `doing`, `blocked`, `done`, `dropped`, ids unique. Progress shows the
   latest state and not a history, so a Director sends everything that still matters,
   and calls the tool when state changes, not on every report. `outside_plan` (a
-  boolean) marks a task that is not the open Plan's work; a key the tool does not list,
-  and the removed `off_plan`, are refused ("Decision (2026-11-30): a task outside the
-  Plan"). *Limits,* counted in characters and not columns: `stage` 80, a task `id` 16, a
-  task `note` 200, at most 40 tasks. A limit exceeded is refused with the field and the
-  limit named and nothing is written, not cut. Control and invisible characters are
+  JSON boolean, not the string `"true"`) marks a task that is not the open Plan's work.
+  Absent means false; it is accepted whatever state the Plan is in (none, drafting,
+  closed) and has an effect only while a Plan version is in force; banto only reads it and
+  never sets or clears it. A key the tool does not list, at the top level or in a task, is
+  refused with the keys it takes named, so that a misspelt mark is not ignored and its
+  task silently counted against the Plan. The removed `off_plan` is refused with a
+  sentence saying where each of its uses went: work running outside the Plan is a task
+  with the mark and a state, a decision's reason is at most one line in the Director's
+  pane, and work not started and waiting for later is the Director's to keep and tell the
+  operator when asked. The description says what a task's note is for (a reader who has
+  not seen the conversation; an id never carries the meaning alone; a Plan's task keeps
+  the Plan's id) and what the mark is ("Decision (2026-11-30): a task outside the Plan").
+  *Limits,* counted in characters and not columns: `stage` 80, a task `id` 16, a task
+  `note` 200, at most 40 tasks. A limit exceeded is refused with the field and the limit
+  named and nothing is written, not cut. Control and invisible characters are
   dropped and every field is folded to one line, the language kept as written. A stage
   stored over its limit is still read and drawn, cut by width.
-  *Stored* as one row per brigade ("Module layout"): every write counts, a write that
-  changes nothing included, because its time says when the Director last looked;
+  *Stored* as one row per brigade ("Module layout"); a task that is not marked is written
+  without the key, so a row with no marked task is as it was before the mark, and a row or
+  recording from before it, or one still carrying `off_plan` items, reads as unmarked
+  tasks. Every write counts, a write that changes nothing included, because its time says
+  when the Director last looked;
   disbanding or deleting the brigade deletes the row, dismissing a Worker does not touch
   it; the write checks in its own transaction that the caller is still the brigade's
   Director. Its result tells the Director the write was recorded and that it may end its

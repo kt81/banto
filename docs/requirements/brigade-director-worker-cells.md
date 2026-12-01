@@ -1544,7 +1544,10 @@ operator writes is not shaped by one product's display limit.
 - *Closing with `completed`* is refused when the Plan was never approved, when Progress has
   no task, when every task is marked `outside_plan`, and when a task without the mark is
   `todo`, `doing` or `blocked`; marked tasks are never counted, whatever their state, and
-  `abandoned` is never refused.
+  `abandoned` is never refused. When every task is marked, the refusal says that none of
+  them is this Plan's, so there is nothing of the Plan's to call done, and not that
+  Progress has no task; the refusal for an open task says that a task which is not this
+  Plan's work is marked `outside_plan` in Progress and the call repeated.
 - *Export.* On approval and on close, a closing forced by a disband included, banto writes
   `<data dir>/plans/<brigade>-<number>.md`, overwriting it. It holds the title, the brigade,
   the state (for a closed Plan, the result and who closed it), the request, the version in
