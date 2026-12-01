@@ -372,6 +372,8 @@ pub struct EmporiumSettings<'a> {
     pub agent_binaries: &'a AgentBinaries,
     /// `Config.agents`, resolved.
     pub resolved_agents: &'a ResolvedAgents,
+    /// The home directory a leading `~` stands for in the new-session dialog.
+    pub home: Option<&'a Path>,
     /// Where this banto found its config, database and agent homes — handed on to
     /// every banto process it starts for a brigade member (`_mcp`, `_hook`), so
     /// they read the same ones.
@@ -436,7 +438,8 @@ pub fn run(
         .with_groups(groups, session_groups)
         .with_hidden_member_ids(hidden)
         .with_directors(directors)
-        .with_enabled_agents(enabled_agents.clone());
+        .with_enabled_agents(enabled_agents.clone())
+        .with_home(settings.home.map(Path::to_path_buf));
     // Both are shown when both apply, the trust notice first: an untrusted hook
     // is a cell about to form with members nothing will ever brief, while an
     // unknown agent name is a typo in a setting.
@@ -1264,6 +1267,10 @@ fn execute_cmd(
         Cmd::CheckNewSessionCwd { cwd } => {
             let is_dir = cwd.is_dir();
             vec![Event::NewSessionCwdChecked { cwd, is_dir }]
+        }
+        Cmd::ListNewSessionDirs { dir } => {
+            let names = banto_io::dir_listing::subdirectory_names(&dir);
+            vec![Event::NewSessionDirsListed { dir, names }]
         }
         Cmd::OpenEmbedded {
             key,
@@ -11704,6 +11711,75 @@ mod tests {
             vec![Event::NewSessionCwdChecked {
                 cwd: missing,
                 is_dir: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn list_new_session_dirs_answers_with_the_subdirectory_names_for_the_same_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("alpha")).unwrap();
+        std::fs::write(dir.path().join("a-file"), b"x").unwrap();
+        let store = RefCell::new(Store::open_in_memory().unwrap());
+        let mut discovery = Vec::new();
+        let meta_cache = MetaCache::new();
+        let pty_host = MockPtyHost::default();
+        let input_reader = MockInputReader::default();
+        let thresholds = AgeThresholds::default();
+        let brigade = BrigadeConfig::default();
+        let claude_home = ClaudeHome::new(PathBuf::from("/nonexistent"));
+        let agent_binaries = AgentBinaries::default();
+        let enabled_agents = all_agents();
+        let deps = Deps {
+            claude_home: &claude_home,
+            codex_home: None,
+            thresholds: &thresholds,
+            store: &store,
+            meta_cache: &meta_cache,
+            pty_host: &pty_host,
+            input_reader: &input_reader,
+            brigade: &brigade,
+            agent_binaries: &agent_binaries,
+            enabled_agents: &enabled_agents,
+            codex_catalog: &NoCatalog,
+            codex_queue: &NoQueue,
+            child: None,
+            exe: crate::exe::test_support::current(),
+        };
+        let mut handles = HashMap::new();
+
+        let events = execute_cmd(
+            Cmd::ListNewSessionDirs {
+                dir: dir.path().to_path_buf(),
+            },
+            &deps,
+            &mut handles,
+            &mut discovery,
+        );
+        assert_eq!(
+            events,
+            vec![Event::NewSessionDirsListed {
+                dir: dir.path().to_path_buf(),
+                names: vec!["alpha".to_string()],
+            }]
+        );
+
+        // A directory that is not there is still answered, with nothing in it:
+        // the modal is waiting for the answer.
+        let missing = dir.path().join("does-not-exist");
+        let events = execute_cmd(
+            Cmd::ListNewSessionDirs {
+                dir: missing.clone(),
+            },
+            &deps,
+            &mut handles,
+            &mut discovery,
+        );
+        assert_eq!(
+            events,
+            vec![Event::NewSessionDirsListed {
+                dir: missing,
+                names: Vec::new(),
             }]
         );
     }

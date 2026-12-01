@@ -4317,6 +4317,16 @@ pub enum Cmd {
     CheckNewSessionCwd {
         cwd: PathBuf,
     },
+    /// List the subdirectories of `dir` for the new-session modal's Tab: all of
+    /// them, unfiltered — the last component is narrowed by the core, so typing
+    /// on within it needs no second listing. The shell answers with
+    /// `Event::NewSessionDirsListed`. Sent on Tab alone and never per keystroke:
+    /// a listing runs on the loop's thread, and one of an unreachable
+    /// `\\host\share` can stall it for as long as a trust check there did
+    /// (`banto_io::file_identity`).
+    ListNewSessionDirs {
+        dir: PathBuf,
+    },
     /// Spawn (or, if already running elsewhere, refuse) `target` under
     /// `key`. `brigade` wires the launch to banto's own MCP server.
     ///
@@ -4712,6 +4722,14 @@ pub enum Event {
     NewSessionCwdChecked {
         cwd: PathBuf,
         is_dir: bool,
+    },
+    /// The shell's answer to `Cmd::ListNewSessionDirs`: `dir` echoed back, and
+    /// the names of its subdirectories (empty when it could not be read). Taken
+    /// only if it is still the directory the typed path names — see
+    /// `NewSessionState::listed`.
+    NewSessionDirsListed {
+        dir: PathBuf,
+        names: Vec<String>,
     },
     Spawned {
         key: SessionKey,
@@ -5128,6 +5146,10 @@ pub fn update(
         Event::PtyWriteDropped { key } => update_pty_write_dropped(state, key, now),
         Event::NewSessionCwdChecked { cwd, is_dir } => {
             update_new_session_cwd_checked(state, app, cwd, is_dir)
+        }
+        Event::NewSessionDirsListed { dir, names } => {
+            app.modal_new_session_dirs_listed(&dir, names);
+            Vec::new()
         }
         Event::Spawned { key, agent } => update_spawned(state, brigade, key, agent, now),
         Event::SpawnFailed {
@@ -7547,10 +7569,11 @@ fn update_modal_key(
             app.modal_cursor_end();
             Vec::new()
         }
-        KeyCode::Tab => {
-            app.modal_complete_candidate();
-            Vec::new()
-        }
+        KeyCode::Tab => app
+            .modal_complete_candidate()
+            .map(|dir| Cmd::ListNewSessionDirs { dir })
+            .into_iter()
+            .collect(),
         // New-session and Worker-agent-picker modals only; a no-op for every
         // other modal kind, same as `modal_complete_candidate` above.
         KeyCode::BackTab => {
@@ -30103,6 +30126,243 @@ mod tests {
 
         assert!(cmds.is_empty());
         assert!(app.modal().is_none());
+    }
+
+    // --- new-session modal: path completion and `~` --------------------------
+
+    /// An absolute directory spelled for the platform the test runs on.
+    fn native_path(unix: &str) -> String {
+        let sep = std::path::MAIN_SEPARATOR;
+        let root = if cfg!(windows) { "C:" } else { "" };
+        format!("{root}{}", unix.replace('/', &sep.to_string()))
+    }
+
+    fn press_key(
+        state: &mut EmporiumState,
+        app: &mut App,
+        brigade: &BrigadeConfig,
+        now: Instant,
+        code: KeyCode,
+    ) -> Vec<Cmd> {
+        update(
+            state,
+            app,
+            brigade,
+            Event::Input(InputEvent::Key(KeyEvent::new(code, Modifiers::NONE))),
+            now,
+        )
+    }
+
+    fn type_into_modal(
+        state: &mut EmporiumState,
+        app: &mut App,
+        brigade: &BrigadeConfig,
+        now: Instant,
+        text: &str,
+    ) {
+        for c in text.chars() {
+            let cmds = press_key(state, app, brigade, now, KeyCode::Char(c));
+            assert!(cmds.is_empty(), "typing asks the shell for nothing");
+        }
+    }
+
+    fn modal_input(app: &App) -> String {
+        let Some(Modal::NewSession(ns)) = app.modal() else {
+            panic!("expected the new-session modal");
+        };
+        ns.input().to_string()
+    }
+
+    #[test]
+    fn tab_lists_the_parent_the_answer_completes_it_and_enter_checks_the_resolved_path() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let home = PathBuf::from(native_path("/h/me"));
+        let mut app = app_with(vec![]).with_home(Some(home.clone()));
+        app.open_new_session_modal();
+        let brigade = brigade_config();
+        let now = test_instant();
+        let sep = std::path::MAIN_SEPARATOR;
+
+        type_into_modal(&mut state, &mut app, &brigade, now, &format!("~{sep}pro"));
+        let cmds = press_key(&mut state, &mut app, &brigade, now, KeyCode::Tab);
+        assert_eq!(cmds, vec![Cmd::ListNewSessionDirs { dir: home.clone() }]);
+        // Asking changes nothing on screen until the answer comes.
+        assert_eq!(modal_input(&app), format!("~{sep}pro"));
+
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::NewSessionDirsListed {
+                dir: home.clone(),
+                names: vec!["Projects".to_string(), "other".to_string()],
+            },
+            now,
+        );
+        assert!(cmds.is_empty());
+        // The line keeps the `~` the operator typed.
+        assert_eq!(modal_input(&app), format!("~{sep}Projects{sep}"));
+
+        let cmds = press_enter(&mut state, &mut app, &brigade, now);
+        assert_eq!(
+            cmds,
+            vec![Cmd::CheckNewSessionCwd {
+                cwd: home.join("Projects")
+            }]
+        );
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::NewSessionCwdChecked {
+                cwd: home.join("Projects"),
+                is_dir: true,
+            },
+            now,
+        );
+        match cmds.as_slice() {
+            [Cmd::OpenEmbedded { target, .. }] => {
+                assert_eq!(target.cwd, home.join("Projects"));
+                // The pane is titled with the directory, not with the `~`.
+                assert_eq!(target.title, home.join("Projects").display().to_string());
+            }
+            other => panic!("expected a single OpenEmbedded cmd, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tab_on_a_highlighted_row_asks_the_shell_for_nothing() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![row("s1")]); // candidate cwd "/work/alpha"
+        app.open_new_session_modal();
+        let brigade = brigade_config();
+        let now = test_instant();
+
+        type_into_modal(&mut state, &mut app, &brigade, now, "alp");
+        let cmds = press_key(&mut state, &mut app, &brigade, now, KeyCode::Tab);
+
+        assert!(cmds.is_empty());
+        assert_eq!(modal_input(&app), "/work/alpha/");
+    }
+
+    #[test]
+    fn tab_on_a_lone_tilde_with_no_home_asks_the_shell_for_nothing() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        app.open_new_session_modal();
+        let brigade = brigade_config();
+        let now = test_instant();
+
+        type_into_modal(&mut state, &mut app, &brigade, now, "~");
+        let cmds = press_key(&mut state, &mut app, &brigade, now, KeyCode::Tab);
+
+        assert!(cmds.is_empty());
+        assert_eq!(modal_input(&app), "~");
+    }
+
+    #[test]
+    fn enter_on_a_typed_path_launches_it_even_when_a_remembered_cwd_contains_it() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut session = row("s1");
+        session.cwd = Some(PathBuf::from(native_path("/work/alpha")));
+        let mut app = app_with(vec![session]);
+        app.open_new_session_modal();
+        let brigade = brigade_config();
+        let now = test_instant();
+
+        type_into_modal(&mut state, &mut app, &brigade, now, &native_path("/work"));
+        let cmds = press_enter(&mut state, &mut app, &brigade, now);
+
+        assert_eq!(
+            cmds,
+            vec![Cmd::CheckNewSessionCwd {
+                cwd: PathBuf::from(native_path("/work"))
+            }]
+        );
+    }
+
+    #[test]
+    fn a_listing_for_a_directory_the_input_has_left_is_ignored() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        app.open_new_session_modal();
+        let brigade = brigade_config();
+        let now = test_instant();
+        let sep = std::path::MAIN_SEPARATOR;
+        let work = PathBuf::from(native_path("/work"));
+
+        type_into_modal(
+            &mut state,
+            &mut app,
+            &brigade,
+            now,
+            &format!("{}{sep}al", native_path("/work")),
+        );
+        let cmds = press_key(&mut state, &mut app, &brigade, now, KeyCode::Tab);
+        assert_eq!(cmds, vec![Cmd::ListNewSessionDirs { dir: work.clone() }]);
+        // The operator moves on to a sibling directory before the answer lands.
+        type_into_modal(&mut state, &mut app, &brigade, now, &format!("pha{sep}x"));
+        let typed = modal_input(&app);
+
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::NewSessionDirsListed {
+                dir: work,
+                names: vec!["alpha".to_string()],
+            },
+            now,
+        );
+
+        assert!(cmds.is_empty());
+        assert_eq!(modal_input(&app), typed);
+    }
+
+    #[test]
+    fn a_tilde_with_no_home_known_is_checked_as_typed() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        app.open_new_session_modal();
+        let brigade = brigade_config();
+        let now = test_instant();
+
+        type_into_modal(&mut state, &mut app, &brigade, now, "~/x");
+        let cmds = press_enter(&mut state, &mut app, &brigade, now);
+
+        assert_eq!(
+            cmds,
+            vec![Cmd::CheckNewSessionCwd {
+                cwd: PathBuf::from("~/x")
+            }]
+        );
+    }
+
+    #[test]
+    fn a_verdict_for_the_unresolved_text_is_stale_once_the_tilde_resolves() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let home = PathBuf::from(native_path("/h/me"));
+        let mut app = app_with(vec![]).with_home(Some(home));
+        app.open_new_session_modal();
+        let brigade = brigade_config();
+        let now = test_instant();
+
+        type_into_modal(&mut state, &mut app, &brigade, now, "~");
+        press_enter(&mut state, &mut app, &brigade, now);
+        // A verdict for the literal `~` is for a place that was never asked about.
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::NewSessionCwdChecked {
+                cwd: PathBuf::from("~"),
+                is_dir: true,
+            },
+            now,
+        );
+
+        assert!(cmds.is_empty());
+        assert!(matches!(app.modal(), Some(Modal::NewSession(_))));
     }
 
     // --- kill-confirm modal --------------------------------------------------

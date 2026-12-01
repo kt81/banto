@@ -363,6 +363,7 @@ fn main() -> Result<()> {
                     attention: &config.attention,
                     agent_binaries: &config.agent_binaries,
                     resolved_agents: &resolved_agents,
+                    home: inputs.env.home.as_deref(),
                     child: &resolved,
                     exe: &banto_exe,
                     boot_notices: startup::boot_notices(

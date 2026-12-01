@@ -21,7 +21,9 @@ stays on the premises and directs and watches over the guests (sessions).
   session that is already open in one of banto's panes is switched to, not
   opened a second time
 - A dedicated dialog also launches a brand-new session (pick or type a
-  working directory), not just resumes an existing one — `n`
+  working directory, with `~` for the home directory and Tab completion of
+  what is on disk — "The new-session dialog"), not just resumes an existing
+  one — `n`
 - If a session is already resumed, refuse to start a second one instead
   (a double resume forks the session history and is therefore forbidden): a
   session open in one of banto's panes is switched to; one running anywhere
@@ -2461,13 +2463,67 @@ other: out-of-range ones read as "no preference", and what is used is clamped to
 terminal at use, never rewritten. A write that fails is silent, as a failed pin is.
 A Worker added later gets the mean of the others' height.
 
+**The new-session dialog.**
+
+The dialog is one input line over a list of working directories remembered from
+the sessions banto has indexed (newest first), filtered by what is typed.
+
+What is typed is either a word or a path. A path is `~` alone, `~` followed by a
+separator, or an absolute path: a leading `/` on Unix, and on Windows `X:\`,
+`X:/` or `\\` (a UNC prefix). A bare `X:`, a single leading `\` or `/` on
+Windows, and anything that merely contains a separator are words. The
+separators are `/` everywhere, and `\` where it is one (Windows), so a path may
+be typed in either spelling there.
+
+- **Highlight.** A word highlights the first remembered directory that matches,
+  as before, so Enter on a word still launches it. A path highlights nothing:
+  Enter launches the typed path itself. Down enters the list from the input and
+  Up from its first row leaves it; Enter launches the highlighted row if there
+  is one, else the typed path.
+- **`~`.** The home directory is read once at startup. `~`, `~/` and `~\`
+  (the last only where `\` is a separator) are replaced by it for everything
+  the dialog *does* with the path: the directory that is checked, the
+  directory the session opens in, the pane's title, and what the remembered
+  directories are filtered by. The line itself keeps the `~` as typed.
+  `~user` is not expanded, and with no home known `~` stays a literal name: Tab
+  on a lone `~` then does nothing.
+  Environment variables are not expanded. (Paths in `config.toml` do not take
+  `~` either: that is a separate gap.)
+- **Tab.** With a row highlighted, Tab writes that row into the line as a
+  directory: a trailing separator is added (the one typed in the line, else the
+  row's own; none when the row already ends in one). The line is then a path, so
+  nothing is highlighted and the rows are re-derived at once, with no listing
+  held. Enter then launches the directory the row named, and another Tab lists
+  what is in it. With none highlighted, Tab completes the typed
+  path from disk: the directory part is listed (subdirectories only, a
+  symlink or junction counting when it leads to a directory), the last
+  component is matched case-insensitively as a prefix, and the line is
+  extended to the longest prefix all matches share, in the on-disk spelling.
+  A single match gets a trailing separator (the one the operator typed, else
+  the platform's). When several match, they are shown as rows above the
+  remembered directories, in the spelling typed; nothing in them is
+  highlighted until Down. Typing on within the component narrows those rows
+  without reading the disk again; changing the directory part drops them.
+- **The disk is read on Tab only.** Never per keystroke: the read runs on the
+  loop's thread (`Cmd::ListNewSessionDirs`, answered by
+  `Event::NewSessionDirsListed`), and a directory on an unreachable
+  `\\host\share` can stall it. An answer is taken only if it is for the
+  directory the line names now. A Windows `\\` with no host yet is never
+  listed.
+- **What Tab does with the matches** (extend to the shared prefix, complete a
+  single match) is one pure function, `path_completion::tab_completion`, so a
+  shell-style cycling can replace it without touching the state or the edge.
+
+The box is at most 20 rows by 80 columns, and the list scrolls to keep the
+highlighted row visible.
+
 **Keys** (one table: the list's keys first, then what the panes add):
 
 | Key | Action |
 |---|---|
 | `j`/`k`, arrows, `PgUp`/`PgDn`, `Home`/`End` | Move selection |
 | `Enter` / double-click | Open the session in a pane (switch to it if it is already open); on a Director, stage its whole cell |
-| `n` | New session: a dialog to pick or type a working directory |
+| `n` | New session: a dialog to pick or type a working directory (`~` and Tab completion: "The new-session dialog") |
 | `/` | Search (fuzzy, title + cwd) |
 | `p` / `d` / `g` | Pin / archive (soft-hide) / join group |
 | `Tab` | Toggle grouped view (Pinned / groups / Ungrouped) |

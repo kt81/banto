@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::model::{Activity, AgentKind, SessionRow};
+use crate::path_completion::{self, PathRules};
 use crate::reading::ReadingState;
 
 /// A group id, mirroring `banto_io::store::GroupId` (`i64`) without
@@ -498,26 +499,48 @@ impl GroupRenameState {
     }
 }
 
-/// State for the new-session modal: a free-text cwd input plus a
-/// substring-filtered list of previously seen cwds (extracted from the
-/// loaded sessions) to pick from instead of typing a full path.
+/// The directories found on disk for one directory part of the typed path, kept
+/// until the operator's input names a different directory.
+struct DirListing {
+    dir: PathBuf,
+    /// Every subdirectory name, unfiltered and in disk order: narrowing to the
+    /// last component is [`NewSessionState::rebuild_lists`]'s, so typing on within
+    /// a component asks the disk for nothing.
+    names: Vec<String>,
+}
+
+/// State for the new-session modal: a free-text cwd input, the directories Tab
+/// found on disk for it, and a substring-filtered list of previously seen cwds
+/// (extracted from the loaded sessions) to pick from instead of typing a full
+/// path.
 pub struct NewSessionState {
     /// Every distinct cwd seen across the loaded sessions, most-recent-use
     /// first — captured once when the modal opens rather than re-derived on
     /// every keystroke (`base_rows` is already mtime-descending, so keeping
     /// the first occurrence of each cwd preserves that order).
     candidates: Vec<String>,
-    /// What the user has typed so far.
+    /// What the user has typed so far. A `~` stays as typed; what it means is
+    /// [`Self::resolve`]'s.
     input: String,
     /// Char-index position of the text cursor within `input` (0..=its char
     /// length); see [`Self::push_char`]/[`Self::move_cursor_left`] etc.
     cursor: usize,
-    /// Indices into `candidates` whose text contains `input`
+    /// Indices into `candidates` whose text contains the resolved `input`
     /// (case-insensitive), in the same recency order as `candidates` —
     /// filtering narrows the list, it doesn't re-rank it.
     filtered: Vec<usize>,
-    /// Selected position within `filtered`.
-    selected: usize,
+    /// The disk's answer for the directory part of `input`, if Tab asked and
+    /// that part has not changed since.
+    listing: Option<DirListing>,
+    /// The directory a `Cmd::ListNewSessionDirs` is out for, so that an answer
+    /// nobody asked for is not taken.
+    listing_asked: Option<PathBuf>,
+    /// The listing's names that begin with the last component, each written with
+    /// the directory part as typed: what is shown above the remembered cwds.
+    matches: Vec<String>,
+    /// The highlighted row of the matches followed by the filtered candidates, or
+    /// none: Enter then launches what was typed.
+    selected: Option<usize>,
     /// Inline validation error from the last confirm attempt (e.g. the typed
     /// path doesn't exist), cleared as soon as the input changes again.
     error: Option<String>,
@@ -530,26 +553,69 @@ pub struct NewSessionState {
     /// Which agent product confirming would launch, defaulting to
     /// [`AgentKind::ClaudeCode`] — toggled by [`Self::toggle_agent`].
     agent: AgentKind,
+    /// The home directory a leading `~` stands for; `None` when none is known.
+    home: Option<PathBuf>,
+    rules: PathRules,
 }
 
 impl NewSessionState {
-    fn new(rows: &[SessionRow]) -> Self {
+    fn new(rows: &[SessionRow], home: Option<PathBuf>, rules: PathRules) -> Self {
         let mut state = Self {
             candidates: unique_cwds(rows),
             input: String::new(),
             cursor: 0,
             filtered: Vec::new(),
-            selected: 0,
+            listing: None,
+            listing_asked: None,
+            matches: Vec::new(),
+            selected: None,
             error: None,
             checking: false,
             agent: AgentKind::ClaudeCode,
+            home,
+            rules,
         };
         state.refilter();
         state
     }
 
-    fn refilter(&mut self) {
-        let needle = self.input.to_lowercase();
+    /// What `text` names as a directory: `~` read as the home, separators
+    /// normalised. The one value the launch, its check, the stale-answer guard,
+    /// the pane title and the filter's needle all use.
+    fn resolve(&self, text: &str) -> PathBuf {
+        path_completion::resolve(text, self.home.as_deref(), self.rules)
+    }
+
+    fn path_like(&self) -> bool {
+        path_completion::is_path_like(&self.input, self.rules)
+    }
+
+    /// The directory Tab would list for the current input: its parent, resolved.
+    fn current_dir(&self) -> Option<PathBuf> {
+        let (typed_dir, _) = path_completion::split_input(&self.input, self.rules);
+        path_completion::listing_dir(&typed_dir, self.home.as_deref(), self.rules)
+    }
+
+    /// Re-derive the two lists from `input`, leaving the highlight and the error
+    /// alone. A listing is kept only while the input still names its directory.
+    fn rebuild_lists(&mut self) {
+        let dir = self.current_dir();
+        if self
+            .listing
+            .as_ref()
+            .is_some_and(|listing| Some(&listing.dir) != dir.as_ref())
+        {
+            self.listing = None;
+        }
+        let (typed_dir, fragment) = path_completion::split_input(&self.input, self.rules);
+        self.matches = match &self.listing {
+            Some(listing) => path_completion::narrow(&listing.names, fragment)
+                .into_iter()
+                .map(|name| format!("{typed_dir}{name}"))
+                .collect(),
+            None => Vec::new(),
+        };
+        let needle = self.resolve(&self.input).to_string_lossy().to_lowercase();
         self.filtered = self
             .candidates
             .iter()
@@ -559,29 +625,131 @@ impl NewSessionState {
             })
             .map(|(i, _)| i)
             .collect();
-        self.selected = 0;
+    }
+
+    /// After the input was edited: a word highlights the first remembered cwd, as
+    /// it always did, and a path highlights nothing, so that Enter launches the
+    /// path that was typed rather than a row it happens to be a substring of. Rows
+    /// that Tab brought up are not highlighted either: the operator is walking the
+    /// disk, and Enter should mean the place they have typed.
+    fn refilter(&mut self) {
+        self.rebuild_lists();
+        self.selected = (!self.path_like() && self.matches.is_empty() && !self.filtered.is_empty())
+            .then_some(0);
         self.error = None;
     }
 
-    fn move_selection(&mut self, delta: isize) {
-        if self.filtered.is_empty() {
-            return;
-        }
-        let max = self.filtered.len() - 1;
-        let target = (self.selected as isize + delta).clamp(0, max as isize);
-        self.selected = target as usize;
+    fn row_count(&self) -> usize {
+        self.matches.len() + self.filtered.len()
     }
 
-    /// Complete the input to the currently highlighted candidate (bound to
-    /// Tab), moving the cursor to the end of the completed text — the same
-    /// place a normal shell's tab-completion leaves it. No-op when nothing is
-    /// highlighted.
-    fn complete_candidate(&mut self) {
-        if let Some(&i) = self.filtered.get(self.selected) {
-            self.input = self.candidates[i].clone();
-            self.cursor = char_len(&self.input);
-            self.refilter();
+    /// The text of row `i` of the matches followed by the filtered candidates.
+    fn row(&self, i: usize) -> Option<&str> {
+        match self.matches.get(i) {
+            Some(typed) => Some(typed),
+            None => self
+                .filtered
+                .get(i - self.matches.len())
+                .map(|&c| self.candidates[c].as_str()),
         }
+    }
+
+    /// Down enters the list from no highlight and stops at the last row; Up from
+    /// the first row leaves it again.
+    fn move_selection(&mut self, delta: isize) {
+        let rows = self.row_count();
+        if rows == 0 {
+            return;
+        }
+        self.selected = match (self.selected, delta.signum()) {
+            (None, 1) => Some(0),
+            (None, _) => None,
+            (Some(0), -1) => None,
+            (Some(i), d) => Some((i as isize + d).clamp(0, rows as isize - 1) as usize),
+        };
+    }
+
+    /// Tab. With a row highlighted, fill that row in as a directory (a trailing
+    /// separator, in the style already typed) and let the lists follow the new
+    /// text: the input is then a path, so nothing is highlighted, which is also
+    /// what keeps the highlight from jumping to whichever row would come first
+    /// for the new text. Enter launches the same directory the row named, and
+    /// another Tab lists what is in it. With none highlighted, complete the typed
+    /// path from disk: from the listing already held if it is for this directory,
+    /// else by returning the directory the caller must list, to be answered by
+    /// [`Self::listed`].
+    fn tab(&mut self) -> Option<PathBuf> {
+        if let Some(text) = self.selected.and_then(|i| self.row(i)).map(str::to_string) {
+            // The style the operator typed; a word has none yet, so the row's own.
+            let typed_a_separator = self.input.chars().any(|c| self.rules.is_separator(c));
+            let style = if typed_a_separator {
+                &self.input
+            } else {
+                &text
+            };
+            let separator = path_completion::separator_for(style, self.rules);
+            self.input = path_completion::with_trailing_separator(&text, separator, self.rules);
+            self.cursor = char_len(&self.input);
+            self.rebuild_lists();
+            self.selected = None;
+            self.error = None;
+            return None;
+        }
+        // Without a home `~` is just a name, not a directory to enter: listing it
+        // would show a relative folder called `~` that the operator never meant.
+        if self.input == "~" && self.home.is_none() {
+            return None;
+        }
+        let dir = self.current_dir()?;
+        if self.listing.as_ref().is_some_and(|l| l.dir == dir) {
+            self.fill_from_listing();
+            return None;
+        }
+        self.listing_asked = Some(dir.clone());
+        Some(dir)
+    }
+
+    /// The answer to the listing [`Self::tab`] asked for. Dropped unless `dir` is
+    /// the directory that was asked for and is still the input's own: the
+    /// operator may have typed on while the disk answered, and what matters is the
+    /// directory part, not whether the last component is the one they pressed Tab
+    /// on.
+    fn listed(&mut self, dir: &Path, names: Vec<String>) {
+        if self.listing_asked.as_deref() != Some(dir) {
+            return;
+        }
+        self.listing_asked = None;
+        if self.current_dir().as_deref() != Some(dir) {
+            return;
+        }
+        self.listing = Some(DirListing {
+            dir: dir.to_path_buf(),
+            names,
+        });
+        self.fill_from_listing();
+    }
+
+    fn fill_from_listing(&mut self) {
+        let (typed_dir, fragment) = path_completion::split_input(&self.input, self.rules);
+        let narrowed = match &self.listing {
+            Some(listing) => path_completion::narrow(&listing.names, fragment),
+            None => return,
+        };
+        let separator = path_completion::separator_for(&typed_dir, self.rules);
+        // `typed_dir` is the input up to the last component, except for a lone
+        // `~`, which gains its separator here: that is what enters the home.
+        let completed = path_completion::tab_completion(fragment, &narrowed, separator);
+        let filled = format!("{typed_dir}{}", completed.as_deref().unwrap_or(fragment));
+        if filled != self.input {
+            self.input = filled;
+            self.cursor = char_len(&self.input);
+        }
+        self.rebuild_lists();
+        // Not `refilter`: a word typed over no remembered cwd and then completed
+        // from disk would otherwise light up row 0, and Enter would launch it
+        // instead of the directory just completed.
+        self.selected = None;
+        self.error = None;
     }
 
     fn push_char(&mut self, c: char) {
@@ -630,18 +798,21 @@ impl NewSessionState {
         &self.input
     }
 
-    /// Candidates whose text contains the input, most-recent-use first.
+    /// The rows to show: the directories Tab found for the last component, in the
+    /// spelling typed, then the remembered cwds that contain the input,
+    /// most-recent-use first.
     pub fn candidates(&self) -> Vec<&str> {
-        self.filtered
+        self.matches
             .iter()
-            .map(|&i| self.candidates[i].as_str())
+            .map(String::as_str)
+            .chain(self.filtered.iter().map(|&i| self.candidates[i].as_str()))
             .collect()
     }
 
-    /// Position within [`Self::candidates`] that's highlighted, or `None`
-    /// when nothing matches.
+    /// Position within [`Self::candidates`] that's highlighted, or `None` when
+    /// nothing is: Enter then launches the typed path.
     pub fn selected(&self) -> Option<usize> {
-        (!self.filtered.is_empty()).then_some(self.selected)
+        self.selected
     }
 
     /// The inline validation error from the last confirm attempt, if any.
@@ -658,14 +829,21 @@ impl NewSessionState {
         self.agent = self.agent.toggle();
     }
 
-    /// The cwd that would be launched if confirmed right now: the
-    /// highlighted candidate if any match, otherwise the raw typed input
-    /// (`None` if that's empty too — nothing to launch).
+    /// The cwd that would be launched if confirmed right now: the highlighted
+    /// row if there is one, otherwise the typed input (`None` if that's empty
+    /// too — nothing to launch). A row Tab brought up is spelled as typed, so it
+    /// is resolved like the input; a remembered cwd is an absolute path already
+    /// and is launched as it was recorded.
     fn target(&self) -> Option<PathBuf> {
-        if let Some(&i) = self.filtered.get(self.selected) {
-            return Some(PathBuf::from(&self.candidates[i]));
+        if let Some(i) = self.selected {
+            if let Some(typed) = self.matches.get(i) {
+                return Some(self.resolve(typed));
+            }
+            if let Some(&c) = self.filtered.get(i - self.matches.len()) {
+                return Some(PathBuf::from(&self.candidates[c]));
+            }
         }
-        (!self.input.is_empty()).then(|| PathBuf::from(&self.input))
+        (!self.input.is_empty()).then(|| self.resolve(&self.input))
     }
 }
 
@@ -960,6 +1138,10 @@ pub struct App {
     /// calls [`Self::with_enabled_agents`] (most tests) behaves as
     /// unrestricted, matching `Config.agents`'s own empty-string default.
     enabled_agents: BTreeSet<AgentKind>,
+    /// The operator's home directory, for the `~` of the new-session dialog's
+    /// path. A startup fact like `enabled_agents`, and like it not part of the
+    /// event stream (`crate::replay`): `None` until [`Self::with_home`].
+    home: Option<PathBuf>,
     /// How much of the list `filtered` includes (see [`Reveal`]). Ordinary
     /// sessions only by default: a human browsing their own sessions doesn't
     /// usually want every spawned-agent session, or what they archived,
@@ -1084,6 +1266,7 @@ impl App {
             hidden: HashSet::new(),
             directors: HashSet::new(),
             enabled_agents: AgentKind::ALL.into_iter().collect(),
+            home: None,
             reveal: Reveal::Ordinary,
             groups: Vec::new(),
             session_group: HashMap::new(),
@@ -1172,7 +1355,11 @@ impl App {
     /// Open the new-session modal, seeding its candidate list from every
     /// distinct cwd across all loaded sessions.
     pub fn open_new_session_modal(&mut self) {
-        self.modal = Some(Modal::NewSession(NewSessionState::new(&self.base_rows)));
+        self.modal = Some(Modal::NewSession(NewSessionState::new(
+            &self.base_rows,
+            self.home.clone(),
+            PathRules::NATIVE,
+        )));
     }
 
     /// Open the `d` archive confirm modal for the selected session (no-op
@@ -1346,15 +1533,27 @@ impl App {
         }
     }
 
-    /// Complete the open modal's input to its highlighted candidate (bound
-    /// to Tab). No-op when no modal is open or nothing is highlighted (only
-    /// the new-session modal supports this).
-    pub fn modal_complete_candidate(&mut self) {
+    /// Tab in the open modal. The new-session modal fills in its highlighted row,
+    /// or with none completes the typed path from disk: when that needs the disk
+    /// it returns the directory to list, and [`Self::modal_new_session_dirs_listed`]
+    /// takes the answer. The worker picker moves to its other field. `None` for
+    /// everything else, and whenever nothing needs listing.
+    pub fn modal_complete_candidate(&mut self) -> Option<PathBuf> {
         match &mut self.modal {
-            Some(Modal::NewSession(state)) => state.complete_candidate(),
+            Some(Modal::NewSession(state)) => return state.tab(),
             // The picker has no candidates; its Tab moves to the other field.
             Some(Modal::WorkerAgentPicker(state)) => state.switch_field(),
             _ => {}
+        }
+        None
+    }
+
+    /// The disk's answer to a listing [`Self::modal_complete_candidate`] asked
+    /// for. Ignored when no new-session modal is open, when nothing was asked of
+    /// `dir`, and when the typed path has since moved to another directory.
+    pub fn modal_new_session_dirs_listed(&mut self, dir: &Path, names: Vec<String>) {
+        if let Some(Modal::NewSession(state)) = &mut self.modal {
+            state.listed(dir, names);
         }
     }
 
@@ -1749,6 +1948,14 @@ impl App {
     /// that a genuinely-empty machine would otherwise look identical to.
     pub fn with_enabled_agents(mut self, enabled: BTreeSet<AgentKind>) -> Self {
         self.enabled_agents = enabled;
+        self
+    }
+
+    /// Hand in the home directory a leading `~` stands for in the new-session
+    /// dialog (read once at startup; it never changes while banto runs). Without
+    /// one, `~` stays as typed.
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
         self
     }
 
@@ -4153,7 +4360,7 @@ mod tests {
         app.set_viewport_height(10);
         app.open_new_session_modal();
 
-        app.modal_select_prev(); // already at the top candidate
+        // A word (here, none yet) highlights the first candidate.
         assert_eq!(app.modal_new_session_target(), Some(PathBuf::from("/a")));
 
         app.modal_select_next();
@@ -4161,6 +4368,18 @@ mod tests {
 
         app.modal_select_next(); // clamps at the last candidate
         assert_eq!(app.modal_new_session_target(), Some(PathBuf::from("/b")));
+
+        app.modal_select_prev();
+        assert_eq!(app.modal_new_session_target(), Some(PathBuf::from("/a")));
+
+        app.modal_select_prev(); // leaves the list: nothing typed, nothing to launch
+        assert_eq!(app.modal_new_session_target(), None);
+
+        app.modal_select_prev(); // and stays out
+        assert_eq!(app.modal_new_session_target(), None);
+
+        app.modal_select_next(); // Down enters at the first row
+        assert_eq!(app.modal_new_session_target(), Some(PathBuf::from("/a")));
     }
 
     #[test]
@@ -4230,11 +4449,14 @@ mod tests {
         let Some(Modal::NewSession(state)) = app.modal() else {
             panic!("expected an open new-session modal");
         };
-        assert_eq!(state.input(), "/work/alpha");
+        // A directory to keep typing into, in the row's own style: the input was
+        // a word with no separator of its own.
+        assert_eq!(state.input(), "/work/alpha/");
     }
 
     #[test]
-    fn modal_complete_candidate_is_a_noop_when_nothing_matches() {
+    fn modal_complete_candidate_leaves_the_input_alone_when_nothing_is_highlighted_and_asks_for_the_parent()
+     {
         let mut app = App::new(vec![row("1", "one", "/work/alpha")]);
         app.set_viewport_height(10);
         app.open_new_session_modal();
@@ -4242,12 +4464,407 @@ mod tests {
             app.modal_push_char(c);
         }
 
-        app.modal_complete_candidate();
+        let asked = app.modal_complete_candidate();
 
+        // The disk, not the remembered cwds, is what Tab completes a typed path
+        // from, and it is asked for the parent only.
+        assert_eq!(asked, Some(PathBuf::from("/")));
         let Some(Modal::NewSession(state)) = app.modal() else {
             panic!("expected an open new-session modal");
         };
         assert_eq!(state.input(), "/nonexistent");
+    }
+
+    // --- new-session path completion -----------------------------------------
+
+    /// One platform's way of writing the same places, so every behaviour below is
+    /// checked against both rule sets on whatever host the tests run on.
+    struct Dialect {
+        rules: PathRules,
+        root: &'static str,
+        sep: char,
+    }
+
+    const UNIX_DIALECT: Dialect = Dialect {
+        rules: PathRules::UNIX,
+        root: "",
+        sep: '/',
+    };
+    const WINDOWS_DIALECT: Dialect = Dialect {
+        rules: PathRules::WINDOWS,
+        root: "C:",
+        sep: '\\',
+    };
+
+    /// The behaviours below go through `Path::components`, which is the host's, so
+    /// each is checked with the spelling of the platform it runs on. What is purely
+    /// text (what a path is, where it is cut, what is matched) is checked for both
+    /// platforms in `path_completion`.
+    fn native_dialect() -> Dialect {
+        if cfg!(windows) {
+            WINDOWS_DIALECT
+        } else {
+            UNIX_DIALECT
+        }
+    }
+
+    impl Dialect {
+        /// `"/work/alpha"` as this platform spells it.
+        fn p(&self, path: &str) -> String {
+            format!("{}{}", self.root, path.replace('/', &self.sep.to_string()))
+        }
+
+        fn state(&self, home: Option<&str>, cwds: &[&str]) -> NewSessionState {
+            let rows: Vec<SessionRow> = cwds
+                .iter()
+                .enumerate()
+                .map(|(i, cwd)| row(&i.to_string(), "t", &self.p(cwd)))
+                .collect();
+            NewSessionState::new(&rows, home.map(|h| PathBuf::from(self.p(h))), self.rules)
+        }
+    }
+
+    fn type_text(state: &mut NewSessionState, text: &str) {
+        for c in text.chars() {
+            state.push_char(c);
+        }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_word_highlights_the_first_remembered_cwd_and_a_path_highlights_nothing() {
+        let d = native_dialect();
+        let mut state = d.state(None, &["/work/alpha", "/work/beta"]);
+        assert_eq!(state.selected(), Some(0), "an empty line, as it always was");
+
+        type_text(&mut state, "wor");
+        assert_eq!(state.selected(), Some(0));
+        assert_eq!(state.target(), Some(PathBuf::from(d.p("/work/alpha"))));
+
+        let mut state = d.state(None, &["/work/alpha", "/work/beta"]);
+        type_text(&mut state, &d.p("/work/"));
+        assert_eq!(
+            state.candidates().len(),
+            2,
+            "still filtered by what is typed"
+        );
+        assert_eq!(state.selected(), None, "{}", d.p("/work/"));
+        // Enter launches the typed path, not a row that contains it.
+        assert_eq!(state.target(), Some(PathBuf::from(d.p("/work"))));
+    }
+
+    #[test]
+    fn down_enters_the_list_and_up_from_the_first_row_leaves_it() {
+        let d = native_dialect();
+        let mut state = d.state(None, &["/work/alpha", "/work/beta"]);
+        type_text(&mut state, &d.p("/work"));
+        assert_eq!(state.selected(), None);
+
+        state.move_selection(-1);
+        assert_eq!(state.selected(), None, "Up from nothing stays out");
+        state.move_selection(1);
+        assert_eq!(state.selected(), Some(0));
+        assert_eq!(state.target(), Some(PathBuf::from(d.p("/work/alpha"))));
+        state.move_selection(1);
+        state.move_selection(1);
+        assert_eq!(state.selected(), Some(1), "stops at the last row");
+        state.move_selection(-1);
+        state.move_selection(-1);
+        assert_eq!(state.selected(), None);
+        assert_eq!(state.target(), Some(PathBuf::from(d.p("/work"))));
+    }
+
+    #[test]
+    fn tab_on_a_highlighted_row_fills_it_as_a_directory_and_nothing_is_highlighted() {
+        let d = native_dialect();
+        let mut state = d.state(None, &["/work/alpha", "/work/beta", "/work/gamma"]);
+        type_text(&mut state, "w");
+        state.move_selection(1);
+        assert_eq!(state.selected(), Some(1));
+
+        assert_eq!(state.tab(), None, "a row needs no disk");
+
+        assert_eq!(state.input(), format!("{}{}", d.p("/work/beta"), d.sep));
+        // Not back on the first row, and not on any: the line is a path now.
+        assert_eq!(state.selected(), None);
+        // The rows follow the new text at once, not at the next keystroke.
+        assert_eq!(state.candidates(), vec![d.p("/work/beta")]);
+        // Enter right after the fill launches the directory the row named.
+        assert_eq!(state.target(), Some(PathBuf::from(d.p("/work/beta"))));
+        // And another Tab lists what is in it, as a shell would.
+        assert_eq!(state.tab(), Some(PathBuf::from(d.p("/work/beta"))));
+    }
+
+    #[test]
+    fn a_remembered_root_is_not_given_a_second_separator() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        state.candidates = vec![d.p("/")];
+        state.refilter();
+        assert_eq!(state.selected(), Some(0));
+
+        assert_eq!(state.tab(), None);
+
+        assert_eq!(state.input(), d.p("/"));
+    }
+
+    #[test]
+    fn a_lone_tilde_with_no_home_is_left_alone_by_tab() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, "~");
+
+        assert_eq!(state.tab(), None, "there is no home to list");
+
+        assert_eq!(state.input(), "~");
+        assert_eq!(state.selected(), None);
+        assert_eq!(state.target(), Some(PathBuf::from("~")));
+        // Further typing is still just a name.
+        type_text(&mut state, &format!("{}x", d.sep));
+        assert_eq!(state.input(), format!("~{}x", d.sep));
+    }
+
+    #[test]
+    fn tab_with_nothing_highlighted_asks_for_the_parent_and_the_answer_fills_the_shared_prefix() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &d.p("/work/pro"));
+
+        let asked = state.tab();
+        assert_eq!(asked, Some(PathBuf::from(d.p("/work"))));
+        assert_eq!(
+            state.candidates().len(),
+            0,
+            "rows come only after the answer"
+        );
+
+        state.listed(
+            &PathBuf::from(d.p("/work")),
+            names(&["Projects", "projects-old", "other"]),
+        );
+        // Shared prefix, in the on-disk spelling of the first match.
+        assert_eq!(state.input(), d.p("/work/Projects"));
+        assert_eq!(state.selected(), None);
+        // Both still match what is typed now, shown in the spelling typed.
+        assert_eq!(
+            state.candidates(),
+            vec![d.p("/work/Projects"), d.p("/work/projects-old")]
+        );
+    }
+
+    #[test]
+    fn a_single_match_is_completed_with_a_trailing_separator_and_its_rows_go() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &d.p("/work/al"));
+        let dir = state.tab().unwrap();
+        state.listed(&dir, names(&["alpha", "beta"]));
+
+        assert_eq!(state.input(), format!("{}{}", d.p("/work/alpha"), d.sep));
+        // The directory part changed, so the listing is no longer this input's.
+        assert!(state.candidates().is_empty());
+        assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn the_separator_the_operator_typed_is_the_one_added() {
+        let d = &WINDOWS_DIALECT;
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, "C:/work/al");
+        let dir = state.tab().unwrap();
+        state.listed(&dir, names(&["alpha"]));
+        assert_eq!(state.input(), "C:/work/alpha/");
+    }
+
+    #[test]
+    fn typing_on_within_a_component_narrows_without_asking_again_and_a_new_parent_drops_the_listing()
+     {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &d.p("/work/"));
+        let dir = state.tab().unwrap();
+        state.listed(&dir, names(&["alpha", "alpine", "beta"]));
+        // Nothing in common with the empty fragment, so nothing was written.
+        assert_eq!(state.input(), d.p("/work/"));
+        assert_eq!(state.candidates().len(), 3);
+
+        type_text(&mut state, "al");
+        assert_eq!(
+            state.candidates(),
+            vec![d.p("/work/alpha"), d.p("/work/alpine")]
+        );
+        assert_eq!(
+            state.selected(),
+            None,
+            "rows Tab brought up are not highlighted"
+        );
+
+        // The same directory: the next Tab uses the listing it holds.
+        assert_eq!(state.tab(), None);
+        assert_eq!(state.input(), d.p("/work/alp"));
+
+        // Another directory: the listing is dropped, and Tab asks again.
+        type_text(&mut state, &format!("ha{}x", d.sep));
+        assert!(state.candidates().is_empty());
+        assert_eq!(
+            state.tab(),
+            Some(PathBuf::from(d.p("/work/alpha"))),
+            "{}",
+            state.input()
+        );
+    }
+
+    #[test]
+    fn an_answer_nobody_asked_for_or_for_another_directory_is_dropped() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &d.p("/work/al"));
+        // Nothing asked yet.
+        state.listed(&PathBuf::from(d.p("/work")), names(&["alpha"]));
+        assert_eq!(state.input(), d.p("/work/al"));
+
+        let dir = state.tab().unwrap();
+        // The operator moved on to another directory while the disk answered.
+        type_text(&mut state, &format!("pha{}", d.sep));
+        state.listed(&dir, names(&["alpha"]));
+        assert_eq!(state.input(), format!("{}{}", d.p("/work/alpha"), d.sep));
+        assert!(state.candidates().is_empty());
+
+        // An answer for some other directory than the one asked.
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &d.p("/work/al"));
+        state.tab().unwrap();
+        state.listed(&PathBuf::from(d.p("/other")), names(&["alpha"]));
+        assert_eq!(state.input(), d.p("/work/al"));
+    }
+
+    #[test]
+    fn an_answer_for_the_same_directory_is_taken_even_if_the_last_component_moved_on() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &d.p("/work/a"));
+        let dir = state.tab().unwrap();
+        type_text(&mut state, "l");
+        state.listed(&dir, names(&["alpha", "beta"]));
+        assert_eq!(state.input(), format!("{}{}", d.p("/work/alpha"), d.sep));
+    }
+
+    #[test]
+    fn a_completion_from_disk_never_lights_up_a_remembered_cwd() {
+        let d = native_dialect();
+        // A word with no remembered match: nothing highlighted, then the disk
+        // completes it. Enter must still mean what is typed.
+        let mut state = d.state(None, &["/work/alpha"]);
+        type_text(&mut state, "zz");
+        assert_eq!(state.selected(), None);
+        let dir = state.tab().unwrap();
+        assert_eq!(dir, PathBuf::from("."));
+        state.listed(&dir, names(&["zzz-dir"]));
+        assert_eq!(state.input(), format!("zzz-dir{}", d.sep));
+        assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn a_home_tilde_completes_from_the_home_and_stays_as_typed() {
+        let d = native_dialect();
+        let home = PathBuf::from(d.p("/h/me"));
+        let mut state = d.state(Some("/h/me"), &[]);
+        type_text(&mut state, "~");
+        assert!(state.path_like());
+
+        assert_eq!(state.tab(), Some(home.clone()));
+        state.listed(&home, names(&["Projects", "Photos", "bin"]));
+        // Several names, nothing shared by all of them: the home is entered
+        // and the rows say what is in it, in the spelling typed.
+        assert_eq!(state.input(), format!("~{}", d.sep));
+        assert_eq!(
+            state.candidates(),
+            vec![
+                format!("~{}bin", d.sep),
+                format!("~{}Photos", d.sep),
+                format!("~{}Projects", d.sep)
+            ]
+        );
+
+        type_text(&mut state, "pro");
+        let launch = home.join("Projects");
+        assert_eq!(state.candidates(), vec![format!("~{}Projects", d.sep)]);
+        assert_eq!(state.tab(), None);
+        assert_eq!(state.input(), format!("~{}Projects{}", d.sep, d.sep));
+        // The line keeps `~`; what is launched is the resolved directory.
+        assert_eq!(state.target(), Some(launch));
+    }
+
+    #[test]
+    fn a_highlighted_row_brought_up_by_tab_is_launched_resolved() {
+        let d = native_dialect();
+        let home = PathBuf::from(d.p("/h/me"));
+        let mut state = d.state(Some("/h/me"), &[]);
+        type_text(&mut state, &format!("~{}p", d.sep));
+        let dir = state.tab().unwrap();
+        state.listed(&dir, names(&["Projects", "photos"]));
+        assert_eq!(state.candidates().len(), 2);
+
+        state.move_selection(1);
+        assert_eq!(state.target(), Some(home.join("photos")));
+        // Tab then writes the row as typed, as a directory. The rows Tab brought
+        // up belonged to the directory part that is now gone.
+        assert_eq!(state.tab(), None);
+        assert_eq!(state.input(), format!("~{}photos{}", d.sep, d.sep));
+        assert_eq!(state.selected(), None);
+        assert!(state.candidates().is_empty());
+        assert_eq!(state.target(), Some(home.join("photos")));
+        assert_eq!(state.tab(), Some(home.join("photos")));
+    }
+
+    #[test]
+    fn without_a_home_a_tilde_is_launched_as_typed() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &format!("~{}x", d.sep));
+        assert_eq!(state.target(), Some(PathBuf::from(format!("~{}x", d.sep))));
+    }
+
+    #[test]
+    fn the_history_filter_uses_the_resolved_text() {
+        let d = native_dialect();
+        let mut state = d.state(Some("/h/me"), &["/h/me/proj", "/work/proj"]);
+        type_text(&mut state, &format!("~{}pr", d.sep));
+        assert_eq!(state.candidates(), vec![d.p("/h/me/proj")]);
+    }
+
+    #[test]
+    fn a_trailing_separator_does_not_change_what_is_launched() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &format!("{}{}", d.p("/work/alpha"), d.sep));
+        let plain = d.state(None, &[]);
+        let mut plain = plain;
+        type_text(&mut plain, &d.p("/work/alpha"));
+        assert_eq!(state.target(), plain.target());
+    }
+
+    #[test]
+    fn a_windows_double_backslash_with_no_host_asks_the_disk_nothing() {
+        let d = &WINDOWS_DIALECT;
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, "\\\\");
+        assert!(state.path_like());
+        assert_eq!(state.tab(), None);
+    }
+
+    #[test]
+    fn editing_clears_the_error_and_a_completion_does_too() {
+        let d = native_dialect();
+        let mut state = d.state(None, &[]);
+        type_text(&mut state, &d.p("/work/al"));
+        state.error = Some("x is not a directory".to_string());
+        let dir = state.tab().unwrap();
+        state.listed(&dir, names(&["alpha"]));
+        assert_eq!(state.error(), None);
     }
 
     #[test]

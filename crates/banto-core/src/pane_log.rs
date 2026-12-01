@@ -199,6 +199,7 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::PtyOutputLost { .. } => "PtyOutputLost",
         Event::PtyWriteDropped { .. } => "PtyWriteDropped",
         Event::NewSessionCwdChecked { .. } => "NewSessionCwdChecked",
+        Event::NewSessionDirsListed { .. } => "NewSessionDirsListed",
         Event::Spawned { .. } => "Spawned",
         Event::SpawnFailed { .. } => "SpawnFailed",
         Event::RowsLoaded { .. } => "RowsLoaded",
@@ -251,6 +252,7 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::Resized { .. }
         | Event::PtyOutput { .. }
         | Event::NewSessionCwdChecked { .. }
+        | Event::NewSessionDirsListed { .. }
         | Event::RowsLoaded { .. }
         | Event::DiscoveryResult { .. }
         | Event::ClaudeWorkerDirectoryUntrusted { .. }
@@ -440,6 +442,7 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::Resized { .. }
         | Event::PtyOutput { .. }
         | Event::NewSessionCwdChecked { .. }
+        | Event::NewSessionDirsListed { .. }
         | Event::RowsLoaded { .. }
         | Event::ClaudeWorkerDirectoryUntrusted { .. }
         | Event::ArchiveDone { .. }
@@ -482,6 +485,7 @@ pub fn cmd_handle_key(cmd: &Cmd) -> Option<&SessionKey> {
         | Cmd::WritePty { .. }
         | Cmd::ResizePty { .. }
         | Cmd::CheckNewSessionCwd { .. }
+        | Cmd::ListNewSessionDirs { .. }
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::QueueCodexMessage { .. }
@@ -508,6 +512,7 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         Cmd::WritePty { .. }
         | Cmd::ResizePty { .. }
         | Cmd::CheckNewSessionCwd { .. }
+        | Cmd::ListNewSessionDirs { .. }
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::QueueCodexMessage { .. }
@@ -574,6 +579,7 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
         Cmd::WritePty { .. }
         | Cmd::ResizePty { .. }
         | Cmd::CheckNewSessionCwd { .. }
+        | Cmd::ListNewSessionDirs { .. }
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::QueueCodexMessage { .. }

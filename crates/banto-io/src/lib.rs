@@ -16,6 +16,7 @@
 //! - [`data_dir`] banto's own data directory: where the database, MCP configs, consultation
 //!   requests and message logs live, and the sweep of working files nobody owns any more
 //! - [`config`]  loading `banto_core::config`'s types from disk
+//! - [`dir_listing`] the subdirectories of one directory, for the new-session dialog's Tab
 //! - [`directory_trust`] advisory-only read of whether Claude Code has trusted a given cwd (feeds one status notice, gates nothing)
 //! - [`file_identity`] which directory or file a path leads to, by the filesystem's own identity rather than its spelling
 //! - [`input`] raw terminal events, read and timestamped off their own thread
@@ -40,6 +41,7 @@ pub mod codex_queue;
 pub mod codex_trust;
 pub mod config;
 pub mod data_dir;
+pub mod dir_listing;
 pub mod directory_trust;
 pub mod file_identity;
 pub mod input;

@@ -20,6 +20,7 @@
 //!   preferences
 //! - [`display_text`] the one policy for someone else's text shown on a banto line
 //! - [`member_name`] the rule for a brigade member's display name
+//! - [`path_completion`] the new-session dialog's path rules: what is a path, `~`, and what Tab fills in
 //! - [`consultation`] the rule for a Goinkyo consultation's title, and how the list shows it
 //! - [`progress`] a Director's Progress and a decision's question, and the rule that accepts a write
 //! - [`reading`] the F5 reading screen: its state, geometry and wrapped lines
@@ -40,6 +41,7 @@ pub mod layout;
 pub mod member_name;
 pub mod model;
 pub mod pane_log;
+pub mod path_completion;
 pub mod plan;
 pub mod program_state;
 pub mod progress;

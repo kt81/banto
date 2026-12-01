@@ -134,7 +134,10 @@ pub struct ReplayOutcome {
 /// Drive `events` through [`engine::update`], from a fresh `EmporiumState`
 /// (the default prefix chord — replay never depends on a particular
 /// `keys.prefix`) and `App::new(vec![])` (a fixture supplies rows itself,
-/// via its own `Event::RowsLoaded`).
+/// via its own `Event::RowsLoaded`). Settings the shell hands the `App` by
+/// builder (`with_home` among them) are likewise outside the stream, so a
+/// recording that typed a `~` replays it as a literal name: the launch it
+/// resolved to is not reproduced, the keystrokes are.
 ///
 /// `base` is the synthetic `Instant` that `offset_ms == 0` maps to, supplied
 /// by the caller rather than read here: `banto-core` must never call

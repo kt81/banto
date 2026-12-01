@@ -310,8 +310,11 @@ fn render_reading_modal(frame: &mut Frame, state: &ReadingState, full_area: Rect
 /// Render the `n` new-session dialog: a one-line cwd input (with a blinking
 /// cursor, same convention as the search box), an inline validation error
 /// when the last confirm attempt failed (see `App::modal_set_error`), and
-/// a substring-filtered list of previously seen cwds to pick from instead of
-/// typing a full path (Tab completes the highlighted one into the input).
+/// a list to pick from instead of typing a full path: the directories Tab
+/// found on disk for the last component, if it was asked, above the
+/// substring-filtered cwds seen before. Tab fills in the highlighted row, or
+/// with none highlighted completes the typed path from disk; when nothing is
+/// highlighted Enter launches what was typed.
 /// The title always names the agent it would launch (`NewSessionState::agent`
 /// defaults to Claude; Shift-Tab changes it).
 fn render_new_session_modal(frame: &mut Frame, state: &NewSessionState, area: Rect) {
@@ -1262,6 +1265,54 @@ mod tests {
             text.contains("Claude"),
             "expected the default agent named in the title:\n{text}"
         );
+    }
+
+    #[test]
+    fn new_session_modal_lists_what_tab_found_and_scrolls_to_the_highlight() {
+        use std::path::Path;
+
+        let mut app = App::new(Vec::new());
+        app.open_new_session_modal();
+        for c in "/work/".chars() {
+            app.modal_push_char(c);
+        }
+        let dir = app
+            .modal_complete_candidate()
+            .expect("Tab asks for a listing");
+        let names: Vec<String> = (0..30).map(|i| format!("dir{i:02}")).collect();
+        app.modal_new_session_dirs_listed(Path::new(&dir), names);
+
+        let area = Rect::new(0, 0, 40, 8);
+        let draw = |app: &App| {
+            let Some(Modal::NewSession(state)) = app.modal() else {
+                panic!("expected an open new-session modal");
+            };
+            let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+            terminal
+                .draw(|frame| render_new_session_modal(frame, state, area))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let reversed = buffer
+                .content()
+                .iter()
+                .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+                .count();
+            (buffer_text(&buffer), reversed)
+        };
+
+        // Rows Tab brought up are shown, and none of them is highlighted.
+        let (text, reversed) = draw(&app);
+        assert!(text.contains("/work/dir00"), "{text}");
+        assert!(!text.contains("/work/dir29"), "{text}");
+        assert_eq!(reversed, 0, "nothing is highlighted until Down:\n{text}");
+
+        // Walking down to the last row scrolls the list to it.
+        for _ in 0..30 {
+            app.modal_select_next();
+        }
+        let (text, reversed) = draw(&app);
+        assert!(text.contains("/work/dir29"), "{text}");
+        assert!(reversed > 0, "{text}");
     }
 
     fn picker_defaults() -> banto_core::app::WorkerDefaults {
