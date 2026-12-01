@@ -819,12 +819,52 @@ pub struct CodexBrigadeConfig {     // [brigade.codex]; every field Option<Strin
 }
 ```
 
-The two tables and the legacy keys they replaced are described in "Decision
-(2026-11-23): per-product settings live in product tables". Below, a setting is
-named by its key alone, as the paragraphs were written; `[brigade.claude]` and
-`[brigade.codex]` (and the comments in the listing above) say which table holds it.
-Wherever one is read, the table's value, then the legacy key's, then the built-in
-applies.
+**Product tables.** A setting that only one product reads lives in a table per
+product, `[brigade.claude]` or `[brigade.codex]`, and a table holds exactly the keys
+its product has. Claude's holds the model, effort and permission mode of the Worker,
+the Goinkyo and the Planner, with `goinkyo_disallowed_tools` and `planner_tools`;
+Codex's holds the model and effort of the Worker, the Goinkyo and the Planner.
+`[brigade]` keeps what is not about one product: `workers`, `worker_agent`,
+`goinkyo_agent`, `planner`, `planner_agent`, `worker_autocompact`, `relay`,
+`request_attention`, `goinkyo_consult`, `message_log` and the four prompts
+(`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
+`[agent_binaries]`, `claude_home` and `codex_home` stay where they are, because they
+apply to solo sessions as well as to a brigade.
+
+The flat spellings are still read. `worker_model`,
+`worker_effort`, `worker_permission_mode`, `goinkyo_model`, `goinkyo_effort`,
+`goinkyo_permission_mode` and `goinkyo_disallowed_tools` mean the same names under
+`[brigade.claude]`; `worker_model_codex` and `worker_effort_codex` mean
+`worker_model` and `worker_effort` under `[brigade.codex]`. A Codex Goinkyo's keys
+and a Planner's have no flat spelling. Per setting, the table's value applies if the
+table sets it, else the flat key if the file sets it, else the built-in; a table
+value of `""` is a value (no flag) and beats a flat key. A product table banto does
+not know (`[brigade.antigravity]`) and a key a known table does not have are
+ignored, except as under *Placement* below. When the file writes any flat spelling,
+startup shows one notice that names the keys and nothing more, for example
+``config: legacy [brigade] keys (worker_model_codex) moved to [brigade.claude]/[brigade.codex]; see README``;
+after the first three names it says `and N more`, and `; N ignored (the table
+wins)` follows when the table also sets some of them. It is short because the status
+line draws one unwrapped span and clips it at the terminal's width, and a sentence
+per key would lose most of nine keys to the clip.
+A file that has only flat spellings reads exactly as it always did.
+
+*Placement.* In the TOML text every plain `[brigade]` key has to come before the
+first `[brigade.…]` sub-table: a plain key written below one belongs to that table,
+where nothing reads it, so it would vanish without a word, `relay = "typo"` included,
+which is a value the file's own rule would have refused. So a `[brigade.claude]` or
+`[brigade.codex]` holding a key that stays in `[brigade]`, or a flat spelling its
+table does not have (`worker_model_codex` under `[brigade.claude]`,
+`goinkyo_permission_mode` under `[brigade.codex]`), is refused at the offending
+value, with `toml`'s own line, column and echoed line, like a value of the wrong
+type: ``"`relay` is a [brigade] key, but it is written under [brigade.claude]; move
+it above the first [brigade.*] table"``. Every other unknown key inside a product
+table stays ignored. The README's example is written with the plain keys first and
+says so.
+
+Below, a setting is named by its key alone, as the paragraphs were written;
+`[brigade.claude]` and `[brigade.codex]` (and the comments in the listing above) say
+which table holds it.
 
 `worker_agent` decides which product a brigade's Workers run as, independent of the
 Director's own product: `Inherit` (default) matches the Director's; `Claude`/`Codex`
