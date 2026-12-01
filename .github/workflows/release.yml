@@ -21,6 +21,10 @@ env:
 permissions:
   contents: read
 
+# actions.lock pins every action to a commit, so a tag moved under a workflow
+# (tj-actions/changed-files, 2025-03) changes nothing here; the build job makes the bytes
+# the attestation then vouches for. After changing a `uses:` version, run `gh actions-lock`
+# and commit the lock with it.
 jobs:
   # banto --version prints the Cargo version, so a tag that disagrees would ship a binary
   # that names a different release than the page it is downloaded from. The comparison is
@@ -31,7 +35,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Tag matches the version of the banto crate
         id: version
         run: |
@@ -73,9 +77,13 @@ jobs:
       # banto reads this with option_env! to say which commit a binary was built from.
       BANTO_BUILD_COMMIT: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7.0.1
+      # `master` with `toolchain` as an input, not @stable: the stable branch is re-made on
+      # every master change, so a locked commit on it would soon leave the branch's history
+      # and be refused at run time. This locks the installer only; the compiler is today's stable.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       # No rust-cache: a release is built from nothing, so a stale cache cannot reach it.
       - name: Build
@@ -141,7 +149,7 @@ jobs:
           $lines | ForEach-Object { Write-Host $_ }
           if ($env:GITHUB_STEP_SUMMARY) { $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
           exit 0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
@@ -151,7 +159,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: dist-*
           merge-multiple: true
@@ -188,7 +196,7 @@ jobs:
           sha256sum banto-* > SHA256SUMS
           cat SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-files
           path: dist/*
@@ -205,8 +213,8 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: release-files
           path: dist
@@ -409,11 +417,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: release-files
           path: dist
-      - uses: actions/attest@v4
+      - uses: actions/attest@v4.2.2
         with:
           subject-path: dist/banto-*
 
@@ -427,8 +435,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: release-files
           path: dist

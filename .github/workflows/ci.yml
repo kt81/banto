@@ -8,6 +8,8 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# actions.lock pins the actions, as in release.yml (whose header says why), so a change of
+# version is tested here with the same commit the release will run.
 jobs:
   test:
     strategy:
@@ -20,11 +22,13 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7.0.1
+      # `master` plus `toolchain`, not @stable: see the same step in release.yml.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy

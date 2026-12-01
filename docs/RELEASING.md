@@ -59,6 +59,11 @@ the notes before rehearsing.
 6. Creates a **draft** release with the archives, `SHA256SUMS`, `install.sh` and
    `install.ps1`, using the committed notes file as its body.
 
+The actions the workflows use are pinned by `.github/workflows/actions.lock`, not by their
+`uses:` lines. When you change an action's version there (or add an action), run
+`gh actions-lock` and commit the lock with the workflow; `gh actions-lock --verify` checks
+it without writing.
+
 ## 3. The gate before publishing
 
 Do these on the draft's own files. **Never rebuild between the gate and publishing**: what
