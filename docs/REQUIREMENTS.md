@@ -1756,7 +1756,8 @@ index; the behavior below is from banto's implementation unless marked observed.
 both `state_5.sqlite` and, independently, `logs_2.sqlite` — including a read
 against the real, live `logs_2.sqlite` on this machine while it was warm —
 rather than assuming one database's answer transferred to the other;
-rusqlite 0.40.1 bundled, the version this workspace pins).** Two open forms,
+rusqlite 0.40.1 bundled; the workspace has since moved to 0.43.0 and these were
+not measured again).** Two open forms,
 both able to read correctly, neither always safe alone:
 - `mode=ro` is always correct — it sees every committed row, including a
   writer's in-flight commits — and on its own writes nothing, but opening it

@@ -10,7 +10,8 @@
 //! Correct in every case, and zero-write in every case but one. Stat for
 //! the `-wal` sidecar first, then choose: present -> open `mode=ro`;
 //! absent -> open `file:...?immutable=1`. Both forms were measured directly
-//! (rusqlite 0.40.1 bundled — same version this crate pins): `immutable=1`
+//! (rusqlite 0.40.1 bundled; the crate has since moved to 0.43.0 and these
+//! were not measured again): `immutable=1`
 //! against a cleanly-checkpointed cold database reads every row with zero
 //! filesystem writes; `mode=ro` against a warm database with an active
 //! writer sees every commit and, on its own, writes nothing either (the

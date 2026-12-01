@@ -800,7 +800,8 @@ impl Store {
     /// recorded anywhere the migration kept. The script inserted the
     /// Directors, then the Workers numbered `worker-1`, `worker-2`, … by their
     /// old session ids, with no `ORDER BY` on the `INSERT … SELECT`; with the
-    /// bundled SQLite (3.53) the rows land in that numbering order, which
+    /// bundled SQLite (3.53 when this was written, 3.54.1 now) the rows land in
+    /// that numbering order, which
     /// SQLite does not guarantee. `brigade_members` itself
     /// orders by token and is left alone — it puts `goinkyo` before `worker-1`
     /// and `worker-10` before `worker-2`, and other readers (the MCP roster)
