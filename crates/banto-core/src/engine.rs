@@ -11555,7 +11555,7 @@ fn conversation_is_held(state: &EmporiumState, new_key: &SessionKey, held_by_row
 ///
 /// The case is real: an in-pane `/resume` of a session this banto hosts in another
 /// pane puts two processes on one conversation, which is the double resume
-/// (REQUIREMENTS, invariant 4) done from inside a pane. Renaming onto the other
+/// (`AGENTS.md`, invariant 4) done from inside a pane. Renaming onto the other
 /// pane would also collapse two panes into one key, which is what
 /// `update_discovery_result`'s collision guard refuses for the same reason. A
 /// member's row is no safer: `SetMemberSession` moves a session id between rows, so

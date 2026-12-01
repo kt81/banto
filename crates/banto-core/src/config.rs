@@ -448,7 +448,8 @@ pub struct ClaudeBrigadeConfig {
     /// `fable` is an opt-in, not the built-in: a Pro or standard Team seat pays
     /// for Fable with usage credits and an interactive session asks consent
     /// first, a prompt that waits with no expiry in a pane nobody is watching
-    /// (`docs/REQUIREMENTS.md`, "Decision (2026-11-23)").
+    /// (`docs/REQUIREMENTS.md`, "the Goinkyo's built-in is `opus` / `xhigh`,
+    /// not `fable` / `max`").
     pub goinkyo_model: Option<String>,
     /// `--effort <level>` a Goinkyo is created with, built-in `"xhigh"`, on
     /// creation only like the model above. `max` is an opt-in: it cannot be
@@ -793,7 +794,8 @@ pub struct BrigadeConfig {
 /// What the Director says in its own pane is limited to answers and decision
 /// requests, and the rest goes to Progress, because a pane that narrates every
 /// report buries the one line the operator has to act on
-/// (`docs/REQUIREMENTS.md`, Decision 2026-11-26). The operator's own
+/// (`docs/REQUIREMENTS.md`, "Progress, the decision's question, and the reading
+/// screen"). The operator's own
 /// `director_prompt` replaces this text whole and is never edited.
 const DEFAULT_DIRECTOR_PROMPT: &str = "\
 You are the Director of banto brigade {brigade}. Your Workers: {peers}. \
