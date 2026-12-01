@@ -1,0 +1,18 @@
+version: 2
+
+# Actions only. Crate advisories come from the repository's Dependabot alerts and security
+# updates, which need no entry here. Routine cargo bumps are left out on purpose: the
+# pending ones include portable-pty-psmux and unicode-width, whose effect on the panes only
+# a live check on the operator's machine can judge, and that check comes before a commit.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    # A release is adopted only after it has been public for two weeks, the standing
+    # substitute for the hand check each version got when actions.lock was introduced.
+    cooldown:
+      default-days: 14
