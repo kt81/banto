@@ -1225,19 +1225,19 @@ record of its own (see *Effect* below) rather than through a pane's latch.
     includes background terminals, so a lone Codex pane with one running is not quiet. A
     background build that ends may ring again, but only if the operator looked at the
     pane in between: the standing mark holds the ring otherwise.
-
   - *Effect:* the record is made when the pane fires, marks the session's row (and
     its tile, if staged) through the same set the Director's mark uses, and rings the
     host bell with a banner `"<title>" went quiet` (` (+N more)` when several fire in
     one tick; the lowest id is named) under the 3-second cooldown. A second fire
     under a mark still standing is silent. Not while the pane is effectively focused
     (the selected pane, banto's window focused); a fire there is spent, not saved for
-    when he leaves. With `F4` on it rings with the pane focused, bell only, no mark
-    (cause `pane_quiet_focused`). A pane staged alone with the focus on the list marks
-    and rings. With `F4` on and the operator working in a solo pane, every stretch of
-    work rings 5-6 seconds after it ends; those rings leave no mark, so "one ring per
-    pane per look" does not bound them and only the 3-second cooldown does. The mark ends when the operator is effectively focused on the pane,
-    and is dropped with the pane or if the pane becomes a member.
+    when the operator leaves. With `F4` on it rings with the pane focused, bell only,
+    no mark (cause `pane_quiet_focused`). A pane staged alone with the focus on the
+    list marks and rings. With `F4` on and the operator working in a solo pane, every
+    stretch of work rings 5-6 seconds after it ends; those rings leave no mark, so "one
+    ring per pane per look" does not bound them and only the 3-second cooldown does.
+    The mark ends when the operator is effectively focused on the pane, and is dropped
+    with the pane or if the pane becomes a member.
     - *A BEL while off stage:* only a BEL is news for a lone session's row, because a
     Claude session that is Waiting or a Codex pane that is `blocked` already shows
     there, and the list's own edge rings for it. Staging the pane moves the mark to its
