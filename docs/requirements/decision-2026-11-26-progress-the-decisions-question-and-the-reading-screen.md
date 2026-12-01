@@ -65,4 +65,4 @@ the domain files each item points at.
 
 *Not built.* A link from a task id to a Plan (`outside_plan` is a mark on a task, not a
 link), and a mark on lines that changed after the screen was last closed. The Plan section
-of the screen is in "Decision (2026-11-26): the Planner", item 11.
+of the screen is **The Plan section.** in "The emporium: hosted panes".

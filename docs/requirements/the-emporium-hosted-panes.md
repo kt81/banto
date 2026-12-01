@@ -477,7 +477,7 @@ highlighted group; on the Create and Leave rows they do nothing.
 | … `1`-`9` | jump to pane N |
 | … `s` | back to the sidebar |
 | … `Esc` | cancel the prefix: nothing else happens — focus stays, nothing reaches the child |
-| … `x` | dismiss the focused Worker or Goinkyo from its brigade (one confirmation: it leaves for good — membership, read cursor and the mail addressed to it — and its session is not deleted; a Goinkyo's session is archived, see "Ending a consultation"); on a Director's tile, close the whole brigade (confirm; "Closing a brigade"); on a single session, end its process (confirm) |
+| … `x` | dismiss the focused Worker or Goinkyo from its brigade (one confirmation: it leaves for good — membership, read cursor and the mail addressed to it — and its session is not deleted; a Goinkyo's session is archived, see "Ending a consultation"); on a Director's tile, close the whole brigade (confirm; "Closing a brigade"); on the Planner's tile, close the brigade's open Plan (confirm; **The Planner.**, *Ending*, in "Brigade"); on a single session, end its process (confirm) |
 | … `b`/`Ctrl+B` | send a literal prefix chord through to the child |
 
 The prefix chord is matched by the physical key, not by how a platform spells
@@ -605,7 +605,7 @@ description asks for a few words naming the phase and the detail in the tasks.
 
 **The reading screen.** `F5` opens a read-only modal over the list, up to 100 columns
 wide with a two-column margin. It shows one brigade's open decision and its Progress,
-and after them the Plan section ("Decision (2026-11-26): the Planner", item 11).
+and after them the Plan section (**The Plan section.**, below).
 *Which brigade:* from a pane, the staged one; from the list, the brigade of the selected
 row when it belongs to one (a Director's row, or a hosted member's), otherwise the staged
 one; with none, the status line says `no brigade to read: select a Director or stage a
@@ -626,7 +626,7 @@ text; `Esc` closes; with a decision open, `Enter` closes the screen and goes to 
 Director's pane the way `Enter` on the Director's row does (a brigade nothing hosts is
 staged and its Director resumed), and says `the Director's session is not in the list
 yet` in the status line when that row is not in the list; `A` approves a drafted Plan
-("Decision (2026-11-26): the Planner", item 9). Any other key does nothing and reaches no
+(**The Plan section.**). Any other key does nothing and reaches no
 pane. A refresh keeps the scroll position, and the position is pulled back when the text
 has become shorter. *Feeding:* the screen is read from the store when it opens and again
 whenever the open request, the Progress or the Plan of that brigade changed, as the
@@ -636,6 +636,59 @@ nothing is read. A reading that arrives for another brigade, or for a decision t
 operator has already answered, is dropped. A store read that fails is shown on the screen
 with its reason (`Could not read this brigade: …`); on the tick it leaves that brigade's
 Progress out for that tick, and does not hide the brigade itself.
+
+**The Plan section.** The last section of the reading screen, headed "Plan". With no open
+Plan it says "No Plan is open." Otherwise it shows a line "Plan N · drafting, nothing
+approved yet", "· approved" or "· closed", the title, and then the versions. The version in
+force comes under "In force, version V" with how it got there ("approved" or "released by the Planner")
+and how long ago. A draft newer than it comes under "Draft, version D —
+awaits your approval", with when it was written, its summary, a blank line and its body.
+While such a draft exists the version in force is a short block above it: its header, its
+whole summary (wrapped, never cut: a summary is up to 200 characters) and one dim line,
+"Body not shown while a draft awaits approval." The draft follows in full, and it is what `A`
+approves. *Why the block goes first:* the draft is hundreds of lines, a block after it
+would be seen only by scrolling to the end, and above it the two summaries share the first
+screen. With no draft the version in force is shown in full. The Plan's tasks and the ones
+marked `outside_plan` are drawn in Progress, above (**The reading screen.**).
+- *Approving.* `A`, with Shift (`a` does nothing), approves exactly the draft on the screen.
+  The key carries the version the body was read with, so a draft the Planner wrote after
+  that read is refused, the screen re-reads and the status line says "Not approved: the
+  Planner has written version N since this was read. Read the new draft, then press A". A
+  newest version that is not a draft says "Nothing to approve: the newest version is not a
+  draft", a screen with no draft says "Nothing to approve: no draft is on this screen", and
+  a Plan that closed meanwhile says "That Plan is no longer open". The hint " A approve the
+  draft " is in the screen's bottom border only while something can be approved, because a
+  hint for a key that answers "nothing to approve" teaches the operator to press it for
+  nothing. A successful approval puts "Plan N version V approved — exported to <path>" (or "…;
+  its export failed: …") in the status line, and the Director is told ("The Plan." in "Brigade").
+- *The body is drawn as a subset of Markdown.* Not as CommonMark: its emphasis rules are
+  written for English and read a Japanese `。**次の文**` as literal stars. The body's
+  lines are kept, one by one, and wrapped by display width. Headings (one to six `#` and a
+  space; `#tag` and `#123` are not headings) have a tone of their own per level, not the
+  screen's section titles'. List items keep their marker, wrap under their text and nest by
+  their indent. `**strong**` pairs two by two within one line, and a `**` that opens on one
+  line and closes on the next stays as written. Code spans close only at as many backticks
+  as opened them, and a span has one tone and never two (code inside strong is code). Fenced
+  code counts only when a closing fence follows, is not reflowed and is broken by
+  character. Everything else, a single `*`, `_`, an unpaired `**`, a backslash, a link, is
+  shown as its characters. The only characters taken out are a heading's `#`s and the space
+  after them, paired `**`, a code span's backticks, a fence's lines with their language name,
+  and a table's cell `|`, its delimiter row and the spaces around its cells. The width is the
+  screen buffer's own, a grapheme cluster counted whole (`U+2764 U+FE0F` is one cluster of
+  two columns, where its characters add up to one), the same in wrapping, in code and in
+  table cells; no line is wider than the room unless one cluster is. What a terminal draws
+  such an emoji in is the terminal's, and was not measured.
+- *A table* is a header row directly followed by a delimiter row, and is as many columns
+  wide as its widest row. Its columns are aligned by display width, narrowest first, each
+  getting the lesser of its text's width and an even share of what is left. A cell that does
+  not fit wraps inside its column, and a rule separates the rows once any does; the header
+  is strong and the rules and gaps dim. When a column would get fewer than eight cells (or
+  fewer than its own text, if that is shorter), or the gaps between the columns are wider
+  than the room, the columns are dropped and each row is drawn as a block of `name: value`
+  lines, wrapped under the value, for the cells the row has. A name no row has a cell
+  under is said once after the rows, so a header alone keeps its cells; only a table of
+  empty cells too wide for the room draws nothing. A `\|` does not end a cell and keeps
+  its backslash.
 
 **Size floor.** A hosted pane's screen and its PTY are never smaller than 2 rows × 2
 columns (`MIN_ROWS`/`MIN_COLS` in `banto-core`'s `screen.rs`; a freshly spawned pane
@@ -1026,6 +1079,16 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   never touched and never seen idle, does not arm the bell that first time, and
   self-started work that ends within the first 10 s of a process does not arm it
   either.
+- *The Planner's pane is the exception:* a not-idle reading of it arms the brigade only
+  when banto started the turn it is in (the first prompt, a relay wake), and typing or
+  pasting into it arms nothing and spends no request's next quiet point (*A decision request*,
+  below). The later of banto's last write and the operator's last input
+  into the pane says who began the turn, a stamp from before the process started counting
+  for neither; a turn banto began that the operator then joins is still judged on the
+  samples before they typed. *Why:* the operator talks with the Planner at length, and a
+  bell for a brigade whose Workers did nothing, rung because a conversation in that pane
+  ended, would call the operator to a pane they are already looking at. Work by any other
+  member arms the bell as before.
 - *Observed 2026-11-15 (a field observation, not a decision; nothing was changed for
   it):* a Claude session's context auto-compaction (28.6 s, unprompted, 54 minutes
   after its last turn) read as busy, armed the watch as self-started work, and the

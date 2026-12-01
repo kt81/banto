@@ -266,26 +266,29 @@ file per member that nothing used to delete: the MCP config
 (`mcp/<brigade_id>-<token>.json`, rewritten by the emporium every time it opens
 the member) and, for a Goinkyo, the consultation request
 (`mcp/goinkyo/<brigade_id>.txt`, written by the `_mcp` process before the member's
-row exists). The **emporium** (banto's own UI process) sweeps them, and only
+row exists); a Planner has the same kind of request file (`mcp/planner/<brigade_id>.txt`)
+and its rendered system prompt (`mcp/planner/<brigade_id>.prompt.md`). The **emporium** (banto's own UI process) sweeps them, and only
 it — the `_mcp` processes write files but never delete one.
 Immediacy is not a goal: a file is removed some time after its member ended.
 
 *What is deleted.* A file, and only a file, for which all of these hold:
 
 1. its name is exactly one banto writes, for a token banto issues:
-   `<id>-director.json`, `<id>-goinkyo.json` or `<id>-worker-<n>.json` in `mcp/`
-   (`<id>` a decimal brigade id from 1 and `<n>` a Worker number from 1, neither
-   with a leading zero), or `<id>.txt` in `mcp/goinkyo/`. The one function family
+   `<id>-director.json`, `<id>-goinkyo.json`, `<id>-planner.json` or `<id>-worker-<n>.json`
+   in `mcp/` (`<id>` a decimal brigade id from 1 and `<n>` a Worker number from 1,
+   neither with a leading zero), `<id>.txt` in `mcp/goinkyo/`, or `<id>.txt` or
+   `<id>.prompt.md` in `mcp/planner/`. The one function family
    that writes these names is the parser's only grammar, and a token outside that
    set gets no file at all (a Claude member with such a token fails to spawn;
    a Codex member has no config file and is unaffected). Everything else —
    `7-evil.json`, `07-worker-1.json`, `7-worker-01.json`, `7-Worker-1.json`,
    `7-worker-1.JSON`, the message logs, the database — is never a candidate;
-2. `mcp/` and `mcp/goinkyo/` are real directories: if either is a symbolic link,
+2. `mcp/`, `mcp/goinkyo/` and `mcp/planner/` are real directories: if either is a symbolic link,
    junction or other reparse point it is skipped whole, and a candidate that is
    itself a link or a directory is skipped;
 3. the store has no member that owns it: for a config, no member row with that
-   brigade and token; for a request, no member row `goinkyo` in that brigade. Only
+   brigade and token; for a request, no member row `goinkyo` in that brigade (`planner` for a Planner's
+   request or prompt). Only
    the bare `(brigade, token)` of every row is compared, whatever the row's role or
    agent say, and a row that cannot be read at all stops the sweep;
 4. the file was last written at least thirty minutes ago, read just before the
@@ -401,9 +404,10 @@ Code starts with it, and a member created before this build does not see these t
 descriptions until it is a new session. The key is Claude Code's, and Codex reads the
 same `tools/list`:
 - `send_to_peer(text[, to])` — enqueues a message: a Director broadcasts to
-  every Worker by default, or a Worker/Goinkyo sends to the Director;
+  every Worker by default, or a Worker, Goinkyo or Planner sends to the Director;
   `to` names one specific member instead — the only way a Director reaches
-  a Goinkyo, since a broadcast never does. A call that sends `message` and no
+  a Goinkyo or the Planner, since a broadcast never does. Workers and the Goinkyo
+  cannot reach the Planner, and a Planner reaches only the Director. A call that sends `message` and no
   `text` is read as if it had sent it as `text`, because that was the one wrong
   name every failing call used whose arguments could be read (47 of 4,132 Claude
   calls and 15 of about 1,030 Codex calls failed on a missing `text`, measured on
@@ -485,7 +489,11 @@ same `tools/list`:
   `waiting`. The hosted tile can disagree, because it reads the pane's own OSC 7501
   report first, and that report lives in the UI process, which this tool (answered by
   the separate `_mcp` process) cannot see. The relay's nudge reads the same rollout
-  marker, so the nudge and this tool agree.
+  marker, so the nudge and this tool agree. A brigade with an open Plan has one more line,
+  `Open Plan N "title": state, version V in force` (or `no approved version`), `, a newer
+  draft (version D) awaits the operator` when there is one, `, opened X ago.`; beside a
+  Planner that is not running it adds that its Plan stays open, that the operator brings it
+  back by opening the brigade again, and that the Director is not to call `open_planner`.
 - `consult_goinkyo(kind, title, question, my_case, settled, unsettled, blind_spot[,
   their_case][, about][, alternatives])` — Director-only: files a written
   consultation request and creates the Goinkyo's member row (see "Brigade" above
@@ -512,7 +520,7 @@ same `tools/list`:
   brigade.
 - `name_member(member, name)` — Director-only: sets, changes or clears (empty
   `name`) a Worker's display name (see "Display names" in "Brigade" above for
-  the rule). `member` is the Worker's token; the Director and the Goinkyo
+  the rule). `member` is the Worker's token; the Director, the Goinkyo and the Planner
   cannot be named. The result says what it did or why it refused. The tool's
   description tells a Director when it is worth doing — when it gives a Worker
   a standing role — and that the token stays the address: `send_to_peer`'s `to`
@@ -555,11 +563,68 @@ same `tools/list`:
   turn with no text for the operator. The stage is drawn on the Director's tile and the
   rest on the reading screen (**The Director's stage line.** and **The reading
   screen.** in "The emporium: hosted panes"). See "Decision (2026-11-26)".
-- `open_planner(title, request, known?)`, `close_planner(result)` — Director-only;
-  `read_plan(part?)` — every member, in parts when the view is long (item 8 of "Decision
-  (2026-11-26): the Planner"); `write_plan(body, summary)` and `release_plan` —
-  Planner-only. Each checks the caller's role from the store at call time and again
-  inside the write's transaction. See "Decision (2026-11-26): the Planner".
+- `open_planner(title, request, known?)` — Director-only: opens the brigade's Planner and
+  its Plan ("The Planner." in "Brigade"). `title` is checked as a
+  consultation's is (reduced, at most 24 display columns, refused when nothing visible is
+  left); `request` is the operator's words verbatim and `known`, optional, what the Director
+  already knows, each at most 20,000 characters and refused rather than cut, `known` with
+  nothing visible counting as absent. It is refused, with the reason, when the caller is not
+  the Director, when a Planner or an open Plan exists (the answer says to call
+  `close_planner`), and when the Planner's product is refused; that last answer names the
+  `[brigade] planner_agent` setting that decided the product and the ways out, and the other
+  product is never used instead. The request file (`mcp/planner/<brigade>.txt`) is written first:
+  the title, "What the operator asked for, in their words (verbatim):" and the request,
+  and, when `known` was given, "What the Director already knows (the Director's words, not
+  the operator's):" and it. A failed write refuses and leaves no row. The result tells the
+  Director to tell the operator in one line that a Planner is drafting a Plan with them, not
+  to instruct the Planner while it plans, and that banto sends a message when the operator
+  approves a version. The description adds that the request goes to the Planner whole and
+  not in parts to Workers first, that work already under way which the request covers is
+  named in `known` (its Progress id, what it is, what is left), that other work in flight is
+  finished first or kept in Progress in words, and that `send_to_peer(to: "planner")` is for
+  an answer to a check the Planner asked for, an amendment or a review finding, several
+  together, never status, because each message wakes it over its whole context.
+- `read_plan(part?)` — every member: the brigade's open Plan, or "This brigade has no open
+  Plan." It gives the request in the operator's words and the version in force, saying
+  whether the operator approved it or the Planner released it, and the state. Only the
+  Planner is given a pending draft's body; anyone else is told that a newer draft awaits the
+  operator's approval, or, before any approval, that the Plan is drafting with nothing
+  settled, so that no Worker builds from a draft and the Director's context does not carry
+  two bodies. Whether a version is approved is what this tool says; a message that says so
+  only tells the reader to look. A view too long for one result comes in parts, cut at the
+  same 32,000-byte budget as a `check_messages` page for the same reason (Codex cuts the
+  middle out of a tool output over about 40,000 bytes, silently): at line boundaries, a line
+  longer than a part at a character boundary, and a view that fits is one part with no
+  header. Every part of a longer view begins `[banto] Plan N, version in force V, part i of
+  n`, with `, draft D` after the version for the Planner when it has a pending draft, and
+  every part but the last ends `[banto] More of this Plan follows: call read_plan with part =
+  i+1.` `part` is a whole number from 1 (without it, part 1); a number past the last is an
+  error that says how many parts there are, and anything that is not a whole number of 1 or
+  more is an argument error. The versions are in the header because the Plan can change
+  between two calls and nothing holds a reader's place: the description tells a reader whose
+  header shows another version than the previous part's to start again from part 1. There
+  is no argument for a version.
+- `write_plan(body, summary)` — Planner-only: records a new draft version and never replaces
+  what is in force. The limits are those of "The Plan." in "Brigade"
+  and a limit exceeded is refused with nothing written. The result says the version
+  is a draft that the operator approves with a key on the reading screen, and that the
+  Planner may end its turn with no more text for the operator.
+- `release_plan()` — Planner-only: puts the Planner's newest draft in force without the
+  operator and tells the Director in the same transaction, for a Plan the operator has
+  already approved and only to split or reorder its tasks; scope and completion conditions
+  go back to the operator's `A`, and adopting work into the Plan is a new version for it too
+  (the description says so). Refused when no version was ever approved and when the newest
+  version is not a draft.
+- `close_planner(result)` — Director-only: closes the Plan with `completed` or `abandoned`,
+  removes the Planner's row, archives its session and writes the export, the first three
+  in one transaction and the export after it, whose failure is said in the answer and never
+  undoes the close. `completed` is refused, with "Nothing was changed.", on the conditions of
+  "The Plan." in "Brigade"; the description says them to the Director. The answer reads
+  "Plan N closed as X. The Planner is gone and its session archived." and then where the
+  export went or why it could not be written. Of these five tools `read_plan` is open to
+  every member; the other four check the caller's role from the store at call time and
+  again inside the write's transaction.
+
 - `interrupt_worker(member, text)` — Director-only (by the store's live membership,
   checked again in the write's transaction): delivers `text` to a Worker as an
   ordinary message and, for a Claude Worker whose relay is on, has banto refuse that

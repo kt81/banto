@@ -94,8 +94,7 @@ impl PlanResult {
 pub enum PlanCloser {
     /// The Director's `close_planner`.
     Director,
-    /// The operator: prefix-`x` on the Planner's tile, or closing or disbanding
-    /// the brigade.
+    /// The operator: prefix-`x` on the Planner's tile, or disbanding the brigade.
     Operator,
 }
 

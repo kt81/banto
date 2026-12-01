@@ -584,15 +584,16 @@ dialog and its turn runs once the dialog is answered (measured,
 `docs/notes/codex-wake-spike-2026-11-23.md`).
 
 **Lifecycle.** A Worker is disposable. Prefix-`x` on a Worker's (or the Goinkyo's)
-tile asks once and *dismisses* it: it leaves the brigade for good — membership,
+tile asks once and *dismisses* it (on the Planner's tile it closes the Plan, **The
+Planner.**): it leaves the brigade for good — membership,
 read cursor, and any mail addressed specifically to it, all gone — and its pane
 ends; its session itself is not deleted (it can still be resumed on its own).
 There is no "close the pane but keep the member": one with no pane has no tile to
 act on, and too many tiles is what collapse and solo are for. A Director's tile
 never ends alone from the keyboard: prefix-`x` on it closes the whole brigade,
 which keeps everyone ("Closing a brigade"). A Director leaves only by disbanding
-the brigade (`B`), which removes the whole cell: every Worker
-and the Goinkyo end with it, wherever their panes are hosted, on stage or not
+the brigade (`B`), which removes the whole cell: every Worker,
+the Goinkyo and the Planner end with it (the Plan is closed first, **The Planner.**), wherever their panes are hosted, on stage or not
 (each is picked by its own role, so even when staging could not find the
 Director's session, the Workers still end; a pane whose open was in flight ends
 when it appears), and the Director's pane, if it is open, stays open on its own as a solo
@@ -603,7 +604,7 @@ keeps everyone: staging reopens every member there is (resuming its session, or 
 fresh spawn for a Worker with nothing to resume).
 
 **Closing a brigade.** Every process the brigade hosts ends — the Director, the
-Workers and a Goinkyo in consultation, on stage or not — and nothing is deleted:
+Workers, a Goinkyo in consultation and the Planner, on stage or not — and nothing is deleted:
 the brigade, its members and their session ids, its mail and read cursors, open
 requests and a consultation in progress all stay, and the close itself writes
 nothing to the store. Afterwards it is as after a restart: Enter on the Director's
@@ -716,7 +717,7 @@ again inside that minute — the Worker leaves the brigade (`Store::dismiss_work
 no confirmation) and the status says so (`worker-5 exited — removed from the
 brigade`, `"impl" exited again — removed from the brigade`); a store failure says
 so and leaves the member. It is Workers only: a Goinkyo's pane ending un-stages
-it and keeps the member; an unexpected Director exit closes the brigade as below. It never fires for an exit
+it and keeps the member, and so does a Planner's (**A Planner that ends on its own.**); an unexpected Director exit closes the brigade as below. It never fires for an exit
 banto asked for (a kill, a dismissal, a disband, a close), while banto is quitting, for a
 brigade being disbanded or closed, twice for one member, or when the row is already gone.
 
@@ -785,7 +786,7 @@ pub struct BrigadeConfig {
     pub worker_prompt: String,      // role briefing template for each Worker
     pub goinkyo_prompt: String,     // role briefing template for a Goinkyo; also substitutes {request}
     pub goinkyo_agent: GoinkyoAgentSetting, // Inherit (default) | Claude | Codex — see "Goinkyo's product" below; a Codex Goinkyo gets none of the Claude settings in `claude`, and its own two in `codex`
-    pub planner_agent: PlannerAgentSetting, // Inherit (default) | Claude | Codex — see "Decision (2026-11-26): the Planner" item 14; fixed per Planner when it opens
+    pub planner_agent: PlannerAgentSetting, // Inherit (default) | Claude | Codex — see **The Planner's settings.** below; fixed per Planner when it opens
     pub message_log: bool,          // append every brigade message to a plain-text file under banto's data dir (see "Message log" below); default false
     // The legacy flat spellings, still read; each holds its legacy value, or the built-in when the file writes none:
     pub worker_model: String,       // = [brigade.claude] worker_model
@@ -1170,7 +1171,7 @@ how the rendered text reaches the member differs by product:
   the member's role may call: the three any member has plus `read_plan`, and to a Director
   only, its own eight (`request_decision`, `update_progress`, `name_member`,
   `consult_goinkyo`, `dismiss_goinkyo`, `interrupt_worker`, `open_planner`,
-  `close_planner`). Until 2026-11-16 it named
+  `close_planner`), and to a Planner only, `write_plan` and `release_plan`. Until 2026-11-16 it named
   only the three, so a Codex Director was never told the four it had then; a test checks
   every advertised tool against the two lists.
 
@@ -1378,3 +1379,247 @@ Workers and a Goinkyo), come to 8,471 bytes, and a test keeps that under 9,900.
 A custom template near the limit can be pushed over by text the operator did not
 write.
 
+**The Planner.** A Planner is a fourth role, token `planner`: a session that works a
+Plan out with the operator in its own pane, writes it down for the operator's approval
+and ends with the Plan. It runs on Claude or on Codex (**The Planner's settings.**). A
+brigade has at most one Planner and at most one open Plan, and the two lifetimes are one:
+a Planner exists exactly while its Plan is open. The flow: the operator gives the Director
+a request; for work that spans several errands and whose scope or completion the
+operator's words leave unsettled, the Director opens a Planner with `open_planner`; the
+operator works the Plan out in the Planner's pane; **the operator approves a saved draft
+with `A` on the reading screen**, which is the one thing "approved" means; the Director is
+told, sends the Plan to the Goinkyo for review or does not, the Workers build, and the
+Director closes the Plan. The Director and the Planner reach each other with `send_to_peer`
+and its `to`; Workers and the Goinkyo cannot reach the Planner and it cannot reach them,
+a broadcast never reaches it, and it cannot be given a display name.
+
+*Opening* is refused, with the reason, when the caller is not the Director, when a Planner
+or an open Plan exists, and under the checks `consult_goinkyo` makes for a Goinkyo's
+product: the product is not enabled in `agents`, its home cannot be resolved, or (Codex)
+the hook cannot be launched or is not trusted. Those checks are made at opening only.
+Launching an open Planner again refuses, with a status line, only a product that is no
+longer enabled in `agents` ("the Planner runs on Claude, which is not enabled (see `agents`
+in config.toml)"); otherwise it goes the way any Codex member's relaunch does (a banto
+path with spaces leaves the hook out, and startup warns of it). The other product is
+never used instead.
+
+*Ending.* The Planner's row leaves the brigade only together with its Plan, never alone:
+a Worker's dismissal refuses a Planner, and a crash or an auto-update never removes it
+(**A Planner that ends on its own.**). A Plan ends in three ways and no other. The
+Director's `close_planner` closes it with the result `completed` or `abandoned`.
+Prefix-`x` on the Planner's tile asks ("Close the open Plan of the brigade …?"; Enter
+closes, Esc leaves the Plan alone, and under a brigade that is already closing nothing
+happens and the status line says its Plan was left as it is); it closes the Plan as
+`completed` when `close_planner`'s conditions hold and as `abandoned` otherwise, and the
+Director is sent a message from banto saying that the operator closed Plan N with that
+result, that the Planner has ended and that the brigade has no open Plan. Disbanding the
+brigade closes the Plan first, as `abandoned` by the operator, with no message to the
+Director. Closing a brigade closes nothing: it ends the processes and deletes nothing, the
+Planner's row and the Plan stay, and opening the brigade again resumes the Planner where it
+was (**Closing a brigade.**). Each close is one step that stands whole or not at all: the
+Plan is marked closed with its result and who closed it, the row is removed, the Planner's
+session is archived, and the Plan is exported (**The Plan.**). The ended session is titled
+`Planner: <title>` in the list, as a Goinkyo's is titled "Goinkyo: <title>", on either
+product (store and title tests with a Codex row; not checked on a live Codex Planner).
+
+**The Planner's settings.**
+- `[brigade] planner = "auto" | "off"`, case and surrounding spaces ignored; anything
+  else, empty included, is refused when the file is read, and leaving the key out is the
+  built-in. It changes only the Planner paragraph of the Director's briefing (**What a
+  Planner and its Director are told.**). `open_planner` works the same at both, and banto
+  enforces neither.
+- `[brigade] planner_prompt` is the Planner's role text, `{brigade}` substituted. What banto
+  writes for the Planner is two parts: that text, then a paragraph banto owns that is always
+  there. An empty `planner_prompt` leaves only that paragraph, and never Claude's default
+  prompt, so the explanation of banto messaging stays when the operator rewrites the
+  text.
+- `[brigade.claude] planner_model`, `planner_effort`, `planner_permission_mode` and
+  `planner_tools` default to `opus`, `xhigh`, `auto` (the Goinkyo's) and `Read,Grep,Glob`;
+  an empty string passes no flag, and a value is passed as written, unvalidated. Model and
+  effort go to a new Planner only (**Model and effort: only when a session is created.**);
+  permission mode and tools are on the command line of every launch, a resume included, so
+  an edit reaches an existing Planner at its next launch.
+- `[brigade.codex] planner_model` and `planner_effort` default to empty, which is Codex's
+  own, and go to a new Planner only; a model slug or family word meets the installed
+  Codex's catalog as a Worker's does (**A Codex model as a family word.**). Codex has no
+  tool-list key: its Planner keeps its shell, web search and apps. The Planner has no flat
+  spelling of any key (**Product tables.**).
+- `[brigade] planner_agent = "inherit" | "claude" | "codex"` (default `inherit`: the
+  Director's own product) is a sibling of `goinkyo_agent`; a typo is a startup error.
+  `open_planner` resolves it once and records the product on the Planner's row, and the row
+  is the authority until the Plan closes: editing the setting moves no open Planner, and a
+  resume uses the row's product. A Director whose row names no product counts as Claude.
+  When the resolved product is refused (*Opening*, above), the Director is told
+  which setting decided it and what to change, and the other product is never used instead.
+
+**A Planner's launch.** `open_planner` writes the request file first, under the data
+directory (`mcp/planner/<brigade>.txt`), and only then creates the Plan and the member row in
+one step; if the file cannot be written nothing is created. The next tick launches the row
+by the path the Goinkyo uses, off stage too when the Director's pane is hosted.
+- *Claude.* Where it applies, in this order: `--resume <id>` on a resume, or `--model` and
+  `--effort` on creation; `--permission-mode`; `--system-prompt-file` (the file
+  `mcp/planner/<brigade>.prompt.md`, rewritten on every launch, so an edited
+  `planner_prompt` reaches a resumed Planner); on a resume always `--system-prompt-snapshot
+  off`, because the replaced prompt is not always the last section, which the "compare the
+  last section" rule assumes; `--tools <planner_tools>`, left out when empty; `--settings`
+  for the wake hooks, when the relay is automatic; `--mcp-config` with
+  `--strict-mcp-config`; `--no-chrome`; and, on creation only, last, a fixed ASCII first
+  prompt after `--` ("[banto] This pane just started as your brigade's Planner. Read the
+  request file named in your instructions first."), after `--` because `--mcp-config`
+  takes any number of values and would read a prompt straight after it as one. A Planner
+  never gets `--autocompact` (only Workers are given the compaction window,
+  `worker_autocompact`), `--disallowedTools` or `--append-system-prompt`.
+- *Codex.* The launch that gives a Goinkyo `-s read-only -a never` gives a Planner the
+  same and no Planner flag of its own; the first prompt is a bare argument after `-C <cwd>`,
+  on creation. Codex has no `--system-prompt-file`: the role text and banto's paragraph
+  arrive in the `SessionStart` hook's context, composed as every Codex briefing is (no
+  roster; the briefing's last sentence stays last), and a test holds them under 9,900
+  bytes against the roughly 10,000 Codex keeps. The request stays in its file, and the
+  Codex paragraph says a file may not come back whole in one read and must be read to the
+  end in ranges, because Codex cuts a tool's output at about 40,000 bytes without saying so.
+- *Why the Claude shape (measured on haiku by 2026-11-26, one run per condition, not seen on the
+  default model).* `--strict-mcp-config` drops the claude.ai
+  connectors (65 tools) but not Chrome's 20 tools or their system-prompt section, which
+  `--no-chrome` removes. On the first turn banto's MCP tools are not connected, and from the
+  second turn they are, so the Planner reads the request file with `Read` on turn one and is
+  told, if the tools are still missing after the first turn, to say so and not to write the Plan into its
+  answer. A Windows backslash path in the system prompt was misread by the model, so the path
+  is written with forward slashes. The auto-mode classifier refused `send_to_peer` once in a
+  session with no banto briefing; *unverified:* that `write_plan` and `send_to_peer` go
+  through for the real Planner on the default text, model and permission mode `auto`.
+  `--system-prompt-file` is absent from `claude --help` on 2.1.332, but in an interactive
+  session driven through `ptydrv`, with banto's real `_mcp`, `--tools`,
+  `--strict-mcp-config`, `--no-chrome` and a first prompt after `--`, it started, the
+  replacement prompt reached the model, and turn one read the request file with `Read`.
+- *What read-only does not stop on Codex.* Upstream source read on `main`, 2026-11-27 (not
+  the 0.172.0 tag): under `-s read-only -a never` a non-banto MCP tool runs without approval
+  only if it advertises `readOnlyHint`, or both `destructiveHint: false` and
+  `openWorldHint: false`, and is denied otherwise. Measured on 0.172.0, three calls only:
+  `codex_tui` `create_thread` was refused, and `read_thread` and `codex_apps`
+  `pets_list_pets` ran. So a Codex Planner can still read through read-type app tools,
+  other Codex threads and fetched web pages. Not verified: a real Codex Planner end to end
+  (the hook-delivered text reaching the model, `write_plan` through the policy, the first
+  prompt reading the request file).
+
+**A Planner that ends on its own.** A crash, an auto-update or Ctrl+D never closes the Plan
+and never removes the row, and the Planner is relaunched in place the way a Worker is
+(**A Worker that ends on its own.**), as a resume, with the status line "the Planner exited —
+restarting", under the permission mode and tools its settings give (model and effort are not
+passed on a resume). Where a Worker's path gives up and removes the member (nothing to
+resume, or a second death within the cooldown) the Planner keeps its row and its Plan and
+only its tile goes, as the Director's and a Goinkyo's do. A Planner that never talked and
+died is not re-created by the tick (a guard stops a loop of launches); staging
+the brigade again lifts the guard and creates it again with the first prompt, the request
+file still being there. A Planner whose restart failed keeps its row. A row that has
+vanished from the store takes its pane with it. A brigade being closed does not start its
+Planner, and it resumes when the brigade is opened again. `brigade_status` shows the open
+Plan and says, beside a Planner that is not running, that its Plan stays open, that the
+operator brings it back by opening the brigade again, and that the Director is not to call
+`open_planner` ("MCP mediation server").
+
+**The Plan.** A brigade's Plans are numbered by their position in its history, closed ones
+counted, and each is `drafting`, `approved` or `closed`, with a result and the closer once
+closed. The store itself holds one open Plan per brigade, so no caller can make a second.
+The Plan's body is Markdown in the operator's language; storage, `read_plan` and the export
+hand it over as written, and only the reading screen draws a subset of it (**The Plan section.** in "The emporium:
+hosted panes"). Plans are deleted with the brigade; dismissing a Worker does not touch
+them. Bounds, refused and never cut: a body 30,000 characters, a summary 200, the request and
+`known` 20,000 each, 100 versions per Plan (at the hundredth, `write_plan` says the Plan
+needs closing and a fresh start); a Plan has no size limit otherwise, because what the
+operator writes is not shaped by one product's display limit.
+- *Versions.* `write_plan` records a new draft whatever the Plan's state, and a draft
+  written after approval does not change what is in force. A version is a `draft`, an
+  `operator_approved` one or a `planner_released` one; the version in force is the newest
+  of the last two.
+- *Approval.* On the reading screen `A` approves exactly the version displayed
+  (**The Plan section.** in "The emporium: hosted panes"). It refuses when the Planner has
+  written a newer version after the screen read (the screen re-reads) and when the newest version is not a draft. The approval
+  and a message to the Director are written in one transaction, so a failed second step
+  cannot leave a Plan approved and the Director never woken. banto's own messages come from
+  a sender of their own that no display name can take, under an inbox frame saying that this
+  is banto's record and not another AI's words; nothing about one looks like the Planner's.
+- *Release.* `release_plan` puts the Planner's newest draft in force without the operator,
+  and is refused unless the Plan is approved and the newest version is a draft; its notice
+  to the Director is written in one transaction with it.
+- *Closing with `completed`* is refused when the Plan was never approved, when Progress has
+  no task, when every task is marked `outside_plan`, and when a task without the mark is
+  `todo`, `doing` or `blocked`; marked tasks are never counted, whatever their state, and
+  `abandoned` is never refused.
+- *Export.* On approval and on close, a closing forced by a disband included, banto writes
+  `<data dir>/plans/<brigade>-<number>.md`, overwriting it. It holds the title, the brigade,
+  the state (for a closed Plan, the result and who closed it), the request, the version in
+  force (marked as approved by the operator or released by the Planner, with a note when a
+  newer draft was never approved) or, when none was ever approved, the latest draft marked as
+  one, and, at the end, Progress (the stage and the tasks, with "Outside the Plan:" for the
+  marked ones while a version was in force). The `plans/` directory is never swept and is
+  not deleted with a brigade, so the export stays after a disband, in banto's own
+  directory, never the repository. The Planner's request and prompt files are working files,
+  swept like a Goinkyo's request (**Working files of ended members.** in "MCP mediation server"). A failed export is a
+  status line and never undoes the approval or the close: "Plan N version V approved —
+  exported to <path>" or "…; its export failed: …"; "Plan N closed (result) — exported to
+  <path>" or "…; its export failed: …"; a disband writes no line unless the export failed
+  ("Plan N was closed with the brigade, but its export failed: …"). The answer
+  to `close_planner` says whether the export was written.
+
+**What a Planner and its Director are told.**
+- *The Director.* A Director whose template is not empty gets a short Planner paragraph after
+  its template and the consultation paragraph, varying with `planner`. `auto` says to open a
+  Planner only when both hold: the work spans several errands or commits, and what to build,
+  how far or when it is done is not settled in the operator's words; it names what is not
+  for a Planner (one more of a kind, a repair, a mechanical edit, an investigation, one
+  errand), says the operator's word overrides either way, and asks for a one-line reason when
+  a borderline case is done without one. `off` says only when asked. It is short because
+  Codex keeps a hook's context over about 10,000 bytes as a truncated preview that can never
+  be matched again, and a test holds the longest consultation level's Codex Director briefing
+  with nine peers under 9,900 bytes. For the same reason how to use the Plan tools and what
+  to send the Planner (an answer to a check it asked for, an amendment, a review finding,
+  batched, never status) is in the tool descriptions and the approval message, and "build
+  only from what `read_plan` shows in force" is in that tool's description, not the briefing.
+- *The consultation paragraph at `design`.* An approved shape is settled at that level even
+  without a consultation, and a Plan is the exception, because the Planner wrote it and
+  nobody reviewed it. Whether a Plan goes to the Goinkyo before the first errand that builds
+  it is said by the approval message, per level.
+- *The approval message* is written when the operator approves, in the same step (**The
+  Plan.**), and costs the briefing nothing. It tells the Director to call `read_plan`, copy
+  the Plan's tasks into Progress under the Plan's ids, set `outside_plan` only on a task that
+  is not this Plan's work, ask the Planner for an amendment for a task still open from before
+  that the Plan should cover but does not name (it is not the Director's to adopt), and
+  start no work outside the Plan on its own initiative. It ends with a review step that depends on `goinkyo_consult`, which the UI process knows: at `off` and
+  `disputes`, and when empty, the Plan goes to the Goinkyo only if the operator asks, and
+  if it does nothing is built before the answer; at `design` it goes, with kind `design`,
+  before the first errand that builds it if it contains a lasting change, and otherwise no
+  review is needed; at `decisions` it always goes, with kind `design`, before the first
+  errand. At every level, while a review is out nothing is built, its findings go to the
+  Planner with `send_to_peer` and to Progress, and those touching scope or completion
+  conditions also go to the operator with `request_decision`. The release message says that
+  the Planner released version V, with its summary; that this is a change at the Planner's
+  discretion inside what the operator approved (splitting or reordering tasks), not a new
+  approval; that it starts no review; to call `read_plan`; and that a review already out
+  still blocks the build.
+- *The Planner.* The default `planner_prompt` is written in English whatever the operator
+  speaks, and tells the Planner to answer in the operator's language. It asks for a Plan
+  that holds the specification, the tasks as headings with ids T1, T2 and so on (each small
+  enough for one Worker's errand, in the order they can be done, with what each depends
+  on) and the completion conditions, and says the Planner changes nothing, that it asks the
+  Director with `send_to_peer` only for what needs more than reading, batched, and that it
+  cannot reach the Workers. It carries a length target, about 5,000 characters: what the
+  operator needs to judge the Plan and what a Worker could not learn from the code, and to say
+  so before writing if it will not fit, because a brigade holds one open Plan and a second
+  opens only after this one closes (a Planner told only "it is two Plans" could call
+  `write_plan` twice, and the second half would become version 2 of the same Plan). It is
+  a target in the default text, not a limit: nothing refuses a longer Plan. The paragraph
+  banto adds, which survives a rewritten `planner_prompt`, holds: the request file's path
+  with forward slashes; the first-turn rule (**A Planner's launch.**); `write_plan` once per
+  version, with nothing in force until the operator approves one with `A` on the reading
+  screen (the Planner is not told when, the Director is); `release_plan` only for a Plan
+  already approved and only to split or reorder; that the scope and the completion conditions
+  are the operator's; that work already under way that the request covers is a task of the
+  Plan (written with the rest, saying that it began before the Plan and what done means for
+  it; its state is Progress's and not written into the Plan; never listed as out of scope
+  because someone is already doing it); that the Planner asks the operator, who is in its
+  pane, when unsure whether work belongs; that adopting work after approval is a new version
+  for the operator's `A`, never `release_plan`, whose summary says exactly what was added;
+  and that `send_to_peer` reaches the Director only and is for what only the Director can
+  answer or must know, never a report of progress to the operator. A Claude Planner's first
+  turn says its banto tools are not connected and to read the file with `Read`; a Codex
+  Planner's says they may not be connected yet.
