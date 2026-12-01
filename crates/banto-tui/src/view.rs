@@ -10,7 +10,7 @@
 //! Exactly six, fixed: 🤝 director (the partnership metaphor — Director and
 //! Worker as a cell — not royalty; a prior busts-in-silhouette choice was
 //! a dark, low-contrast glyph that all but vanished on a dark terminal
-//! background), 📌 pinned, 🤖 agent, 🗃 archived, 📂 named-group header,
+//! background), 📌 pinned, 🤖 agent, 📦 archived, 📂 named-group header,
 //! 📁 Ungrouped header — all single-codepoint, East-Asian-Width=Wide,
 //! default-emoji-presentation characters (2 display columns, no VS16
 //! sequence), so they hold their column budget in a grid exactly like a
@@ -73,7 +73,9 @@ const DIRECTOR_EMOJI: &str = "\u{1F91D}"; // 🤝
 const AGENT_EMOJI: &str = "\u{1F916}"; // 🤖
 const GROUP_EMOJI: &str = "\u{1F4C2}"; // 📂
 const UNGROUPED_EMOJI: &str = "\u{1F4C1}"; // 📁
-const ARCHIVED_EMOJI: &str = "\u{1F5C3}"; // 🗃
+// Not 🗃 (U+1F5C3): East-Asian-Width Neutral with no default emoji presentation, so
+// terminals disagree on whether it takes one column or two and it ran into the title.
+const ARCHIVED_EMOJI: &str = "\u{1F4E6}"; // 📦
 
 /// One activity fact has one colour across banto's surfaces: magenta means a
 /// Claude Code session has reported that it is waiting for a human. The
@@ -709,6 +711,64 @@ mod tests {
         line.chars()
             .position(|c| c == first_char)
             .unwrap_or_else(|| panic!("{first_char:?} not found in line {line:?}"))
+    }
+
+    // --- marker widths -----------------------------------------------------
+
+    #[test]
+    fn every_marker_is_two_columns_wide() {
+        // `fixed_prefix_width` budgets 2 + 1 per slot. A marker that measures
+        // 1 here is one some terminals draw as 2, and the title runs into it.
+        for (name, emoji) in [
+            ("pin", PIN_EMOJI),
+            ("director", DIRECTOR_EMOJI),
+            ("agent", AGENT_EMOJI),
+            ("group", GROUP_EMOJI),
+            ("ungrouped", UNGROUPED_EMOJI),
+            ("archived", ARCHIVED_EMOJI),
+        ] {
+            assert_eq!(emoji.width(), 2, "{name} marker {emoji:?}");
+            assert_eq!(emoji.chars().count(), 1, "{name} marker is one codepoint");
+        }
+    }
+
+    #[test]
+    fn an_archived_row_shows_the_archive_marker_in_the_role_slot() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut app = App::new(vec![
+            row("plain", "Plain Row", "", now),
+            SessionRow {
+                archived: true,
+                ..row("buried", "Buried Row", "", now)
+            },
+        ]);
+        app.set_viewport_height(10);
+        app.cycle_reveal();
+        app.cycle_reveal(); // Reveal::Archived: the buried row is listed
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| render_list(frame, &app, frame.area(), now))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let cells_of = |symbol: &str| -> Vec<(u16, u16)> {
+            (0..buf.area.height)
+                .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| buf.cell((x, y)).unwrap().symbol() == symbol)
+                .collect()
+        };
+
+        let markers = cells_of(ARCHIVED_EMOJI);
+        assert_eq!(markers.len(), 1, "only the buried row is marked");
+        let (x, y) = markers[0];
+        // Flat view: dot(2) + the pin slot(3), then the role slot. The title
+        // starts after the marker's two columns and the separator space.
+        assert_eq!(usize::from(x), fixed_prefix_width(true) - 3);
+        assert_eq!(buf.cell((x + 3, y)).unwrap().symbol(), "B");
+        let title_row: String = (0..buf.area.width)
+            .map(|x| buf.cell((x, y)).unwrap().symbol())
+            .collect();
+        assert!(title_row.contains("Buried Row"), "{title_row}");
     }
 
     // --- empty-list placeholder --------------------------------------------
