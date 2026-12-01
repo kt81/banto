@@ -693,7 +693,7 @@ quiet bell alike.
   has only just started; without this, a prompt submitted a moment ago still reads
   idle and one `q` quits on it. The quit question reads all of this; the brigade
   bell's quiet stretch reads only banto's own writes (its arming also reads the
-  operator's keys, pastes and button presses; see "The quiet brigade's bell"), and
+  operator's keys and pastes; see "The quiet brigade's bell"), and
   the relay decides from the sample alone.
 
 One `q`/`Esc` quits when no hosted pane is counted; otherwise the first press arms
