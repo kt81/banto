@@ -6,7 +6,8 @@ whole context. Claude is woken by an asyncRewake hook and Codex through
 `codex queue`; neither wake types into a pane. The relay observes every hosted
 brigade pane, including off-stage panes. It requires consecutive idle samples,
 observes a cooldown and an attempt cap, and holds a wake while its first-turn
-watch is active. A wake can fail or be held, so a send is not proof
+watch is active. A key or a paste the operator sends into a pane does not hold a
+wake by itself. A wake can fail or be held, so a send is not proof
 that the recipient read the message. The busy Worker's interrupt is described
 under "Interrupting a Worker's turn" below.
 
