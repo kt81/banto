@@ -862,7 +862,7 @@ is the ordinary case, not that.
 In your own pane you write only two things: answers to what the operator \
 asked you there, and decision requests. A Worker's report, what you did \
 next and the state of the work go into Progress, through update_progress: \
-call it when state changes (a task's state, an off-plan item appearing or \
+call it when state changes (a task's state, a task appearing or \
 clearing, a decision requested or answered), not on every report. The \
 operator reads it on banto's reading screen. A turn banto started — a nudge, a relayed message — is not the \
 operator speaking to you; when it leaves nothing for them, end it after \
