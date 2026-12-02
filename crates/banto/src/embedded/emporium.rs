@@ -106,11 +106,12 @@ use crate::session;
 use banto_io::watch::LiveWatch;
 
 use super::convert;
+use super::link_merge::LinkMergeBackend;
 use super::paste_accum::{PasteAccumulator, is_in_scope};
 use super::queue_worker::{CodexQueue, CodexQueueWorker, QueueRequest};
 use super::session::{PtyHandle, PtyPoll, wait_for_exit_or_deadline};
 
-type Tui = Terminal<TimedBackend<CrosstermBackend<FrameWriter<Stdout>>>>;
+type Tui = Terminal<TimedBackend<LinkMergeBackend<CrosstermBackend<FrameWriter<Stdout>>>>>;
 
 #[derive(Clone, Copy, Default)]
 struct MethodTimings {
@@ -1051,7 +1052,7 @@ fn event_loop(
                 let hyperlink_start = Instant::now();
                 frame_output.write_hyperlink_close()?;
                 draw_timings.hyperlink_close = hyperlink_start.elapsed();
-                draw_timings.hyperlink_bytes = b"\x1b]8;;\x1b\\".len() as u64;
+                draw_timings.hyperlink_bytes = paint::LINK_CLOSE.len() as u64;
             }
             let present_result = frame_output.present();
             drawn?;
@@ -1082,16 +1083,15 @@ fn event_loop(
                 let applied = terminal.apply_buffer_with_cursor(cursor).map(|_| ());
                 if frame_output.has_pending() {
                     // Ratatui resets SGR after a frame but knows nothing of
-                    // OSC 8. Its cell diff can transmit an unchanged link
-                    // opener while skipping its separately painted close,
-                    // leaving later prose linked. A bare close after every
-                    // frame that actually wrote cells gives OSC 8 the same
-                    // boundary guarantee as Ratatui's SGR reset. Skipped
-                    // frames wrote no opener, so they must emit nothing.
+                    // OSC 8. Every linked cell closes itself, so a draw
+                    // already ends with no link open; this bare close is
+                    // the insurance that keeps it so should a symbol that
+                    // is not ours ever carry an open. Skipped frames wrote
+                    // no cells, so they must emit nothing.
                     let hyperlink_start = Instant::now();
                     frame_output.write_hyperlink_close()?;
                     draw_timings.hyperlink_close = hyperlink_start.elapsed();
-                    draw_timings.hyperlink_bytes = b"\x1b]8;;\x1b\\".len() as u64;
+                    draw_timings.hyperlink_bytes = paint::LINK_CLOSE.len() as u64;
                 }
                 // Present even if Ratatui reported an operation error, so
                 // queued output is never left dangling in the frame writer.
@@ -1448,10 +1448,12 @@ fn variant_name(event: &Event) -> String {
 
 /// Writes a bare OSC 8 close (`ESC ] 8 ; ; ESC \`) into the current frame
 /// output. It is emitted only after a presentation that queued screen bytes;
-/// a skipped frame sends nothing at all. Split out so its exact bytes and the
-/// flush boundary are independently testable without a real terminal.
+/// a skipped frame sends nothing at all. Insurance, not the mechanism: each
+/// linked cell closes itself (`banto_tui::paint`), so a draw ends with no link
+/// open without it. Split out so its exact bytes and the flush boundary are
+/// independently testable without a real terminal.
 fn close_any_open_hyperlink<W: io::Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1b]8;;\x1b\\")?;
+    w.write_all(paint::LINK_CLOSE.as_bytes())?;
     w.flush()
 }
 
@@ -5172,7 +5174,10 @@ fn enter_screen() -> Result<(Tui, FrameOutputHandle<Stdout>)> {
     let timings = Rc::new(CellRef::new(BackendTimings::default()));
     let (writer, frame_output) = FrameWriter::new(stdout, timings.clone());
     Ok((
-        Terminal::new(TimedBackend::new(CrosstermBackend::new(writer), timings)?)?,
+        Terminal::new(TimedBackend::new(
+            LinkMergeBackend::new(CrosstermBackend::new(writer)),
+            timings,
+        )?)?,
         frame_output,
     ))
 }

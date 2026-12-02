@@ -15,6 +15,15 @@
 //! (`ratatui-core`'s `merge_diff_link` test), which a `Span` cannot express:
 //! its grapheme iteration scatters the sequence, dropping the ESC as
 //! zero-width and painting `]8;;http://...` as visible text.
+//!
+//! Every linked cell carries its own open and close around its glyph. A link
+//! split over two cells (open here, close there) cannot survive ratatui: its
+//! diff skips an unchanged cell, and a modal that clears part of the pane
+//! overwrites cells one by one, so either end can reach the terminal without
+//! the other and every cell printed after it is linked until something else
+//! closes it. One symbol holding the whole pair cannot be split that way.
+//! The cost is the URI repeated per cell, which [`split_link_cell`] lets the
+//! sending side merge back into one open and one close per run.
 
 use std::num::NonZeroU16;
 
@@ -22,12 +31,16 @@ use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-/// `ESC ]8;;` — opens and closes an OSC 8 hyperlink; the closing form carries
-/// an empty URI.
-const OSC8: &str = "\u{1b}]8;;";
+/// `ESC ]8;` — what every OSC 8 sequence starts with; the parameters and the
+/// URI follow.
+const OSC8_PREFIX: &str = "\u{1b}]8;";
 /// `ESC \` — the string terminator. BEL also terminates an OSC, but ST is what
 /// every terminal accepts and what the children banto hosts emit.
 const ST: &str = "\u{1b}\u{5c}";
+/// Closes the open hyperlink: an OSC 8 with empty parameters and an empty URI.
+/// Public because the frame-end close the emporium appends must be this exact
+/// sequence, not a second spelling of it.
+pub const LINK_CLOSE: &str = "\u{1b}]8;;\u{1b}\u{5c}";
 
 /// Paint `screen`'s visible grid into `area` of `buf`.
 ///
@@ -36,9 +49,6 @@ const ST: &str = "\u{1b}\u{5c}";
 pub fn paint_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
     let (rows, cols) = screen.size();
     for row in 0..rows.min(area.height) {
-        let mut open_link = 0u32;
-        let mut last_painted: Option<(u16, u16)> = None;
-
         for col in 0..cols.min(area.width) {
             let Some(cell) = screen.cell(row, col) else {
                 continue;
@@ -51,28 +61,19 @@ pub fn paint_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
                 continue;
             }
 
-            let (x, y) = (area.x + col, area.y + row);
             let width = if cell.is_wide() { 2 } else { 1 };
-            let mut symbol: String = if cell.has_contents() {
-                cell.contents().to_string()
+            let glyph = if cell.has_contents() {
+                cell.contents()
             } else {
-                " ".to_string()
+                " "
+            };
+            let link = cell.hyperlink_id();
+            let symbol = match screen.hyperlink_uri(link) {
+                Some(uri) if link != 0 => format!("{}{glyph}{LINK_CLOSE}", link_open(uri)),
+                _ => glyph.to_string(),
             };
 
-            let link = cell.hyperlink_id();
-            if link != open_link {
-                if let Some(prev) = last_painted.take_if(|_| open_link != 0) {
-                    close_link_at(buf, prev);
-                }
-                if link != 0
-                    && let Some(uri) = screen.hyperlink_uri(link)
-                {
-                    symbol.insert_str(0, &format!("{OSC8}{uri}{ST}"));
-                }
-                open_link = link;
-            }
-
-            let painted = &mut buf[(x, y)];
+            let painted = &mut buf[(area.x + col, area.y + row)];
             painted.set_symbol(&symbol);
             painted.set_style(cell_style(cell));
             // Always forced, never inferred: the symbol may carry an escape
@@ -80,22 +81,57 @@ pub fn paint_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
             painted.set_diff_option(CellDiffOption::ForcedWidth(
                 NonZeroU16::new(width).expect("1 or 2"),
             ));
-            last_painted = Some((x, y));
-        }
-
-        // A link running to the right edge still has to be closed, or the
-        // terminal keeps every following row hyperlinked.
-        if open_link != 0
-            && let Some(prev) = last_painted
-        {
-            close_link_at(buf, prev);
         }
     }
 }
 
-fn close_link_at(buf: &mut Buffer, (x, y): (u16, u16)) {
-    let closed = format!("{}{OSC8}{ST}", buf[(x, y)].symbol());
-    buf[(x, y)].set_symbol(&closed);
+/// The opening OSC 8 for `uri`. The `id` is a hash of the URI alone: a terminal
+/// treats cells opened with the same id as one link, which is what lets the
+/// sending side drop the close/open between neighbours ([`split_link_cell`])
+/// without the link changing. It must not come from a position or a per-frame
+/// counter: a cell re-sent in a later frame has to open the same link as the
+/// cells around it that were not.
+fn link_open(uri: &str) -> String {
+    // FNV-1a rather than `DefaultHasher`, whose output is not stable.
+    let mut hash = 0x811c_9dc5_u32;
+    for byte in uri.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    // Hex, because OSC 8 forbids `:` and `;` in an id.
+    format!("{OSC8_PREFIX}id={hash:08x};{uri}{ST}")
+}
+
+/// A symbol [`paint_screen`] built for a linked cell, taken apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkCell<'a> {
+    /// The opening sequence, `ESC ]8;id=…;<uri> ESC \`.
+    pub open: &'a str,
+    /// The glyph between the two.
+    pub text: &'a str,
+}
+
+impl LinkCell<'_> {
+    /// The symbol again, with the open and/or the close left out.
+    pub fn compose(&self, keep_open: bool, keep_close: bool) -> String {
+        format!(
+            "{}{}{}",
+            if keep_open { self.open } else { "" },
+            self.text,
+            if keep_close { LINK_CLOSE } else { "" },
+        )
+    }
+}
+
+/// Take a symbol apart if it has the form [`paint_screen`] gives a linked
+/// cell; `None` for any other, including a bare open or a bare close, which
+/// the painter never produces.
+pub fn split_link_cell(symbol: &str) -> Option<LinkCell<'_>> {
+    let rest = symbol.strip_prefix(OSC8_PREFIX)?;
+    let open_len = OSC8_PREFIX.len() + rest.find(ST)? + ST.len();
+    let (open, after) = symbol.split_at(open_len);
+    let text = after.strip_suffix(LINK_CLOSE)?;
+    Some(LinkCell { open, text })
 }
 
 fn cell_style(cell: &vt100::Cell) -> Style {
@@ -189,20 +225,17 @@ mod tests {
     }
 
     #[test]
-    fn a_hyperlink_run_is_opened_once_and_closed_once() {
+    fn every_cell_of_a_link_holds_its_own_open_and_close() {
         let (buf, _) = painted(b"\x1b]8;;https://example.com\x07abc\x1b]8;;\x07d", 10);
-        let first = buf[(0, 0)].symbol();
-        assert!(
-            first.starts_with(&format!("{OSC8}https://example.com{ST}")),
-            "the run opens on its first cell, got {first:?}"
-        );
-        assert!(first.ends_with('a'), "got {first:?}");
-        assert_eq!(buf[(1, 0)].symbol(), "b", "inner cells stay plain");
-        assert_eq!(
-            buf[(2, 0)].symbol(),
-            &format!("c{OSC8}{ST}"),
-            "the close belongs on the last linked cell"
-        );
+        let open = link_open("https://example.com");
+        for (col, glyph) in ["a", "b", "c"].into_iter().enumerate() {
+            assert_eq!(
+                buf[(col as u16, 0)].symbol(),
+                &format!("{open}{glyph}{LINK_CLOSE}"),
+                "col {col}: a pair split across cells is what let a diff or an overdraw \
+                 leave the terminal with a link nobody closed"
+            );
+        }
         assert_eq!(
             buf[(3, 0)].symbol(),
             "d",
@@ -211,15 +244,80 @@ mod tests {
     }
 
     #[test]
-    fn a_link_reaching_the_right_edge_is_still_closed() {
-        // Left open, the host terminal would treat every following row as
-        // part of the same link.
+    fn a_link_reaching_the_right_edge_is_closed_on_its_own_cell() {
         let (buf, _) = painted(b"\x1b]8;;https://example.com\x07abc", 3);
         assert!(
-            buf[(2, 0)].symbol().ends_with(&format!("{OSC8}{ST}")),
+            buf[(2, 0)].symbol().ends_with(LINK_CLOSE),
             "got {:?}",
             buf[(2, 0)].symbol()
         );
+    }
+
+    #[test]
+    fn a_wide_linked_glyph_keeps_its_pair_and_its_two_columns() {
+        let (buf, _) = painted(
+            "\x1b]8;;https://example.com\x07\u{958B}\x1b]8;;\x07".as_bytes(),
+            4,
+        );
+        assert_eq!(
+            buf[(0, 0)].symbol(),
+            &format!("{}\u{958B}{LINK_CLOSE}", link_open("https://example.com"))
+        );
+        assert_eq!(
+            buf[(0, 0)].diff_option,
+            CellDiffOption::ForcedWidth(NonZeroU16::new(2).unwrap())
+        );
+        assert_eq!(buf[(1, 0)], ratatui::buffer::Cell::EMPTY);
+    }
+
+    #[test]
+    fn the_id_follows_the_uri_alone() {
+        let a = link_open("https://example.com/a");
+        assert_eq!(a, link_open("https://example.com/a"), "stable");
+        assert_ne!(a, link_open("https://example.com/b"));
+        let id = a
+            .strip_prefix(OSC8_PREFIX)
+            .and_then(|rest| rest.strip_prefix("id="))
+            .and_then(|rest| rest.split(';').next())
+            .expect("an id parameter");
+        assert_eq!(id.len(), 8);
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "got {id:?}");
+        // The same link in two places is one link to the terminal.
+        let (buf, _) = painted(
+            b"\x1b]8;;https://example.com/a\x07x\x1b]8;;\x07 \x1b]8;;https://example.com/a\x07y",
+            6,
+        );
+        assert_eq!(
+            split_link_cell(buf[(0, 0)].symbol()).unwrap().open,
+            split_link_cell(buf[(2, 0)].symbol()).unwrap().open
+        );
+    }
+
+    #[test]
+    fn split_link_cell_takes_a_painted_symbol_apart_and_puts_it_back() {
+        let (buf, _) = painted(b"\x1b]8;;https://example.com\x07a", 2);
+        let symbol = buf[(0, 0)].symbol();
+        let parts = split_link_cell(symbol).expect("a link cell");
+        assert_eq!(parts.text, "a");
+        assert_eq!(parts.open, link_open("https://example.com"));
+        assert_eq!(parts.compose(true, true), symbol);
+        assert_eq!(parts.compose(false, true), format!("a{LINK_CLOSE}"));
+        assert_eq!(parts.compose(true, false), format!("{}a", parts.open));
+        assert_eq!(parts.compose(false, false), "a");
+    }
+
+    #[test]
+    fn split_link_cell_refuses_what_the_painter_never_makes() {
+        let open = link_open("https://example.com");
+        assert_eq!(split_link_cell("a"), None);
+        assert_eq!(split_link_cell(" "), None);
+        assert_eq!(split_link_cell(&format!("{open}a")), None, "bare open");
+        assert_eq!(
+            split_link_cell(&format!("a{LINK_CLOSE}")),
+            None,
+            "bare close"
+        );
+        assert_eq!(split_link_cell(LINK_CLOSE), None);
     }
 
     #[test]

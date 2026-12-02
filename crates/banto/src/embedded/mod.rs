@@ -11,6 +11,7 @@
 
 mod convert;
 mod emporium;
+mod link_merge;
 mod paste_accum;
 mod queue_worker;
 mod session;
