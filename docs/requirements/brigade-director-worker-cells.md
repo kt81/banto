@@ -647,9 +647,9 @@ silent, so a close does not wait for ever: ten seconds after the confirm
 It ends nothing again; the brigade can be closed or staged once more. A pane that
 answers its hang-up is gone in under a second, one that is killed went within
 140-192 ms of the kill (in banto's pane log, six operator kills of idle panes; panes
-in the middle of a turn were not measured), so a close that settles at all does so
-in about five and a quarter seconds at worst. What an agent loses when it is ended in
-the middle of a turn has not been measured. Restarting only the Director by exiting
+in the middle of a turn were not measured there; a Claude's were measured separately,
+see "Ended in the middle of a turn" below), so a close that settles at all does so
+in about five and a quarter seconds at worst. Restarting only the Director by exiting
 its process and pressing Enter on its row is not offered (2026-11-30).
 
 **How a pane ends.** Every end banto asks for (prefix-`x` and the list's `x`, closing or
@@ -685,7 +685,7 @@ documentation (not measured here) `ClosePseudoConsole` before Windows 11 24H2 (b
 26100) waits for the process to exit, so the drop is done on a thread of its own. On Unix the hang-up is `SIGHUP` to the process group and the force, new
 with this, a `SIGKILL` (the PTY library's own killer only sends `SIGHUP`).
 Unverified: that an agent's `SessionEnd` hooks run for a session ended this way, which
-was not measured; and how an agent mid-turn answers a hang-up. The Linux half has run
+was not measured. The Linux half has run
 green under WSL, and the Unix hang-up timings were measured there. On macOS
 (Darwin 27.2.0, Apple silicon, 2026-11-30, `ptydrv` through `PortablePtyHost`, no
 prompt sent): a hang-up ended a live Claude 2.1.332, about 30 s old, with exit code 129
@@ -701,6 +701,38 @@ their default settings on 2026-11-30: drawing and the prefix work in both, and t
 keys work in Terminal.app and, once Left Option key is Esc+, in iTerm2, where
 Shift+Enter is a newline through modifyOtherKeys level 1 (the README's Keys section
 says which).
+
+*Ended in the middle of a turn (2026-12-02).* Windows 11 10.0.26300, Claude Code
+2.1.334 (Haiku), `ptydrv` through `PortablePtyHost`, real `~/.claude`, every Claude
+older than 10 s, one run per scene:
+
+- *Hang-up during a long Bash tool run.* The Claude exited with code 129 within a
+  second (polled once a second), before the five seconds were up, and the force was
+  never needed. Its `bash.exe` chain (two `bash.exe` and a `conhost.exe`) went with it.
+  One `sleep.exe` stayed, outside the Claude's process tree by `ParentProcessId`
+  (its parent was already gone), and ended by itself when its sleep did; the command
+  never reached its next step. A walk down the tree does not find it; a command line
+  does.
+- *Forced end (`--hangup-grace-ms 100`) during a long Bash tool run.* The Claude died
+  at once, and the whole `bash.exe` chain, `conhost.exe` and `sleep.exe` kept running.
+  The command ran to its last step, writing the file it ended with, about 70 s
+  after the Claude was gone.
+- *Hang-up while a reply was being generated, no tool.* Exit code 129 within a second,
+  no process left. The reply in progress was lost whole: the transcript takes an
+  assistant record when the response is complete (an unstopped run of the same prompt
+  wrote none for the 1 m 31 s it took), so the stop adds only cost and bookkeeping
+  records.
+- *What a resume shows.* In both tool scenes the transcript ended at the `tool_use`
+  with no result; `claude --resume` shows "No result recorded for 1 call" and
+  "Interrupted · What should Claude do instead?", and a result that the orphaned
+  command later produced never reaches it. In all three scenes the turn did not
+  continue by itself (about 30 s watched, the transcript unchanged, the input empty).
+
+Not measured: a stop while reply text is already on the screen; why the `bash.exe`
+chain went with a hang-up but not with the force (the Claude tidying its children, or
+the console closing, were not told apart); more than one run per scene, and how long
+a Claude with many children needs; macOS and Linux; Codex (see
+`codex-data-sources-observed-2026-07-26.md`).
 
 *Why the Director's prefix-`x` changed (2026-11-20).* It used to end only the Director's
 process, and a brigade with only its Director gone is, from that moment, broken.
@@ -731,8 +763,9 @@ measurement on Windows 11 10.0.26300 with Claude 2.1.332, using
 `CLAUDE_CONFIG_DIR`, hung up panes 0.63–3.25 seconds after launch: all 16 exited
 with code 129 after 283–557 ms and cleared `fullscreenBootPending` from
 `.claude.json`; by contrast, `taskkill /F` at two seconds left it in both runs.
-Multiple young panes hung up together, a Claude mid-turn, and a young Claude
-forced down after the five-second grace were not measured. Automatic close has
+Multiple young panes hung up together and a young Claude
+forced down after the five-second grace were not measured (a Claude mid-turn is
+covered under "Ended in the middle of a turn" above). Automatic close has
 no minimum pane age. Exits banto requested,
 including closing, disbanding, quitting and rewiring, do not trigger this rule.
 A Director that is the only pane, with none still opening, ends as an ordinary
