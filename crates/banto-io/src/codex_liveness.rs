@@ -38,11 +38,22 @@ use crate::sqlite_ro::open_read_only;
 /// ProcessProbe` method: `status/` stays free of any Codex-shaped concern,
 /// full stop — see this module's own doc.
 pub trait ProcessStartTime {
-    /// `None` if no process is alive at `pid` right now. `Some(unix_seconds)`
-    /// — that process's own start time — otherwise. Both facts come from
-    /// one query so there is no gap between "is it alive" and "when did it
-    /// start" for a pid to change identity in.
+    /// `None` if no process is alive at `pid` right now, or if one is but its
+    /// start time could not be read (a process of another account, say).
+    /// `Some(unix_seconds)` — that process's own start time — otherwise. Both
+    /// facts come from one query so there is no gap between "is it alive" and
+    /// "when did it start" for a pid to change identity in.
     fn start_time(&self, pid: u32) -> Option<u64>;
+}
+
+/// `sysinfo` reports a start time of 0 for a process it found but could not
+/// open (read from sysinfo 0.39.6's source, not observed: on Windows
+/// `OpenProcess` fails for a process of another account and the process stays
+/// listed). No real process starts at the Unix epoch, so 0 means "unreadable",
+/// and it must not reach the recycling guard: `0 <= log_ts` always passes, so
+/// a dead thread whose pid now belongs to such a process read as alive.
+fn readable_start_time(seconds: u64) -> Option<u64> {
+    (seconds != 0).then_some(seconds)
 }
 
 /// [`ProcessStartTime`] backed by the `sysinfo` crate — the same query
@@ -71,7 +82,9 @@ impl ProcessStartTime for SysinfoStartTime {
             true,
             ProcessRefreshKind::nothing(),
         );
-        system.process(pid).map(|p| p.start_time())
+        system
+            .process(pid)
+            .and_then(|p| readable_start_time(p.start_time()))
     }
 }
 
@@ -357,7 +370,8 @@ pub fn live_candidate_thread_ids(
         .filter(|candidate| {
             system
                 .process(Pid::from_u32(candidate.pid))
-                .is_some_and(|process| process.start_time() as i64 <= candidate.log_ts)
+                .and_then(|process| readable_start_time(process.start_time()))
+                .is_some_and(|started_at| started_at as i64 <= candidate.log_ts)
         })
         .map(|candidate| candidate.thread_id)
         .collect()
@@ -796,6 +810,52 @@ mod tests {
         // No entry for pid 100: MockStartTime reports it as not running.
         let start_time = MockStartTime(HashMap::new());
         assert!(!is_thread_alive(&home, "thread-1", &start_time));
+    }
+
+    #[test]
+    fn a_start_time_of_zero_is_unreadable_and_any_other_is_kept() {
+        assert_eq!(readable_start_time(0), None);
+        assert_eq!(readable_start_time(1), Some(1));
+        assert_eq!(readable_start_time(1_764_000_000), Some(1_764_000_000));
+    }
+
+    /// What `SysinfoStartTime` does with sysinfo's answer, without sysinfo: the
+    /// raw seconds go through [`readable_start_time`] before the guard sees them.
+    struct RawSeconds(HashMap<u32, u64>);
+
+    impl ProcessStartTime for RawSeconds {
+        fn start_time(&self, pid: u32) -> Option<u64> {
+            self.0.get(&pid).and_then(|s| readable_start_time(*s))
+        }
+    }
+
+    /// A process of another account is listed by sysinfo with a start time of 0.
+    /// The guard's `0 <= log_ts` passed for it, so a dead thread whose pid had
+    /// been taken by such a process read as alive on every path that asks.
+    #[test]
+    fn a_pid_whose_start_time_cannot_be_read_is_not_the_threads_process() {
+        let dir = TempDir::new().unwrap();
+        let home = codex_home(&dir);
+        write_log_row(&home, 1_000, "thread-1", Some("pid:100:x"));
+
+        let unreadable = RawSeconds(HashMap::from([(100, 0)]));
+        assert!(!is_thread_alive(&home, "thread-1", &unreadable));
+        assert!(!is_thread_owned_by(&home, "thread-1", 100, &unreadable));
+        assert_eq!(
+            thread_owner_started_at(&home, "thread-1", &unreadable),
+            None
+        );
+        assert!(live_thread_ids(&home, &unreadable).is_empty());
+
+        // Same row, same pid, a start time that was read: the zero was the
+        // only difference.
+        let readable = RawSeconds(HashMap::from([(100, 900)]));
+        assert!(is_thread_alive(&home, "thread-1", &readable));
+        assert!(is_thread_owned_by(&home, "thread-1", 100, &readable));
+        assert_eq!(
+            thread_owner_started_at(&home, "thread-1", &readable),
+            Some(900)
+        );
     }
 
     #[test]
