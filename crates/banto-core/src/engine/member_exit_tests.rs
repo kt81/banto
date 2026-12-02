@@ -685,7 +685,9 @@ fn the_goinkyo_keeps_its_member_when_its_pane_ends() {
         t,
     ));
     assert!(cmds.is_empty(), "{cmds:?}");
-    assert!(state.goinkyo_pane.is_empty());
+    // A placeholder key is a Goinkyo that was never identified: its guard stays,
+    // or the next tick would open it again (`release_role_guards`).
+    assert_eq!(state.goinkyo_pane.get(&1), Some(&goinkyo));
     assert!(matches!(&state.stage, Stage::Brigade { panes, .. } if !panes.contains(&goinkyo)));
 }
 
@@ -860,8 +862,13 @@ fn lost_output_of_the_goinkyo_closes_its_pane_and_removes_nobody() {
         },
         now(),
     ));
-    assert_eq!(cmds, vec![Cmd::HangUpPty { key: goinkyo }]);
-    assert!(state.goinkyo_pane.is_empty());
+    assert_eq!(
+        cmds,
+        vec![Cmd::HangUpPty {
+            key: goinkyo.clone()
+        }]
+    );
+    assert_eq!(state.goinkyo_pane.get(&1), Some(&goinkyo));
 }
 
 #[test]
@@ -1037,6 +1044,25 @@ fn an_exited_worker_answer_reloads_only_when_it_released_a_hidden_id() {
 }
 
 #[test]
+fn a_failed_member_session_write_is_said_on_the_status_line() {
+    let (mut state, mut app) = brigade(&["g1", "w1"]);
+    without_resizes(send(
+        &mut state,
+        &mut app,
+        Event::MemberSessionRecorded {
+            hidden: HashSet::new(),
+            directors: HashSet::new(),
+            error: Some("database is locked".to_string()),
+        },
+        now(),
+    ));
+    assert_eq!(
+        state.status.as_deref(),
+        Some("failed to record a member's session: database is locked")
+    );
+}
+
+#[test]
 fn a_recorded_member_session_reloads_only_when_it_released_a_hidden_id() {
     let (mut state, mut app) = brigade(&["g1", "w1"]);
     app.set_hidden_member_ids(hidden(&["g1"]));
@@ -1047,6 +1073,7 @@ fn a_recorded_member_session_reloads_only_when_it_released_a_hidden_id() {
             Event::MemberSessionRecorded {
                 hidden: hidden(ids),
                 directors: HashSet::new(),
+                error: None,
             },
             now(),
         ))

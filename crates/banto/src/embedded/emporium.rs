@@ -2477,21 +2477,29 @@ fn execute_store_intent_with(
             session_id,
         } => {
             let mut store = store.borrow_mut();
-            let _ = store.set_member_session(brigade_id, &token, &SessionId(session_id));
+            let error = store
+                .set_member_session(brigade_id, &token, &SessionId(session_id))
+                .err()
+                .map(|err| err.to_string());
             vec![Event::MemberSessionRecorded {
                 hidden: crate::session::load_hidden_member_ids(&store),
                 directors: crate::session::load_directors(&store),
+                error,
             }]
         }
         StoreIntent::ClearMemberSession { brigade_id, token } => {
             let mut store = store.borrow_mut();
-            let _ = store.clear_member_session(brigade_id, &token);
+            let error = store
+                .clear_member_session(brigade_id, &token)
+                .err()
+                .map(|err| err.to_string());
             // Same refresh `SetMemberSession` answers with: this member's id
             // just left (or, if it had none, stayed out of) the hidden set,
             // so the sidebar's own filter needs to catch up either way.
             vec![Event::MemberSessionRecorded {
                 hidden: crate::session::load_hidden_member_ids(&store),
                 directors: crate::session::load_directors(&store),
+                error,
             }]
         }
     }
@@ -11336,6 +11344,50 @@ mod tests {
             let events = execute_store_intent(intent.clone(), &store);
             assert!(
                 matches!(events.as_slice(), [Event::PreferenceSaveFailed { what: w, err }] if *w == what && err.contains("synthetic")),
+                "{intent:?} came back as {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_session_write_that_fails_says_so_in_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let mut store = Store::open(&path).unwrap();
+        let brigade_id = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(brigade_id, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        let store = RefCell::new(store);
+        let set = || StoreIntent::SetMemberSession {
+            brigade_id,
+            token: "worker-1".to_string(),
+            session_id: "s1".to_string(),
+        };
+        let clear = || StoreIntent::ClearMemberSession {
+            brigade_id,
+            token: "worker-1".to_string(),
+        };
+        for intent in [set(), clear()] {
+            let events = execute_store_intent(intent, &store);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [Event::MemberSessionRecorded { error: None, .. }]
+                ),
+                "a write that lands carries no error: {events:?}"
+            );
+        }
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER no_member_update BEFORE UPDATE ON brigade_members BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
+        )
+        .unwrap();
+        for intent in [set(), clear()] {
+            let events = execute_store_intent(intent.clone(), &store);
+            assert!(
+                matches!(events.as_slice(), [Event::MemberSessionRecorded { error: Some(err), .. }] if err.contains("synthetic")),
                 "{intent:?} came back as {events:?}"
             );
         }

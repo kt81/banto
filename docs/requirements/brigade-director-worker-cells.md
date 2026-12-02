@@ -26,7 +26,13 @@ created"), briefed from `goinkyo_prompt` with
 attempted at most once per consultation (`EmporiumState::goinkyo_pane`, one
 guard per brigade, mapped
 to the `SessionKey` that spawn used): a failed attempt is not retried
-automatically. A tick looks at every brigade the store lists and every one banto
+automatically, and neither is one whose process ended before the session was
+identified (the placeholder key stays as the guard; a Goinkyo was opened again every
+tick that way). Opening the brigade again, or `dismiss_goinkyo` and a new
+consultation, tries once more; until then the Director's `brigade_status` shows the row
+as "starting up (no session id yet)", which a dead one cannot be told from. A
+Goinkyo that ended after it was identified keeps its row and has no guard to
+lift. A tick looks at every brigade the store lists and every one banto
 has a Goinkyo pane recorded for, and spawns only where the Director's pane is
 hosted; a Goinkyo row of a brigade nobody is running, left by an earlier run, is
 not started at startup. The working directory is the

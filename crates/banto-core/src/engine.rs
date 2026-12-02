@@ -5001,9 +5001,17 @@ pub enum Event {
         repeated: bool,
         result: Result<(bool, HashSet<String>, HashSet<String>), String>,
     },
+    /// Answers `StoreIntent::SetMemberSession` and `ClearMemberSession`, carrying
+    /// the refreshed hidden/director sets either way. `error` is the write's
+    /// failure, when it failed: the member's row then keeps the session id it had
+    /// (or none), so its pane and its row no longer agree, which only a later
+    /// staging of the brigade can repair. Absent in a stream recorded before the
+    /// field existed.
     MemberSessionRecorded {
         hidden: HashSet<String>,
         directors: HashSet<String>,
+        #[serde(default)]
+        error: Option<String>,
     },
     /// A live brigade member's own process is now in a different session than
     /// the one the store and the pane know it by: `/clear`, `/branch`, `/new` or
@@ -5450,7 +5458,14 @@ pub fn update(
             repeated,
             result,
         } => update_exited_worker_dismissed(state, app, brigade_id, token, repeated, result, now),
-        Event::MemberSessionRecorded { hidden, directors } => {
+        Event::MemberSessionRecorded {
+            hidden,
+            directors,
+            error,
+        } => {
+            if let Some(err) = error {
+                state.set_status(format!("failed to record a member's session: {err}"), now);
+            }
             let released = app.set_hidden_member_ids(hidden);
             app.set_directors(directors);
             // A row that has just left the hidden set may be a dismissed
@@ -9168,14 +9183,24 @@ fn stage_brigade(
             // identified left its placeholder key in the guard, which the tick reads
             // as "do not retry". Staging the brigade again is the one thing that
             // lifts that, so a Planner that could not start is tried again exactly
-            // when the operator opens the brigade, never in a loop of its own.
-            None if *role == BrigadeRole::Planner => {
+            // when the operator opens the brigade, never in a loop of its own. A
+            // Goinkyo's guard is read the same way, and the Goinkyo is still counted
+            // as not found below, as it was before it had a guard to lift.
+            None if matches!(*role, BrigadeRole::Goinkyo | BrigadeRole::Planner) => {
                 let key = SessionKey::new_worker(brigade_id, token);
-                if state.planner_pane.get(&brigade_id) == Some(&key)
+                let guard = if *role == BrigadeRole::Goinkyo {
+                    state.goinkyo_pane.get(&brigade_id)
+                } else {
+                    state.planner_pane.get(&brigade_id)
+                };
+                if guard == Some(&key)
                     && !state.screens.contains_key(&key)
                     && !state.pending_opens.contains_key(&key)
                 {
                     forget_unopened_worker(state, brigade_id, token);
+                }
+                if *role == BrigadeRole::Goinkyo {
+                    missing += 1;
                 }
             }
             None => missing += 1,
@@ -10570,6 +10595,27 @@ fn seed_role_guard(
     }
 }
 
+/// Drops the Goinkyo's and the Planner's one-shot guards that name `key`, for a
+/// pane that has just ended, except a placeholder key.
+///
+/// A placeholder is the trace of a launch that failed or of a process that died
+/// before it was ever identified, and the guard is what tells the tick "do not
+/// create this again". Dropped, the row with no session id would read as
+/// never-tried and be opened again on the next tick, and again, for as long as the
+/// cause lasts (a Goinkyo was opened once a tick this way). It is lifted by the
+/// role's end (`NoGoinkyo`, `NoPlanner`), which removes the guard whole, and by
+/// staging the brigade again (`stage_brigade`), so that closing a brigade and
+/// opening it again tries the member once more. A guard naming an identified pane
+/// is dropped, so that a stale key is not killed or unstaged later.
+fn release_role_guards(state: &mut EmporiumState, key: &SessionKey) {
+    state
+        .goinkyo_pane
+        .retain(|_, pane| pane != key || pane.is_synthetic());
+    state
+        .planner_pane
+        .retain(|_, pane| pane != key || pane.is_synthetic());
+}
+
 /// Undo exactly what [`open_worker`] registered for a creation that will not be
 /// carried out: the maps and the pending open under the placeholder key it was
 /// made for. (Its first-turn watch and its discovery are only registered once
@@ -11401,15 +11447,7 @@ fn update_pty_exited(
     // that arm, and its archived session stays in this process's hidden set until
     // the next reload, which any transcript write under the agent homes brings
     // (the watch in `banto_io::watch::live`, debounced 250ms).
-    state.goinkyo_pane.retain(|_, pane| *pane != key);
-    // The Planner's guard is released the same way for a pane that had been
-    // identified, but a placeholder key stays: a Planner that died before it was
-    // ever identified, or that failed to start, would otherwise be created again on
-    // the next tick, and again, for as long as the cause lasts. Staging the
-    // brigade again lifts it (`stage_brigade`).
-    state
-        .planner_pane
-        .retain(|_, pane| *pane != key || pane.is_synthetic());
+    release_role_guards(state, &key);
     // A Director-reopen confirm killed exactly this pane and is waiting for
     // it to actually be gone before reopening it wired — see
     // `confirm_director_reopen_modal`'s doc for why "gone" can't be assumed
@@ -11526,10 +11564,7 @@ fn update_pty_output_lost(
     state.launch_agents.remove(&key);
     state.quiescence.remove(&key);
     state.unstage(&key);
-    state.goinkyo_pane.retain(|_, pane| *pane != key);
-    state
-        .planner_pane
-        .retain(|_, pane| *pane != key || pane.is_synthetic());
+    release_role_guards(state, &key);
     if was_expected {
         return cmds;
     }
@@ -28998,6 +29033,170 @@ mod tests {
             cmds.is_empty(),
             "a failed spawn must not auto-retry: {cmds:?}"
         );
+    }
+
+    /// A Goinkyo is opened for brigade 7 and its process ends before discovery
+    /// gave the row a session id: `end` is the event that says so. Returns the
+    /// state, the app and the placeholder key it was opened under.
+    fn a_goinkyo_opened_and_ended_unidentified(
+        end: impl FnOnce(SessionKey) -> Event,
+    ) -> (EmporiumState, App, SessionKey) {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let brigade = brigade_config();
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            awaiting_spawn(7),
+            test_instant(),
+        );
+        let Some(Cmd::OpenEmbedded { key, .. }) = cmds.into_iter().next() else {
+            panic!("expected an OpenEmbedded on the first report");
+        };
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: key.clone(),
+                agent: None,
+            },
+            test_instant(),
+        );
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            end(key.clone()),
+            test_instant(),
+        );
+        (state, app, key)
+    }
+
+    fn opens_over_ticks(state: &mut EmporiumState, app: &mut App, ticks: usize) -> usize {
+        let brigade = brigade_config();
+        (0..ticks)
+            .map(|_| {
+                update(state, app, &brigade, awaiting_spawn(7), test_instant())
+                    .iter()
+                    .filter(|cmd| matches!(cmd, Cmd::OpenEmbedded { .. }))
+                    .count()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_goinkyo_that_exits_before_it_is_identified_is_not_opened_again_by_the_tick() {
+        // Its row keeps no session id, so every tick reports it as a candidate.
+        // Dropping the guard with the pane made each of those reports open another
+        // process, once a tick for as long as the cause lasted.
+        let (mut state, mut app, key) =
+            a_goinkyo_opened_and_ended_unidentified(|key| Event::PtyExited {
+                key,
+                reason: Some(PtyExitReason::Code(1)),
+            });
+        assert!(!state.screens.contains_key(&key), "the pane is gone");
+        assert_eq!(
+            state.goinkyo_pane.get(&7),
+            Some(&key),
+            "the placeholder stays as the guard"
+        );
+        assert_eq!(opens_over_ticks(&mut state, &mut app, 5), 0);
+    }
+
+    #[test]
+    fn a_goinkyo_whose_output_is_lost_before_it_is_identified_is_not_opened_again_by_the_tick() {
+        let (mut state, mut app, key) =
+            a_goinkyo_opened_and_ended_unidentified(|key| Event::PtyOutputLost { key });
+        assert_eq!(state.goinkyo_pane.get(&7), Some(&key));
+        assert_eq!(opens_over_ticks(&mut state, &mut app, 5), 0);
+    }
+
+    #[test]
+    fn dismissing_a_goinkyo_that_exited_unidentified_lets_the_next_consultation_open() {
+        let (mut state, mut app, key) =
+            a_goinkyo_opened_and_ended_unidentified(|key| Event::PtyExited {
+                key,
+                reason: Some(PtyExitReason::Code(1)),
+            });
+        let brigade = brigade_config();
+        // `dismiss_goinkyo` removed the row: the tick reads no Goinkyo, and the
+        // guard goes with it, with the reload the archived session needs.
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::GoinkyoAwaitingSpawn {
+                observation: GoinkyoObservation::NoGoinkyo { brigade_id: 7 },
+            },
+            test_instant(),
+        );
+        assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Reload)));
+        assert!(!state.goinkyo_pane.contains_key(&7));
+        // `consult_goinkyo` wrote a new row with no session id.
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            awaiting_spawn(7),
+            test_instant(),
+        );
+        let opened = cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::OpenEmbedded { key, .. } => Some(key),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(opened, [&key], "the new consultation opens normally");
+        assert_eq!(state.goinkyo_pane.get(&7), Some(&key));
+    }
+
+    #[test]
+    fn staging_the_brigade_again_lifts_the_guard_of_a_goinkyo_that_never_started() {
+        // The way back for a Goinkyo that died unidentified, as for a Planner: the
+        // tick will not open it again by itself, opening the brigade tries once more.
+        let (mut state, _app, key) =
+            a_goinkyo_opened_and_ended_unidentified(|key| Event::PtyExited {
+                key,
+                reason: Some(PtyExitReason::Code(1)),
+            });
+        assert_eq!(state.goinkyo_pane.get(&7), Some(&key));
+        let app = app_with(vec![row("dir")]);
+        let members = vec![
+            (
+                DIRECTOR_TOKEN.to_string(),
+                BrigadeRole::Director,
+                Some("dir".to_string()),
+            ),
+            (GOINKYO_TOKEN.to_string(), BrigadeRole::Goinkyo, None),
+        ];
+        stage_brigade(&mut state, &app, 7, &members, &brigade_config());
+        assert!(!state.goinkyo_pane.contains_key(&7));
+        assert_eq!(opens_over_ticks(&mut state, &mut app_with(vec![]), 3), 1);
+    }
+
+    #[test]
+    fn an_identified_goinkyos_guard_is_still_dropped_when_its_pane_exits() {
+        // The placeholder is kept because nothing else says "tried"; a real key is
+        // dropped so that it is never killed or unstaged later.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let brigade = brigade_config();
+        let real = SessionKey::from_id("goinkyo-real");
+        state.goinkyo_pane.insert(7, real.clone());
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::PtyExited {
+                key: real,
+                reason: Some(PtyExitReason::Code(1)),
+            },
+            test_instant(),
+        );
+        assert!(!state.goinkyo_pane.contains_key(&7));
     }
 
     #[test]

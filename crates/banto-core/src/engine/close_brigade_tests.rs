@@ -1188,14 +1188,27 @@ fn a_goinkyo_is_not_spawned_for_a_closing_brigade_and_stays_a_member() {
     exits(&mut state, &mut app, &goinkyo, t);
     let cmds = send(&mut state, &mut app, awaiting(), t);
     assert!(cmds.is_empty(), "{cmds:?}");
-    assert!(!state.goinkyo_pane.contains_key(&1));
+    // Its process ended before it was ever identified, so its placeholder stays
+    // as the guard (`release_role_guards`) and the tick opens nothing for it.
+    assert!(state.goinkyo_pane.contains_key(&1));
     for pane in [key("dir"), key("w1"), key("w2")] {
         exits(&mut state, &mut app, &pane, t);
     }
     assert!(state.closing.is_empty());
-    // Closed and cleared: it is an ordinary missing Goinkyo again, which the
-    // shell only observes while the Director is hosted, so this event does not
-    // arise; if it did, the brigade is no longer refused.
+    assert!(send(&mut state, &mut app, awaiting(), t).is_empty());
+    // Staged again, the brigade is no longer refused and the guard is lifted: it
+    // is an ordinary missing Goinkyo again (which the shell only observes while
+    // the Director is hosted).
+    let members = vec![
+        (
+            DIRECTOR_TOKEN.to_string(),
+            BrigadeRole::Director,
+            Some("dir".to_string()),
+        ),
+        (GOINKYO_TOKEN.to_string(), BrigadeRole::Goinkyo, None),
+    ];
+    stage_brigade(&mut state, &app, 1, &members, &BrigadeConfig::default());
+    assert!(!state.goinkyo_pane.contains_key(&1));
     let cmds = send(&mut state, &mut app, awaiting(), t);
     assert!(
         cmds.iter()
