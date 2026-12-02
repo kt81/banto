@@ -5252,14 +5252,14 @@ fn log_input(file: &mut Option<std::fs::File>, message: &str) {
 const SLOW_ITERATION_THRESHOLD: Duration = Duration::from_millis(15);
 
 /// Open the diagnostic stage-timing log when `BANTO_STAGE_LOG` is set — same
-/// house pattern as [`open_input_log`] (and `BANTO_VERIFY_CACHE`,
-/// `provider::cache`): env var names the file, append mode, best-effort
-/// open. Unlike `BANTO_INPUT_LOG`, this one is never written to per key —
-/// only per iteration whose stages summed past [`SLOW_ITERATION_THRESHOLD`]
-/// — precisely so this instrument does not become a second version of the
-/// self-reference risk `log_input` already carries (unbuffered synchronous
-/// `File` I/O on this same thread, twice a key): logging only above
-/// threshold means it cannot fire at burst rates the way `log_input` does.
+/// house pattern as [`open_input_log`]: env var names the file, append mode,
+/// best-effort open. Unlike `BANTO_INPUT_LOG`, this one is never written to
+/// per key — only per iteration whose stages summed past
+/// [`SLOW_ITERATION_THRESHOLD`] — precisely so this instrument does not
+/// become a second version of the self-reference risk `log_input` already
+/// carries (unbuffered synchronous `File` I/O on this same thread, twice a
+/// key): logging only above threshold means it cannot fire at burst rates the
+/// way `log_input` does.
 fn open_stage_log() -> Option<std::fs::File> {
     let path = std::env::var_os("BANTO_STAGE_LOG")?;
     std::fs::OpenOptions::new()
@@ -5493,9 +5493,7 @@ fn should_present(
 }
 
 /// Stage name and duration only — no keystroke content, no paths, no
-/// payload, the same discretion `banto_io::provider::cache`'s own
-/// verification log already exercises (path-only on divergence, never
-/// parsed content).
+/// payload.
 ///
 /// A second line, breaking `tick` down into `TickTimings`' fields, is
 /// emitted only when `tick` is the largest of the six `StageTimings`
