@@ -1600,7 +1600,10 @@ pub struct EmporiumState {
     /// synthetic key) or needed the [`PendingMembership::DismissWorker`]
     /// round trip first — and taken by [`update_worker_dismissed`] once
     /// `Event::WorkerDismissed` of the brigade [`Self::pending_dismiss_member`]
-    /// names lands; another brigade's result leaves it alone.
+    /// names lands; another brigade's result leaves it alone. One slot per
+    /// process, so a brigade has one dismissal in flight at a time: a second
+    /// confirm for it is refused (`dismissal_in_flight`), since the result
+    /// could not say which of the two it answers.
     pending_dismiss: Option<SessionKey>,
     /// The `(brigade, token)` that dismissal will remove from the store,
     /// stashed beside [`Self::pending_dismiss`] where the intent is built.
@@ -4089,6 +4092,30 @@ fn arrow_target(
     }
 }
 
+/// What a fire-and-forget store write was saving, so that
+/// [`Event::PreferenceSaveFailed`] can say which one did not land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SavedPreference {
+    Pin,
+    BrigadeLayout,
+    SidebarWidth,
+    BellWhenFocused,
+    LastWorkerAgent,
+}
+
+impl SavedPreference {
+    /// The words the status line uses for it.
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Pin => "the pin",
+            Self::BrigadeLayout => "the brigade layout",
+            Self::SidebarWidth => "the sidebar width",
+            Self::BellWhenFocused => "the bell setting",
+            Self::LastWorkerAgent => "the last Worker agent",
+        }
+    }
+}
+
 /// A store operation the shell executes, reusing the store's existing
 /// transactional functions — an intent, not a SQL statement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4131,8 +4158,9 @@ pub enum StoreIntent {
         session_id: String,
     },
     /// Persist a brigade's arrangement preferences: the whole snapshot, in one
-    /// transaction (`Store::save_brigade_layout`). Fire and forget, like a
-    /// pin: a failed write loses a preference, not the session.
+    /// transaction (`Store::save_brigade_layout`). Nobody waits on it, like a
+    /// pin: a failed write loses a preference, not the session, and says so on
+    /// the status line ([`Event::PreferenceSaveFailed`]).
     SaveBrigadeLayout {
         brigade_id: BrigadeId,
         layout: StoredLayout,
@@ -4911,6 +4939,16 @@ pub enum Event {
         token: MemberToken,
         ok: bool,
     },
+    /// A write the shell does not wait on (`SetPin`, `SaveBrigadeLayout`,
+    /// `SaveSidebarWidth`, `SaveBellWhenFocused`, `SaveLastWorkerAgent`) did not
+    /// land. Only a failure is answered; a write that worked says nothing. The
+    /// state is not rolled back and nothing is retried: the value on screen is the
+    /// operator's, and what failed is only that it will not be there after a
+    /// restart (`persist_preferences` writes the next change in full).
+    PreferenceSaveFailed {
+        what: SavedPreference,
+        err: String,
+    },
     BrigadeFormed {
         director_row_id: String,
         name: String,
@@ -5196,6 +5234,10 @@ pub fn update(
                 ),
                 now,
             );
+            Vec::new()
+        }
+        Event::PreferenceSaveFailed { what, err } => {
+            state.set_status(format!("failed to save {}: {err}", what.noun()), now);
             Vec::new()
         }
         Event::ArchiveDone { title, result } => {
@@ -8068,6 +8110,26 @@ fn confirm_close_planner_modal(state: &mut EmporiumState, app: &mut App) -> Vec<
     vec![Cmd::Store(StoreIntent::ClosePlanner { brigade_id })]
 }
 
+/// The line that turns a second dismissal away, when one has been sent to the
+/// store and not answered ([`EmporiumState::pending_dismiss_member`] is set at
+/// the moment its intent is built, and taken by its answer). A confirm still on
+/// its membership round trip has sent nothing, so it does not count. Only a
+/// dismissal of the same brigade conflicts, because an answer is told from
+/// another brigade's by the brigade it carries; `brigade` is the second one's
+/// brigade. `None` is a row not on stage, whose brigade only the membership round
+/// trip will say: nothing is known to conflict, and the answer to that round trip
+/// asks again with the brigade in hand.
+fn dismissal_in_flight(state: &EmporiumState, brigade: Option<BrigadeId>) -> Option<String> {
+    let (brigade_id, token) = state.pending_dismiss_member.as_ref()?;
+    if brigade != Some(*brigade_id) {
+        return None;
+    }
+    Some(format!(
+        "{} is still being dismissed \u{2014} dismiss this one once that is done",
+        state.member_call(Some(*brigade_id), token)
+    ))
+}
+
 fn confirm_kill_modal(state: &mut EmporiumState, app: &mut App) -> Vec<Cmd> {
     let Some(Modal::ConfirmKill { key, dismisses, .. }) = app.modal() else {
         return Vec::new();
@@ -8077,6 +8139,19 @@ fn confirm_kill_modal(state: &mut EmporiumState, app: &mut App) -> Vec<Cmd> {
     app.close_modal();
     if !dismiss {
         return kill_pane(state, key).into_iter().collect();
+    }
+    // `WorkerDismissed` names the brigade and not the member, so a second
+    // dismissal of the same brigade sent before the first has answered could not
+    // be told from it when its answer came back: the first answer would remove
+    // the second's pane and the second would be dropped, leaving the first
+    // Worker's tile on stage with its row gone. One in flight at a time.
+    let brigade = key
+        .worker_identity()
+        .map(|(brigade_id, _)| brigade_id)
+        .or_else(|| state.member_brigades.get(&key).copied());
+    if let Some(busy) = dismissal_in_flight(state, brigade) {
+        state.status = Some(busy);
+        return Vec::new();
     }
     state.pending_dismiss = Some(key.clone());
     state.pending_dismiss_member = None;
@@ -8159,6 +8234,14 @@ fn update_membership_resolved(
         // "guess".
         return match membership {
             Some((brigade_id, token, BrigadeRole::Worker | BrigadeRole::Goinkyo)) => {
+                // A dismissal of this brigade sent while this one was on its
+                // round trip holds the slot now, and this answer would take it
+                // over (see `confirm_kill_modal`). The slot's entries are that
+                // dismissal's and are left alone.
+                if let Some(busy) = dismissal_in_flight(state, Some(brigade_id)) {
+                    state.status = Some(busy);
+                    return Vec::new();
+                }
                 state.pending_dismiss_member = Some((brigade_id, token.clone()));
                 vec![Cmd::Store(StoreIntent::DismissWorker { brigade_id, token })]
             }
@@ -9919,8 +10002,21 @@ fn commit_drag(state: &mut EmporiumState, boundary: &Boundary, position: u16) {
             // Every *expanded* stack member's weight becomes the height it ends
             // up with, so a later window resize scales the whole expanded
             // stack as dragged rather than only the two tiles that moved.
-            // A collapsed member keeps the weight it has: its strip height is
-            // not a height it chose.
+            // A collapsed member's strip height is not a height it chose, so
+            // that is not what it is given; but the weight it has may be on the
+            // scale of some earlier size of the terminal, and beside neighbours
+            // now counted in rows it would open as a sliver or a slab. It keeps
+            // its share instead: its weight is scaled by what the expanded
+            // members' weights just were scaled by.
+            let old_weights: HashMap<SessionKey, u16> = match &state.stage {
+                Stage::Brigade { panes, .. } => panes
+                    .iter()
+                    .skip(1)
+                    .cloned()
+                    .zip(state.stack_weights())
+                    .collect(),
+                _ => HashMap::new(),
+            };
             let mut heights: Vec<(SessionKey, u16)> = geometry
                 .tiles
                 .iter()
@@ -9939,10 +10035,37 @@ fn commit_drag(state: &mut EmporiumState, boundary: &Boundary, position: u16) {
                 heights[i].1 = upper;
                 heights[i + 1].1 = together.saturating_sub(upper);
             }
+            let old_sum: u32 = heights
+                .iter()
+                .map(|(key, _)| u32::from(old_weights.get(key).copied().unwrap_or(1)))
+                .sum();
+            let new_sum: u32 = heights
+                .iter()
+                .map(|(_, height)| u32::from(*height.max(&1)))
+                .sum();
+            let collapsed: Vec<SessionKey> = geometry
+                .tiles
+                .iter()
+                .zip(&geometry.collapsed)
+                .skip(1)
+                .filter(|(_, collapsed)| **collapsed)
+                .map(|((key, _), _)| key.clone())
+                .collect();
             let layout = state.brigade_layouts.entry(*brigade).or_default();
             for (key, height) in heights {
                 if let Some(token) = state.member_tokens.get(&key) {
                     layout.row_weights.insert(token.clone(), height.max(1));
+                }
+            }
+            if old_sum > 0 && new_sum > 0 {
+                for key in collapsed {
+                    let Some(token) = state.member_tokens.get(&key) else {
+                        continue;
+                    };
+                    if let Some(weight) = layout.row_weights.get_mut(token) {
+                        let scaled = (u32::from(*weight) * new_sum + old_sum / 2) / old_sum;
+                        *weight = u16::try_from(scaled).unwrap_or(u16::MAX).max(1);
+                    }
                 }
             }
         }
@@ -10143,7 +10266,20 @@ fn update_spawned(
                 .member_tokens
                 .get(&key)
                 .is_some_and(|token| token != DIRECTOR_TOKEN);
-        if closing || disbanded_worker {
+        // A Goinkyo's or a Planner's pane whose guard entry is gone or names
+        // another pane: its consultation or its Plan ended while the open was in
+        // flight. That release hung up a key with no handle yet (a no-op), and
+        // the entry it removed was the last thing that knew whose this pane is.
+        let ended_role = matches!(pending, PendingOpen::BrigadeMember { .. })
+            && state
+                .member_tokens
+                .get(&key)
+                .is_some_and(|token| match token.as_str() {
+                    GOINKYO_TOKEN => state.goinkyo_pane.get(brigade_id) != Some(&key),
+                    PLANNER_TOKEN => state.planner_pane.get(brigade_id) != Some(&key),
+                    _ => false,
+                });
+        if closing || disbanded_worker || ended_role {
             if closing && matches!(pending, PendingOpen::BrigadeDirector { .. }) {
                 state
                     .member_tokens
@@ -23103,7 +23239,8 @@ mod tests {
     }
 
     #[test]
-    fn a_row_drag_across_a_collapsed_tile_rewrites_only_the_expanded_weights() {
+    fn a_row_drag_across_a_collapsed_tile_writes_heights_for_the_expanded_and_rescales_the_collapsed()
+     {
         let (mut state, mut app, brigade, now) = drag_fixture(3);
         let mut layout = BrigadeLayout::default();
         layout.row_weights.insert("worker-1".to_string(), 1);
@@ -23135,8 +23272,10 @@ mod tests {
 
         let weights = layout_of(&state).row_weights;
         assert_eq!(
-            weights["worker-2"], 99,
-            "the collapsed member keeps its own"
+            weights["worker-2"],
+            (99 * (w1.height + w3.height)).div_ceil(2),
+            "the collapsed member keeps its share: 99 against the two expanded ones' 1 + 1, \
+             now counted in rows"
         );
         assert_eq!(weights["worker-1"], w1.height + 3);
         assert_eq!(weights["worker-3"], w3.height - 3);
@@ -23144,6 +23283,39 @@ mod tests {
             tile_of(&state, "w2").height,
             strip.height,
             "the strip did not change"
+        );
+    }
+
+    #[test]
+    fn a_tile_opened_after_a_drag_it_sat_out_gets_the_share_it_had_before() {
+        // The stored weights are on the scale of the rows they were dragged at,
+        // which the terminal's size has since left behind (4 each here, against
+        // tiles some 13 rows high). A drag writes the heights of the tiles on
+        // screen as their weights, so a collapsed tile that kept its old number
+        // would come back a sliver beside neighbours now counted in rows.
+        let (mut state, mut app, brigade, now) = drag_fixture(3);
+        let mut layout = BrigadeLayout::default();
+        for token in ["worker-1", "worker-2", "worker-3"] {
+            layout.row_weights.insert(token.to_string(), 4);
+        }
+        state.brigade_layouts.insert(1, layout);
+        let before = tile_of(&state, "w3").height;
+
+        set_collapse(&mut state, &["worker-3"], None);
+        let boundary = Boundary::Stack {
+            brigade: 1,
+            above: key_of("w1"),
+            below: key_of("w2"),
+        };
+        let start = handle_of(&state, &boundary).position;
+        drag_to(&mut state, &mut app, &brigade, &boundary, start + 1, now);
+        release_at(&mut state, &mut app, &brigade, &boundary, start + 1, now);
+
+        set_collapse(&mut state, &[], None);
+        let after = tile_of(&state, "w3").height;
+        assert!(
+            after.abs_diff(before) <= 2,
+            "w3 was {before} rows high and opens {after} rows high"
         );
     }
 
@@ -28279,6 +28451,36 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_preference_write_says_which_one_on_the_status_line() {
+        for (what, noun) in [
+            (SavedPreference::Pin, "the pin"),
+            (SavedPreference::BrigadeLayout, "the brigade layout"),
+            (SavedPreference::SidebarWidth, "the sidebar width"),
+            (SavedPreference::BellWhenFocused, "the bell setting"),
+            (SavedPreference::LastWorkerAgent, "the last Worker agent"),
+        ] {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let mut app = app_with(vec![]);
+            let brigade = brigade_config();
+            let cmds = update(
+                &mut state,
+                &mut app,
+                &brigade,
+                Event::PreferenceSaveFailed {
+                    what,
+                    err: "database is locked".to_string(),
+                },
+                test_instant(),
+            );
+            assert!(cmds.is_empty(), "nothing is retried: {cmds:?}");
+            assert_eq!(
+                state.status.as_deref(),
+                Some(format!("failed to save {noun}: database is locked").as_str())
+            );
+        }
+    }
+
+    #[test]
     fn archive_done_failure_sets_status_but_still_reloads() {
         let mut state = EmporiumState::new(PrefixKey::default());
         let mut app = app_with(vec![]);
@@ -28961,6 +29163,158 @@ mod tests {
             "a released guard must allow exactly one more spawn: {second:?}"
         );
         assert!(state.goinkyo_pane.contains_key(&6));
+    }
+
+    #[test]
+    fn a_goinkyo_whose_consultation_ended_while_its_spawn_was_in_flight_is_ended_when_it_lands() {
+        // The consultation is dismissed after the open was issued and before the
+        // shell reported it. The release finds no handle to hang up, and the guard
+        // entry it removes is the last thing that knew whose the pane would be; the
+        // spawn that then lands has no consultation. Left alone it would sit as a
+        // pane with no row, and the next consultation's own spawn would be held off
+        // by it.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let brigade = brigade_config();
+        let key = SessionKey::new_worker(6, "goinkyo");
+
+        let opened = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            awaiting_spawn(6),
+            test_instant(),
+        );
+        assert!(matches!(opened.as_slice(), [Cmd::OpenEmbedded { .. }]));
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::GoinkyoAwaitingSpawn {
+                observation: GoinkyoObservation::NoGoinkyo { brigade_id: 6 },
+            },
+            test_instant(),
+        );
+        assert!(!state.goinkyo_pane.contains_key(&6));
+
+        let landed = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: key.clone(),
+                agent: Some(AgentKind::ClaudeCode),
+            },
+            test_instant(),
+        );
+        assert!(
+            landed
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { key: ended } if *ended == key)),
+            "the pane of an ended consultation is ended: {landed:?}"
+        );
+    }
+
+    #[test]
+    fn a_goinkyo_whose_guard_names_its_pane_is_not_ended_when_it_lands() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let brigade = brigade_config();
+        let key = SessionKey::new_worker(6, "goinkyo");
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            awaiting_spawn(6),
+            test_instant(),
+        );
+
+        let landed = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: key.clone(),
+                agent: Some(AgentKind::ClaudeCode),
+            },
+            test_instant(),
+        );
+        assert!(
+            !landed
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { .. })),
+            "{landed:?}"
+        );
+        assert!(state.screens.contains_key(&key));
+    }
+
+    #[test]
+    fn a_planner_closed_while_its_spawn_was_in_flight_is_ended_when_it_lands() {
+        // The Planner's pane is released by the same bookkeeping (`planner_pane`),
+        // and the same gap: its guard entry is gone when the open it issued lands.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let brigade = brigade_config();
+        let key = SessionKey::new_worker(6, PLANNER_TOKEN);
+        state
+            .member_tokens
+            .insert(key.clone(), PLANNER_TOKEN.to_string());
+        state.member_brigades.insert(key.clone(), 6);
+        state.pending_opens.insert(
+            key.clone(),
+            PendingOpen::BrigadeMember {
+                brigade_id: 6,
+                first_turn: None,
+            },
+        );
+
+        let landed = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: key.clone(),
+                agent: Some(AgentKind::ClaudeCode),
+            },
+            test_instant(),
+        );
+        assert!(
+            landed
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { key: ended } if *ended == key)),
+            "{landed:?}"
+        );
+
+        // With its guard entry in place the same landing is left alone.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        state
+            .member_tokens
+            .insert(key.clone(), PLANNER_TOKEN.to_string());
+        state.member_brigades.insert(key.clone(), 6);
+        state.planner_pane.insert(6, key.clone());
+        state.pending_opens.insert(
+            key.clone(),
+            PendingOpen::BrigadeMember {
+                brigade_id: 6,
+                first_turn: None,
+            },
+        );
+        let landed = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: key.clone(),
+                agent: Some(AgentKind::ClaudeCode),
+            },
+            test_instant(),
+        );
+        assert!(
+            !landed
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { .. })),
+            "{landed:?}"
+        );
     }
 
     #[test]
@@ -31046,6 +31400,132 @@ mod tests {
         assert_eq!(
             state.pending_dismiss_member,
             Some((1, "worker-5".to_string()))
+        );
+    }
+
+    fn confirm_dismissal_of(
+        state: &mut EmporiumState,
+        app: &mut App,
+        token: &str,
+        now: Instant,
+    ) -> Vec<Cmd> {
+        let key = SessionKey::new_worker(1, token);
+        app.open_confirm_kill_modal(
+            key.as_str().to_string(),
+            token.to_string(),
+            Some(token.to_string()),
+        );
+        update(
+            state,
+            app,
+            &brigade_config(),
+            Event::Input(InputEvent::Key(KeyEvent::new(
+                KeyCode::Enter,
+                Modifiers::NONE,
+            ))),
+            now,
+        )
+    }
+
+    fn dismisses(cmds: &[Cmd], token: &str) -> bool {
+        cmds.iter().any(|cmd| {
+            matches!(
+                cmd,
+                Cmd::Store(StoreIntent::DismissWorker { brigade_id: 1, token: asked }) if asked == token
+            )
+        })
+    }
+
+    #[test]
+    fn a_second_dismissal_confirmed_while_the_first_is_in_flight_is_refused() {
+        // `WorkerDismissed` names a brigade and nothing else, so two of one
+        // brigade in flight at once cannot be told apart when they come back: the
+        // first answer would remove the second's pane and the second answer, with
+        // the slot spent, would be dropped, leaving the first Worker's tile on
+        // stage after its row was gone. The second confirm is therefore turned
+        // away, with a line, until the first has answered.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let now = test_instant();
+
+        let first = confirm_dismissal_of(&mut state, &mut app, "worker-1", now);
+        assert!(dismisses(&first, "worker-1"), "{first:?}");
+
+        let second = confirm_dismissal_of(&mut state, &mut app, "worker-2", now);
+        assert!(
+            second.is_empty(),
+            "the second dismissal is not sent: {second:?}"
+        );
+        assert_eq!(
+            state.pending_dismiss,
+            Some(SessionKey::new_worker(1, "worker-1")),
+            "the first one's slot is untouched"
+        );
+        assert_eq!(
+            state.pending_dismiss_member,
+            Some((1, "worker-1".to_string()))
+        );
+        let said = state.status.clone().unwrap_or_default();
+        assert!(
+            said.contains("worker-1") && said.contains("still being dismissed"),
+            "{said:?}"
+        );
+
+        // The first answer frees the slot, and the same confirm now goes through.
+        update(&mut state, &mut app, &brigade_config(), dismissed(1), now);
+        assert!(state.pending_dismiss_member.is_none());
+        let again = confirm_dismissal_of(&mut state, &mut app, "worker-2", now);
+        assert!(dismisses(&again, "worker-2"), "{again:?}");
+    }
+
+    #[test]
+    fn a_dismissal_whose_membership_answer_comes_back_behind_another_is_not_sent() {
+        // The same overlap by the other road: `worker-1`'s confirm is still on its
+        // membership round trip (its key is a session id, not a placeholder) when
+        // a placeholder-keyed `worker-2` is confirmed and sent. The late answer
+        // must not take over the slot `worker-2` holds.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![row("w1")]);
+        let brigade = brigade_config();
+        let now = test_instant();
+        app.open_confirm_kill_modal("w1".to_string(), "w1".to_string(), Some("w1".to_string()));
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Input(InputEvent::Key(KeyEvent::new(
+                KeyCode::Enter,
+                Modifiers::NONE,
+            ))),
+            now,
+        );
+        assert!(state.pending_membership.is_some(), "waiting on membership");
+
+        let second = confirm_dismissal_of(&mut state, &mut app, "worker-2", now);
+        assert!(dismisses(&second, "worker-2"), "{second:?}");
+
+        let late = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::MembershipResolved {
+                session_id: "w1".to_string(),
+                membership: Some((1, "worker-1".to_string(), BrigadeRole::Worker)),
+                members: None,
+                layout: None,
+                names: Vec::new(),
+            },
+            now,
+        );
+        assert!(!dismisses(&late, "worker-1"), "{late:?}");
+        assert_eq!(
+            state.pending_dismiss_member,
+            Some((1, "worker-2".to_string())),
+            "worker-2 keeps its slot"
+        );
+        assert_eq!(
+            state.pending_dismiss,
+            Some(SessionKey::new_worker(1, "worker-2"))
         );
     }
 

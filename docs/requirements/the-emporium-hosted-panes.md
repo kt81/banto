@@ -316,7 +316,9 @@ once on leaving that state. A collapsed tile is not focusable (the focus ring, F
 arrows skip it; the pane number opens it first); its label still moves it. A collapsed
 tile's child is not resized, since a repaint into a grid of a row or two would wreck the
 screen the operator comes back to; it is sized when it opens. The row resize handle lies
-between expanded neighbours and rewrites only their weights. **Putting the sizes back**
+between expanded neighbours and writes the heights they end up with as their weights; a
+collapsed tile's weight is scaled by the same factor, so it opens at the share it had
+rather than at a stale number from some earlier terminal size. **Putting the sizes back**
 (prefix + `=`, from the sidebar or a pane, on a staged brigade). Forgets every row weight
 the layout holds for the brigade — staged members' and off-stage ones' alike, so a member
 reopened later brings no old height back — and returns the master share and the collapsed

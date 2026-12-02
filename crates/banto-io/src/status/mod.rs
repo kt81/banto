@@ -180,11 +180,14 @@ pub fn entry_is_alive(entry: &LiveSession, probe: &dyn ProcessProbe) -> bool {
 /// that stayed in would stop the relay for good.
 ///
 /// A `waiting` session is not idle for the relay whatever it is waiting for,
-/// `"dialog open"` included: a nudge is typed text and an Enter, and typed into
-/// an open dialog its Enter would choose something, so its mail waits. This is
-/// the only place the relay reads the raw status, so that rule cannot come apart
-/// from the others. (What a dialog leaves unknown for the *quiet bell* is a
-/// separate question, [`claude_quiescence`]'s.)
+/// `"dialog open"` included: it is waiting on the operator, and its mail waits
+/// with it. A wake is not typed (the `asyncRewake` waiter exits 2 and Claude
+/// Code starts a turn), so it cannot answer the dialog; the reason is that
+/// nothing has measured what Claude Code does with a rewake while a dialog is up,
+/// and the operator's open decision is not the place to find out with real mail.
+/// This is the only place the relay reads the raw status, so that rule
+/// cannot come apart from the others. (What a dialog leaves unknown for the
+/// *quiet bell* is a separate question, [`claude_quiescence`]'s.)
 pub fn claude_nudgeable(
     live: &[LiveSession],
     session_id: &str,

@@ -52,8 +52,8 @@ use banto_core::config::{
 use banto_core::engine::{
     self, Axis, BellCause, BrigadeNameFacts, ButtonKind, Cmd, EmporiumState, Event, Focus, Ghost,
     GoinkyoLook, GoinkyoRow, GroupJoinTargetData, LiveStatus, PlannerLook, PrefixKey,
-    RelayObservation, SessionKey, SpawnRefusal, StoreIntent, brigade_label, decide_goinkyo,
-    decide_planner,
+    RelayObservation, SavedPreference, SessionKey, SpawnRefusal, StoreIntent, brigade_label,
+    decide_goinkyo, decide_planner,
 };
 #[cfg(test)]
 use banto_core::engine::{GoinkyoObservation, GoinkyoSpawnCandidate};
@@ -2082,6 +2082,22 @@ fn log_notice_after_commit(
     }
 }
 
+/// The answer to a write nobody waits on: nothing when it landed, one event
+/// naming it when it did not, so the status line can say so. The terminal is in
+/// raw mode here and a lost preference is not worth a screen of its own.
+fn unwaited_write<E: std::fmt::Display>(
+    what: SavedPreference,
+    result: Result<(), E>,
+) -> Vec<Event> {
+    match result {
+        Ok(()) => Vec::new(),
+        Err(err) => vec![Event::PreferenceSaveFailed {
+            what,
+            err: err.to_string(),
+        }],
+    }
+}
+
 fn execute_store_intent_with(
     intent: StoreIntent,
     store: &RefCell<Store>,
@@ -2104,12 +2120,12 @@ fn execute_store_intent_with(
         StoreIntent::SetPin { id, pinned } => {
             let store = store.borrow();
             let session_id = SessionId(id);
-            let _ = if pinned {
+            let result = if pinned {
                 store.pin(&session_id)
             } else {
                 store.unpin(&session_id)
             };
-            Vec::new()
+            unwaited_write(SavedPreference::Pin, result)
         }
         StoreIntent::Archive { id, title } => {
             let result = store
@@ -2213,21 +2229,21 @@ fn execute_store_intent_with(
                 names,
             }]
         }
-        // Preferences are written the way a pin is: fire and forget, nothing
-        // reported on failure. The arrangement is memory-first and rewritten in
-        // full on its next change, so a failed write costs at most one restart's
-        // worth of arrangement, not a session.
+        // Preferences are written the way a pin is: nobody waits on the write,
+        // and a failure is one status line (`unwaited_write`). The arrangement
+        // is memory-first and rewritten in full on its next change, so a failed
+        // write costs at most one restart's worth of arrangement, not a session.
         StoreIntent::SaveBrigadeLayout { brigade_id, layout } => {
-            let _ = store.borrow_mut().save_brigade_layout(brigade_id, &layout);
-            Vec::new()
+            let result = store.borrow_mut().save_brigade_layout(brigade_id, &layout);
+            unwaited_write(SavedPreference::BrigadeLayout, result)
         }
         StoreIntent::SaveSidebarWidth { width } => {
-            let _ = store.borrow().set_sidebar_width(width);
-            Vec::new()
+            let result = store.borrow().set_sidebar_width(width);
+            unwaited_write(SavedPreference::SidebarWidth, result)
         }
         StoreIntent::SaveBellWhenFocused { on } => {
-            let _ = store.borrow().set_bell_when_focused(on);
-            Vec::new()
+            let result = store.borrow().set_bell_when_focused(on);
+            unwaited_write(SavedPreference::BellWhenFocused, result)
         }
         // Conditional on the sequence, so an answer to an older request never
         // wipes a newer one; a failed write is silent, and the core has already
@@ -2294,8 +2310,8 @@ fn execute_store_intent_with(
         }
         // A failed write loses a preference, not the brigade.
         StoreIntent::SaveLastWorkerAgent { agent } => {
-            let _ = store.borrow().set_last_worker_agent(agent);
-            Vec::new()
+            let result = store.borrow().set_last_worker_agent(agent);
+            unwaited_write(SavedPreference::LastWorkerAgent, result)
         }
         StoreIntent::FormBrigade {
             director_row_id,
@@ -2951,9 +2967,7 @@ struct CodexReads<'a> {
 /// reason, a dialog included) as well as `busy` — see
 /// [`banto_io::status::LIVE_STATUS_WAITING`]'s own doc for the measurement
 /// behind it. Before this, `!= Some("busy")` alone counted a pending human
-/// decision as idle, which let a relay nudge's text land in the middle of
-/// that decision instead of the member's own input — the defect this fix
-/// closes.
+/// decision as idle, and the relay woke a member over it.
 ///
 /// Codex has no equivalent exclusion, and cannot cheaply get one:
 /// `codex_activity::is_thread_idle` reads the rollout's own `task_started`/
@@ -11250,6 +11264,81 @@ mod tests {
         assert!(
             matches!(events.as_slice(), [Event::ClaudeWakeIssued { brigade_id: id, token, ok: false }] if *id == brigade_id && token == "worker-1")
         );
+    }
+
+    #[test]
+    fn an_unwaited_write_that_fails_comes_back_as_an_event_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = Store::open(&path).unwrap();
+        let brigade_id = store.create_brigade("cell").unwrap();
+        let store = RefCell::new(store);
+        let intents = || {
+            [
+                (
+                    SavedPreference::Pin,
+                    StoreIntent::SetPin {
+                        id: "s1".to_string(),
+                        pinned: true,
+                    },
+                ),
+                (
+                    SavedPreference::Pin,
+                    StoreIntent::SetPin {
+                        id: "s1".to_string(),
+                        pinned: false,
+                    },
+                ),
+                (
+                    SavedPreference::BrigadeLayout,
+                    StoreIntent::SaveBrigadeLayout {
+                        brigade_id,
+                        layout: Default::default(),
+                    },
+                ),
+                (
+                    SavedPreference::SidebarWidth,
+                    StoreIntent::SaveSidebarWidth { width: 30 },
+                ),
+                (
+                    SavedPreference::BellWhenFocused,
+                    StoreIntent::SaveBellWhenFocused { on: true },
+                ),
+                (
+                    SavedPreference::LastWorkerAgent,
+                    StoreIntent::SaveLastWorkerAgent {
+                        agent: AgentKind::Codex,
+                    },
+                ),
+            ]
+        };
+        for (_, intent) in intents() {
+            assert!(
+                execute_store_intent(intent, &store).is_empty(),
+                "a write that lands says nothing"
+            );
+        }
+
+        // What a locked or full database does, without waiting out the 5 s
+        // busy timeout: a trigger refuses each write the same way.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER no_pin BEFORE INSERT ON pins BEGIN SELECT RAISE(ABORT, 'synthetic'); END;
+             CREATE TRIGGER no_unpin BEFORE DELETE ON pins BEGIN SELECT RAISE(ABORT, 'synthetic'); END;
+             CREATE TRIGGER no_prefs BEFORE INSERT ON ui_prefs BEGIN SELECT RAISE(ABORT, 'synthetic'); END;
+             CREATE TRIGGER no_layout BEFORE UPDATE ON brigades BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
+        )
+        .unwrap();
+        // The unpin needs a row to delete for its trigger to fire.
+        conn.execute_batch("DROP TRIGGER no_pin; INSERT INTO pins (session_id, pinned_at_ms) VALUES ('s1', 0); CREATE TRIGGER no_pin BEFORE INSERT ON pins BEGIN SELECT RAISE(ABORT, 'synthetic'); END;")
+            .unwrap();
+        for (what, intent) in intents() {
+            let events = execute_store_intent(intent.clone(), &store);
+            assert!(
+                matches!(events.as_slice(), [Event::PreferenceSaveFailed { what: w, err }] if *w == what && err.contains("synthetic")),
+                "{intent:?} came back as {events:?}"
+            );
+        }
     }
 
     #[test]

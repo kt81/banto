@@ -220,6 +220,7 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::CodexCatalogRead { .. } => "CodexCatalogRead",
         Event::CodexMessageQueued { .. } => "CodexMessageQueued",
         Event::ClaudeWakeIssued { .. } => "ClaudeWakeIssued",
+        Event::PreferenceSaveFailed { .. } => "PreferenceSaveFailed",
         Event::BrigadeFormed { .. } => "BrigadeFormed",
         Event::WorkerAdded { .. } => "WorkerAdded",
         Event::Disbanded { .. } => "Disbanded",
@@ -271,6 +272,7 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::CodexCatalogRead { .. }
         | Event::CodexMessageQueued { .. }
         | Event::ClaudeWakeIssued { .. }
+        | Event::PreferenceSaveFailed { .. }
         | Event::BrigadeFormed { .. }
         | Event::WorkerAdded { .. }
         | Event::Disbanded { .. }
@@ -459,6 +461,7 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::CodexCatalogRead { .. }
         | Event::CodexMessageQueued { .. }
         | Event::ClaudeWakeIssued { .. }
+        | Event::PreferenceSaveFailed { .. }
         | Event::MemberSessionRecorded { .. }
         | Event::Tick { .. }
         | Event::QuiescenceSampled { .. }
