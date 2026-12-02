@@ -614,8 +614,8 @@ brigade is closing). Unread mail stays unread, so a reopened brigade can start
 working by itself, exactly as after a restart.
 
 Two gestures ask. Prefix-`x` on the Director's tile; and `x` on the Director's row
-in the list, which also reaches a brigade that is off stage or whose Director's
-session was missing during staging — it needs only that some pane of the brigade is hosted, and says so
+in the list, which also reaches a brigade that is off stage or whose Director has
+no pane — it needs only that some pane of the brigade is hosted, and says so
 in the status line when none is. The list's `x` learns whether a row is a Director's
 from the same membership read Enter and `B` use. The confirmation is its own
 dialog: it says how many sessions end and names the ones not known to be idle, by
@@ -737,9 +737,26 @@ no minimum pane age. Exits banto requested,
 including closing, disbanding, quitting and rewiring, do not trigger this rule.
 A Director that is the only pane, with none still opening, ends as an ordinary
 session. If its open fails while other panes are hosted or still opening, banto
-closes those panes too. If staging cannot
-find the Director's session row at all, it still counts as missing and does not
-trigger this rule; deciding that before opening the other panes is separate work.
+closes those panes too. Staging never meets a Director with no row in the
+list: activating a brigade starts from the Director's own row, which is looked up
+before staging runs, and the roster's Director is that row. Staging still refuses,
+before it writes the member order or opens anything, a brigade whose Director has
+no live pane, no open in flight and no row, with a status line and nothing else
+touched (a Goinkyo's session is not cleared, and a Planner's refused launch is not
+lifted). That is a guard, not a path anything takes today.
+
+**A brigade whose Director's session left the list (2026-12-02).** Such a brigade
+can be neither opened, closed nor disbanded, because the Director's row is the way
+in to each, and nothing shows it. One was found on 2026-12-02, made in August, with
+the transcripts of all its members gone: Claude Code deletes a transcript left
+unused for `cleanupPeriodDays` (30 days by default; it cannot be turned off, only
+raised). Nothing is built for it. What is lost is the Director's conversation,
+which banto cannot bring back, and a placeholder row that would give B and `F5` a
+way in would be a row that is not a session, which every row feature would then
+have to handle. The retention is a Claude setting, and banto never writes there.
+banto never closes, disbands or rewrites a brigade because its Director's row is
+absent: a row can be missing for one run (another agent home, a disabled product,
+a failed read) without being gone.
 
 **A pane whose output is lost.** The pane's output stream can end without the
 process having: the reader thread stops on any read error, and ConPTY and Unix

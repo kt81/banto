@@ -8748,6 +8748,41 @@ fn refuse_while_closing(state: &mut EmporiumState, app: &App, brigade_id: Brigad
     true
 }
 
+/// Whether the roster's Director can be neither shown nor opened: no live pane,
+/// no open in flight, and no row in the list to resume it from. Without this
+/// the loop would count the Director as `missing` and stage the others under a
+/// Director that is not there, and the rule that closes a brigade whose
+/// Director's pane ended on its own would have nothing to fire on. A roster
+/// with no Director entry is not judged here.
+///
+/// The one caller reaches staging only after the row of the session just
+/// activated has been found (`update_membership_resolved`), and the roster's
+/// Director is that row, so this does not fire there today. It keeps staging
+/// from depending on that check staying where it is.
+fn director_is_unreachable(
+    state: &EmporiumState,
+    app: &App,
+    brigade_id: BrigadeId,
+    members: &[(MemberToken, BrigadeRole, Option<String>)],
+) -> bool {
+    let Some((token, _, session_id)) = members
+        .iter()
+        .find(|(_, role, _)| *role == BrigadeRole::Director)
+    else {
+        return false;
+    };
+    if !live_panes_of(state, brigade_id, token).is_empty() {
+        return false;
+    }
+    let Some(session_id) = session_id.as_deref() else {
+        return true;
+    };
+    !state
+        .pending_opens
+        .contains_key(&SessionKey::from_id(session_id))
+        && app.row_for_id(session_id).is_none()
+}
+
 /// Stage brigade `brigade_id`: `members` is its full roster (token, role,
 /// session id if known), already fetched by the shell alongside the
 /// membership resolution that led here. A member whose row is already
@@ -8755,8 +8790,9 @@ fn refuse_while_closing(state: &mut EmporiumState, app: &App, brigade_id: Brigad
 /// embedded yet gets an `OpenEmbedded` request; a Worker with no resolved
 /// session id yet (still awaiting discovery, or its process is gone) is
 /// respawned fresh under its same token — disposable, unlike the Director,
-/// whose failure to resolve just counts as "missing" (mirrors the
-/// pre-migration `stage_brigade`).
+/// which is never started from nothing: one with no live pane, no open in
+/// flight and no row in the list stops the staging before anything is written
+/// or opened ([`director_is_unreachable`]).
 fn stage_brigade(
     state: &mut EmporiumState,
     app: &App,
@@ -8765,6 +8801,13 @@ fn stage_brigade(
     brigade: &BrigadeConfig,
 ) -> Vec<Cmd> {
     if refuse_while_closing(state, app, brigade_id) {
+        return Vec::new();
+    }
+    if director_is_unreachable(state, app, brigade_id, members) {
+        let name = state.brigade_name(app, brigade_id);
+        state.status = Some(format!(
+            "{name} cannot be opened \u{2014} its Director's session is no longer in the list"
+        ));
         return Vec::new();
     }
     if members.iter().any(|(_, _, id)| {
@@ -15366,6 +15409,95 @@ mod tests {
             state.status.is_none(),
             "resetting a stranded goinkyo must not read as \"not found\": {:?}",
             state.status
+        );
+    }
+
+    // --- stage_brigade: a Director that cannot be reached ---------------------
+
+    /// A roster with a Director under `director_session`, a Worker with a row, a
+    /// Goinkyo that has a session id and no row (what `ClearMemberSession` is
+    /// issued for) and a Planner with no session id.
+    fn roster_around_a_director(
+        director_session: Option<&str>,
+    ) -> Vec<(MemberToken, BrigadeRole, Option<String>)> {
+        vec![
+            (
+                DIRECTOR_TOKEN.to_string(),
+                BrigadeRole::Director,
+                director_session.map(str::to_string),
+            ),
+            (
+                "worker-1".to_string(),
+                BrigadeRole::Worker,
+                Some("w1".to_string()),
+            ),
+            (
+                GOINKYO_TOKEN.to_string(),
+                BrigadeRole::Goinkyo,
+                Some("g1".to_string()),
+            ),
+            (PLANNER_TOKEN.to_string(), BrigadeRole::Planner, None),
+        ]
+    }
+
+    #[test]
+    fn a_brigade_whose_directors_session_is_not_in_the_list_is_not_staged_and_nothing_is_touched() {
+        for director_session in [Some("dir-gone"), None] {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let app = app_with(vec![row("w1")]);
+            // A Planner whose launch failed leaves its placeholder in the guard,
+            // and staging is the one thing that lifts it: it must stay.
+            let planner_key = SessionKey::new_worker(1, PLANNER_TOKEN);
+            state.planner_pane.insert(1, planner_key.clone());
+            let members = roster_around_a_director(director_session);
+
+            let cmds = stage_brigade(&mut state, &app, 1, &members, &brigade_config());
+
+            assert!(
+                cmds.is_empty(),
+                "{director_session:?}: staging a brigade with no Director to open issued {cmds:?}"
+            );
+            assert!(
+                status(&state).contains("cannot be opened")
+                    && status(&state).contains("Director's session is no longer in the list"),
+                "{director_session:?}: {}",
+                status(&state)
+            );
+            assert!(matches!(state.stage, Stage::Empty), "{:?}", state.stage);
+            assert!(state.member_order.is_empty(), "{:?}", state.member_order);
+            assert!(state.member_tokens.is_empty());
+            assert!(state.member_brigades.is_empty());
+            assert!(state.pending_opens.is_empty());
+            assert!(state.screens.is_empty());
+            assert_eq!(state.planner_pane.get(&1), Some(&planner_key));
+            assert!(state.goinkyo_pane.is_empty(), "{:?}", state.goinkyo_pane);
+        }
+    }
+
+    #[test]
+    fn a_director_with_a_live_pane_is_staged_even_when_it_has_no_row() {
+        // A pane is a Director to show whatever the list says: the guard turns
+        // away only a Director that is neither hosted nor openable.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let app = app_with(vec![row("w1")]);
+        let director = key_of("dir-gone");
+        state.screens.insert(director.clone(), Screen::new(24, 80));
+        state
+            .member_tokens
+            .insert(director.clone(), DIRECTOR_TOKEN.to_string());
+        state.member_brigades.insert(director.clone(), 1);
+        let members = roster_around_a_director(Some("dir-gone"));
+
+        stage_brigade(&mut state, &app, 1, &members, &brigade_config());
+
+        match &state.stage {
+            Stage::Brigade { id: 1, panes, .. } => assert!(panes.contains(&director), "{panes:?}"),
+            other => panic!("expected the brigade staged, got {other:?}"),
+        }
+        assert!(
+            !status(&state).contains("cannot be opened"),
+            "{}",
+            status(&state)
         );
     }
 
@@ -31796,7 +31928,8 @@ mod tests {
 
     #[test]
     fn a_disband_ends_the_workers_of_a_brigade_whose_directors_pane_was_ended_alone_staged() {
-        // A missing Director row can leave Workers staged without its pane.
+        // A staged brigade whose Director's pane has ended while its Workers' panes
+        // are alive: the stage names no Director, and a disband must end them all.
         let mut state = EmporiumState::new(PrefixKey::default());
         let w1 = host_member_pane(&mut state, 1, "w-1", "worker-1");
         let w2 = host_member_pane(&mut state, 1, "w-2", "worker-2");

@@ -288,7 +288,8 @@ fn members_that_have_a_row_and_one_pane_see_nothing_new() {
 fn the_goinkyo_and_the_director_with_no_row_behave_as_they_did() {
     // A Goinkyo with a recorded id and no row: with no live pane its session is
     // cleared so the tick restarts the consultation; a live pane under that id is
-    // reused. A Director with no row is never started (counted as not found).
+    // reused. A Director with no row is never reached: activating its brigade
+    // returns at the row lookup, before staging runs.
     let mut scene = Scene::new(false);
     scene.join(1, DIRECTOR);
     scene.join(1, ("goinkyo", BrigadeRole::Goinkyo, Some("gx")));
