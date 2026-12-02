@@ -220,8 +220,24 @@ to `idle`. A resumed thread starts `idle` (replayed history never produces `done
 *Measured 2026-11-13 on this machine (`codex-cli 0.168.0`):* the sequences arrive in
 `PtyOutput` chunks, so ConPTY passes them through, and over six turns the `working`,
 `done` and `idle` transitions led or matched the rollout-based sample by at most
-about a second. **Not yet observed on a real session:** `blocked`, and `working` for
-work left running after a turn.
+about a second.
+
+*Measured 2026-12-02 on Windows with `codex-cli 0.173.0`, one run through
+ConPTY:* a new session reported `working` then `idle` at startup and `working`
+after a prompt. An approval screen produced a standalone BEL immediately
+followed in the same output chunk by
+`ESC ] 7501 ; state=blocked:app=codex:kind=permission ST`; refusing it produced `working` then
+`idle`, and exit produced `state=clear`. Each OSC ended with ST (`ESC \`). The
+launch used `-a on-request`, `approvals_reviewer="user"`, and banto's three
+notification settings: `tui.notifications` set to `approval-requested`,
+`async-question`, and `plan-mode-prompt`, `tui.notification_method="bel"`, and
+`tui.notification_condition="always"`. With the account's default
+`approvals_reviewer=auto_review`, a harmless command was automatically approved
+and no approval screen appeared. By code inspection, banto's parser reads the
+observed report as `Blocked(Permission)`; the UI's mark and sound were not
+exercised in this measurement. **Not yet observed on a real session:** other
+`blocked` kinds, including `question` and `auth`, and `working` for work left
+running after a turn.
 
 **Limits of the report.** It describes the thread the TUI *displays*: a TUI showing
 another thread than the member's would mislead, and nothing in the stream says

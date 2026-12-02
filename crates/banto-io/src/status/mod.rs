@@ -91,16 +91,21 @@ pub const LIVE_STATUS_SHELL: &str = "shell";
 
 /// The one [`LiveSession::waiting_for`] value anything here acts on.
 ///
-/// Measured 2026-11-13 on Claude Code 2.1.323, by sampling a live file from
-/// outside: next to `status: "waiting"` the file can carry `waitingFor`. It read
-/// `"input needed"` while the session sat in the picker for a question the
-/// model had asked, and `"dialog open"` while the OPERATOR had a slash-command
-/// picker (`/model`) open that he had opened himself; when he closed it the
-/// status went back to `"idle"`. Not measured: the value for a permission
-/// prompt, for a dialog the product opens on its own, and what `status` says
-/// when a dialog is opened over a running turn. A table of reason strings was
-/// read (not measured) in the Claude Code bundle: "permission prompt", "sandbox
-/// request", "worker request", "goal proposal", "input needed", "dialog open".
+/// Measured by sampling a live file from outside: next to `status: "waiting"`
+/// the file can carry `waitingFor`. 2026-11-13, Claude Code 2.1.323: `"input
+/// needed"` while the session sat in the picker for a question the model had
+/// asked, and `"dialog open"` while the OPERATOR had a slash-command picker
+/// (`/model`) open that he had opened himself; closed, the status went back to
+/// `"idle"`. 2026-12-02, 2.1.334, one observation each: a Write permission
+/// screen read `"waiting"` / `"permission prompt"` and `"idle"` 0.15 s after it
+/// was refused; `/model` opened over a running turn left `"busy"` with no
+/// `waitingFor` until the turn ended, then `"waiting"` / `"dialog open"` with no
+/// `"idle"` in between, and `"idle"` 0.25 s after it was closed. Not measured: a
+/// dialog the product opens on its own, a permission screen for anything but
+/// Write, and a dialog opened while a permission screen is up. A table of reason
+/// strings was read (not measured) in the Claude Code bundle: "permission
+/// prompt", "sandbox request", "worker request", "goal proposal", "input needed",
+/// "dialog open".
 ///
 /// Compared for equality and nothing else. "dialog open" is a catch-all, so a
 /// dialog the product opens by itself reads the same, and every other value, or

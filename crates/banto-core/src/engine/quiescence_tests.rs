@@ -7856,6 +7856,42 @@ fn a_bel_and_a_blocked_report_for_the_same_pane_ring_once() {
 }
 
 #[test]
+fn a_bel_and_permission_report_in_one_chunk_ring_once_and_clear_after_refusal() {
+    let (mut state, mut app, pane, at) = solo_fixture(codex_row("cx"));
+    state.focus = Focus::Pane;
+    said(&mut state, &mut app, &pane, REPORT_WORKING, at + SECOND);
+
+    // Observed on 2026-12-02 with codex-cli 0.173.0.
+    let cmds = said(
+        &mut state,
+        &mut app,
+        &pane,
+        b"\x07\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\",
+        at + 2 * SECOND,
+    );
+    assert_eq!(
+        cmds.iter()
+            .filter(|cmd| matches!(cmd, Cmd::RingHostBell { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        state.screens[&pane].reported_state(),
+        Some(crate::program_state::ReportedState::Blocked(Some(
+            crate::program_state::BlockedKind::Permission
+        )))
+    );
+    assert_eq!(waiting_marks(&state, &app, &pane), (true, true, 1));
+
+    let cmds = said(&mut state, &mut app, &pane, REPORT_WORKING, at + 3 * SECOND);
+    assert_eq!(waiting_marks(&state, &app, &pane), (false, false, 0));
+    assert!(!rang(&cmds));
+    let cmds = said(&mut state, &mut app, &pane, REPORT_IDLE, at + 4 * SECOND);
+    assert_eq!(waiting_marks(&state, &app, &pane), (false, false, 0));
+    assert!(!rang(&cmds));
+}
+
+#[test]
 fn what_nobody_reported_and_what_is_not_hosted_is_unchanged() {
     // A hosted Codex pane that reported nothing, another hosted pane, and a
     // Codex session that is not hosted at all.

@@ -1101,9 +1101,15 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   `/model` in an idle brigade made the member read waiting, then not idle, which
   armed the brigade, and the quiet bell rang five seconds after the dialog was closed
   (confirmed by a test on the old engine). Known limit: a brigade with a dialog left
-  open cannot go quiet until it is closed. Not measured: a permission prompt's
-  `waitingFor`, a dialog the product opens by itself (it would read the same), a
-  dialog opened over a running turn (busy wins).
+  open cannot go quiet until it is closed. Measured 2026-12-02 on Claude Code
+  2.1.334, one observation each: a Write permission screen reads `waiting` /
+  `permission prompt` (not `dialog open`, so it is not read as unknown) and goes to
+  `idle` 0.15 s after it is refused; `/model` opened over a running turn leaves
+  `busy` with no `waitingFor` while the turn runs (busy wins), then `waiting` /
+  `dialog open` once the turn ends, with no `idle` in between, and `idle` 0.25 s
+  after it is closed. Not measured: a dialog the product opens by itself (it would
+  read the same), a permission screen for anything but Write, a dialog opened
+  while a permission screen is up.
 
 - *Mail on the way:* a brigade is not quiet while a hosted member has unread
   mail the automatic relay can still deliver, including an issued Claude wake
