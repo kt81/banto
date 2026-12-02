@@ -123,29 +123,45 @@ before, it read as mid-turn until its next turn. *Read in the Codex source at ta
 `rust-v0.168.0` (not measured here):* all three are written to the rollout in both
 of Codex's history modes; an errored turn ends in a `task_complete` that carries an
 `error`; the requests that block a turn on the operator (approvals, questions,
-elicitations) are never written to it; and a process that dies mid-turn leaves a
-`task_started` with no end. **Known limit of the rollout:** Codex records nothing
-about a command it left running after the turn ended. *Read in the same source:* a
-background terminal survives the end of the turn and is stopped only by `/stop` or
-at session shutdown, its exit is not durable in the legacy history mode, and nothing
-re-invokes the model when it ends. *Measured 2026-11-13 on this machine's installed
-Codex (`codex-cli 0.168.0`):* a command left running stayed alive for 108 s after
-`task_complete`, with no rollout or sqlite change and no re-invocation at its end.
-Read from the rollout alone, such a session reads as idle.
+elicitations) are never written to it. **Known limit of the rollout:** Codex records
+nothing about a command it left running after the turn ended. *Read in the same
+source:* a background terminal survives the end of the turn and is stopped only by
+`/stop` or at session shutdown, its exit is not durable in the legacy history mode,
+and nothing re-invokes the model when it ends. *Measured 2026-11-13 on this machine's
+installed Codex (`codex-cli 0.168.0`):* a command left running stayed alive for 108 s
+after `task_complete`, with no rollout or sqlite change and no re-invocation at its
+end. Read from the rollout alone, such a session reads as idle.
 
-**Limitation, read from the code and not observed:** a Codex process that dies inside
-a turn leaves `task_started` with no end in its rollout. While no process runs on that
-session nothing reads the stale marker: the pane's screen is gone (`update_pty_exited`),
-so the relay's gather skips the member and `mail_pending` holds no bell for it, and
-`brigade_status` checks that the thread is alive first and says `not running`. It
-bites once a process runs on that session again (an in-place relaunch, or a
-re-stage) and until that session's next turn ends: `is_thread_idle` then reads the
-rollout alone, so the relay reads the member as busy and never nudges it,
-`brigade_status` says `busy (turn in progress)`, and its unread mail holds the
-brigade-quiet bell (`mail_pending`: mail the relay is still going to deliver does
-not count as the brigade waiting on the operator). Not seen: on this machine, a count
-of 773 Codex turns on 2026-11-19 found none cut off, so the consequences above
-follow from how the readers are written and have not happened.
+**A turn cut off by the process's death.** A Codex process that dies inside a turn
+leaves a `task_started` with no end, and Codex's resume writes none either. Counted
+2026-12-01 on this machine: 2 turns cut off out of 1347, on `codex-cli 0.171.0` and
+`0.172.0`. Read from the marker alone, a member on such a thread would read as busy
+until its next turn once a process runs on it again: the relay would never wake it,
+`brigade_status` would say `busy (turn in progress)`, and its unread mail would hold the
+brigade-quiet bell (mail the relay is still going to deliver does not count as the
+brigade waiting on the operator). So a `task_started` dated before the process that now
+owns the thread started reads as ended. The time it is compared with is the pane's spawn
+time for the relay and for a Codex pane outside any brigade, and the owning process's
+start time for `brigade_status`, which has that to the second only: it reads a start as
+cut when it is more than 2 s before the owner's start read to the second. An end marker
+is read as it always was. A start with no readable timestamp, or with no owner time to
+compare with, stays mid-turn: the one wrong answer to avoid is idle for a turn that is
+running.
+
+*Premise:* the turn is run by the pane's own Codex process. banto always gives Codex
+a non-boolean `-c` override, which makes it run its own in-process app-server
+instead of attaching to the shared daemon (measured 2026-11-23,
+`docs/notes/codex-wake-spike-2026-11-23.md`). A pane attached to a shared daemon
+could have a turn that began before its TUI and is still running, and this rule would
+read it as idle. Not measured: a thread moved onto a pane with `/resume` while
+another process still runs its turn.
+
+*Measured 2026-12-01 on `codex-cli 0.172.0`, Windows:* a throwaway thread had its
+terminal hung up mid-turn and was resumed with banto's argument shape. The resume
+wrote nothing to the rollout. The resumed TUI reported OSC 7501 `working` about 2.1 s
+after launch and `idle` about 2.4 s after, while the rollout still read mid-turn; a
+`codex queue` sent 12 s after the resume started a new turn about 8 s later, with
+no typing (`docs/notes/codex-cut-turn-resume-2026-12-01.md`).
 
 **The pane's own report (OSC 7501).** The Codex TUI announces its lifecycle state in
 its terminal output, and banto reads that announcement. The format is the Program

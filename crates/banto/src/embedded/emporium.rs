@@ -877,7 +877,10 @@ fn event_loop(
                 &tick_read,
                 &state,
                 deps.store,
-                deps.codex_home,
+                CodexReads {
+                    home: deps.codex_home,
+                    owner_started: &|key| handles.get(key).map(PtyHandle::spawned_at),
+                },
                 app,
                 Some(&mut tick_timings),
                 &mut glance_gate,
@@ -2908,6 +2911,21 @@ fn live_session_id(live: &[LiveSession], pid: u32, spawned: &DirectorySpellings)
         .and_then(|entry| entry.session_id.clone())
 }
 
+/// What a tick's Codex reads need besides the rollout itself, bundled so
+/// [`gather_relay_observations_from`] stays under clippy's `too_many_arguments`.
+struct CodexReads<'a> {
+    /// `None` when there is no Codex home to read: every Codex pane then reads
+    /// as unknown.
+    home: Option<&'a CodexHome>,
+    /// When the process that owns a pane's thread started, the pane's own spawn
+    /// time (`PtyHandle::spawned_at`), for dating a turn start against it
+    /// (`codex_activity::is_thread_idle`'s `owner_started`). The pane's
+    /// Codex process is the owner whatever the pane was opened for, so a member
+    /// and a pane outside any brigade are asked the same way. `None` for a key
+    /// with no handle, which leaves a start as it always read: busy.
+    owner_started: &'a dyn Fn(&SessionKey) -> Option<SystemTime>,
+}
+
 /// Gather this tick's relay observations for every live brigade member
 /// (unseen messages, live idle/busy status) — the store + live-session reads
 /// `engine::update_tick`'s decision logic needs, per member with a known
@@ -2921,7 +2939,11 @@ fn live_session_id(live: &[LiveSession], pid: u32, spawned: &DirectorySpellings)
 /// Codex member when `codex_home` is absent: "unknown" is always the safe
 /// default here, never "idle" — see [`codex_activity::is_thread_idle`]'s doc
 /// for why manufacturing a false idle signal is the one outcome this must
-/// never produce.
+/// never produce. The one reading that does turn a start into "idle" is
+/// `codex.owner_started`: a turn begun before the pane's own process was spawned
+/// was cut by the restart and is not running (`codex_activity`'s module doc has
+/// the premise that rests on). A pane with no handle has no such time and reads as
+/// the marker alone does.
 ///
 /// The Claude arm is [`claude_nudgeable`], which excludes `waiting` (for any
 /// reason, a dialog included) as well as `busy` — see
@@ -2946,7 +2968,7 @@ fn gather_relay_observations_from(
     read: &TickRead,
     state: &EmporiumState,
     store: &RefCell<Store>,
-    codex_home: Option<&CodexHome>,
+    codex: CodexReads<'_>,
     app: &App,
     mut timings: Option<&mut TickTimings>,
     glance_gate: &mut GlanceGate,
@@ -3079,12 +3101,13 @@ fn gather_relay_observations_from(
                     }
                     idle
                 }
-                Some(AgentKind::Codex) => match codex_home {
+                Some(AgentKind::Codex) => match codex.home {
                     Some(home) => {
                         let mut codex_timing = codex_activity::CodexActivityTiming::default();
                         let idle = codex_activity::is_thread_idle(
                             home,
                             &session_id.0,
+                            (codex.owner_started)(&key),
                             Some(&mut codex_timing),
                         );
                         if let Some(t) = timings.as_deref_mut() {
@@ -3166,12 +3189,13 @@ fn gather_relay_observations_from(
             Quiescence::Unknown
         } else {
             match app.row_for_id(key.as_str()).map(|row| row.agent) {
-                Some(AgentKind::Codex) => match codex_home {
+                Some(AgentKind::Codex) => match codex.home {
                     Some(home) => {
                         let mut codex_timing = codex_activity::CodexActivityTiming::default();
                         let idle = codex_activity::is_thread_idle(
                             home,
                             key.as_str(),
+                            (codex.owner_started)(key),
                             Some(&mut codex_timing),
                         );
                         if let Some(t) = timings.as_deref_mut() {
@@ -4172,7 +4196,11 @@ fn gather_relay_observations(
     glance_gate: &mut GlanceGate,
 ) -> Vec<RelayObservation> {
     let read = TickRead::read(store, claude_home, timings.as_deref_mut());
-    gather_relay_observations_from(&read, state, store, codex_home, app, timings, glance_gate)
+    let codex = CodexReads {
+        home: codex_home,
+        owner_started: &|_| None,
+    };
+    gather_relay_observations_from(&read, state, store, codex, app, timings, glance_gate)
 }
 
 /// This member's role briefing, or `None` when the configured template for
@@ -14622,17 +14650,144 @@ mod tests {
             })
             .collect();
         std::fs::write(&rollout_path, body).unwrap();
+        register_codex_rollout(codex_home, thread_id, &rollout_path);
+    }
 
+    /// [`write_codex_rollout`] with each marker dated: `(marker, timestamp)`
+    /// pairs, the timestamp in the rollout's own `YYYY-MM-DDTHH:MM:SS.mmmZ` form.
+    fn write_dated_codex_rollout(codex_home: &Path, thread_id: &str, markers: &[(&str, &str)]) {
+        std::fs::create_dir_all(codex_home).unwrap();
+        let rollout_path = codex_home.join(format!("{thread_id}.jsonl"));
+        let body: String = markers
+            .iter()
+            .map(|(marker, timestamp)| {
+                format!(
+                    r#"{{"timestamp":"{timestamp}","type":"event_msg","payload":{{"type":"{marker}"}}}}"#
+                ) + "\n"
+            })
+            .collect();
+        std::fs::write(&rollout_path, body).unwrap();
+        register_codex_rollout(codex_home, thread_id, &rollout_path);
+    }
+
+    fn register_codex_rollout(codex_home: &Path, thread_id: &str, rollout_path: &Path) {
         let conn = rusqlite::Connection::open(codex_home.join("state_5.sqlite")).unwrap();
         conn.execute_batch(
             "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)",
         )
         .ok(); // no-op once the table exists
         conn.execute(
-            "INSERT INTO threads (id, rollout_path) VALUES (?1, ?2)",
+            "INSERT OR REPLACE INTO threads (id, rollout_path) VALUES (?1, ?2)",
             rusqlite::params![thread_id, rollout_path.to_string_lossy().to_string()],
         )
         .unwrap();
+    }
+
+    /// What one tick's gather reads when the pane for each key was spawned at
+    /// whatever `owner_started` says, the way the loop passes its handles' `spawned_at`.
+    fn observe_with_owner(
+        state: &EmporiumState,
+        store: &RefCell<Store>,
+        codex_home: &Path,
+        app: &App,
+        owner_started: &dyn Fn(&SessionKey) -> Option<SystemTime>,
+    ) -> (Vec<RelayObservation>, HashMap<String, Quiescence>) {
+        let claude_home = tempfile::tempdir().unwrap();
+        let read = TickRead::read(
+            store,
+            &ClaudeHome::new(claude_home.path().to_path_buf()),
+            None,
+        );
+        let codex_home = CodexHome::new(codex_home.to_path_buf());
+        let mut gate = GlanceGate::default();
+        let observations = gather_relay_observations_from(
+            &read,
+            state,
+            store,
+            CodexReads {
+                home: Some(&codex_home),
+                owner_started,
+            },
+            app,
+            None,
+            &mut gate,
+        );
+        let samples = gate
+            .quiescence
+            .into_iter()
+            .map(|(key, quiescence)| (key.as_str().to_string(), quiescence))
+            .collect();
+        (observations, samples)
+    }
+
+    fn at_unix_seconds(seconds: u64) -> SystemTime {
+        std::time::UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn a_codex_members_turn_started_before_its_pane_is_cut_and_one_after_is_running() {
+        let codex_home = tempfile::tempdir().unwrap();
+        let (store, state, app) = staged_worker("w1", Some(AgentKind::Codex));
+        // 2026-12-01T10:00:00Z, the instant the pane's process was spawned.
+        let spawned = at_unix_seconds(1_796_119_200);
+        let owner = |key: &SessionKey| (key.as_str() == "w1").then_some(spawned);
+        let idle_of = |marker_at: &str| {
+            write_dated_codex_rollout(codex_home.path(), "w1", &[("task_started", marker_at)]);
+            let (observations, _) =
+                observe_with_owner(&state, &store, codex_home.path(), &app, &owner);
+            observations
+                .iter()
+                .find(|o| o.token == "worker-1")
+                .expect("worker-1 has an open pane and a known session id")
+                .is_idle_this_tick
+        };
+        assert_eq!(idle_of("2026-12-01T09:59:59.999Z"), Some(true), "cut");
+        assert_eq!(idle_of("2026-12-01T10:00:00.000Z"), Some(false), "at spawn");
+        assert_eq!(idle_of("2026-12-01T10:05:00.000Z"), Some(false), "after");
+
+        // No handle for the key, so no owner time: the start is a turn in progress.
+        write_dated_codex_rollout(
+            codex_home.path(),
+            "w1",
+            &[("task_started", "2020-01-01T00:00:00.000Z")],
+        );
+        let (observations, _) =
+            observe_with_owner(&state, &store, codex_home.path(), &app, &|_| None);
+        let worker = observations.iter().find(|o| o.token == "worker-1").unwrap();
+        assert_eq!(worker.is_idle_this_tick, Some(false));
+    }
+
+    #[test]
+    fn a_codex_pane_outside_any_brigade_dates_its_turn_start_against_its_own_spawn() {
+        let codex_home = tempfile::tempdir().unwrap();
+        let (store, mut state, mut app) = staged_worker("w1", Some(AgentKind::Codex));
+        state
+            .screens
+            .insert(SessionKey::from_id("solo"), Screen::new(24, 80));
+        app.replace_rows(vec![
+            test_row("dir", AgentKind::ClaudeCode),
+            test_row("w1", AgentKind::Codex),
+            test_row("solo", AgentKind::Codex),
+        ]);
+        // The member's rollout is as old as the solo pane's, and the member's owner
+        // starts later than both: only `solo` is asked about its own spawn.
+        let spawned = at_unix_seconds(1_796_119_200);
+        let started = [("task_started", "2026-12-01T09:00:00.000Z")];
+        write_dated_codex_rollout(codex_home.path(), "w1", &started);
+        write_dated_codex_rollout(codex_home.path(), "solo", &started);
+
+        let (_, samples) = observe_with_owner(&state, &store, codex_home.path(), &app, &|key| {
+            (key.as_str() == "solo").then_some(spawned)
+        });
+        assert_eq!(samples["solo"], Quiescence::Idle, "cut by its own spawn");
+        assert_eq!(samples["w1"], Quiescence::NotIdle, "no owner time given");
+
+        // The same pane spawned before its turn began is mid-turn.
+        let earlier = at_unix_seconds(1_796_119_200 - 3_600 - 1);
+        let (_, samples) = observe_with_owner(&state, &store, codex_home.path(), &app, &|key| {
+            (key.as_str() == "solo").then_some(earlier)
+        });
+        assert_eq!(samples["solo"], Quiescence::NotIdle, "spawned first");
     }
 
     #[test]

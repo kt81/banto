@@ -503,8 +503,7 @@ fn parse_lstart(text: &str) -> Option<u64> {
     (seconds != 0).then_some(seconds)
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn days_in_month(year: i64, month: u32) -> u32 {
+pub(crate) fn days_in_month(year: i64, month: u32) -> u32 {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     match month {
         2 if leap => 29,
@@ -515,8 +514,11 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 }
 
 /// Days from 1970-01-01 to the given proleptic Gregorian date (month 1-12).
-#[cfg(any(target_os = "macos", test))]
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+///
+/// Pure date arithmetic, so it is built on every platform: the macOS `procStart`
+/// parser above and the Codex rollout timestamps (`crate::codex_activity`) both
+/// read it, and a copy of it per reader would be two chances to differ.
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);

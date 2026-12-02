@@ -758,13 +758,16 @@ quiet bell alike.
   the rollout for the quit question and the quiet bell, because it is the only
   signal that sees work left running after a turn and a prompt waiting for the
   operator. With no report, or after `clear`, the rollout's last turn marker ("What
-  the markers mean"): ended → idle; started → not idle; no marker, no such thread,
-  no readable rollout or no Codex home → unknown. The relay does not read the
-  report: it still reads the rollout marker, so a member whose turn ended is
-  nudgeable even with background work, like a Claude member in `shell`. Limits,
-  stated there: a TUI displaying another thread than the member's would mislead;
-  sub-agent activity is not tracked; a Codex session that has not reported and left
-  a command running still reads idle.
+  the markers mean"): ended → idle; started → not idle, except a start dated before
+  the pane's process was spawned, which a restart cut off and which reads as ended
+  ("A turn cut off by the process's death"); no marker, no such thread, no readable
+  rollout or no Codex home → unknown. The relay does not read the report: it still
+  reads the rollout marker, so a member whose turn ended is nudgeable even with
+  background work, like a Claude member in `shell`. Limits, stated there: a TUI
+  displaying another thread than the member's would mislead; a pane attached to a
+  shared daemon could have a running turn read as ended; sub-agent activity is not
+  tracked; a Codex session that has not reported and left a command running still
+  reads idle.
 - *A pane the sample does not cover* (opened since the last sample, a brigade
   member with no session id yet) → unknown, so a new pane asks rather than being
   taken for idle. A pane whose process ended is gone and counts for nothing.

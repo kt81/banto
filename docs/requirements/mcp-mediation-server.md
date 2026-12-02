@@ -479,17 +479,20 @@ same `tools/list`:
   and the tile's state. Where the platform can read a process's start time
   (Windows, Linux, macOS) that is one start-time check per live file per pass, and a
   file with no recorded start time, or one whose start time cannot be read or parsed,
-  counts by its pid alone. A
-  Codex peer's state is read from its rollout's last turn marker: `busy (turn in
-  progress)` when a turn has begun and not ended, `idle (turn ended; background work
-  not visible)` when the last one ended, `running` when it is alive with no turn
-  record to read, and `not running` when it is gone. Its limits: a background command
-  left after a turn is not visible, so such a peer reads idle; a pending approval or
-  question is not visible either, so such a peer reads busy; Codex never reads
-  `waiting`. The hosted tile can disagree, because it reads the pane's own OSC 7501
-  report first, and that report lives in the UI process, which this tool (answered by
-  the separate `_mcp` process) cannot see. The relay's nudge reads the same rollout
-  marker, so the nudge and this tool agree. A brigade with an open Plan has one more line,
+  counts by its pid alone.
+  A Codex peer's state is read from its rollout's last turn marker: `busy (turn in
+  progress)` when a turn has begun and not ended (a turn that began more than 2 s before
+  the peer's process started, with that start read to the second, was cut off by a
+  restart and counts as ended; codex-data-sources-observed-2026-07-26.md, "A turn cut
+  off by the process's death"), `idle (turn ended; background work not visible)` when
+  the last one ended, `running` when it is alive with no turn record to read, and `not
+  running` when it is gone. Its limits: a background command left after a turn is not
+  visible, so such a peer reads idle; a pending approval or question is not visible
+  either, so such a peer reads busy; Codex never reads `waiting`. The hosted tile can
+  disagree, because it reads the pane's own OSC 7501 report first, and that report lives
+  in the UI process, which this tool (answered by the separate `_mcp` process) cannot
+  see. The relay's nudge reads the same rollout marker, so the nudge and this tool
+  agree. A brigade with an open Plan has one more line,
   `Open Plan N "title": state, version V in force` (or `no approved version`), `, a newer
   draft (version D) awaits the operator` when there is one, `, opened X ago.`; beside a
   Planner that is not running it adds that its Plan stays open, that the operator brings it

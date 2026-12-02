@@ -100,6 +100,10 @@ loads a thread that had the message queued.
 A wake left queued is delivered when its thread is next loaded: inside banto, or by
 a plain `codex resume` outside banto. Banto cannot take it back.
 
+A Codex turn that began before the pane's process was spawned reads as ended, so a
+member whose turn was cut off by a restart is woken like an idle one
+(codex-data-sources-observed-2026-07-26.md, "A turn cut off by the process's death").
+
 The wake is judged only by what the member does, read from the member's own idle
 reading (the rollout's, as for any member), never from the reading the Claude path
 adjusts for a line banto has in flight, and never from ids the queue or the rollout
@@ -135,7 +139,10 @@ process younger than 5 s (`CODEX_WAKE_START_GUARD`) is not counted idle: a messa
 queued earlier flows about 1.5 s after the thread loads. That guard does not cover a
 dialog that is up when a pane is reopened (a queued message then flows when it is
 answered, however long that takes) or a thread that was interrupted before it
-exited; neither is measured.
+exited; neither is measured. A thread whose turn was cut off by its process's death
+does not stop the wake: a queued message reached it and started a turn (measured
+2026-12-01; codex-data-sources-observed-2026-07-26.md, "A turn cut off by the
+process's death").
 
 How an unsuccessful `codex queue` is treated depends on what is known. A non-zero
 exit queued nothing, so the wake may be asked for again under the same limits, and

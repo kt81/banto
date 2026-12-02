@@ -53,13 +53,34 @@
 //! aborted — the operator pressing Esc, say — and accepts `turn_started` /
 //! `turn_complete` as aliases of the other two. These come from reading Codex's
 //! source at tag `rust-v0.168.0`, not from a measurement made here; the
-//! `task_*` pair and its 1:1 pairing below are the ones that were measured. A
-//! turn that dies with the process writes no end record at all, so a start with
-//! no end still reads as mid-turn; and an aborted turn must read as ended, or an
-//! interrupted member would look busy until its next turn. What a `replaced`
-//! abort is followed by is not among those facts, so the scan does not assume
-//! anything: it reads the last lifecycle record, a start after the abort as
-//! mid-turn and an abort with nothing after it as ended.
+//! `task_*` pair and its 1:1 pairing below are the ones that were measured. An
+//! aborted turn must read as ended, or an interrupted member would look busy
+//! until its next turn. What a `replaced` abort is followed by is not among those
+//! facts, so the scan does not assume anything: it reads the last lifecycle
+//! record, a start after the abort as mid-turn and an abort with nothing after it
+//! as ended.
+//!
+//! # A turn cut by the process's death
+//!
+//! A turn that dies with its process writes no end record, and Codex's resume
+//! does not write one either: on real rollouts nothing was written until the
+//! operator's next turn (`docs/requirements/`, "Codex data sources", has the
+//! count). Read alone, that start would stay "mid-turn" for ever, and a member
+//! restarted with banto would never be woken.
+//!
+//! So a start is also dated: each lifecycle line carries a top-level `timestamp`
+//! (`YYYY-MM-DDTHH:MM:SS.mmmZ`, UTC, on every marker line seen), and a start written before the process that now owns the thread
+//! was started is not a turn in progress, because that process did not run it.
+//! The owner's start time is the caller's to give; without one, or with a
+//! timestamp that cannot be read, a start is mid-turn as it always was. End records
+//! are not dated against anything: an end is an end whoever wrote it.
+//!
+//! The rule rests on one premise, that the turn is run by the pane's own Codex
+//! process. banto always passes a non-boolean `-c` override, which makes Codex run
+//! an in-process app-server instead of connecting to the shared daemon
+//! (`docs/notes/codex-wake-spike-2026-11-23.md`, measured with `/daemon` inside the
+//! TUI). A pane attached to a shared daemon could have a turn that began before
+//! the TUI did and is still running, and this rule would read it as idle.
 //!
 //! # A trap this module works around
 //!
@@ -75,12 +96,13 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::OptionalExtension;
 
 use crate::codex_home::CodexHome;
 use crate::sqlite_ro::open_read_only;
+use crate::status::{days_from_civil, days_in_month};
 
 /// First tail-read window size, in bytes — comfortably larger than a bare
 /// `task_started` record, small in the overwhelmingly common case where the
@@ -105,6 +127,40 @@ enum TurnMarker {
     TaskComplete,
 }
 
+/// A [`TurnMarker`] with when its line says it was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnRecord {
+    marker: TurnMarker,
+    /// The line's top-level `timestamp`, in milliseconds since the Unix epoch;
+    /// `None` when the line has none or it does not read as one.
+    at_ms: Option<u64>,
+}
+
+/// How much older than a process's start a turn's start must be to read as cut,
+/// when that start is known only to the second (see [`owner_start_from_seconds`]).
+///
+/// What the margin guards is a turn the owner really did run being read as cut,
+/// which would wake a member that is generating. Reading a start time to the
+/// second loses under a second, and on Linux the start is the boot time plus
+/// ticks, which can move with a suspend or a clock step (not measured); two
+/// seconds is room for both. The other side of the trade costs
+/// nothing it did not already cost: a cut turn that began within the margin of the
+/// owner's start stays busy, which is how every cut turn read before this rule. A
+/// cut turn is older than the owner by at least a banto restart (the process was
+/// killed, banto exited and started, and only then the pane's process was
+/// spawned), which is longer than that.
+const OWNER_START_MARGIN: Duration = Duration::from_secs(2);
+
+/// What to hand [`is_thread_idle`] as `owner_started` for a process whose start
+/// time is known to the second only (`ProcessStartTime`), as the `_mcp` process
+/// has it: that second less [`OWNER_START_MARGIN`]. A caller that has the exact
+/// instant, the pane's spawn time, passes that instead.
+pub fn owner_start_from_seconds(start_seconds: u64) -> SystemTime {
+    // Saturating in seconds, not `SystemTime::checked_sub`: Windows can name a time
+    // before the epoch, so that would never clamp.
+    UNIX_EPOCH + Duration::from_secs(start_seconds.saturating_sub(OWNER_START_MARGIN.as_secs()))
+}
+
 /// Where [`is_thread_idle`]'s own cost actually goes — the sqlite lookup
 /// ([`rollout_path_for`]: stat, open, one `SELECT`) and the rollout tail
 /// read ([`tail_turn_marker`]: open plus a growing 8KiB-to-4MiB read) have
@@ -126,9 +182,22 @@ pub struct CodexActivityTiming {
 /// message yet). Never guesses toward "idle" on missing data — see this
 /// module's doc for why a false idle is the one outcome to avoid.
 ///
+/// `owner_started` is a lower bound on when the process that now owns the thread
+/// started: nothing that process wrote is dated before it. A turn start dated
+/// strictly before it was cut by the death of an earlier process and reads as
+/// ended (the module doc's "A turn cut by the process's death", which also has the
+/// premise this rests on). `None`, or a start whose timestamp cannot be read,
+/// leaves the answer as the marker alone gives it. The comparison is in whole
+/// milliseconds, the precision of the rollout's timestamps, so truncating the
+/// owner's start can only make a cut start look newer, never the owner's own turn
+/// older. A caller with the exact instant (a pane's spawn time) passes it with no
+/// margin, since nothing was lost reading it. A wall clock stepped back between the
+/// spawn and the turn's start line could make a running turn read idle; that is
+/// accepted, because a false idle only queues a message behind the running turn.
+///
 /// `timing`, when given, is filled in regardless of the answer — an
 /// out-parameter rather than a second return value, deliberately, so the
-/// four call sites (three tests, one real) that do not care about it stay
+/// call sites that do not care about it stay
 /// exactly as clean as the result alone would leave them, and so this
 /// matches the shape `banto::embedded::emporium`'s own
 /// `gather_session_moves`/`gather_relay_observations`/
@@ -140,6 +209,7 @@ pub struct CodexActivityTiming {
 pub fn is_thread_idle(
     codex_home: &CodexHome,
     session_id: &str,
+    owner_started: Option<SystemTime>,
     mut timing: Option<&mut CodexActivityTiming>,
 ) -> Option<bool> {
     let sqlite_start = Instant::now();
@@ -154,9 +224,24 @@ pub fn is_thread_idle(
     if let Some(t) = timing {
         t.rollout = rollout_start.elapsed();
     }
-    let marker = marker?;
+    let record = marker?;
 
-    Some(marker == TurnMarker::TaskComplete)
+    Some(match record.marker {
+        TurnMarker::TaskComplete => true,
+        TurnMarker::TaskStarted => started_before_owner(record.at_ms, owner_started),
+    })
+}
+
+/// Whether a turn start dated `at_ms` was written before `owner_started`. False
+/// when either is missing: with nothing to compare, a start is a turn in progress.
+fn started_before_owner(at_ms: Option<u64>, owner_started: Option<SystemTime>) -> bool {
+    let (Some(at_ms), Some(owner)) = (at_ms, owner_started) else {
+        return false;
+    };
+    let Ok(since_epoch) = owner.duration_since(UNIX_EPOCH) else {
+        return false;
+    };
+    u128::from(at_ms) < since_epoch.as_millis()
 }
 
 /// Looks up `<codex_home>/state_5.sqlite`'s `threads.rollout_path` for
@@ -182,11 +267,12 @@ fn rollout_path_for(codex_home: &CodexHome, session_id: &str) -> Option<PathBuf>
 }
 
 /// Reads `path` from the end, in a growing window (see [`TAIL_MAX_BYTES`]),
-/// and returns the most recent [`TurnMarker`] found — a non-marker record
+/// and returns the most recent [`TurnMarker`] found, with the time its line
+/// says — a non-marker record
 /// after it (e.g. a `thread_settings_applied` sync event observed trailing
 /// a real `task_complete`) does not shadow it, since this scans backward
 /// for the marker specifically rather than trusting the literal last line.
-fn tail_turn_marker(path: &Path) -> Option<TurnMarker> {
+fn tail_turn_marker(path: &Path) -> Option<TurnRecord> {
     tail_find(path, last_turn_marker_in)
 }
 
@@ -217,7 +303,7 @@ fn tail_find<T>(path: &Path, scan: fn(&[u8], bool) -> Option<T>) -> Option<T> {
 /// the middle of a line otherwise reads as a corrupt one, which
 /// [`parse_turn_marker`] already tolerates, but dropping it avoids relying
 /// on that tolerance for something that isn't actually malformed.
-fn last_turn_marker_in(buf: &[u8], leading_may_be_partial: bool) -> Option<TurnMarker> {
+fn last_turn_marker_in(buf: &[u8], leading_may_be_partial: bool) -> Option<TurnRecord> {
     let text = String::from_utf8_lossy(buf);
     let mut lines: Vec<&str> = text.split('\n').collect();
     if leading_may_be_partial && !lines.is_empty() {
@@ -236,8 +322,9 @@ fn last_turn_marker_in(buf: &[u8], leading_may_be_partial: bool) -> Option<TurnM
 /// and `turn_aborted` (written when a turn is aborted, whatever the `reason`)
 /// end it. Every other record shape (malformed JSON, a different `type`, a
 /// different `event_msg` payload) is `None` — leniently, the same contract
-/// as every other rollout/log reader in this crate.
-fn parse_turn_marker(line: &str) -> Option<TurnMarker> {
+/// as every other rollout/log reader in this crate. A marker whose line has no
+/// readable `timestamp` is still a marker, only an undated one.
+fn parse_turn_marker(line: &str) -> Option<TurnRecord> {
     if line.is_empty() {
         return None;
     }
@@ -245,11 +332,65 @@ fn parse_turn_marker(line: &str) -> Option<TurnMarker> {
     if value.get("type")?.as_str()? != "event_msg" {
         return None;
     }
-    match value.get("payload")?.get("type")?.as_str()? {
-        "task_started" | "turn_started" => Some(TurnMarker::TaskStarted),
-        "task_complete" | "turn_complete" | "turn_aborted" => Some(TurnMarker::TaskComplete),
-        _ => None,
+    let marker = match value.get("payload")?.get("type")?.as_str()? {
+        "task_started" | "turn_started" => TurnMarker::TaskStarted,
+        "task_complete" | "turn_complete" | "turn_aborted" => TurnMarker::TaskComplete,
+        _ => return None,
+    };
+    let at_ms = value
+        .get("timestamp")
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_timestamp_ms);
+    Some(TurnRecord { marker, at_ms })
+}
+
+/// Milliseconds since the Unix epoch from a rollout line's `timestamp`,
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` in UTC. The fraction may be missing or longer than
+/// three digits (cut to milliseconds); any other zone, a field out of range or a
+/// shape that is not this one is `None`, which reads as an undated line.
+fn parse_timestamp_ms(text: &str) -> Option<u64> {
+    let text = text.strip_suffix('Z')?;
+    let (date, time) = text.split_once('T')?;
+    let (time, fraction) = match time.split_once('.') {
+        Some((time, fraction)) => (time, fraction),
+        None => (time, ""),
+    };
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
+    let mut parts = date.split('-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let mut clock = time.split(':');
+    let (hour, minute, second) = (clock.next()?, clock.next()?, clock.next()?);
+    if clock.next().is_some() {
+        return None;
+    }
+    // Fixed widths: a bare `parse` would take `+5`, ` 5` and the like.
+    let digits = |field: &str, width: usize| {
+        (field.len() == width && field.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| field.parse::<u32>().ok())
+            .flatten()
+    };
+    let year = i64::from(digits(year, 4)?);
+    let (month, day) = (digits(month, 2)?, digits(day, 2)?);
+    let (hour, minute, second) = (digits(hour, 2)?, digits(minute, 2)?, digits(second, 2)?);
+    if year < 1970
+        || !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let milliseconds: u64 = format!("{fraction:0<3}")[..3].parse().ok()?;
+    let days = u64::try_from(days_from_civil(year, month, day)).ok()?;
+    let seconds = days * 86_400 + u64::from(hour * 3_600 + minute * 60 + second);
+    Some(seconds * 1_000 + milliseconds)
 }
 
 #[cfg(test)]
@@ -279,11 +420,15 @@ mod tests {
 
     // -- tail_turn_marker ---------------------------------------------
 
+    fn marker_at(path: &Path) -> Option<TurnMarker> {
+        tail_turn_marker(path).map(|record| record.marker)
+    }
+
     #[test]
     fn a_rollout_ending_in_task_started_is_mid_turn() {
         let dir = TempDir::new().unwrap();
         let path = write_rollout(dir.path(), "r.jsonl", &[task_started(), user_message()]);
-        assert_eq!(tail_turn_marker(&path), Some(TurnMarker::TaskStarted));
+        assert_eq!(marker_at(&path), Some(TurnMarker::TaskStarted));
     }
 
     #[test]
@@ -294,7 +439,7 @@ mod tests {
             "r.jsonl",
             &[task_started(), user_message(), task_complete()],
         );
-        assert_eq!(tail_turn_marker(&path), Some(TurnMarker::TaskComplete));
+        assert_eq!(marker_at(&path), Some(TurnMarker::TaskComplete));
     }
 
     #[test]
@@ -310,7 +455,7 @@ mod tests {
                 user_message(),
             ],
         );
-        assert_eq!(tail_turn_marker(&path), Some(TurnMarker::TaskStarted));
+        assert_eq!(marker_at(&path), Some(TurnMarker::TaskStarted));
     }
 
     #[test]
@@ -331,7 +476,7 @@ mod tests {
                 settings_synced,
             ],
         );
-        assert_eq!(tail_turn_marker(&path), Some(TurnMarker::TaskComplete));
+        assert_eq!(marker_at(&path), Some(TurnMarker::TaskComplete));
     }
 
     #[test]
@@ -351,20 +496,20 @@ mod tests {
             "r.jsonl",
             &[task_started(), user_message(), huge_task_complete],
         );
-        assert_eq!(tail_turn_marker(&path), Some(TurnMarker::TaskComplete));
+        assert_eq!(marker_at(&path), Some(TurnMarker::TaskComplete));
     }
 
     #[test]
     fn a_rollout_with_no_turn_marker_at_all_is_none() {
         let dir = TempDir::new().unwrap();
         let path = write_rollout(dir.path(), "r.jsonl", &[user_message()]);
-        assert_eq!(tail_turn_marker(&path), None);
+        assert_eq!(marker_at(&path), None);
     }
 
     #[test]
     fn a_missing_rollout_file_is_none() {
         let dir = TempDir::new().unwrap();
-        assert_eq!(tail_turn_marker(&dir.path().join("nope.jsonl")), None);
+        assert_eq!(marker_at(&dir.path().join("nope.jsonl")), None);
     }
 
     #[test]
@@ -372,7 +517,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("r.jsonl");
         std::fs::write(&path, "").unwrap();
-        assert_eq!(tail_turn_marker(&path), None);
+        assert_eq!(marker_at(&path), None);
     }
 
     #[test]
@@ -383,7 +528,7 @@ mod tests {
             "r.jsonl",
             &[task_started(), "{not valid json".to_string()],
         );
-        assert_eq!(tail_turn_marker(&path), Some(TurnMarker::TaskStarted));
+        assert_eq!(marker_at(&path), Some(TurnMarker::TaskStarted));
     }
 
     fn turn_aborted(reason: &str) -> String {
@@ -397,7 +542,7 @@ mod tests {
     fn marker_of(lines: &[String]) -> Option<TurnMarker> {
         let dir = TempDir::new().unwrap();
         let path = write_rollout(dir.path(), "r.jsonl", lines);
-        tail_turn_marker(&path)
+        marker_at(&path)
     }
 
     #[test]
@@ -470,7 +615,9 @@ mod tests {
 
     #[test]
     fn a_start_with_no_end_stays_mid_turn_and_nothing_readable_stays_unknown() {
-        // A process that died mid-turn wrote no end: still mid-turn.
+        // The marker alone: a start with no end after it is a start. Whether that
+        // turn is still running is `is_thread_idle`'s to say, from the owner's start
+        // (tests below), and with no owner time it says what this does.
         assert_eq!(
             marker_of(&[task_started(), user_message()]),
             Some(TurnMarker::TaskStarted)
@@ -540,7 +687,7 @@ mod tests {
                 [rollout.to_string_lossy().to_string()],
             )
             .unwrap();
-        assert_eq!(is_thread_idle(&home, "t1", None), Some(false));
+        assert_eq!(is_thread_idle(&home, "t1", None, None), Some(false));
 
         std::fs::write(
             &rollout,
@@ -552,7 +699,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(is_thread_idle(&home, "t1", None), Some(true));
+        assert_eq!(is_thread_idle(&home, "t1", None, None), Some(true));
     }
 
     #[test]
@@ -567,7 +714,7 @@ mod tests {
                 [rollout.to_string_lossy().to_string()],
             )
             .unwrap();
-        let quiescence = || Quiescence::from_probe(is_thread_idle(&home, "t1", None));
+        let quiescence = || Quiescence::from_probe(is_thread_idle(&home, "t1", None, None));
 
         assert_eq!(quiescence(), Quiescence::NotIdle, "task_started: mid-turn");
 
@@ -583,7 +730,7 @@ mod tests {
         std::fs::write(&rollout, format!("{}\n", user_message())).unwrap();
         assert_eq!(quiescence(), Quiescence::Unknown, "no marker");
         assert_eq!(
-            Quiescence::from_probe(is_thread_idle(&home, "nope", None)),
+            Quiescence::from_probe(is_thread_idle(&home, "nope", None, None)),
             Quiescence::Unknown,
             "no such thread"
         );
@@ -607,9 +754,9 @@ mod tests {
                 [rollout.to_string_lossy().to_string()],
             )
             .unwrap();
-        assert_eq!(is_thread_idle(&home, "t1", None), Some(true));
+        assert_eq!(is_thread_idle(&home, "t1", None, None), Some(true));
         assert_eq!(
-            Quiescence::from_probe(is_thread_idle(&home, "t1", None)),
+            Quiescence::from_probe(is_thread_idle(&home, "t1", None, None)),
             Quiescence::Idle
         );
     }
@@ -618,7 +765,7 @@ mod tests {
     fn is_thread_idle_is_none_for_an_unknown_session() {
         let dir = TempDir::new().unwrap();
         let home = threads_db(&dir);
-        assert_eq!(is_thread_idle(&home, "nope", None), None);
+        assert_eq!(is_thread_idle(&home, "nope", None, None), None);
     }
 
     #[test]
@@ -633,7 +780,202 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let home = threads_db(&dir);
         let mut timing = CodexActivityTiming::default();
-        is_thread_idle(&home, "nope", Some(&mut timing));
+        is_thread_idle(&home, "nope", None, Some(&mut timing));
         assert_eq!(timing.rollout, Duration::ZERO);
+    }
+
+    // -- a turn cut by the process's death -------------------------------
+
+    const MORNING: &str = "2026-12-01T10:00:00.000Z";
+
+    fn dated(kind: &str, timestamp: &str) -> String {
+        format!(r#"{{"timestamp":"{timestamp}","type":"event_msg","payload":{{"type":"{kind}"}}}}"#)
+    }
+
+    fn at_utc(timestamp: &str) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(parse_timestamp_ms(timestamp).unwrap())
+    }
+
+    /// What `is_thread_idle` says for a thread whose rollout is `lines`, when the
+    /// process that owns it started at `owner`.
+    fn idle_for(lines: &[String], owner: Option<SystemTime>) -> Option<bool> {
+        let dir = TempDir::new().unwrap();
+        let home = threads_db(&dir);
+        let rollout = write_rollout(dir.path(), "r.jsonl", lines);
+        Connection::open(home.threads_db_path())
+            .unwrap()
+            .execute(
+                "INSERT INTO threads (id, rollout_path) VALUES ('t1', ?1)",
+                [rollout.to_string_lossy().to_string()],
+            )
+            .unwrap();
+        is_thread_idle(&home, "t1", owner, None)
+    }
+
+    #[test]
+    fn a_start_older_than_the_owner_reads_idle() {
+        let lines = [
+            dated("task_started", "2026-12-01T09:59:59.999Z"),
+            user_message(),
+        ];
+        assert_eq!(idle_for(&lines, Some(at_utc(MORNING))), Some(true));
+        // A day older, and with later non-lifecycle records after it.
+        let lines = [
+            dated("task_started", "2026-11-30T10:00:00.000Z"),
+            user_message(),
+            user_message(),
+        ];
+        assert_eq!(idle_for(&lines, Some(at_utc(MORNING))), Some(true));
+        // The spelling is no different.
+        let lines = [dated("turn_started", "2026-11-30T10:00:00.000Z")];
+        assert_eq!(idle_for(&lines, Some(at_utc(MORNING))), Some(true));
+    }
+
+    #[test]
+    fn a_start_newer_than_the_owner_reads_busy() {
+        // Written by the owner itself, the instant it started or any time after.
+        for timestamp in [
+            MORNING,
+            "2026-12-01T10:00:00.001Z",
+            "2026-12-01T10:05:00.000Z",
+        ] {
+            let lines = [dated("task_started", timestamp), user_message()];
+            assert_eq!(
+                idle_for(&lines, Some(at_utc(MORNING))),
+                Some(false),
+                "{timestamp}"
+            );
+        }
+        // The newest marker decides: the cut start is followed by the owner's own.
+        let lines = [
+            dated("task_started", "2026-11-30T10:00:00.000Z"),
+            user_message(),
+            dated("task_started", "2026-12-01T10:01:00.000Z"),
+        ];
+        assert_eq!(idle_for(&lines, Some(at_utc(MORNING))), Some(false));
+    }
+
+    #[test]
+    fn with_no_owner_time_a_start_reads_busy() {
+        let lines = [dated("task_started", "2020-01-01T00:00:00.000Z")];
+        assert_eq!(idle_for(&lines, None), Some(false));
+        // An owner from before the epoch is no time at all.
+        let before_epoch = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(idle_for(&lines, Some(before_epoch)), Some(false));
+    }
+
+    #[test]
+    fn a_start_with_an_unreadable_timestamp_reads_busy() {
+        let owner = Some(at_utc(MORNING));
+        let undated = task_started();
+        let number =
+            r#"{"timestamp":1606780800,"type":"event_msg","payload":{"type":"task_started"}}"#;
+        for line in [
+            undated.as_str(),
+            number,
+            &dated("task_started", "yesterday"),
+            &dated("task_started", "2020-01-01T00:00:00.000+09:00"),
+            &dated("task_started", "2020-01-01 00:00:00.000Z"),
+            &dated("task_started", "2020-02-30T00:00:00.000Z"),
+            &dated("task_started", "2020-01-01T24:00:00.000Z"),
+            &dated("task_started", ""),
+        ] {
+            assert_eq!(idle_for(&[line.to_string()], owner), Some(false), "{line}");
+        }
+    }
+
+    #[test]
+    fn end_markers_read_as_they_did_whatever_the_owner_time() {
+        let owner = Some(at_utc(MORNING));
+        for end in ["task_complete", "turn_complete", "turn_aborted"] {
+            for timestamp in ["2026-11-30T10:00:00.000Z", "2026-12-01T11:00:00.000Z"] {
+                let lines = [
+                    dated("task_started", "2026-11-30T09:59:00.000Z"),
+                    dated(end, timestamp),
+                ];
+                assert_eq!(idle_for(&lines, owner), Some(true), "{end} {timestamp}");
+                assert_eq!(idle_for(&lines, None), Some(true), "{end} {timestamp}");
+            }
+        }
+        // And a rollout with no marker at all is still nothing known.
+        assert_eq!(idle_for(&[user_message()], owner), None);
+    }
+
+    #[test]
+    fn the_seconds_precision_owner_reads_a_start_cut_only_beyond_the_margin() {
+        // The owner's start as `ProcessStartTime` gives it: whole seconds.
+        let started = parse_timestamp_ms(MORNING).unwrap() / 1000;
+        let owner = Some(owner_start_from_seconds(started));
+        let read = |timestamp| idle_for(&[dated("task_started", timestamp)], owner);
+        // Strictly older than the start by more than the margin: cut.
+        assert_eq!(read("2026-12-01T09:59:57.999Z"), Some(true));
+        assert_eq!(read("2026-12-01T09:00:00.000Z"), Some(true));
+        // Exactly the margin, and anything nearer the start or after it: busy,
+        // the way a start always read before it was dated.
+        assert_eq!(read("2026-12-01T09:59:58.000Z"), Some(false));
+        assert_eq!(read("2026-12-01T09:59:59.999Z"), Some(false));
+        assert_eq!(read(MORNING), Some(false));
+        assert_eq!(read("2026-12-01T10:00:01.000Z"), Some(false));
+        // The margin is the one this module documents, and cannot run before 1970.
+        assert_eq!(
+            owner_start_from_seconds(started),
+            at_utc("2026-12-01T09:59:58.000Z")
+        );
+        assert_eq!(owner_start_from_seconds(1), UNIX_EPOCH);
+    }
+
+    #[test]
+    fn a_rollout_timestamp_reads_to_the_millisecond_in_utc() {
+        assert_eq!(parse_timestamp_ms("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(parse_timestamp_ms("1970-01-01T00:00:01.250Z"), Some(1_250));
+        assert_eq!(
+            parse_timestamp_ms("2000-01-01T00:00:00.000Z"),
+            Some(946_684_800_000)
+        );
+        assert_eq!(
+            parse_timestamp_ms("2026-12-01T00:00:00.000Z"),
+            Some(1_796_083_200_000)
+        );
+        // A leap day, and the last second of a year.
+        assert_eq!(
+            parse_timestamp_ms("2024-02-29T12:34:56.789Z"),
+            Some(1_709_210_096_789)
+        );
+        assert_eq!(
+            parse_timestamp_ms("2026-12-31T23:59:59.999Z"),
+            Some(1_798_761_599_999)
+        );
+        // The fraction is cut to milliseconds, or absent.
+        assert_eq!(
+            parse_timestamp_ms("2026-12-01T00:00:00.1234567Z"),
+            Some(1_796_083_200_123)
+        );
+        assert_eq!(
+            parse_timestamp_ms("2026-12-01T00:00:00.5Z"),
+            Some(1_796_083_200_500)
+        );
+        assert_eq!(
+            parse_timestamp_ms("2026-12-01T00:00:00Z"),
+            Some(1_796_083_200_000)
+        );
+        // Not this shape: no zone, another zone, a field short or out of range.
+        for bad in [
+            "",
+            "2026-12-01T00:00:00.000",
+            "2026-12-01T00:00:00.000+00:00",
+            "2026-12-01T00:00:00.abcZ",
+            "2026-12-1T00:00:00.000Z",
+            "2026-13-01T00:00:00.000Z",
+            "2026-00-01T00:00:00.000Z",
+            "2026-12-00T00:00:00.000Z",
+            "2023-02-29T00:00:00.000Z",
+            "2026-12-01T00:60:00.000Z",
+            "2026-12-01T00:00:60.000Z",
+            "1969-12-31T23:59:59.999Z",
+            "+026-12-01T00:00:00.000Z",
+            "2026-12-01T00:00.000Z",
+        ] {
+            assert_eq!(parse_timestamp_ms(bad), None, "{bad:?}");
+        }
     }
 }

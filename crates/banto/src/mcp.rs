@@ -82,9 +82,9 @@ use banto_core::plan::{
 use banto_core::progress::{Progress, RawTask, check_progress, check_question};
 use banto_io::brigade_log::{BrigadeLog, Entry, EntryKind, Party, Recipient};
 use banto_io::claude_home::ClaudeHome;
-use banto_io::codex_activity::is_thread_idle;
+use banto_io::codex_activity::{is_thread_idle, owner_start_from_seconds};
 use banto_io::codex_home::CodexHome;
-use banto_io::codex_liveness::{SysinfoStartTime, is_thread_alive};
+use banto_io::codex_liveness::{SysinfoStartTime, thread_owner_started_at};
 use banto_io::codex_trust::{HookTrustState, hook_trust_state};
 use banto_io::data_dir::write_plan_export;
 use banto_io::status::{
@@ -1165,7 +1165,11 @@ fn elapsed_label(ms: i64) -> String {
 /// reports its status. A Codex peer has no such file, so a live one (its log
 /// names a running process) is read from its rollout's last turn marker
 /// ([`is_thread_idle`]) and the word says that is all it is: `busy` for a turn
-/// begun and not ended, `idle` for one that ended. Two readings the marker cannot
+/// begun and not ended, `idle` for one that ended. A turn begun before the
+/// process that now owns the thread started is not one in progress: the death of
+/// the process that ran it left no end marker, and the owner's own start time
+/// (the liveness lookup already reads it) is what that start is dated against, to
+/// the second, with the margin `owner_start_from_seconds` gives. Two readings the marker cannot
 /// give, both named in the words rather than left for a Director to guess: it
 /// cannot see background work left running after the turn (REQUIREMENTS.md,
 /// "Codex data sources"), and it cannot tell a turn stuck on an approval from one
@@ -1219,14 +1223,18 @@ fn peer_activity(
         }
         Some(entry) => entry.status.clone().unwrap_or_else(|| "idle".to_string()),
         None => match codex_home {
-            Some(home) if is_thread_alive(home, &session_id.0, &SysinfoStartTime) => {
-                match is_thread_idle(home, &session_id.0, None) {
-                    Some(false) => "busy (turn in progress)".to_string(),
-                    Some(true) => "idle (turn ended; background work not visible)".to_string(),
-                    None => "running".to_string(),
+            Some(home) => match thread_owner_started_at(home, &session_id.0, &SysinfoStartTime) {
+                Some(owner_started) => {
+                    let owner = Some(owner_start_from_seconds(owner_started));
+                    match is_thread_idle(home, &session_id.0, owner, None) {
+                        Some(false) => "busy (turn in progress)".to_string(),
+                        Some(true) => "idle (turn ended; background work not visible)".to_string(),
+                        None => "running".to_string(),
+                    }
                 }
-            }
-            _ => "not running".to_string(),
+                None => "not running".to_string(),
+            },
+            None => "not running".to_string(),
         },
     }
 }
@@ -3662,12 +3670,17 @@ mod tests {
     /// [`codex_home_with_live_log`] made — the two files a Codex peer's turn
     /// state is read from.
     fn with_rollout(home: &CodexHome, thread_id: &str, records: &[&str]) {
-        let rollout = home.root().join(format!("{thread_id}.jsonl"));
         let lines: String = records
             .iter()
             .map(|kind| format!("{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"{kind}\"}}}}\n"))
             .collect();
-        std::fs::write(&rollout, lines).unwrap();
+        with_rollout_text(home, thread_id, &lines);
+    }
+
+    /// [`with_rollout`] for a rollout written out in full.
+    fn with_rollout_text(home: &CodexHome, thread_id: &str, text: &str) {
+        let rollout = home.root().join(format!("{thread_id}.jsonl"));
+        std::fs::write(&rollout, text).unwrap();
         let conn = rusqlite::Connection::open(home.threads_db_path()).unwrap();
         conn.execute_batch(
             "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)",
@@ -3687,6 +3700,11 @@ mod tests {
         if let Some(records) = records {
             with_rollout(&codex_home, "codex-worker", records);
         }
+        status_of_codex_worker_in(codex_home)
+    }
+
+    /// [`status_of_codex_worker`] for a home that is already set up.
+    fn status_of_codex_worker_in(codex_home: CodexHome) -> String {
         let mut ctx = ctx(
             "dir-session",
             Some(1),
@@ -6382,6 +6400,31 @@ mod tests {
     #[test]
     fn brigade_status_reports_a_codex_peer_mid_turn_as_busy() {
         let text = status_of_codex_worker(std::process::id(), Some(&["task_started"]));
+        assert!(
+            text.contains("worker-1 — busy (turn in progress)"),
+            "got {text:?}"
+        );
+    }
+
+    #[test]
+    fn brigade_status_reads_a_turn_started_before_the_peers_process_as_cut_not_busy() {
+        // The owner is this test process, whose start time `SysinfoStartTime`
+        // really reads, so the dates are far either side of it: a start from 2001
+        // was written before it, one from 2099 cannot have been.
+        let status_with_start_at = |timestamp: &str| {
+            let (_dir, codex_home) = codex_home_with_live_log("codex-worker", std::process::id());
+            let line = format!(
+                "{{\"timestamp\":\"{timestamp}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\"}}}}\n"
+            );
+            with_rollout_text(&codex_home, "codex-worker", &line);
+            status_of_codex_worker_in(codex_home)
+        };
+        let text = status_with_start_at("2001-01-01T00:00:00.000Z");
+        assert!(
+            text.contains("worker-1 — idle (turn ended; background work not visible)"),
+            "got {text:?}"
+        );
+        let text = status_with_start_at("2099-01-01T00:00:00.000Z");
         assert!(
             text.contains("worker-1 — busy (turn in progress)"),
             "got {text:?}"

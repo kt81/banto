@@ -28,6 +28,7 @@ mod probe;
 
 pub use live::{LiveSession, read_live_sessions};
 pub use probe::{ProcessProbe, SysinfoProbe, ancestry_distance, ancestry_reaches};
+pub(crate) use probe::{days_from_civil, days_in_month};
 
 use std::collections::HashSet;
 use std::time::SystemTime;

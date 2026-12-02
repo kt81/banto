@@ -129,6 +129,24 @@ pub fn is_thread_owned_by(
     newest_live_pid(&conn, thread_id, start_time) == Some(pid)
 }
 
+/// When the process that owns `thread_id` started, in unix seconds: `Some` exactly
+/// when [`is_thread_alive`] is true. For a reader that has no pane handle to ask
+/// (the `_mcp` process), this is the owner time `codex_activity::is_thread_idle`
+/// dates a turn start against. Whole seconds is all `ProcessStartTime` gives, so
+/// `codex_activity::owner_start_from_seconds` is how to turn it into that time.
+pub fn thread_owner_started_at(
+    codex_home: &CodexHome,
+    thread_id: &str,
+    start_time: &dyn ProcessStartTime,
+) -> Option<u64> {
+    let db_path = codex_home.logs_db_path();
+    if !db_path.exists() {
+        return None;
+    }
+    let conn = open_read_only(&db_path).ok()?;
+    newest_live_process(&conn, thread_id, start_time).map(|(_, started_at)| started_at)
+}
+
 /// An incremental, bounded scan of log rows written after a child was spawned.
 pub struct CodexLogScan {
     file: same_file::Handle,
@@ -392,7 +410,7 @@ fn newest_thread_is_alive(
     thread_id: &str,
     start_time: &dyn ProcessStartTime,
 ) -> bool {
-    newest_live_pid(conn, thread_id, start_time).is_some()
+    newest_live_process(conn, thread_id, start_time).is_some()
 }
 
 /// The pid `thread_id`'s newest log row names, when that process is alive and
@@ -402,6 +420,15 @@ fn newest_live_pid(
     thread_id: &str,
     start_time: &dyn ProcessStartTime,
 ) -> Option<u32> {
+    newest_live_process(conn, thread_id, start_time).map(|(pid, _)| pid)
+}
+
+/// [`newest_live_pid`] with that process's start time (unix seconds) beside it.
+fn newest_live_process(
+    conn: &Connection,
+    thread_id: &str,
+    start_time: &dyn ProcessStartTime,
+) -> Option<(u32, u64)> {
     let newest: Option<(i64, String)> = conn
         .query_row(
             "SELECT ts, process_uuid FROM logs \
@@ -419,7 +446,7 @@ fn newest_live_pid(
     // Recycling guard: a process that started strictly after this log row
     // was written cannot be the one that wrote it, even though it now
     // holds the same pid.
-    (started_at as i64 <= log_ts).then_some(pid)
+    (started_at as i64 <= log_ts).then_some((pid, started_at))
 }
 
 /// Parse the pid out of a `process_uuid` column value (`pid:<PID>:<suffix>`).
@@ -498,6 +525,32 @@ mod tests {
         assert!(!is_thread_owned_by(&home, "t", 100, &gone));
         let recycled = MockStartTime(HashMap::from([(100, 1_001)]));
         assert!(!is_thread_owned_by(&home, "t", 100, &recycled));
+    }
+
+    #[test]
+    fn the_owner_start_is_the_newest_rows_live_process_start_and_only_then() {
+        let dir = TempDir::new().unwrap();
+        let home = codex_home(&dir);
+        write_log_row(&home, 1_000, "t", Some("pid:100:a"));
+        write_log_row(&home, 1_100, "moved", Some("pid:100:a"));
+        write_log_row(&home, 1_200, "moved", Some("pid:200:b"));
+        let starts = MockStartTime(HashMap::from([(100, 900), (200, 950)]));
+
+        assert_eq!(thread_owner_started_at(&home, "t", &starts), Some(900));
+        assert_eq!(thread_owner_started_at(&home, "moved", &starts), Some(950));
+        assert_eq!(thread_owner_started_at(&home, "unknown", &starts), None);
+        // It agrees with `is_thread_alive`: gone, or recycled after the row, is no owner.
+        let gone = MockStartTime(HashMap::new());
+        assert_eq!(thread_owner_started_at(&home, "t", &gone), None);
+        let recycled = MockStartTime(HashMap::from([(100, 1_001)]));
+        assert_eq!(thread_owner_started_at(&home, "t", &recycled), None);
+        assert!(!is_thread_alive(&home, "t", &recycled));
+        // No logs database at all.
+        let empty = TempDir::new().unwrap();
+        assert_eq!(
+            thread_owner_started_at(&codex_home(&empty), "t", &starts),
+            None
+        );
     }
 
     #[test]
