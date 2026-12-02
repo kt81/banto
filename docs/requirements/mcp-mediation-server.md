@@ -18,7 +18,7 @@ Every path under the data directory is named in one place,
 override) and `_hook` (Codex's `SessionStart` hook) — and each of them would otherwise resolve for itself, from
 its own environment and from the working directory of the session it serves, which
 is not the parent's: a relative `--config`, `BANTO_CONFIG`, `db_path` or home would
-name another file (or none), `--config`/`--claude-home`/`--codex-home` would never
+name another file (or none), `--config` would never
 be heard of, and agreement through inherited variables is not something
 Claude or Codex guarantee. So the parent resolves its config file, database and
 homes **once** (`crates/banto/src/startup.rs`; a relative input means the
@@ -29,7 +29,7 @@ naming the key and the config file, rather than a silently non-persistent sessio
 `_hook` then runs as it does with no store: no briefing, nothing recorded) and
 hands the result on. A leading `~` (alone, or before a separator; `\` counts
 where it is one) in a path banto reads is the home directory, read once where the
-path enters: the config's `claude_home`, `codex_home`, `db_path`, `data_dir` and
+path enters: the config's `db_path`, `data_dir` and
 the two `[agent_binaries]` entries, the flags `--config`, `--claude-home`,
 `--codex-home`, `--db-path` and `--data-dir`, and the variables `BANTO_CONFIG` and
 `BANTO_DATA_DIR`. A shell does not do it for banto: `--data-dir=~/x` reaches it
@@ -78,7 +78,7 @@ them — and a child that carries the hand-off but no `--codex-home` has none,
 because the parent had none; the same goes for `--data-dir`: a parent with no data
 directory passes none, and its child has none rather than finding one of its own
 (`consult_goinkyo` then says so, and no message log is written). `--config` is
-refused next to the hand-off flags.
+refused next to the hand-off flags; the two home flags are refused without one of them.
 
 `_hook` cannot: Codex trusts the hook by a hash of its literal command
 string, and that string cannot be quoted, so it carries no argument, and the
@@ -89,16 +89,7 @@ directory, so it is not told one; the one other file it reads, a Codex session's
 rollout, is named by Codex on the hook's own stdin, and is only read). A hook without them (one an
 older banto launched) resolves for itself, as does a child started by hand or from
 an MCP config written by an older banto. Only banto's own variables are set; `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the like are never touched —
-where an agent keeps its home is not banto's to decide. The cost is that a home
-banto lists by `--claude-home`/`--codex-home` or the config's `claude_home`/`codex_home`
-can differ from the one the agent in a pane reads, which is only its variable or its
-default, and nothing fails until a session is opened. So the UI says so once at startup
-(`startup::agent_home_notices`, carried by `boot_notices` after the split-database
-notice): per enabled product, when the home banto resolved is not the home the
-environment alone gives (the same directory under two spellings is not a difference),
-it names both. A relative variable is always reported, since banto makes it absolute
-against its own working directory and the agent reads it in the pane's. It is a notice,
-not a refusal and not a change to the environment. A member that is already running keeps
+where an agent keeps its home is not banto's to decide. banto and its panes use the agent's environment variable or its default home. The UI refuses relative agent-home variables, which would resolve differently in each pane. `list` and `versions` do not open panes and accept them. The removed `claude_home` and `codex_home` config keys are refused, with instructions to set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` before starting banto. The home flags are internal and accepted only with the parent hand-off. A member that is already running keeps
 the server it was launched with; the next time its pane is opened (re-staging the
 brigade, a relaunch, a new member) the MCP config file is rewritten and the
 launch argv rebuilt with the hand-off.

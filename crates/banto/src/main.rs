@@ -1,22 +1,10 @@
 //! banto binary: a clap CLI whose default action launches the TUI — the session
 //! list and the hosted panes together (`embedded::run_emporium`).
 //!
-//! Both products' homes resolve in the same shape and priority order
-//! (highest first), so that a flag and a `config.toml` entry always beat
-//! the product's own environment variable rather than one product
-//! honouring it unconditionally and the other ignoring it:
-//! 1. the `--claude-home` / `--codex-home` flag,
-//! 2. `Config.claude_home` / `Config.codex_home` from banto's own
-//!    `config.toml` — banto-specific and deliberately set, so it outranks
-//!    an ambient environment variable meant for the provider CLI itself,
-//! 3. the provider's own override variable (`$CLAUDE_CONFIG_DIR` /
-//!    `$CODEX_HOME`),
-//! 4. the provider default (`~/.claude` / `~/.codex`).
-//!
-//! All of this, and where `config.toml` and banto's own database are, is decided
-//! once in [`startup`]. The two homes differ only in failure mode: no Claude home
-//! is a startup error (`--claude-home` is the escape hatch), while no Codex home
-//! just means no Codex sessions — Codex support is optional, Claude's is not.
+//! Agent homes follow `CLAUDE_CONFIG_DIR` / `CODEX_HOME`, then the agent's
+//! default (`~/.claude` / `~/.codex`). The UI requires absolute environment
+//! values so that each pane reads the same home. `_mcp` receives the resolved
+//! homes from its parent because agents need not preserve their environment.
 //!
 //! Everything under the resolved Claude home, and under the resolved Codex
 //! home, is treated as strictly read-only.
@@ -77,16 +65,12 @@ use session::{activity_tag, load_rows, thresholds_from};
 #[derive(Parser)]
 #[command(name = "banto", version = build_info::version(), about, long_about = None)]
 struct Cli {
-    /// Override the Claude home directory (default: config, else
-    /// $CLAUDE_CONFIG_DIR, else ~/.claude). Read-only: banto never writes
-    /// under this path. A leading ~ is the home directory.
-    #[arg(long, global = true, value_name = "PATH")]
+    /// Internal: the Claude home resolved by the parent.
+    #[arg(long, global = true, hide = true, value_name = "PATH")]
     claude_home: Option<PathBuf>,
 
-    /// Override the Codex home directory (default: config, else
-    /// $CODEX_HOME, else ~/.codex). Read-only: banto never writes under
-    /// this path. A leading ~ is the home directory.
-    #[arg(long, global = true, value_name = "PATH")]
+    /// Internal: the Codex home resolved by the parent.
+    #[arg(long, global = true, hide = true, value_name = "PATH")]
     codex_home: Option<PathBuf>,
 
     /// Explicit path to banto's own config.toml. Takes priority over
@@ -184,6 +168,21 @@ impl Cli {
         if self.config.is_some() && (self.parent_config.is_some() || self.parent_no_config) {
             return Err("--config cannot be used with --parent-config or --parent-no-config");
         }
+        if (self.claude_home.is_some() || self.codex_home.is_some())
+            && self.parent_config.is_none()
+            && !self.parent_no_config
+        {
+            return Err(
+                "--claude-home and --codex-home are internal; set CLAUDE_CONFIG_DIR or CODEX_HOME before starting banto",
+            );
+        }
+        Ok(())
+    }
+
+    fn check_ui_home_variables(&self, env: &startup::Env) -> Result<()> {
+        if self.command.is_none() {
+            startup::check_agent_home_variables(env)?;
+        }
         Ok(())
     }
 }
@@ -244,8 +243,8 @@ fn main() -> Result<()> {
         // paths as they were given, as before.
         cwd: std::env::current_dir().ok(),
     };
-    // The first thing that can fail, and long before raw mode or the alternate
-    // screen: a refusal here lands on an ordinary terminal.
+    cli.check_ui_home_variables(&inputs.env)?;
+    // A refusal here lands on an ordinary terminal, before raw mode.
     let (config, resolved) = match startup::resolve(&inputs, startup::Strictness::Strict) {
         Ok(resolved) => resolved,
         Err(error) => {
@@ -538,6 +537,46 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn homes_are_internal_handoffs_and_relative_variables_refuse_only_the_ui() {
+        for flag in ["--claude-home", "--codex-home"] {
+            let standalone = Cli::try_parse_from(["banto", flag, "synthetic"]).unwrap();
+            assert!(standalone.check_hand_off_flags().is_err());
+            let child =
+                Cli::try_parse_from(["banto", "_mcp", "--parent-no-config", flag, "synthetic"])
+                    .unwrap();
+            assert!(child.check_hand_off_flags().is_ok());
+        }
+        for (name, env) in [
+            (
+                "CLAUDE_CONFIG_DIR",
+                startup::Env {
+                    claude_config_dir: Some("relative".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "CODEX_HOME",
+                startup::Env {
+                    codex_home: Some("relative".into()),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let ui = Cli::try_parse_from(["banto"]).unwrap();
+            assert!(
+                ui.check_ui_home_variables(&env)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(name)
+            );
+            for command in ["list", "versions"] {
+                let cli = Cli::try_parse_from(["banto", command]).unwrap();
+                assert!(cli.check_ui_home_variables(&env).is_ok());
+            }
+        }
+    }
 
     fn broken_config_error(text: &str) -> anyhow::Error {
         let dir = tempfile::tempdir().unwrap();

@@ -141,8 +141,8 @@ cargo run --
 # Plain-text session listing
 cargo run -- list
 
-# Point at a different Claude home
-cargo run -- --claude-home /path/to/.claude
+# Choose the Claude home before starting banto
+CLAUDE_CONFIG_DIR=/path/to/.claude cargo run --
 ```
 
 ### マシンに banto は一つだけ
@@ -190,7 +190,6 @@ Terminal.app では、ペインのキーに設定は要りません。Shift+Ente
 `config.toml` は省略可能で、ファイルがなければ既定値になります。ファイルがある場合はパースできる必要があり（正しい TOML で、既知のキーに、正しい型で、そのキーで使える値が入っていること。`relay = "typo"` は `relay = 5` と同じく拒否されます）、できなければ banto は行と列つきのエラーを表示して起動しません。未知のキーは無視されます。最初に見つかったものが使われます。`--config <path>` と `$BANTO_CONFIG` は、さらに存在していなければなりません。次に、存在すれば `$XDG_CONFIG_HOME/banto/config.toml`、続いて `~/.config/banto/config.toml` が使われます。どちらもなければ、既定の `dirs::config_dir()/banto/config.toml`（Windows では `%APPDATA%\banto\`）です。
 
 ```toml
-claude_home = "C:/Users/you/.claude"   # 上書き（任意）
 db_path = "..."                        # 上書き（任意）。空にすると起動エラー
 # banto がデータベースと作業ファイルを置く場所。`$BANTO_DATA_DIR` が優先されます。
 # 最初の [section] より上に書いてください。[brigade] の下に置くと brigade.data_dir
@@ -280,9 +279,9 @@ notify = "osc777"   # ベルのたびにデスクトップ通知（OSC 777）も
 
 banto が通知を出すとき、バナーにはセッションか Brigade のタイトルが入ります。端末には、OS の通知の許可が必要です。
 
-`--claude-home` と `--codex-home`、および設定の `claude_home` と `codex_home` は、banto が一覧にして再開するホームを変えます。ペインの中のエージェントが読むホームは変えません。banto は `CLAUDE_CONFIG_DIR` と `CODEX_HOME` を設定しないので、そのエージェントは環境変数か、`~/.claude` / `~/.codex` を使います。両者が違うとき、または環境変数が相対パスのときは、banto が起動時にステータスラインで一度だけ、両方の場所を挙げて知らせます。
+banto はエージェントと同じく `CLAUDE_CONFIG_DIR` と `CODEX_HOME` を使い、未設定なら `~/.claude` と `~/.codex` を使います。変更する場合は banto の起動前に環境変数を設定してください。ペインごとに作業ディレクトリが異なるため、UI は相対パスを拒否します。`list` と `versions` では使えます。廃止された設定キー `claude_home` と `codex_home` は、移行方法を示して拒否します。
 
-先頭の `~` は、`claude_home`、`codex_home`、`db_path`、`data_dir`、`[agent_binaries]` の各エントリ、`--config`、`--claude-home`、`--codex-home`、`--data-dir`、および `$BANTO_CONFIG` と `$BANTO_DATA_DIR` で、ホームディレクトリを表します。PowerShell は `~/x` を入力のまま渡すので、banto が自分で展開します。`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`~user` は展開しません。ホームディレクトリが見つからないときは、`~` は起動時のエラーになります。`~` という名前のディレクトリを指したいときは `./~/x` と書いてください。
+先頭の `~` は、`db_path`、`data_dir`、`[agent_binaries]` の各エントリ、`--config`、`--data-dir`、および `$BANTO_CONFIG` と `$BANTO_DATA_DIR` でホームディレクトリを表します。PowerShell は `~/x` を入力のまま渡すので、banto が展開します。`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`~user` は展開しません。ホームディレクトリが見つからないときは起動時のエラーになります。`~` という名前のディレクトリは `./~/x` と書いてください。
 
 ## 参考資料
 

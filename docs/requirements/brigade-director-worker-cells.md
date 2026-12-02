@@ -844,8 +844,7 @@ Codex's holds the model and effort of the Worker, the Goinkyo and the Planner.
 `goinkyo_agent`, `planner`, `planner_agent`, `worker_autocompact`, `relay`,
 `request_attention`, `goinkyo_consult`, `message_log` and the four prompts
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
-`[agent_binaries]`, `claude_home` and `codex_home` stay where they are, because they
-apply to solo sessions as well as to a brigade.
+`[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
 The flat spellings are still read. `worker_model`,
 `worker_effort`, `worker_permission_mode`, `goinkyo_model`, `goinkyo_effort`,

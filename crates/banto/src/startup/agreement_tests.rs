@@ -99,7 +99,7 @@ impl World {
         std::fs::create_dir_all(&conf).unwrap();
         std::fs::write(
             conf.join("banto.toml"),
-            "db_path = \"state dir/banto.db\"\nclaude_home = \"homes/claude\"\n",
+            "db_path = \"state dir/banto.db\"\n",
         )
         .unwrap();
         let mut env = self.env();
@@ -435,17 +435,12 @@ fn children_of_a_parent_started_from_a_relative_banto_config_resolve_what_it_did
 /// A `~` in the parent's config is the parent's home, expanded once there. What
 /// a child is handed is absolute, so a child whose home is another directory, or
 /// that has none (the `_mcp` of a pane whose environment lost it), settles on the
-/// directories its parent did, and does not stop on a `~` in a config key its
-/// parent's flags already overrode.
+/// directories its parent did, including the homes selected from its environment.
 #[test]
 fn a_tilde_in_the_parents_config_is_settled_by_the_parent_and_not_read_again() {
     let world = World::new();
     let config = world.root.join("tilde.toml");
-    std::fs::write(
-        &config,
-        "data_dir = \"~/shared data\"\nclaude_home = \"~/claude home\"\ncodex_home = \"~/codex home\"\n",
-    )
-    .unwrap();
+    std::fs::write(&config, "data_dir = \"~/shared data\"\n").unwrap();
     let inputs = Inputs {
         cli_config: Some(config),
         env: world.env(),
@@ -455,8 +450,8 @@ fn a_tilde_in_the_parents_config_is_settled_by_the_parent_and_not_read_again() {
     let (_, parent) = resolve(&inputs, Strictness::Strict).unwrap();
     let home = world.root.join("fake home");
     assert_eq!(parent.data_dir, Some(home.join("shared data")));
-    assert_eq!(parent.claude_home, Some(home.join("claude home")));
-    assert_eq!(parent.codex_home, Some(home.join("codex home")));
+    assert_eq!(parent.claude_home, Some(home.join(".claude")));
+    assert_eq!(parent.codex_home, Some(home.join(".codex")));
 
     let invocations = invocations(&parent);
     let other_home = Env {

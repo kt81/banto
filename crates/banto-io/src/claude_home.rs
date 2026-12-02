@@ -28,8 +28,7 @@ pub struct ClaudeHome {
 const TRUST_REGISTRY_FILE: &str = ".claude.json";
 
 impl ClaudeHome {
-    /// Wrap an explicit root (from `--claude-home` or `config.toml`'s
-    /// `claude_home`).
+    /// Wrap the resolved agent root.
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
@@ -96,10 +95,8 @@ impl ClaudeHome {
     /// and the file is `<home>/.claude.json`.
     ///
     /// The file is **not** a function of `<root>`: it is wherever the agent
-    /// *in the pane* looks, and that agent inherits banto's environment, not
-    /// banto's `--claude-home`. A root banto was told about can therefore
-    /// differ from the home its panes use; the startup resolution names the
-    /// file by [`Self::agent_trust_registry_from_env`] instead of deriving it.
+    /// *in the pane* looks, so startup names it by
+    /// [`Self::agent_trust_registry_from_env`] instead of deriving it.
     pub fn trust_registry_path(&self) -> PathBuf {
         if let Some(path) = &self.trust_registry {
             return path.clone();

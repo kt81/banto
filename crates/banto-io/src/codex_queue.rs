@@ -6,15 +6,9 @@
 //! (`docs/DISCIPLINE.md`): tests of the emporium never run Codex. The only test
 //! of the real process here runs a stand-in program, never `codex`.
 //!
-//! The child inherits banto's environment and sets nothing of its own. In
-//! particular it does not set `CODEX_HOME`: a member's pane is launched without
-//! one either (`banto`'s `pane_env`), so both read `$CODEX_HOME` as banto saw it
-//! (else `~/.codex`), and the queue lands in the home the member's thread lives
-//! in. That holds only while neither `--codex-home` nor the config's `codex_home`
-//! points banto elsewhere. When one does and differs from that environment
-//! value, banto lists, probes and reads rollouts in its own home while the pane
-//! and this process use the other, so a queued message is not found where banto
-//! looks for it.
+//! The child and the member pane inherit the agent's home from banto's
+//! environment. The UI refuses relative agent-home variables, whose meaning
+//! would otherwise depend on the child's working directory.
 //!
 //! One process takes about 0.2 s, measured on Windows with Codex 0.171.0. The
 //! shell runs it on a worker thread, one request at a time (`banto`'s

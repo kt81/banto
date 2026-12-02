@@ -14,16 +14,13 @@ fn a_tilde_in_each_path_key_of_the_config_is_the_home() {
     let m = Machine::new();
     m.write(
         "cwd/conf.toml",
-        "claude_home = \"~/claude work\"\ncodex_home = \"~/codex work\"\n\
-         db_path = \"~/db/banto.db\"\ndata_dir = \"~/data\"\n\
+        "db_path = \"~/db/banto.db\"\ndata_dir = \"~/data\"\n\
          [agent_binaries]\nclaude = \"~/bin/claude\"\ncodex = \"codex\"\n",
     );
     let mut inputs = m.inputs();
     inputs.cli_config = Some(PathBuf::from("conf.toml"));
     let (config, r) = resolve(&inputs, Strictness::Strict).unwrap();
     let home = m.path("home");
-    assert_eq!(r.claude_home, Some(home.join("claude work")));
-    assert_eq!(r.codex_home, Some(home.join("codex work")));
     assert_eq!(r.db_path, Some(home.join("db/banto.db")));
     assert_eq!(r.data_dir, Some(home.join("data")));
     assert_eq!(config.agent_binaries.claude, Some(home.join("bin/claude")));
@@ -114,20 +111,6 @@ fn the_agents_variables_and_xdg_config_home_are_not_expanded() {
         resolved(&inputs).config_file,
         ConfigFile::File(m.path("cwd/~/xdg/banto/config.toml"))
     );
-}
-
-/// Before expansion `claude_home = "~/.claude-work"` was the directory `~` under
-/// the working directory, so the guard compared a data directory in the real
-/// Claude home against the wrong place and let it through.
-#[test]
-fn a_claude_home_written_with_a_tilde_is_the_one_the_guard_protects() {
-    let m = Machine::new();
-    m.write("cwd/conf.toml", "claude_home = \"~/.claude-work\"\n");
-    let mut inputs = m.inputs();
-    inputs.cli_config = Some(PathBuf::from("conf.toml"));
-    inputs.cli_data_dir = Some(m.path("home/.claude-work/banto"));
-    let message = refusal(&inputs);
-    assert!(message.contains("inside the Claude home"), "{message}");
 }
 
 /// Before expansion `data_dir = "~/.claude/banto"` was `<cwd>/~/.claude/banto`

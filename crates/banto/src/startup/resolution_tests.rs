@@ -110,17 +110,14 @@ fn an_explicit_config_that_is_missing_is_an_error_unless_the_resolution_is_lenie
 #[test]
 fn relative_inputs_mean_the_directory_the_process_started_in() {
     let m = Machine::new();
-    m.write(
-        "cwd/conf.toml",
-        "db_path = \"data/banto.db\"\nclaude_home = \"c\"\ncodex_home = \"x\"\n",
-    );
+    m.write("cwd/conf.toml", "db_path = \"data/banto.db\"\n");
     let mut inputs = m.inputs();
     inputs.cli_config = Some(PathBuf::from("conf.toml"));
     let r = resolved(&inputs);
     assert_eq!(r.config_file, ConfigFile::File(m.path("cwd/conf.toml")));
     assert_eq!(r.db_path, Some(m.path("cwd/data/banto.db")));
-    assert_eq!(r.claude_home, Some(m.path("cwd/c")));
-    assert_eq!(r.codex_home, Some(m.path("cwd/x")));
+    assert_eq!(r.claude_home, Some(m.path("home/.claude")));
+    assert_eq!(r.codex_home, Some(m.path("home/.codex")));
 
     // An absolute value is left alone.
     inputs.cli_claude_home = Some(m.path("elsewhere"));
@@ -130,10 +127,7 @@ fn relative_inputs_mean_the_directory_the_process_started_in() {
 #[test]
 fn homes_database_and_config_each_keep_their_priority_order() {
     let m = Machine::new();
-    m.write(
-        "cwd/conf.toml",
-        "db_path = \"from-config.db\"\nclaude_home = \"cfg-claude\"\n",
-    );
+    m.write("cwd/conf.toml", "db_path = \"from-config.db\"\n");
     let mut inputs = m.inputs();
     inputs.env.claude_config_dir = Some("env-claude".to_string());
     inputs.env.codex_home = Some("env-codex".to_string());
@@ -149,11 +143,11 @@ fn homes_database_and_config_each_keep_their_priority_order() {
     assert_eq!(r.claude_home, Some(m.path("home/.claude")));
     assert_eq!(r.codex_home, Some(m.path("home/.codex")));
 
-    // The config beats the environment; a flag beats the config.
+    // The config chooses the database; an internal hand-off chooses both.
     inputs.env.claude_config_dir = Some("env-claude".to_string());
     inputs.cli_config = Some(PathBuf::from("conf.toml"));
     let r = resolved(&inputs);
-    assert_eq!(r.claude_home, Some(m.path("cwd/cfg-claude")));
+    assert_eq!(r.claude_home, Some(m.path("cwd/env-claude")));
     assert_eq!(r.db_path, Some(m.path("cwd/from-config.db")));
     inputs.cli_claude_home = Some(m.path("flag-claude"));
     inputs.cli_db_path = Some(m.path("flag.db"));
@@ -466,10 +460,10 @@ fn a_child_handed_the_parents_answers_has_no_codex_home_when_the_parent_had_none
     inputs.parent_no_config = true;
     assert_eq!(resolved(&inputs).codex_home, None);
     inputs.parent_no_config = false;
-    inputs.parent_config = Some(m.write("parent.toml", "codex_home = \"cfg-codex\"\n"));
+    inputs.parent_config = Some(m.write("parent.toml", ""));
     assert_eq!(resolved(&inputs).codex_home, None);
 
-    // An explicit `--codex-home` is always honoured.
+    // The parent-provided `--codex-home` is honoured.
     inputs.cli_codex_home = Some(m.path("given"));
     assert_eq!(resolved(&inputs).codex_home, Some(m.path("given")));
 }
@@ -1244,7 +1238,7 @@ fn the_refusal_for_a_known_key_of_the_wrong_type_has_this_shape() {
         refusal_for("agents = \"codex\"\nclaude_home = 5\n"),
         "banto: config file <FILE> could not be used:\n\
          TOML parse error at line 2, column 15\n  |\n2 | claude_home = 5\n  |               ^\n\
-         invalid type: integer `5`, expected path string\n\
+         claude_home is no longer supported; set CLAUDE_CONFIG_DIR before starting banto\n\
          banto did not start. Fix the file and run banto again."
     );
 }

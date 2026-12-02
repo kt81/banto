@@ -24,8 +24,8 @@ the domain files each item points at.
    ignored.** *Why:* TOML ends `[brigade]` at the first `[brigade.…]` header, so such
    a key would vanish without a word, a mistyped value included. Behaviour:
    *Placement.* under **Product tables.**
-5. **`[agent_binaries]`, `claude_home` and `codex_home` stay where they are.** *Why:*
-   they apply to solo sessions as well as to a brigade. Behaviour: **Product
+5. **`[agent_binaries]` stays where it is.** *Why:*
+   it applies to solo sessions as well as to a brigade. Behaviour: **Product
    tables.**
 6. **A Codex Goinkyo's `goinkyo_model` and `goinkyo_effort` are table keys with no
    flat spelling,** and their built-in is empty: a Codex Goinkyo runs the operator's

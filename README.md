@@ -301,8 +301,8 @@ cargo run --
 # Plain-text session listing
 cargo run -- list
 
-# Point at a different Claude home
-cargo run -- --claude-home /path/to/.claude
+# Choose the Claude home before starting banto
+CLAUDE_CONFIG_DIR=/path/to/.claude cargo run --
 ```
 
 ### One banto per machine
@@ -390,7 +390,6 @@ exist, then the default `dirs::config_dir()/banto/config.toml` (`%APPDATA%\banto
 on Windows).
 
 ```toml
-claude_home = "C:/Users/you/.claude"   # optional override
 db_path = "..."                        # optional override; an empty value is a startup error
 # Where banto keeps its database and working files; `$BANTO_DATA_DIR` wins. Keep it
 # above the first [section], or it is read as brigade.data_dir and silently ignored.
@@ -481,9 +480,9 @@ notify = "osc777"   # a desktop notification (OSC 777) with each bell; terminals
 
 When banto writes a notification, the banner names the session or brigade by its title, and the terminal needs the OS's notification permission.
 
-`--claude-home`/`--codex-home` and the `claude_home`/`codex_home` keys change which home banto lists and resumes from. They do not change what the agent in a pane reads, because banto never sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`: that agent uses the variable, or `~/.claude` / `~/.codex`. When the two differ, or the variable is a relative path, banto says so once at startup on the status line, naming both locations.
+banto uses `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, or `~/.claude` and `~/.codex` when unset, just as the agents do. Set these variables before starting banto. The UI refuses relative paths because panes can have different working directories; `list` and `versions` accept them. The former `claude_home` and `codex_home` configuration keys are refused with migration instructions.
 
-A leading `~` is your home directory in `claude_home`, `codex_home`, `db_path`, `data_dir` and the `[agent_binaries]` entries, in `--config`, `--claude-home`, `--codex-home` and `--data-dir`, and in `$BANTO_CONFIG` and `$BANTO_DATA_DIR`. banto expands it itself, because PowerShell hands `~/x` over as typed. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `~user` are not expanded. If no home directory can be found, a `~` is a startup error; write `./~/x` for a directory really named `~`.
+A leading `~` is your home directory in `db_path`, `data_dir`, the `[agent_binaries]` entries, `--config`, `--data-dir`, `$BANTO_CONFIG` and `$BANTO_DATA_DIR`. banto expands it itself, because PowerShell hands `~/x` over as typed. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `~user` are not expanded. If no home directory can be found, a `~` is a startup error; write `./~/x` for a directory really named `~`.
 
 ## Further reading
 

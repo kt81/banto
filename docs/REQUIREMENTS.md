@@ -81,6 +81,7 @@ What it does not hold
 - [Decision (2026-11-26): the Planner](requirements/decision-2026-11-26-the-planner.md): Why a request whose scope is unsettled gets a Planner and a Plan, and why the Plan is approved by the operator, released, exported and read on the reading screen the way it is.
 - [Decision (2026-11-27): a session outside any brigade that goes quiet rings and marks too](requirements/decision-2026-11-27-a-session-outside-any-brigade-that-goes-quiet-rings-and-marks.md): Why a hosted session in no brigade rings and marks when it goes quiet, and how that follows the bell-always setting.
 - [Decision (2026-11-30): a task outside the Plan](requirements/decision-2026-11-30-a-task-outside-the-plan.md): How a Progress task marked `outside_plan` runs in parallel with a Plan and no longer blocks closing it.
+- [Decision (2026-12-02): agent homes follow the agent environment](requirements/decision-2026-12-02-agent-homes-follow-the-agent-environment.md): Why banto no longer has separate agent-home settings.
 
 ### What was measured outside banto
 

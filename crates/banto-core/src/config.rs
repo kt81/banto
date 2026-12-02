@@ -1788,9 +1788,11 @@ pub struct Config {
     /// and resolved by [`resolve_agents`].
     #[serde(deserialize_with = "agents_setting")]
     pub agents: String,
-    /// Overrides the provider's default `~/.claude` location (read-only!).
+    /// Retained only to reject the removed setting explicitly.
+    #[serde(deserialize_with = "removed_claude_home")]
     pub claude_home: Option<PathBuf>,
-    /// Overrides the provider's default `~/.codex` location (read-only!).
+    /// Retained only to reject the removed setting explicitly.
+    #[serde(deserialize_with = "removed_codex_home")]
     pub codex_home: Option<PathBuf>,
     /// Overrides `banto.db` in the data directory. May lie outside it, in which
     /// case the data-directory sweep does not run (it only trusts the database
@@ -1801,6 +1803,20 @@ pub struct Config {
     /// live in. Top level only: under a `[section]` header it is that table's
     /// unknown field and is ignored. Never inside an agent home.
     pub data_dir: Option<PathBuf>,
+}
+
+fn removed_claude_home<'de, D: serde::Deserializer<'de>>(
+    _: D,
+) -> Result<Option<PathBuf>, D::Error> {
+    Err(serde::de::Error::custom(
+        "claude_home is no longer supported; set CLAUDE_CONFIG_DIR before starting banto",
+    ))
+}
+
+fn removed_codex_home<'de, D: serde::Deserializer<'de>>(_: D) -> Result<Option<PathBuf>, D::Error> {
+    Err(serde::de::Error::custom(
+        "codex_home is no longer supported; set CODEX_HOME before starting banto",
+    ))
 }
 
 /// The result of resolving [`Config::agents`].
@@ -2875,21 +2891,18 @@ goinkyo_agent = 5
     }
 
     #[test]
-    fn path_overrides_parse() {
-        let config = parse(
-            "claude_home = \"C:/synthetic/claude-home\"\n\
-             codex_home = \"C:/synthetic/codex-home\"\n\
-             db_path = \"C:/synthetic/banto.db\"\n",
-        );
-        assert_eq!(
-            config.claude_home,
-            Some(PathBuf::from("C:/synthetic/claude-home"))
-        );
-        assert_eq!(
-            config.codex_home,
-            Some(PathBuf::from("C:/synthetic/codex-home"))
-        );
-        assert_eq!(config.db_path, Some(PathBuf::from("C:/synthetic/banto.db")));
+    fn removed_agent_home_keys_are_refused_with_migration_instructions() {
+        for (key, variable) in [
+            ("claude_home", "CLAUDE_CONFIG_DIR"),
+            ("codex_home", "CODEX_HOME"),
+        ] {
+            for value in ["\"/synthetic\"", "5"] {
+                let error = toml::from_str::<Config>(&format!("{key} = {value}\n"))
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains(key) && error.contains(variable), "{error}");
+            }
+        }
     }
 
     #[test]
