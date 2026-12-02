@@ -29,6 +29,13 @@ off Windows). It blocks until the child exits, so start it detached
 one `--ctl` per child. `<program>` is resolved as `CreateProcess` does: a `.cmd`
 shim needs `cmd /c <shim> ...` or its full path.
 
+For Codex, unless measuring the managed app-server daemon itself, pass the
+same non-boolean override banto uses: `-- codex -c 'tui.notification_method="bel"'`.
+A plain `codex` can connect to a running managed daemon; its threads then retain
+the daemon's PID in their logs, so banto reads them as alive and refuses resume
+until the daemon exits. The override runs an in-process app-server instead
+(`docs/notes/codex-wake-spike-2026-11-23.md`).
+
 `--ctl` is refused inside this workspace and inside an agent's home (`~/.claude`,
 `~/.codex`, `$CODEX_HOME`, `$CLAUDE_CONFIG_DIR`): `raw.log` and `screen.txt` are a
 real session's output, which must not land in the repository or in an agent's home.

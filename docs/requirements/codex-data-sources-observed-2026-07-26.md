@@ -16,6 +16,16 @@ index; the behavior below is from banto's implementation unless marked observed.
 | `logs.process_uuid` | `pid:<PID>:<suffix>`. Confirmed against that same real database: the newest row's pid for the session actually running matched a real, live process (cross-checked via `Win32_Process`); three finished sessions' newest rows named three dead pids |
 | `logs.ts` | Unix **seconds** (confirmed by comparing a real row's value against the current clock — not milliseconds, unlike `threads.updated_at_ms`). Compared against `sysinfo::Process::start_time()` (also unix seconds, and available on every platform `sysinfo` supports — unlike Claude's Linux/WSL-only `/proc` ticks comparison) for the pid-recycling guard: a process that started strictly after this log row was written cannot be the one that wrote it. A start time that cannot be read (`sysinfo` reports 0 for a process of another account that it found but could not open) counts as no live process, so the thread reads as not alive |
 
+**Shared daemon liveness limit (observed 2026-12-02, codex-cli 0.173.0).**
+A thread using the managed app-server daemon has the daemon's PID in its tagged
+log rows, so banto reads it as alive while that daemon lives, even after the
+thread closes, and refuses to resume it. The tagged rows also name only the
+daemon while the thread is open, so a daemon PID cannot simply mean the thread
+is dead. When the daemon shut down the observed thread, its newest row was the
+DEBUG message `session_loop{thread_id=<id>}: Agent loop exited`; banto does not
+read that message. Codex panes banto starts use an in-process app-server and do
+not have this daemon ambiguity.
+
 **Reading a database Codex itself may be writing (measured directly against
 both `state_5.sqlite` and, independently, `logs_2.sqlite` — including a read
 against the real, live `logs_2.sqlite` on this machine while it was warm —
