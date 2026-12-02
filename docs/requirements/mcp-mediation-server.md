@@ -403,8 +403,8 @@ added later is reachable without its description or schema. Whether the recorded
 deferral flag is part of what is replayed was not tested directly. So the key takes
 effect for a session Claude Code starts with it, and a member created before this build
 does not see these two descriptions until it is a new session or is resumed with the
-flag (see "Brigade"). The key is Claude Code's, and Codex reads the
-same `tools/list`:
+flag, which every resume of a member by this build carries (see "Brigade"). The key
+is Claude Code's, and Codex reads the same `tools/list`:
 - `send_to_peer(text[, to])` — enqueues a message: a Director broadcasts to
   every Worker by default, or a Worker, Goinkyo or Planner sends to the Director;
   `to` names one specific member instead — the only way a Director reaches

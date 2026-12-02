@@ -1123,93 +1123,58 @@ alone in the other two roles' templates the same way any unrecognized
 data model and the operator's own screen, and a Director handed three MCP
 tool names with no notion that it leads a cell mostly never uses them. Only
 how the rendered text reaches the member differs by product:
-- **Claude**: on the launch argv, `--append-system-prompt <rendered>` — and, on a
-  resume, `--system-prompt-snapshot off` when the session's own transcript says
-  the text would otherwise never be read.
+- **Claude**: on the launch argv, `--append-system-prompt <rendered>`, and on every
+  resume `--system-prompt-snapshot off`.
 
-  **A resumed Claude member does not read the argv text on its own.** Claude Code
-  began recording the system prompt in 2.1.265, and `--system-prompt-snapshot`
-  exists from 2.1.267 (both from the changelog; the behaviour below was measured
-  on 2.1.326, print mode, synthetic sessions). banto therefore needs a Claude
-  Code of at least 2.1.267 for a resumed member: an older one would be expected
-  to reject the unknown flag and fail the launch loudly, which has **not been
-  verified** against an old binary. Claude records the system prompt on a
-  conversation's first request, as an `attachment` record whose
-  `attachment.type` is `prompt_snapshot` and whose `attachment.systemPrompt` is a
-  list of text sections, banto's appended briefing being the last one and
-  byte-equal to the argv text. Every later request reuses that recorded prompt,
-  `--resume` included, and **a resumed launch's own `--append-system-prompt` text
-  is ignored** — so a session that already had a turn before it was appointed
-  Director never got its briefing, and a changed template never reached a
-  resumed member. `--system-prompt-snapshot off` makes Claude render the prompt
-  on every request instead: the new text then reaches the model, and the cache
-  stays stable for as long as the text does not change. It does not re-record,
-  though, so the transcript keeps the old copy. After a compaction (a `system`
-  record with `subtype` `compact_boundary`) the next launch *without* the flag
-  records its own text afresh. Snapshots are written when a conversation is
-  created (before and after its first request) and on the first request after a
-  compaction; resumed turns wrote none. The snapshot holds the definition of every
-  tool too, descriptions and input schemas included, so when the briefing is the
-  same, a resumed member keeps seeing the tool definitions recorded when its
-  conversation was created, whatever `tools/list` says now; a Planner, which
-  always resumes with the flag, does not (measured on Claude Code 2.1.334, one run
-  each: "MCP mediation server"). (An earlier version of this section, and
+  **A resumed Claude member does not read the argv text, or the current tool
+  definitions, on its own.** Claude Code began recording the system prompt in
+  2.1.265, and `--system-prompt-snapshot` exists from 2.1.267 (both from the
+  changelog; the behaviour below was measured on 2.1.326, print mode, synthetic
+  sessions, and on 2.1.334 where it says so). banto therefore needs a Claude Code of
+  at least 2.1.267 for a resumed member: an older one would be expected to reject the
+  unknown flag and fail the launch loudly, which has **not been verified** against an
+  old binary. Claude records the system prompt on a conversation's first request, as
+  an `attachment` record whose `attachment.type` is `prompt_snapshot` and whose
+  `attachment.systemPrompt` is a list of text sections, banto's appended briefing
+  being the last one and byte-equal to the argv text. Every later request reuses
+  that recorded prompt, `--resume` included, and **a resumed launch's own
+  `--append-system-prompt` text is ignored**: a session that already had a turn
+  before it was appointed Director never got its briefing, and a changed template
+  never reached a resumed member. The snapshot holds the definition of every tool
+  too, descriptions and input schemas included, so a resumed member keeps seeing
+  the tool definitions recorded when its conversation was created, whatever
+  `tools/list` says now (measured on 2.1.334: "MCP mediation server").
+  `--system-prompt-snapshot off` makes Claude render the prompt and the tools on
+  every request instead, so the new text and the present definitions reach the
+  model. It does not re-record, though, so the transcript keeps the old copy; the
+  next launch without the flag after a compaction (a `system` record with `subtype`
+  `compact_boundary`) would record afresh. (An earlier version of this section, and
   of the code, relied on a check against 2.1.219 that the text applies to a
   `--resume` as to a fresh launch; for these sessions it does not.)
 
-  banto's rule, applied at each launch of a Claude brigade member (Director,
-  Worker, Goinkyo) that is passed a briefing
-  (`crates/banto-io/src/claude_briefing.rs`, called where
-  `crates/banto/src/embedded/emporium.rs` builds the launch):
+  banto's rule (2026-12-02), applied at each launch of a Claude brigade member
+  (Director, Worker, Goinkyo, and a Planner, which has always had it;
+  `AgentLaunch::argv` in `crates/banto/src/launch.rs`, which takes the banto channel
+  as the mark of a member):
   - A creation never gets the flag: it records what it is given.
-  - A resume reads the session's own transcript, read-only
-    (`<claude home>/projects/<project>/<session id>.jsonl`; banto never writes
-    under the agent's home), from its end, in a bounded window (1 MiB, growing to
-    32 MiB; bytes after the last newline are ignored), and walks complete lines
-    backwards to the *first* of two records. Records of a subagent
-    (`isSidechain: true`) and of any other type are walked past. Four real
-    interactive transcripts (up to 127 MB) had the newest such record never more
-    than about 12 MB from the end; a session with none within the bound gets
-    the flag, which is redundant at worst. Every project folder holding the
-    session id is read, since which copy Claude resumes from is unmeasured, and
-    one that needs the flag is enough; no transcript at all needs it too.
-    - A `prompt_snapshot`: its last section against the briefing about to be
-      passed. Equal: launch as before. Different: add `--system-prompt-snapshot
-      off`. `{peers}` is a hole in that comparison that matches only what a
-      roster can render to — "none yet", or member tokens joined by `, `, a token
-      being one or more of `[A-Za-z0-9_-]`, the characters banto's own tokens
-      (`director`, `goinkyo`, `worker-<n>`) are made of — and the text around it
-      must match exactly. A changed roster alone must not cost the flag; but a
-      hole that took any text would also step over a sentence the operator has
-      since deleted from the template right after `{peers}`, leaving the member
-      on the rule it was meant to lose. The grammar lives beside `render` in
-      `crates/banto/src/briefing.rs`. A hole is looked at for at most 4096 bytes
-      and a comparison gives up after a fixed number of steps, so that a
-      transcript built to be slow to match cannot hold a launch; both read as "a
-      different briefing", which costs a redundant flag.
-    - A compact boundary (`type` `system` and `subtype` `compact_boundary`, both
-      exact): launch as before; the next default launch records its own text.
-    - Anything else gets the flag: the bound reached, a missing or unreadable
-      file, a line that does not parse, a snapshot of a shape this reader does
-      not know, or the start of the file with neither record. **Not finding a
-      snapshot is never read as "there is nothing to disagree with"**; only a
-      boundary newer than any snapshot proves that. An upstream rename of either
-      record therefore costs a redundant flag, never a member silently left on a
-      stale briefing.
-  - A launch with no briefing (an empty template), a session outside a brigade,
-    and Codex are not touched.
+  - A resume always gets it, whatever the role, whether or not there is a briefing,
+    and whatever the transcript holds. banto reads no transcript for this.
+  - A session outside a brigade, and Codex, are not touched.
 
-  Because `off` never re-records, a member stays on `off` until its first
-  relaunch after its next compaction: each launch in between reads the same
-  transcript, so the answer changes only when the launch text does (a template
-  edited back to the recorded text needs the flag no longer). Two levers follow
-  for the operator:
-  compacting a session just before appointing it Director avoids the flag
-  entirely (the Director's first launch then records the briefing itself), and
-  `/compact` inside a member ends its `off` period. And a cost: while a member is
-  on `off`, a launch text that differs from the previous launch's (a roster change
-  at relaunch, an edited template) changes the rendered system prompt, which
-  rewrites the cached context once; launches with unchanged text do not.
+  Why not compare: the rule used to read the session's transcript and add the flag
+  only when the recorded briefing's last section differed from the one about to be
+  passed. That left the tool definitions stale whenever the briefing was the same
+  (a changed tool description or schema never reached a resumed member), and it
+  needed the machinery to find, bound and parse a transcript and to match a roster
+  inside a recorded text. It was dropped once a measurement (Claude Code 2.1.334)
+  showed the flag costs one cache write and no more: the first launch with it
+  rewrote the prompt cache (`cache_read` 0, `cache_creation` 49228), and the next
+  one read it (`cache_read` 49203, `cache_creation` 65).
+
+  The cost, then: a member's first launch with the flag rewrites its cached context
+  once, and a later launch whose rendered text differs from the previous one (a
+  roster change at relaunch, an edited template) does the same; launches with
+  unchanged text read the cache.
 - **Codex has no equivalent flag.** Its briefing instead rides banto's own
   `SessionStart` hook: every Codex member's launch adds a `-c
   hooks.SessionStart=[...]` override naming `<banto executable> _hook` as
@@ -1520,9 +1485,8 @@ by the path the Goinkyo uses, off stage too when the Director's pane is hosted.
 - *Claude.* Where it applies, in this order: `--resume <id>` on a resume, or `--model` and
   `--effort` on creation; `--permission-mode`; `--system-prompt-file` (the file
   `mcp/planner/<brigade>.prompt.md`, rewritten on every launch, so an edited
-  `planner_prompt` reaches a resumed Planner); on a resume always `--system-prompt-snapshot
-  off`, because the replaced prompt is not always the last section, which the "compare the
-  last section" rule assumes; `--tools <planner_tools>`, left out when empty; `--settings`
+  `planner_prompt` reaches a resumed Planner); `--tools <planner_tools>`, left out when
+  empty; on a resume `--system-prompt-snapshot off`, as for every member; `--settings`
   for the wake hooks, when the relay is automatic; `--mcp-config` with
   `--strict-mcp-config`; `--no-chrome`; and, on creation only, last, a fixed ASCII first
   prompt after `--` ("[banto] This pane just started as your brigade's Planner. Read the

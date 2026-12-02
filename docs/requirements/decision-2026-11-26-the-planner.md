@@ -35,7 +35,8 @@ files each item points at.
    words, often Japanese, and would go on the command line; and ToolSearch for banto's
    tools, because it fails on the first turn against the real `_mcp`. The system
    prompt is rewritten on every launch, so an edited `planner_prompt` reaches a resumed
-   Planner, and a resume does not apply the "compare the last section" rule to it. A
+   Planner, and a resume passes `--system-prompt-snapshot off` to it (as it has done to
+   every resumed member since 2026-12-02). A
    Planner is not given the compaction window, which only Workers get. Behaviour:
    **A Planner's launch.**
 5. **Measured, for the launch shape** (against the real `_mcp`, on haiku, one run per

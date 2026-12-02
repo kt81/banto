@@ -529,21 +529,14 @@ const NOTIFICATION_OVERRIDES: [&str; 3] = [
 const GOINKYO_CODEX_POLICY: [&str; 4] = ["-s", "read-only", "-a", "never"];
 
 impl AgentLaunch {
-    /// [`Self::argv_with_snapshot_off`] with the flag left off, the common case
-    /// in the tests. A real launch always has a say in
-    /// `--system-prompt-snapshot`, so it never goes through here.
-    #[cfg(test)]
-    pub(crate) fn argv(&self, binary: &str) -> Vec<String> {
-        self.argv_with_snapshot_off(binary, false)
-    }
-
     /// Render as `binary`'s own argv (see [`agent_binary`] for resolving
     /// it). Claude's fixed order is the one every existing call site already
     /// agreed on before this type existed, `effort` slotted in right after
     /// `--model` since `claude --help` groups the two: `--resume`, or `--model`
     /// then `--effort`, then `--permission-mode`, `--disallowedTools`,
-    /// `--autocompact`, `--append-system-prompt` (then `--system-prompt-snapshot
-    /// off`, when asked for), `--settings`, `--mcp-config`. Codex's: the `resume <uuid>`
+    /// `--autocompact`, `--append-system-prompt`, `--system-prompt-file` (a
+    /// Planner's) and its `--tools`, `--system-prompt-snapshot off` (a resumed
+    /// member's), `--settings`, `--mcp-config`. Codex's: the `resume <uuid>`
     /// subcommand (or nothing, for a fresh launch), then `-m`, then the
     /// notification `-c` overrides (always present — see
     /// [`NOTIFICATION_OVERRIDES`]), then `-c model_reasoning_effort` (a new
@@ -555,16 +548,23 @@ impl AgentLaunch {
     /// `codex resume --help` lists both flags, and the `-c`/`-C` options banto
     /// already places after the id parse there.
     ///
-    /// With `snapshot_off` set and a Claude launch carrying a briefing, also
-    /// `--system-prompt-snapshot off`: Claude then renders the system prompt
-    /// on every request instead of reusing the one it recorded, which is how a
-    /// resumed member's `--append-system-prompt` text reaches the model
-    /// (`banto_io::claude_briefing` decides when that is needed). The flag only
-    /// means something beside a briefing, so it follows one; Codex has no such
-    /// flag and ignores the argument. A method rather than a field of
-    /// [`Self::Claude`] so the choice can be made after the launch is built, from
-    /// a transcript read the builder has no business doing.
-    pub(crate) fn argv_with_snapshot_off(&self, binary: &str, snapshot_off: bool) -> Vec<String> {
+    /// A resumed Claude Brigade member also gets `--system-prompt-snapshot off`,
+    /// whatever its role and whether or not it has a briefing. Claude records the
+    /// system prompt and every tool definition in the transcript and reuses them
+    /// on `--resume` (measured on 2.1.334; the system prompt since 2.1.265), so
+    /// without the flag a resumed member goes on with the tools, banto's own MCP
+    /// server's included, and the briefing it was created with. With it, Claude
+    /// renders both afresh on every request. Measured on 2.1.334: the first launch
+    /// with the flag writes the prompt cache again (`cache_read` 0,
+    /// `cache_creation` 49228) and the next reads it (49203, 65 created), so the
+    /// price is one cold start. A creation never takes the flag: it stops Claude
+    /// recording, and a creation is where it records. A solo session is no member
+    /// and is launched as the operator's own Claude would be; Codex has no such
+    /// flag.
+    ///
+    /// "Member" is read from the banto channel (`mcp_config`), which the shell
+    /// writes for a member and for nothing else.
+    pub(crate) fn argv(&self, binary: &str) -> Vec<String> {
         let mut argv = vec![binary.to_string()];
         match self {
             AgentLaunch::Claude {
@@ -609,30 +609,21 @@ impl AgentLaunch {
                 if let Some(prompt) = append_system_prompt {
                     argv.push("--append-system-prompt".to_string());
                     argv.push(prompt.clone());
-                    if snapshot_off {
-                        argv.push("--system-prompt-snapshot".to_string());
-                        argv.push("off".to_string());
-                    }
                 }
                 if let Some(planner) = planner {
                     argv.push("--system-prompt-file".to_string());
                     argv.push(planner.system_prompt_file.to_string_lossy().into_owned());
-                    // On every resume, whatever `snapshot_off` says: a Planner's
-                    // prompt file is rewritten on each launch and Claude 2.1.265+
-                    // would otherwise reuse the one it recorded
-                    // (`banto_io::claude_briefing`), so an edited `planner_prompt`
-                    // would never reach a Planner that was resumed. The prompt
-                    // rides in a file, not in `append_system_prompt`, so the
-                    // briefing check that sets `snapshot_off` has nothing to read
-                    // here.
-                    if matches!(start, SessionStart::Resume(_)) {
-                        argv.push("--system-prompt-snapshot".to_string());
-                        argv.push("off".to_string());
-                    }
                     if let Some(tools) = &planner.tools {
                         argv.push("--tools".to_string());
                         argv.push(tools.clone());
                     }
+                }
+                // After the prompt flags, which it is about. A Planner's prompt
+                // file is rewritten on each launch, so an edited `planner_prompt`
+                // reaches a resumed Planner only through this flag.
+                if matches!(start, SessionStart::Resume(_)) && mcp_config.is_some() {
+                    argv.push("--system-prompt-snapshot".to_string());
+                    argv.push("off".to_string());
                 }
                 if let Some(path) = settings {
                     argv.push("--settings".to_string());
@@ -1045,6 +1036,8 @@ mod tests {
                 "250000",
                 "--append-system-prompt",
                 "you are a Worker",
+                "--system-prompt-snapshot",
+                "off",
                 "--mcp-config",
                 "/tmp/mcp.json",
             ]
@@ -1209,6 +1202,8 @@ mod tests {
                 "Edit,Write,NotebookEdit",
                 "--append-system-prompt",
                 "you are the Director",
+                "--system-prompt-snapshot",
+                "off",
                 "--mcp-config",
                 "C:/data/banto/mcp/1-director.json",
             ]
@@ -1218,55 +1213,57 @@ mod tests {
     }
 
     #[test]
-    fn the_snapshot_off_flag_follows_the_briefing_and_precedes_the_brigade_channel() {
-        let launch = every_claude_flag(SessionStart::Resume("sess-1".to_string()));
+    fn a_resumed_member_is_always_launched_with_the_snapshot_off_flag_briefing_or_not() {
+        let mut launch = every_claude_flag(SessionStart::Resume("sess-1".to_string()));
+        let with_briefing = launch.argv("claude");
+        let at = with_briefing
+            .iter()
+            .position(|arg| arg == "--system-prompt-snapshot")
+            .unwrap();
+        assert_eq!(with_briefing[at + 1], "off");
+        // Right after the briefing it is about, before the brigade channel.
+        assert_eq!(with_briefing[at - 2], "--append-system-prompt");
+        assert_eq!(with_briefing[at + 2], "--mcp-config");
+
+        // The tools are what a resumed member would otherwise keep, so a member
+        // with no briefing needs it as much.
+        if let AgentLaunch::Claude {
+            append_system_prompt,
+            ..
+        } = &mut launch
+        {
+            *append_system_prompt = None;
+        }
+        let argv = launch.argv("claude");
         assert_eq!(
-            launch.argv_with_snapshot_off("claude", true),
-            [
-                "claude",
-                "--resume",
-                "sess-1",
-                "--permission-mode",
-                "auto",
-                "--disallowedTools",
-                "Edit,Write,NotebookEdit",
-                "--append-system-prompt",
-                "you are the Director",
-                "--system-prompt-snapshot",
-                "off",
-                "--mcp-config",
-                "C:/data/banto/mcp/1-director.json",
-            ]
-            .map(str::to_string)
+            argv.iter()
+                .filter(|arg| *arg == "--system-prompt-snapshot")
+                .count(),
+            1,
+            "{argv:?}"
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--system-prompt-snapshot", "off"])
         );
     }
 
     #[test]
-    fn without_the_snapshot_off_request_the_argv_is_what_it_always_was() {
-        for start in [
-            SessionStart::Resume("sess-1".to_string()),
-            SessionStart::Create {
-                model: Some("opus".to_string()),
-                effort: Some("high".to_string()),
-            },
-        ] {
-            let launch = every_claude_flag(start);
-            assert_eq!(
-                launch.argv_with_snapshot_off("claude", false),
-                launch.argv("claude")
-            );
-            assert!(
-                !launch
-                    .argv("claude")
-                    .iter()
-                    .any(|arg| arg.contains("snapshot"))
-            );
-        }
-    }
+    fn the_snapshot_off_flag_is_for_a_resumed_claude_member_only() {
+        // A creation records the prompt; the flag would stop it.
+        let created = every_claude_flag(SessionStart::Create {
+            model: Some("opus".to_string()),
+            effort: Some("high".to_string()),
+        });
+        assert!(
+            !created
+                .argv("claude")
+                .iter()
+                .any(|arg| arg.contains("snapshot"))
+        );
 
-    #[test]
-    fn the_snapshot_off_flag_is_only_ever_beside_a_briefing_and_only_on_claude() {
-        let no_briefing = AgentLaunch::Claude {
+        // A solo session has no banto channel and is no member.
+        let solo = AgentLaunch::Claude {
             start: SessionStart::Resume("sess-1".to_string()),
             permission_mode: None,
             disallowed_tools: None,
@@ -1278,9 +1275,11 @@ mod tests {
             first_prompt: None,
         };
         assert_eq!(
-            no_briefing.argv_with_snapshot_off("claude", true),
+            solo.argv("claude"),
             ["claude", "--resume", "sess-1"].map(str::to_string)
         );
+
+        // Codex has no such flag.
         let codex = AgentLaunch::Codex {
             start: SessionStart::Resume("codex-uuid-1".to_string()),
             cwd: PathBuf::from("/work/alpha"),
@@ -1288,9 +1287,11 @@ mod tests {
             brigade: None,
             first_prompt: None,
         };
-        assert_eq!(
-            codex.argv_with_snapshot_off("codex", true),
-            codex.argv("codex")
+        assert!(
+            !codex
+                .argv("codex")
+                .iter()
+                .any(|arg| arg.contains("snapshot"))
         );
     }
 
@@ -2112,37 +2113,34 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_planner_always_turns_the_recorded_prompt_off_and_has_no_first_prompt() {
+    fn a_resumed_planner_turns_the_recorded_prompt_off_and_has_no_first_prompt() {
         let launch = planner_launch(
             SessionStart::Resume("sess-1".to_string()),
             Some("Read,Grep,Glob"),
         );
-        // Whatever the briefing check says: a Planner has none to compare.
-        for snapshot_off in [false, true] {
-            assert_eq!(
-                launch.argv_with_snapshot_off("claude", snapshot_off),
-                [
-                    "claude",
-                    "--resume",
-                    "sess-1",
-                    "--permission-mode",
-                    "auto",
-                    "--system-prompt-file",
-                    "/data/planner/1-prompt.md",
-                    "--system-prompt-snapshot",
-                    "off",
-                    "--tools",
-                    "Read,Grep,Glob",
-                    "--settings",
-                    "/data/hooks/1-planner.json",
-                    "--mcp-config",
-                    "/data/mcp/1-planner.json",
-                    "--strict-mcp-config",
-                    "--no-chrome",
-                ]
-                .map(str::to_string)
-            );
-        }
+        assert_eq!(
+            launch.argv("claude"),
+            [
+                "claude",
+                "--resume",
+                "sess-1",
+                "--permission-mode",
+                "auto",
+                "--system-prompt-file",
+                "/data/planner/1-prompt.md",
+                "--tools",
+                "Read,Grep,Glob",
+                "--system-prompt-snapshot",
+                "off",
+                "--settings",
+                "/data/hooks/1-planner.json",
+                "--mcp-config",
+                "/data/mcp/1-planner.json",
+                "--strict-mcp-config",
+                "--no-chrome",
+            ]
+            .map(str::to_string)
+        );
     }
 
     #[test]
