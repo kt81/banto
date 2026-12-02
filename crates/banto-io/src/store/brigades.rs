@@ -1043,6 +1043,10 @@ impl Store {
     /// with mail waiting, and to at most all of it. It is asked inside the
     /// transaction that moves the cursor, so a second reader of the same member
     /// cannot be handed the same page.
+    ///
+    /// The transaction is `BEGIN IMMEDIATE` although it starts with a read: a
+    /// deferred one that read first would fail at once with "database is locked"
+    /// when another process held the write lock, `busy_timeout` or not.
     pub fn fetch_brigade_messages_page(
         &mut self,
         brigade_id: BrigadeId,
@@ -1050,7 +1054,9 @@ impl Store {
         recipient_role: BrigadeRole,
         page_len: impl FnOnce(&[BrigadeMessage]) -> usize,
     ) -> Result<InboxPage, StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let cursor: i64 = tx
             .query_row(
                 "SELECT last_seen_id FROM brigade_cursors WHERE brigade_id = ?1 AND member_token = ?2",
@@ -1112,9 +1118,12 @@ impl Store {
     /// [`Self::add_brigade_member`] — together with any stray
     /// `brigade_messages`/`brigade_cursors` rows left under those brigade
     /// ids. A populated brigade, and all its rows, is left untouched.
+    /// `BEGIN IMMEDIATE` for the reason [`Self::fetch_brigade_messages_page`] gives.
     /// Returns how many brigades were removed.
     pub fn delete_empty_brigades(&mut self) -> Result<usize, StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let empty_ids: Vec<BrigadeId> = {
             let mut stmt = tx.prepare(
                 "SELECT id FROM brigades
@@ -6273,5 +6282,77 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cursors_b, 1);
+    }
+
+    // --- a transaction that reads first must wait for the write lock -----------
+
+    /// Runs `op` on a second connection to `db` while a third holds the write
+    /// lock (`BEGIN IMMEDIATE`), and returns whether `op` was still waiting after
+    /// a pause, then its result once the lock is let go.
+    ///
+    /// SQLite does not run the busy handler for a transaction that read first and
+    /// then asks for the write lock another connection holds (waiting could
+    /// deadlock with the holder), so such a transaction fails at once with
+    /// "database is locked" whatever `busy_timeout` says. Only a transaction that
+    /// takes the lock at `BEGIN` waits. `op` finishing during the pause is
+    /// therefore the failure being tested for; the pause is only how long to
+    /// look, and a slow machine can make a broken `op` look right but never a
+    /// correct one look broken (a correct one cannot finish before the lock is
+    /// released, short of the five-second `busy_timeout`).
+    fn run_against_a_held_write_lock<T: Send + 'static>(
+        db: &std::path::Path,
+        op: impl FnOnce(Store) -> T + Send + 'static,
+    ) -> (bool, T) {
+        let holder = rusqlite::Connection::open(db).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let store = Store::open_current(db).unwrap();
+        let worker = std::thread::spawn(move || op(store));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let still_waiting = !worker.is_finished();
+        holder.execute_batch("COMMIT").unwrap();
+        (still_waiting, worker.join().unwrap())
+    }
+
+    #[test]
+    fn reading_a_page_of_messages_waits_for_a_held_write_lock_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("banto.db");
+        let mut store = Store::open(&db).unwrap();
+        let (br, worker) = with_a_worker(&mut store);
+        store
+            .enqueue_brigade_message(br, "director", BrigadeRole::Worker, None, "hello")
+            .unwrap();
+        drop(store);
+
+        let token = worker.clone();
+        let (still_waiting, page) = run_against_a_held_write_lock(&db, move |mut store| {
+            store.fetch_brigade_messages_page(br, &token, BrigadeRole::Worker, <[_]>::len)
+        });
+
+        assert!(
+            still_waiting,
+            "the read must wait for the write lock, not fail at once: {page:?}"
+        );
+        let page = page.unwrap();
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0].body, "hello");
+    }
+
+    #[test]
+    fn the_janitor_waits_for_a_held_write_lock_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("banto.db");
+        let store = Store::open(&db).unwrap();
+        store.create_brigade("empty").unwrap();
+        drop(store);
+
+        let (still_waiting, removed) =
+            run_against_a_held_write_lock(&db, |mut store| store.delete_empty_brigades());
+
+        assert!(
+            still_waiting,
+            "the janitor must wait for the write lock, not fail at once: {removed:?}"
+        );
+        assert_eq!(removed.unwrap(), 1);
     }
 }
