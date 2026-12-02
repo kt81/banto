@@ -98,11 +98,13 @@ pub const LIVE_STATUS_SHELL: &str = "shell";
 /// (`/model`) open that he had opened himself; closed, the status went back to
 /// `"idle"`. 2026-12-02, 2.1.334, one observation each: a Write permission
 /// screen read `"waiting"` / `"permission prompt"` and `"idle"` 0.15 s after it
-/// was refused; `/model` opened over a running turn left `"busy"` with no
+/// was refused, and a Bash one (`mkdir`) read the same and `"idle"` 0.32 s after
+/// the refusal; a read-only `echo` raised no permission screen even in manual
+/// mode; `/model` opened over a running turn left `"busy"` with no
 /// `waitingFor` until the turn ended, then `"waiting"` / `"dialog open"` with no
 /// `"idle"` in between, and `"idle"` 0.25 s after it was closed. Not measured: a
-/// dialog the product opens on its own, a permission screen for anything but
-/// Write, and a dialog opened while a permission screen is up. A table of reason
+/// dialog the product opens on its own, a permission screen for a tool other
+/// than Write and Bash, and a dialog opened while a permission screen is up. A table of reason
 /// strings was read (not measured) in the Claude Code bundle: "permission
 /// prompt", "sandbox request", "worker request", "goal proposal", "input needed",
 /// "dialog open".

@@ -389,10 +389,21 @@ Code 2.1.330 (Windows, 2026-11-22, from the transcripts): a session created afte
 change sent both tools with no `defer_loading` key and called `send_to_peer` with
 `text` on its first try, without ToolSearch; four sessions started before it and
 resumed by the restart kept sending both with `defer_loading` true (for three of them
-the request shape hash was identical before and after). Why a resumed session keeps
-its earlier deferral is not verified. So the key takes effect for a session Claude
-Code starts with it, and a member created before this build does not see these two
-descriptions until it is a new session. The key is Claude Code's, and Codex reads the
+the request shape hash was identical before and after). Why: Claude Code records the
+conversation's system prompt and the definitions of every tool, descriptions and input
+schemas included, in the transcript's `prompt_snapshot` attachment, and `--resume`
+sends that recording and not the server's present `tools/list`. Measured on 2.1.334
+(Windows, 2026-12-02, a throwaway stdio server, haiku, one run each): a session that
+had called a tool whose description said v1, resumed against a server answering v2, quoted
+v1, and v2 appeared nowhere in its transcript; the same resume with
+`--system-prompt-snapshot off` quoted v2; a fresh session quoted v2. A tool the server
+added after the recording was announced to the model but missing from its definitions
+and could not be found by ToolSearch, yet a call by its name went through, so a tool
+added later is reachable without its description or schema. Whether the recorded
+deferral flag is part of what is replayed was not tested directly. So the key takes
+effect for a session Claude Code starts with it, and a member created before this build
+does not see these two descriptions until it is a new session or is resumed with the
+flag (see "Brigade"). The key is Claude Code's, and Codex reads the
 same `tools/list`:
 - `send_to_peer(text[, to])` — enqueues a message: a Director broadcasts to
   every Worker by default, or a Worker, Goinkyo or Planner sends to the Director;

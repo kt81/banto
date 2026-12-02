@@ -353,6 +353,17 @@ gate lets the call through; the hook fires for a subagent's calls with its `agen
 the cap of 3. The Esc that this replaced was measured on Claude Code 2.1.330 on 2026-11-22
 (a lone `0x1b` stops a turn in about 120 ms; mid-tool it reads as refused by the user; two
 Escs at idle open the Rewind selector) and those figures stay true of a user's own Esc.
+The same was measured on Codex 0.173.0 on 2026-12-02 (Windows, through `ptydrv`, one run
+each, one `0x1b` written once): with the reply streaming, and again with a shell command
+running (a 40 s sleep, Esc at 7.9 s), the pane's OSC 7501 report went `working` → `idle`
+about 110 ms after the Esc (108 and 109 ms), never `done` or `error`. The rollout gained
+a `turn_aborted` event (`reason` `interrupted`) and a developer message `<turn_aborted>`
+saying that running processes may still be running; the part of the reply that had been
+drawn on screen was not in the rollout (it held a user message and an empty reasoning
+item, no assistant message). The command was not stopped: its process kept running
+after the turn ended, the screen said `1 background terminal running`, and its
+completion was written to the rollout later, with no new turn. Not measured: a second
+Esc, an Esc while a permission prompt is up, a long tool output.
 
 *Not measured.* A Codex Worker's calls are not gated: Codex has no such hook. Nothing
 here was measured on macOS or Linux.

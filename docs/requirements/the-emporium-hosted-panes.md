@@ -749,8 +749,9 @@ quiet bell alike.
   `waitingFor` is exactly `dialog open` (a picker the operator opened) is
   **unknown**, not not-idle, unless another entry is busy or waiting for something
   else, which wins: read as not idle, a dialog opened and closed again would count
-  as work that ended; unknown is the honest value, since it is not known what status
-  a dialog opened over a running turn reports. Unknown still asks at quit and holds
+  as work that ended; unknown is the honest value, since the dialog says nothing of
+  what the session was doing before it (measured: over a running turn the status
+  stays `busy` until the turn ends, then reads the dialog). Unknown still asks at quit and holds
   a brigade's quiet stretch. No live entry with a live PID → unknown (a fresh
   session publishes its file a moment after it starts).
 - *Codex:* first the pane's own report, when it is known to be Codex and has
@@ -1104,12 +1105,14 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   open cannot go quiet until it is closed. Measured 2026-12-02 on Claude Code
   2.1.334, one observation each: a Write permission screen reads `waiting` /
   `permission prompt` (not `dialog open`, so it is not read as unknown) and goes to
-  `idle` 0.15 s after it is refused; `/model` opened over a running turn leaves
+  `idle` 0.15 s after it is refused; a Bash one (`mkdir`) reads the same and goes
+  to `idle` 0.32 s after the refusal, while a read-only `echo` raised no permission
+  screen even in manual mode; `/model` opened over a running turn leaves
   `busy` with no `waitingFor` while the turn runs (busy wins), then `waiting` /
   `dialog open` once the turn ends, with no `idle` in between, and `idle` 0.25 s
   after it is closed. Not measured: a dialog the product opens by itself (it would
-  read the same), a permission screen for anything but Write, a dialog opened
-  while a permission screen is up.
+  read the same), a permission screen for a tool other than Write and Bash, a dialog
+  opened while a permission screen is up.
 
 - *Mail on the way:* a brigade is not quiet while a hosted member has unread
   mail the automatic relay can still deliver, including an issued Claude wake
@@ -1305,3 +1308,27 @@ no toggle and remain untested. See `crates/banto-io/src/pty.rs`'s
 `PortablePtyHost` doc for the details and for two traps a re-measurement
 needs to know about.
 
+
+**Known and not fixed (2026-12-02).** Two limits found in review, neither seen in use:
+
+- *An OSC that never ends is buffered without a limit.* The vt100 fork depends on
+  `vte` 0.15.0 with its default `std` feature, where the OSC buffer is an unbounded
+  `Vec` (the capped form exists only without `std`). An OSC string ends only on BEL,
+  ESC, CAN or SUB, so a child that sends `ESC ] 0 ;` and then bytes with none of
+  those grows the pane's parser until the machine runs out of memory. Measured on a
+  synthetic stream: 256 MB of such bytes held 512 MB of buffer, and the buffer keeps
+  that capacity after the OSC ends, for the life of the pane. The title (OSC 0/2)
+  and the clipboard payload (OSC 52) are copied whole when it does end, and neither
+  has a length cap. Ordinary Claude and Codex output ends its OSCs at once, so this
+  needs a broken or hostile child; it is left as is. A guard would go in front of
+  `Screen::process` (pure, so it fits `banto-core`), and the cap would have to stay
+  above the largest OSC 52 payload that should still reach the host terminal.
+- *Store writes run on the UI event loop, and each can wait up to five seconds.*
+  The UI's single connection writes synchronously and `busy_timeout` is 5 s
+  (`crates/banto-io/src/store/mod.rs`), so a process that held the write lock for
+  that long would freeze the loop until it gave up. No code path holds it that
+  long: transactions are a few statements, no reader outlives its method, and
+  commits measured about 3 ms (8 ms worst) for a 32 KB message. A stalled disk
+  flush or a suspended `_mcp`, `_hook` or `_wake` holding the lock is the way it
+  could happen; neither has been observed. Moving writes off the loop, a shorter
+  UI-only timeout and WAL were weighed and not taken.

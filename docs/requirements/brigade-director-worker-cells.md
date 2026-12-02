@@ -1148,7 +1148,12 @@ how the rendered text reaches the member differs by product:
   record with `subtype` `compact_boundary`) the next launch *without* the flag
   records its own text afresh. Snapshots are written when a conversation is
   created (before and after its first request) and on the first request after a
-  compaction; resumed turns wrote none. (An earlier version of this section, and
+  compaction; resumed turns wrote none. The snapshot holds the definition of every
+  tool too, descriptions and input schemas included, so when the briefing is the
+  same, a resumed member keeps seeing the tool definitions recorded when its
+  conversation was created, whatever `tools/list` says now; a Planner, which
+  always resumes with the flag, does not (measured on Claude Code 2.1.334, one run
+  each: "MCP mediation server"). (An earlier version of this section, and
   of the code, relied on a check against 2.1.219 that the text applies to a
   `--resume` as to a fresh launch; for these sessions it does not.)
 
