@@ -1176,8 +1176,9 @@ fn elapsed_label(ms: i64) -> String {
 /// still generating. The hosted tile reads the pane's own OSC 7501 report first
 /// and can say `waiting` or `busy` where this says `idle`; that report exists only
 /// in the UI process, which this one has no way to ask. With no marker to read the
-/// answer stays `running`, never a guess. A member without a session id is still
-/// starting; otherwise no live source means not running.
+/// answer stays `running`, never a guess. Without a session id, starting and
+/// having exited before identification cannot be told apart; otherwise no live
+/// source means not running.
 ///
 /// Several live files can name one session: Claude Code removes its own on a
 /// normal exit but leaves the file of a process that died without getting to, and
@@ -1199,7 +1200,12 @@ fn peer_activity(
     codex_home: Option<&CodexHome>,
 ) -> String {
     let Some(session_id) = peer.session_id.as_ref() else {
-        return "starting up (no session id yet)".to_string();
+        let status = "no session id yet; may be starting or may have exited";
+        return if peer.role == BrigadeRole::Goinkyo {
+            format!("{status} — if this persists, dismiss_goinkyo and consult again")
+        } else {
+            status.to_string()
+        };
     };
     let named = || {
         live.iter()
@@ -3853,11 +3859,13 @@ mod tests {
         assert!(text.contains("worker-1"), "got {text:?}");
         assert!(text.contains("worker-2"), "got {text:?}");
         assert!(
-            text.contains("worker-2 — starting up (no session id yet) — has unread mail from you"),
+            text.contains("worker-2 — no session id yet; may be starting or may have exited — has unread mail from you"),
             "the addressed Worker is flagged, got {text:?}"
         );
         assert!(
-            !text.contains("worker-1 — starting up (no session id yet) — has unread"),
+            !text.contains(
+                "worker-1 — no session id yet; may be starting or may have exited — has unread"
+            ),
             "the unaddressed Worker is not, got {text:?}"
         );
         assert!(text.contains("send_to_peer"), "got {text:?}");
@@ -6047,18 +6055,47 @@ mod tests {
     }
 
     #[test]
+    fn brigade_status_suggests_a_new_consultation_only_for_an_unidentified_goinkyo() {
+        let mut ctx = named_ctx();
+        ctx.store
+            .add_brigade_member(1, "planner", BrigadeRole::Planner, None)
+            .unwrap();
+
+        let text = result_text(&call(&mut ctx, &status_call()));
+        let goinkyo = text
+            .lines()
+            .find(|line| line.contains("goinkyo —"))
+            .unwrap();
+        assert!(
+            goinkyo.contains("no session id yet; may be starting or may have exited")
+                && goinkyo.contains("if this persists, dismiss_goinkyo and consult again"),
+            "{text}"
+        );
+        for token in ["worker-1", "worker-2", "planner"] {
+            let line = text.lines().find(|line| line.contains(token)).unwrap();
+            assert!(
+                line.contains("no session id yet; may be starting or may have exited")
+                    && !line.contains("dismiss_goinkyo"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn brigade_status_shows_names_and_products_and_the_callers_own_name() {
         let mut ctx = named_ctx();
         call(&mut ctx, &name_member_call("worker-1", "impl"));
 
         let text = result_text(&call(&mut ctx, &status_call()));
         assert!(
-            text.contains("  worker-1 \"impl\" (Claude) — starting up (no session id yet)\n"),
+            text.contains("  worker-1 \"impl\" (Claude) — no session id yet; may be starting or may have exited\n"),
             "{text}"
         );
         // Unnamed, product known; and no product known.
         assert!(
-            text.contains("  worker-2 (Codex) — starting up (no session id yet)\n"),
+            text.contains(
+                "  worker-2 (Codex) — no session id yet; may be starting or may have exited\n"
+            ),
             "{text}"
         );
         assert!(text.contains("  goinkyo — "), "{text}");
@@ -6525,7 +6562,10 @@ mod tests {
     fn the_planner_note_is_for_a_planner_that_is_not_running_and_nothing_else() {
         assert_eq!(planner_not_running_note(BrigadeRole::Planner, "idle"), "");
         assert_eq!(
-            planner_not_running_note(BrigadeRole::Planner, "starting up (no session id yet)"),
+            planner_not_running_note(
+                BrigadeRole::Planner,
+                "no session id yet; may be starting or may have exited"
+            ),
             ""
         );
         assert_eq!(
@@ -6629,8 +6669,8 @@ mod tests {
             "No unread mail for you.\n",
             "\n",
             "Your Workers:\n",
-            "  worker-1 — starting up (no session id yet)\n",
-            "  worker-2 — starting up (no session id yet)\n",
+            "  worker-1 — no session id yet; may be starting or may have exited\n",
+            "  worker-2 — no session id yet; may be starting or may have exited\n",
             "\n",
             "Reach one with send_to_peer (`to` addresses a single member; omitting it \
              broadcasts to every Worker).",

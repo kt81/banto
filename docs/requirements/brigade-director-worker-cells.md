@@ -29,8 +29,9 @@ to the `SessionKey` that spawn used): a failed attempt is not retried
 automatically, and neither is one whose process ended before the session was
 identified (the placeholder key stays as the guard; a Goinkyo was opened again every
 tick that way). Opening the brigade again, or `dismiss_goinkyo` and a new
-consultation, tries once more; until then the Director's `brigade_status` shows the row
-as "starting up (no session id yet)", which a dead one cannot be told from. A
+consultation, tries once more. Until its session id is known, the Director's
+`brigade_status` says "no session id yet; may be starting or may have exited" and
+suggests `dismiss_goinkyo` and consulting again if this persists. A
 Goinkyo that ended after it was identified keeps its row and has no guard to
 lift. A tick looks at every brigade the store lists and every one banto
 has a Goinkyo pane recorded for, and spawns only where the Director's pane is
