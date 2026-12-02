@@ -4,7 +4,9 @@ A resident TUI that searches and groups local Claude Code and Codex sessions and
 resumes them in panes it hosts itself. There is one UI: the session list on the
 left (the "chōba" is only its nickname — the ledger) and, beside it, the
 sessions as live embedded panes (the "emporium" is the name of that
-hosted-panes side, and of the shop metaphor). banto opens no session outside its
+hosted-panes side, and of the shop metaphor). A read-only screen over the list, the
+reading screen on `F5` (nicknamed the "ezu", 絵図, "the plan drawing"), shows a
+brigade's open decision, Progress and Plan. banto opens no session outside its
 own panes.
 
 The design and requirements start at `docs/REQUIREMENTS.md`: read it before starting work, then read the files under `docs/requirements/` that describe the behaviour you are about to change.

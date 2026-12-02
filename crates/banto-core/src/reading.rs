@@ -1,5 +1,6 @@
-//! The reading screen: what a brigade's Director has asked the operator and how
-//! far its work is, drawn full-size and read-only on F5.
+//! The reading screen (nicknamed the "ezu", 絵図, "the plan drawing"): what a
+//! brigade's Director has asked the operator and how far its work is, drawn
+//! full-size and read-only on F5.
 //!
 //! The geometry and the wrapped lines live here, in the core, and not in the
 //! widget that draws them: a scroll position is only meaningful against the

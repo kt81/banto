@@ -18,7 +18,7 @@ runs the ones you open in panes it hosts itself. There is one UI:
   an idle member that has mail. The Director can also consult the Goinkyo (an advisor
   session), open a Planner (a session that works a Plan out with the operator), record
   Progress and ask the operator for a decision; the Plan, the Progress and the question
-  are read on the reading screen (`F5`).
+  are read on the reading screen (the "ezu", 絵図, "the plan drawing"; `F5`).
 
 banto writes only to its own config file and data directory (an SQLite database for
 groups, pins, brigades, messages and plans). Windows is the first platform; the same

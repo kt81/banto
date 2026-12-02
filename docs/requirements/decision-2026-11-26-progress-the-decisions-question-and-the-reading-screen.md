@@ -33,8 +33,8 @@ the domain files each item points at.
    tag. The question has the request's lifetime, and without one the screen says the
    question is in the Director's pane. Behaviour: the `request_decision` entry of "MCP
    mediation server"; the schema paragraph of "Module layout".
-5. **`F5` opens a read-only reading screen** of one brigade's open decision and its
-   Progress. *Why F5:* an agent never received anything for `F5`, so taking it costs
+5. **`F5` opens a read-only reading screen** (the "ezu", 絵図, "the plan drawing") of one
+   brigade's open decision and its Progress. *Why F5:* an agent never received anything for `F5`, so taking it costs
    the agents nothing. *Why the task states have colours of their own:* the waiting
    magenta means "wants the operator" everywhere else. *Why `Enter` goes to the
    Director's pane when a decision is open:* the operator answers there. The screen

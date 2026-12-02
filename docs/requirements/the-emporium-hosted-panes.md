@@ -587,7 +587,7 @@ moves it off that column and two were more than needed. A long stage turns the c
 a band across the row (in that run, about 40 Japanese characters did), so the `update_progress`
 description asks for a few words naming the phase and the detail in the tasks.
 
-**The reading screen.** `F5` opens a read-only modal over the list, up to 100 columns
+**The reading screen.** (Nicknamed the "ezu", 絵図, "the plan drawing".) `F5` opens a read-only modal over the list, up to 100 columns
 wide with a two-column margin. It shows one brigade's open decision and its Progress,
 and after them the Plan section (**The Plan section.**, below).
 *Which brigade:* from a pane, the staged one; from the list, the brigade of the selected

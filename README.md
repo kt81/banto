@@ -51,7 +51,7 @@ Director also gets:
   spans several errands and is not yet settled (see below)
 - `request_decision`: the Director needs a decision only you can make. banto tags it
   `▸ decision` until you press Enter in its pane, and does not stop it. The question
-  is read on the reading screen (`F5`)
+  is read on the reading screen (**ezu**, 絵図, "the plan drawing"; `F5`)
 - `update_progress`: the Director records the state of the work (a stage line, tasks
   with their states, a task marked `outside_plan` when it is not the open Plan's
   work), replacing the previous record. The stage shows on the Director's tile and the
