@@ -535,10 +535,16 @@ is Claude Code's, and Codex reads the same `tools/list`:
   checked again in the write's transaction): records that the brigade is waiting on the
   operator's decision, and returns at once. `question` is optional (at most 4000
   characters, line breaks kept, a longer one refused rather than cut; a `text` a caller
-  still sends is ignored and nothing of it is stored); the Director writes the
-  question in its own pane first, where the operator answers, then passes the same
-  text as `question`, and the description and the result say that the question is read on the reading screen while the list and the
-  title show only the fixed tag. Without `question` the request works as before and the
+  still sends is ignored and nothing of it is stored); the Director passes the decision
+  as `question`, makes the call the last of its turn, and then ends the turn by writing
+  the decision in full in its own pane, once, where the operator answers (before
+  2026-12-02: write it in the pane first and pass the same text). The description says
+  so and says not to write it before calling; the result says to write it now, once,
+  and not again in later turns, whether or not a `question` was passed, so it is not
+  conditioned on what the Director believes it has already written. The description
+  also says that the list and the title show only the fixed tag while the question is
+  read on the reading screen; the result says only that the reading screen shows the
+  question (or, without one, that it is in the pane). Without `question` the request works as before and the
   screen says the question is in the pane. It does not block, is not named as an ask,
   and its result claims no bell or notification, true whether `request_attention` is on
   or off; a second call while one is open is a new request and replaces the question.
@@ -579,8 +585,12 @@ is Claude Code's, and Codex reads the same `tools/list`:
   when the Director last looked;
   disbanding or deleting the brigade deletes the row, dismissing a Worker does not touch
   it; the write checks in its own transaction that the caller is still the brigade's
-  Director. Its result tells the Director the write was recorded and that it may end its
-  turn with no text for the operator. The stage is drawn on the Director's tile and the
+  Director. Its result says that the write was recorded and that the operator reads it on the
+  reading screen, so nothing about it needs writing in the pane, and says nothing of how
+  the turn ends (before 2026-12-02: that the Director may
+  end its turn with no text for the operator), because it often stands beside a
+  `request_decision` result in one message and the sentence read last before the
+  decision is written must not be about stopping. The stage is drawn on the Director's tile and the
   rest on the reading screen (**The Director's stage line.** and **The reading
   screen.** in "The emporium: hosted panes"). See "Decision (2026-11-26): Progress, the
   decision's question, and the reading screen".

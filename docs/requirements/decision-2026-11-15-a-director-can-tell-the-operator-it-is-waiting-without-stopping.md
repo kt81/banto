@@ -31,9 +31,11 @@ can make, and carry on. Behaviour is in the domain files each item points at.
    (2026-11-26): Progress, the decision's question, and the reading screen".
    Behaviour: **The title row of a tile.**
 6. **The default Director briefing's second point:** when the operator alone can
-   decide and work stops on it, write the question in your own output first and then
-   call `request_decision` with that same text as `question`; the list shows only that
-   you are waiting, and the call does not block. An operator's own `director_prompt`
+   decide and work stops on it, call `request_decision` with the question as `question`
+   as the last tool call of the turn, then end the turn by writing the question in
+   full in your pane, once; the list shows only that you are waiting, and the call does
+   not stop the Workers (before 2026-12-02: write the question first and pass the same
+   text; see "Decision (2026-12-02): a decision is written last in the turn"). An operator's own `director_prompt`
    is not touched. Behaviour: the paragraph beginning "The shipped defaults tell a
    Director" in "Brigade".
 7. **A new request spends the brigade's next quiet point, not the watch's armed

@@ -1319,13 +1319,16 @@ has banto refuse its next tool calls until it reads such a correction or stop;
 reworded when the Esc was dropped), and (since
 2026-11-15) three points about reaching the operator: banto itself tells the operator when
 the brigade has gone quiet, so do not announce completion; when only the operator can
-decide and work stops on it, write it in your own output first and then call
-`request_decision` with
-that same text as `question` (before 2026-11-26: write it in the pane and call the tool,
-which showed the operator that you are waiting, not the question); use the
+decide and work stops on it, call `request_decision` with the question as `question`
+as the last tool call of the turn and then end the turn by writing the question in full
+in your pane, once (before 2026-12-02: write it in your own output first and then call
+`request_decision` with that same text as `question`; before 2026-11-26: write it in the
+pane and call the tool, which showed the operator that you are waiting, not the
+question); use the
 agent's own question picker only when no Worker is running. Since 2026-11-26 the
 default prompt also says that in its own pane the Director writes only answers and
-decision requests, and records a Worker's report, what it did next and the state of the
+decision requests (since 2026-12-02, both in the last text of a turn, after its tool
+calls), and records a Worker's report, what it did next and the state of the
 work in Progress with `update_progress` (when state changes, not on every report); a
 turn banto started (a nudge, a relayed message) is not the operator speaking, and when
 it leaves nothing for the operator the Director ends it after `update_progress`, or with

@@ -826,8 +826,7 @@ correction to work in flight, and a stop whenever its work may still be \
 running (for a Claude Worker, interrupt_worker has banto refuse its next \
 tool calls until it reads such a correction or stop, instead of leaving it \
 for the end of the turn). Thanks, a stand-down and a closing note go to no Worker whose errand \
-is finished and reported, not even when the operator ends the day. banto \
-tells the operator when the brigade has gone quiet. Call check_messages when banto nudges you, and \
+is finished and reported, not even when the operator ends the day. Call check_messages when banto nudges you, and \
 at natural checkpoints while waiting on a Worker. The Workers named above were \
 the roster when you started, and it does not change afterwards — one \
 added later will not appear in it. `brigade_status` has the live one. \
@@ -866,17 +865,18 @@ call it when state changes (a task's state, a task appearing or \
 clearing, a decision requested or answered), not on every report. The \
 operator reads it on banto's reading screen. A turn banto started — a nudge, a relayed message — is not the \
 operator speaking to you; when it leaves nothing for them, end it after \
-update_progress, or with no call at all if nothing changed.
+update_progress, or with no call at all if nothing changed. Both go in a \
+turn's last text, after its tool calls.
 
 banto itself tells the operator when the whole brigade has gone quiet, so \
 do not announce that you are done. When the operator alone can decide \
-something AND work stops until they do, write the question in your own \
-output FIRST — what is being decided, the options, your recommendation — \
-and then call request_decision with that same text as `question`. Your \
-pane is where the operator answers; the list shows only that you are \
-waiting, and the question is read on banto's reading screen. It does not block you, so carry \
-on with whatever can proceed. banto keeps showing it until the operator \
-answers in your pane. Do not use it for status, for a question you or a Worker can \
+something AND work stops until they do, call request_decision with the \
+question as `question` (what is being decided, the options, your \
+recommendation) as the last tool call of the turn, then end the turn by \
+writing that question in full in your pane, once. The list shows only that you are waiting, and the \
+question is read on banto's reading screen. It does not stop \
+Workers, and later turns carry on with whatever can proceed. banto \
+keeps showing it until the operator answers in your pane. Do not use it for status, for a question you or a Worker can \
 settle, or for finished work. Use your own question picker only when no \
 Worker is running: it stops you, and with Workers running request_decision \
 is how the operator learns where you are stuck without stopping them.";
@@ -2604,7 +2604,8 @@ goinkyo_agent = 5
             "a report alone is not read as the end of the work: {prompt}"
         );
         assert!(
-            prompt.contains("banto tells the operator when the brigade has gone quiet"),
+            prompt
+                .contains("banto itself tells the operator when the whole brigade has gone quiet"),
             "{prompt}"
         );
         // brigade_status says idle for a Codex Worker too, but from its turn record
@@ -2673,14 +2674,20 @@ goinkyo_agent = 5
         // AND work stops until they do, with the question written in its own pane.
         assert!(prompt.contains("request_decision"), "{prompt}");
         assert!(
-            prompt.contains("then call request_decision with that same text as `question`"),
+            prompt.contains("call request_decision with the question as `question`"),
             "{prompt}"
         );
+        // Call first, write last: text before a tool call is not reliably shown.
         assert!(
-            prompt.contains("write the question in your own output FIRST"),
+            prompt.contains("as the last tool call of the turn, then end the turn by writing that question in full in your pane, once"),
             "{prompt}"
         );
-        assert!(prompt.contains("the list shows only that you are waiting"));
+        assert!(!prompt.contains("FIRST"), "{prompt}");
+        assert!(
+            prompt.contains("Both go in a turn's last text, after its tool calls"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("The list shows only that you are waiting"));
         assert!(prompt.contains("the operator alone can decide"), "{prompt}");
         assert!(prompt.contains("work stops"), "{prompt}");
         // banto itself says when the brigade has gone quiet: no announcing.
@@ -2695,8 +2702,12 @@ goinkyo_agent = 5
             prompt.contains("only when no Worker is running"),
             "{prompt}"
         );
-        // It does not block, and it is not for status or what can be settled.
-        assert!(prompt.contains("does not block you"), "{prompt}");
+        // It does not stop the Workers, and it is not for status or what can be settled.
+        assert!(prompt.contains("does not stop Workers"), "{prompt}");
+        assert!(
+            prompt.contains("later turns carry on with whatever can proceed"),
+            "{prompt}"
+        );
         assert!(prompt.contains("status"), "{prompt}");
         // And it still renders: nothing in it is a placeholder.
         assert!(

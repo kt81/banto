@@ -771,14 +771,19 @@ fn tools_list_result() -> Value {
                 "name": "request_decision",
                 "description": "Director only. Tell banto that you are waiting on a \
                                 decision only the operator can make, and that work stops \
-                                until it is made. Write the decision in your pane FIRST \
-                                (what is being decided, the options, your recommendation), \
-                                then call this with the same text as `question` (line breaks \
-                                are kept). Your pane is where the operator answers: the list \
+                                until it is made. Pass the decision as `question` (what \
+                                is being decided, the options, your recommendation; line \
+                                breaks are kept). Make this the last tool call of your \
+                                turn, after whatever can proceed without the answer, and \
+                                then end the turn by writing the decision in full in your \
+                                pane, once. Do not write it before calling: text written \
+                                before a tool call is not reliably shown to the operator \
+                                in full. Your pane is where the operator answers: the list \
                                 and the title show only a fixed `decision` tag, and the \
-                                question is read on banto's reading screen. \
-                                It does not block you: carry on with whatever can proceed. \
-                                The tag stays until the operator answers in your pane. Use \
+                                question is read on banto's reading screen. It does not \
+                                block your Workers, and your later turns carry on with \
+                                whatever can proceed. The tag stays until the operator \
+                                answers in your pane. Use \
                                 it only when the decision is the operator's alone AND work \
                                 stops on it; not for status, for questions you or a Worker \
                                 can settle, or for finished work (banto itself tells the \
@@ -2901,15 +2906,16 @@ fn tool_request_decision(ctx: &mut ServerContext, msg: &Value) -> Value {
         Ok(Some(_)) => tool_text(
             if question.is_some() {
                 "Recorded. banto shows the operator that you are waiting for a decision, and \
-                 your question on its reading screen. The question you wrote in your pane is \
-                 where they answer, so do not write it again. You are not blocked: carry on \
-                 with whatever can proceed."
+                 your question on its reading screen. Now end this turn by writing the \
+                 decision in your pane, in full (what is being decided, the options, your \
+                 recommendation): your pane is where they answer. Write it once, and do not \
+                 write it again in later turns."
             } else {
                 "Recorded, with no `question`: banto shows the operator that you are waiting \
                  for a decision and, on its reading screen, that the question is in your pane. \
-                 The question you wrote in your pane is what they read and answer, so do not \
-                 write it again. Pass it as `question` too next time. You are not blocked: \
-                 carry on with whatever can proceed."
+                 Now end this turn by writing the decision in your pane, in full: it is what \
+                 they read and answer. Write it once, and do not write it again in later \
+                 turns. Pass it as `question` too next time."
             }
             .to_string(),
             false,
@@ -2927,9 +2933,13 @@ fn tool_request_decision(ctx: &mut ServerContext, msg: &Value) -> Value {
 /// and re-checked in the write's own transaction. Nothing is written when any part
 /// is refused: a Progress is replaced whole or not at all.
 ///
-/// The answer tells the Director it may stop: the point of Progress is that the
-/// state of the work is read here instead of in the pane, and a Director that
-/// narrates the write after making it has gained the operator nothing.
+/// The answer says where the operator reads Progress, so that nothing about it needs
+/// writing in the pane, and says nothing of how the turn ends: the point of Progress
+/// is that the state of the work is read there instead of in the pane, and a Director
+/// that narrates the write after making it has gained the operator nothing. It must
+/// not tell the Director it may stop, either: this answer often sits just
+/// before a `request_decision` answer in one message, and a closing sentence about
+/// the turn would be the last one read before the decision is written.
 fn tool_update_progress(ctx: &mut ServerContext, msg: &Value) -> Value {
     let (brigade, token, role) = match live_membership(ctx) {
         Ok(Some(membership)) => membership,
@@ -2945,8 +2955,8 @@ fn tool_update_progress(ctx: &mut ServerContext, msg: &Value) -> Value {
     };
     match ctx.store.set_progress(brigade, &token, &progress) {
         Ok(Some(_)) => tool_text(
-            "Recorded. The operator reads it on banto's reading screen. You may end your \
-             turn here with no text for the operator."
+            "Recorded. The operator reads it on banto's reading screen, so nothing about it \
+             needs writing in your pane."
                 .to_string(),
             false,
         ),
@@ -4018,10 +4028,21 @@ mod tests {
         // reading screen, and that the pane is still where the operator answers.
         let description = tool["description"].as_str().unwrap();
         assert!(description.contains("`question`"), "{description}");
+        // The order is call first, write last: text before a tool call is the half
+        // of a Director's sentences that never reached the operator in full.
         assert!(
-            description.contains("Write the decision in your pane FIRST"),
+            description.contains("Make this the last tool call of your turn"),
             "{description}"
         );
+        assert!(
+            description.contains("end the turn by writing the decision in full in your pane, once"),
+            "{description}"
+        );
+        assert!(
+            description.contains("Do not write it before calling"),
+            "{description}"
+        );
+        assert!(!description.contains("FIRST"), "{description}");
         assert!(description.contains("reading screen"), "{description}");
         assert!(
             description.contains("fixed `decision` tag"),
@@ -4158,12 +4179,20 @@ mod tests {
         for word in ["bell", "notif", "alert", "ring", "sent"] {
             assert!(!text.contains(word), "{word}: {text:?}");
         }
-        // The answer arrives after the question was written, so it must not read as
-        // an instruction to write it: on 2026-11-16 one that said "write the
-        // question in your pane" had a Director restate its whole question after
-        // every call, and the operator noticed.
-        assert!(!text.contains("write the question"), "{text:?}");
-        assert!(text.contains("do not write it again"), "{text:?}");
+        // The answer comes before the question is written, so it says to write it
+        // now, once, and not again in later turns. It is not conditional on what the
+        // Director believes it already wrote: that belief being wrong was the failure.
+        assert!(
+            text.contains("now end this turn by writing the decision in your pane"),
+            "{text:?}"
+        );
+        assert!(text.contains("write it once"), "{text:?}");
+        assert!(
+            text.contains("do not write it again in later turns"),
+            "{text:?}"
+        );
+        assert!(!text.contains("if you have not"), "{text:?}");
+        assert!(!text.contains("you wrote"), "{text:?}");
         // A second call is a new request: the sequence says so.
         call(&mut ctx, &request_call());
         assert_eq!(stored_request(&ctx), Some(2));
@@ -4214,16 +4243,19 @@ mod tests {
             stored_question(&ctx).as_deref(),
             Some("Ship it?\n- yes\n- no[2J")
         );
-        // The answer to a call that carried one says where they read it, and does not
-        // tell the Director to write it (it already did, and 2026-11-16 showed what a
-        // result that says so does).
+        // The answer to a call that carried one says where they read it, and that the
+        // full decision is written now, once, in the pane.
         let text = result_text(&response);
         assert!(text.contains("reading screen"), "{text:?}");
         assert!(
-            !text.to_lowercase().contains("write the question"),
+            text.contains("Now end this turn by writing the decision in your pane, in full"),
             "{text:?}"
         );
-        assert!(text.contains("do not write it again"), "{text:?}");
+        assert!(text.contains("Write it once"), "{text:?}");
+        assert!(
+            text.contains("do not write it again in later turns"),
+            "{text:?}"
+        );
         // A later request without one does not show the first one's.
         call(&mut ctx, &request_call());
         assert_eq!(stored_request(&ctx), Some(2));
@@ -4333,7 +4365,7 @@ mod tests {
     }
 
     #[test]
-    fn a_director_records_progress_and_is_told_it_may_end_its_turn() {
+    fn a_director_records_progress_and_is_told_nothing_of_its_turn() {
         let mut ctx = request_ctx();
         let response = call(
             &mut ctx,
@@ -4348,7 +4380,15 @@ mod tests {
         assert!(!is_error(&response), "{}", result_text(&response));
         let text = result_text(&response);
         assert!(text.contains("Recorded"), "{text:?}");
-        assert!(text.contains("end your turn here with no text"), "{text:?}");
+        // It speaks of the write only: a sentence about the turn would be the last one
+        // a Director reads before it writes a decision, when this answer sits beside a
+        // request_decision answer.
+        assert!(
+            text.contains("nothing about it needs writing in your pane"),
+            "{text:?}"
+        );
+        assert!(!text.to_lowercase().contains("end your turn"), "{text:?}");
+        assert!(!text.to_lowercase().contains("end the turn"), "{text:?}");
         let record = stored_progress(&ctx).unwrap();
         assert_eq!(record.progress.stage, "実装中: 保存層");
         assert_eq!(record.progress.tasks.len(), 2);

@@ -317,8 +317,8 @@ impl std::fmt::Display for QuestionTooLong {
         write!(
             f,
             "`question` is {} characters; the limit is {QUESTION_MAX_CHARS}. Put the decision \
-             itself in it (what is being decided, the options, your recommendation) and keep \
-             the background in your pane.",
+             itself in it (what is being decided, the options, your recommendation); the \
+             background goes in what you write in your pane after the call.",
             self.chars
         )
     }

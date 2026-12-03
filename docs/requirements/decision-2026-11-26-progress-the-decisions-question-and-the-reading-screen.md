@@ -52,11 +52,14 @@ the domain files each item points at.
    row. *Why the bottom border row, a chip, and the cell of border after the corner:*
    the measured reasons are in the paragraph. Behaviour: **The Director's stage line.**
    in "The emporium: hosted panes".
-8. **A quieter Director, by text only.** The default Director prompt, the preface a
-   Director reads on `check_messages` and the result of `update_progress` say that the
-   Director's pane is for answers and decision requests, that a Worker's report, what
-   the Director did next and the state of the work go to Progress, and that a turn
-   banto started is not the operator speaking. Nothing is enforced. *Rejected:* a
+8. **A quieter Director, by text only.** The default Director prompt and the preface a
+   Director reads on `check_messages` say that the Director's pane is for answers and
+   decision requests, that a Worker's report, what the Director did next and the state
+   of the work go to Progress, and that a turn banto started is not the operator
+   speaking; the result of `update_progress` says that the operator reads Progress on the
+   reading screen (before 2026-12-02 it also told the Director it may end its turn;
+   see "Decision (2026-12-02): a decision is written last in the turn"). Nothing is
+   enforced. *Rejected:* a
    change to the relay nudge's line, which Workers read too; and any edit to an
    operator's own `director_prompt`, which is never touched. Behaviour: the paragraph
    beginning "The shipped defaults tell a Director" in "Brigade"; the `check_messages`

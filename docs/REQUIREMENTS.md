@@ -82,6 +82,7 @@ What it does not hold
 - [Decision (2026-11-27): a session outside any brigade that goes quiet rings and marks too](requirements/decision-2026-11-27-a-session-outside-any-brigade-that-goes-quiet-rings-and-marks.md): Why a hosted session in no brigade rings and marks when it goes quiet, and how that follows the bell-always setting.
 - [Decision (2026-11-30): a task outside the Plan](requirements/decision-2026-11-30-a-task-outside-the-plan.md): How a Progress task marked `outside_plan` runs in parallel with a Plan and no longer blocks closing it.
 - [Decision (2026-12-02): agent homes follow the agent environment](requirements/decision-2026-12-02-agent-homes-follow-the-agent-environment.md): Why banto no longer has separate agent-home settings.
+- [Decision (2026-12-02): a decision is written last in the turn](requirements/decision-2026-12-02-a-decision-is-written-last-in-the-turn.md): Why a Director calls `request_decision` first and writes the decision as the last text of its turn, and why `update_progress` says nothing of the turn.
 
 ### What was measured outside banto
 
