@@ -7,7 +7,8 @@ sessions as live embedded panes (the "emporium" is the name of that
 hosted-panes side, and of the shop metaphor). A read-only screen over the list, the
 reading screen on `F5` (nicknamed the "ezu", 絵図, "the plan drawing"), shows a
 brigade's open decision, Progress and Plan. banto opens no session outside its
-own panes.
+own panes. It also has commands that read and change that list from a script
+(`banto --help`).
 
 The design and requirements start at `docs/REQUIREMENTS.md`: read it before starting work, then read the files under `docs/requirements/` that describe the behaviour you are about to change.
 The architecture discipline (TEA / sans-IO: Event → State + Cmd, I/O at the edges) is `docs/DISCIPLINE.md` — new code must land inside it.
@@ -51,7 +52,7 @@ Four crates. The dependency direction is the discipline, not a preference —
 
 ## Invariants (never violate)
 
-1. Every agent's own home is **read-only** — `~/.claude`, and `~/.codex` (or `$CODEX_HOME`) since Codex sessions are indexed the same way. banto may write only to its own config file and data directory — by default `banto/` under dirs::config_dir / data_local_dir, or the data directory (`data_dir` / `BANTO_DATA_DIR` / `--data-dir`) and `db_path` the operator chose — and the UI and `_mcp` refuse to start with any of those inside an agent's home (the hook silently opens no store)
+1. Every agent's own home is **read-only** — `~/.claude`, and `~/.codex` (or `$CODEX_HOME`) since Codex sessions are indexed the same way. banto may write only to its own config file and data directory — by default `banto/` under dirs::config_dir / data_local_dir, or the data directory (`data_dir` / `BANTO_DATA_DIR` / `--data-dir`) and `db_path` the operator chose — and the UI and `_mcp` refuse to start, and `list --json`, `archive` and `unarchive` refuse to run, with any of those inside an agent's home (the hook silently opens no store)
 2. **Never bring real session data into the repository.** Tests must use hand-made synthetic fixtures
 3. Parse JSONL leniently: ignore unknown record types and fields, skip broken lines instead of erroring
 4. Never allow a double resume of the same session (it forks the session history)

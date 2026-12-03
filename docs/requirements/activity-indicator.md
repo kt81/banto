@@ -28,7 +28,8 @@ process (step 5, dormant) is shown as live (`Alive`) while the pane lasts
 of the logs database runs only on a list reload, which a pane at its prompt never
 causes. A busy or waiting activity stands, a reload does not lose it, and ending the
 pane gives the row its own word back; the rows of sessions not hosted here, and
-`banto list`, are unchanged. The stricter question "is this session known to be doing
+`banto list` and `banto list --json` (whose `activity` is this decision's word), are unchanged.
+The stricter question "is this session known to be doing
 nothing?" — asked by the quit confirmation and the quiet bell (see "The emporium:
 hosted panes") — reads the same file the other way round: only `idle` is idle,
 `shell` is not (it is told apart as *background*, not idle for that one reason

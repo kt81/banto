@@ -46,7 +46,7 @@ A child is handed absolute paths, so it reads no `~` its parent expanded (and a
 handed-over process takes a `~` in its own config as unset rather than stopping).
 The data directory is resolved the same way, once, and is
 what the default database (`<data dir>/banto.db`) hangs off, so a database named
-elsewhere does not move it. Its sources, first hit wins: the hidden `--data-dir`
+elsewhere does not move it. Its sources, first hit wins: the `--data-dir`
 flag, `BANTO_DATA_DIR` (empty means unset), the top-level `data_dir` key of
 `config.toml` (a key under a `[section]` belongs to that section and means
 nothing), `dirs::data_local_dir()/banto`. A relative value is made absolute

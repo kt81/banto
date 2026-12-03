@@ -24,8 +24,8 @@
 //! agent reads. With no home known, a strict resolution refuses a `~` and the
 //! hook's lenient one takes that path as absent.
 //!
-//! The data directory has four sources, in this order: the hidden `--data-dir`
-//! flag (what a parent hands down), `BANTO_DATA_DIR`, the config's `data_dir`,
+//! The data directory has four sources, in this order: the `--data-dir`
+//! flag (also what a parent hands down), `BANTO_DATA_DIR`, the config's `data_dir`,
 //! the platform's `<data_local>/banto`. It is refused when empty or inside an
 //! agent's home (invariant 1: those are read-only for banto), and so is a
 //! database path ([`Resolved::db_path`]); [`resolved_place`] and [`is_within`]
@@ -150,7 +150,7 @@ pub struct Inputs {
     pub cli_codex_home: Option<PathBuf>,
     /// `--db-path` (hidden: only a parent banto passes it).
     pub cli_db_path: Option<PathBuf>,
-    /// `--data-dir` (hidden): the data directory the parent resolved.
+    /// `--data-dir`: the operator's flag, or the data directory the parent resolved.
     pub cli_data_dir: Option<PathBuf>,
     /// `--parent-config` (hidden): the config file the parent loaded.
     pub parent_config: Option<PathBuf>,

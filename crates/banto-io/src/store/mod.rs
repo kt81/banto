@@ -21,6 +21,7 @@ mod backup;
 mod brigades;
 mod consultations;
 mod groups;
+mod ledger;
 mod migrations;
 mod pins;
 mod plans;
@@ -34,6 +35,7 @@ pub use brigades::{
     InterruptState, MAX_WORKER_NUMBER, MemberNaming, RequestDetail, UnreadInterrupt, glance_line,
 };
 pub use groups::{Group, GroupId};
+pub use ledger::LedgerRead;
 pub use migrations::SCHEMA_VERSION;
 pub use plans::{
     ClosedPlan, Notice, OpenedPlanner, PlanApproval, PlanClosed, PlanClosing, PlanReleased,
@@ -183,6 +185,34 @@ fn unix_ms_to_system_time(ms: i64) -> SystemTime {
     } else {
         UNIX_EPOCH - Duration::from_millis(ms.unsigned_abs())
     }
+}
+
+/// Runs `op` on a second connection to `db` while a third holds the write
+/// lock (`BEGIN IMMEDIATE`), and returns whether `op` was still waiting after
+/// a pause, then its result once the lock is let go.
+///
+/// SQLite does not run the busy handler for a transaction that read first and
+/// then asks for the write lock another connection holds (waiting could
+/// deadlock with the holder), so such a transaction fails at once with
+/// "database is locked" whatever `busy_timeout` says. Only a transaction that
+/// takes the lock at `BEGIN` waits. `op` finishing during the pause is
+/// therefore the failure being tested for; the pause is only how long to
+/// look, and a slow machine can make a broken `op` look right but never a
+/// correct one look broken (a correct one cannot finish before the lock is
+/// released, short of the five-second `busy_timeout`).
+#[cfg(test)]
+fn run_against_a_held_write_lock<T: Send + 'static>(
+    db: &Path,
+    op: impl FnOnce(Store) -> T + Send + 'static,
+) -> (bool, T) {
+    let holder = Connection::open(db).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let store = Store::open_current(db).unwrap();
+    let worker = std::thread::spawn(move || op(store));
+    std::thread::sleep(Duration::from_millis(300));
+    let still_waiting = !worker.is_finished();
+    holder.execute_batch("COMMIT").unwrap();
+    (still_waiting, worker.join().unwrap())
 }
 
 #[cfg(test)]

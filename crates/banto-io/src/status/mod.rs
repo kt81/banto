@@ -56,7 +56,7 @@ use banto_core::status::{AgeThresholds, age_bucket};
 /// handling, and the reason it needs none is written down rather than
 /// assumed.
 ///
-/// `banto::session::activity_tag` also emits the strings `"busy"` and
+/// `Activity::tag` also emits the strings `"busy"` and
 /// `"waiting"`, and that is a coincidence, not a shared fact: those are
 /// banto's own `list`-subcommand output vocabulary, keyed off the already-
 /// classified [`Activity`] enum, never off this raw field. Do not route it

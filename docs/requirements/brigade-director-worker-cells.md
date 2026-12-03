@@ -275,6 +275,8 @@ arithmetic is pinned by a test; the row widths are read from the list's layout.
 
 `banto list` does not name them: it reads the sessions with no store, so it prints
 the provider's title for a consultation's session, not "Goinkyo: <title>".
+`banto list --json` does: it reads the store as the list does, so it prints the
+naming as well ("The session list from a script").
 
 The naming covers what the archive covers, and no more: a consultation filed before
 v20 (no title), one dismissed before its session id was bound (no session to name), and

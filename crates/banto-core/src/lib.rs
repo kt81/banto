@@ -29,6 +29,7 @@
 //! - [`replay`] the record/replay event-stream format (`docs/DISCIPLINE.md` §8)
 
 pub mod app;
+pub mod archiving;
 pub mod codex_model;
 pub mod codex_queue;
 pub mod config;
@@ -38,6 +39,7 @@ pub mod engine;
 pub mod input;
 pub mod key_encode;
 pub mod layout;
+pub mod listing;
 pub mod member_name;
 pub mod model;
 pub mod pane_log;

@@ -114,6 +114,32 @@ Before the first Codex brigade forms, banto opens a one-time approval pane: Code
 reviews banto's hook for trust once, at its own startup, and later brigades find it
 trusted.
 
+### Commands
+
+```sh
+banto                    # the UI
+banto list               # sessions as plain text, newest first; reads the session files only
+banto list --json        # the UI's list as one line of JSON: archive marks, pins, groups, roles
+banto archive ID...      # archive sessions; `-` reads the ids from standard input
+banto unarchive ID...    # put archived sessions back
+banto versions           # the agent versions Claude Code and Codex keep on record
+```
+
+A script or an agent archives sessions by reading `banto list --json`, narrowing the
+list itself with `jq` or `ConvertFrom-Json`, and passing the ids to `banto archive -`.
+`archive` and `unarchive` each print one line of JSON, and giving its `changed` ids to
+the opposite command undoes the call. `banto --help` has an example in the shell of the
+OS the binary was built for (PowerShell on Windows, bash with `jq` elsewhere);
+`banto list --help`, `banto archive --help` and `banto unarchive --help` each hold the
+JSON shapes, the exit codes and what the command refuses. A running UI shows a change
+when it next reloads its list.
+
+To let your agents use it, add this line to your own `CLAUDE.md` or `AGENTS.md`:
+
+```text
+banto's session list can be read and changed with the `banto` command; run `banto --help` first.
+```
+
 ## Why not just tmux?
 
 tmux is a window manager for terminals. banto is a lifecycle manager for Claude
@@ -158,16 +184,26 @@ strictly read-only. banto's own files live under:
 - Config: `dirs::config_dir()/banto/config.toml` (Windows: `%APPDATA%\banto\`) by
   default; see [Configuration](#configuration) for the resolution order.
 - Data (sqlite and working files): `dirs::data_local_dir()/banto/banto.db`
-  (Windows: `%LOCALAPPDATA%\banto\`) by default; `data_dir` in the config or
-  `$BANTO_DATA_DIR` names another place. A data directory or `db_path` inside
+  (Windows: `%LOCALAPPDATA%\banto\`) by default; `data_dir` in the config,
+  `$BANTO_DATA_DIR` or `--data-dir` names another place. A data directory or `db_path` inside
   `~/.claude` or `~/.codex` (by any name, links included) is refused: the UI and
-  `banto _mcp` fail to start, and the agent hook silently opens no store.
+  `banto _mcp` fail to start, `banto list --json`, `banto archive` and `banto unarchive`
+  stop with an error, and the agent hook silently opens no store.
 
 One banto UI per database: a second `banto` that would open a database a running
 one already uses refuses to start, naming the database and, when it can, the
 holder's process id (the lock is `banto.db.lock` beside the database). To run a
-second one, give it its own data directory or database (`BANTO_DATA_DIR`,
+second one, give it its own data directory or database (`--data-dir`, `BANTO_DATA_DIR`,
 `data_dir`, or `db_path`).
+
+`banto archive` and `banto unarchive` write the archive marks into that database and take
+no lock, so they run beside the UI. They never create or migrate a database: a missing one,
+or one at another schema, is refused with exit code 3. A banto started in a pane of the UI
+inherits the UI's environment variables but not the flags the UI was started with: after
+`banto --data-dir X` or `banto --config X`, give the same flag to these commands there. Without
+it they use the default location: exit 0 if a database at this schema is there, else exit 3.
+A relative path in `BANTO_DATA_DIR` or `BANTO_CONFIG` is read from the pane's working directory,
+so set them absolute. `db_path` in their output says which database they used.
 
 There is one named exception. Reading a Codex sqlite database (`state_5.sqlite` for the
 session index, `logs_2.sqlite` for liveness) while Codex might be writing it uses
@@ -340,8 +376,8 @@ that really had been tampered with.
 Delete the one `banto` binary (`where.exe banto` / `command -v banto` finds it). To
 remove banto's data too, delete its config directory and its data directory
 (`banto.db`, its lock files `banto.db.lock` and `banto.db.lock.pid`, the
-`banto.db.before-v<N>` copies, and the working files); `data_dir`, `BANTO_DATA_DIR`
-or `db_path` may have put them elsewhere. Sessions stay where their agents keep them,
+`banto.db.before-v<N>` copies, and the working files); `data_dir`, `BANTO_DATA_DIR`,
+`--data-dir` or `db_path` may have put them elsewhere. Sessions stay where their agents keep them,
 and Codex's `trusted_hash` for banto's hook in `<codex home>/config.toml` is harmless.
 
 ## Keys
@@ -391,7 +427,7 @@ on Windows).
 
 ```toml
 db_path = "..."                        # optional override; an empty value is a startup error
-# Where banto keeps its database and working files; `$BANTO_DATA_DIR` wins. Keep it
+# Where banto keeps its database and working files; `--data-dir` and `$BANTO_DATA_DIR` win. Keep it
 # above the first [section], or it is read as brigade.data_dir and silently ignored.
 # Changing it moves nothing: banto opens an empty database in the new place.
 data_dir = "D:/banto-data"

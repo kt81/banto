@@ -7,10 +7,13 @@
 //! once the consultation has ended. The rule for the title is here so that the
 //! tool that refuses a bad one and the list that shows a good one cannot drift.
 
+use std::collections::HashMap;
+
 use unicode_width::UnicodeWidthStr;
 
 use crate::display_text::display_name;
 use crate::member_name::MEMBER_NAME_COLUMNS;
+use crate::model::{SessionId, SessionMeta};
 
 /// The widest a title may be, in display columns: the same limit a member's
 /// display name has, for the same reason that one is not larger (it has to fit
@@ -73,6 +76,39 @@ pub fn check_title(input: &str) -> Result<String, TitleRejection> {
         return Err(TitleRejection::TooWide { columns });
     }
     Ok(title)
+}
+
+/// Names the sessions of ended consultations and Plans: each one the store holds
+/// a title for is listed as "Goinkyo: <title>" ([`list_title`]) or "Planner:
+/// <title>" ([`planner_list_title`]) instead of whatever the provider derived:
+/// banto's own first prompt, or Claude's generated title, which read alike for
+/// every consultation.
+///
+/// Precedence is the operator's `/rename` first (`SessionMeta::title_is_custom`,
+/// left alone), then banto's title, then what the provider derived (`ai-title`,
+/// the first user message). It works on the metas, before they become rows,
+/// because that flag does not survive into a `SessionRow`, whose `title` is
+/// already the winner of the provider's own precedence.
+pub fn apply_titles(
+    metas: &mut [SessionMeta],
+    consultations: &[(SessionId, String)],
+    planners: &[(SessionId, String)],
+) {
+    let mut titles: HashMap<&str, String> = HashMap::new();
+    for (id, title) in consultations {
+        titles.insert(&id.0, list_title(title));
+    }
+    for (id, title) in planners {
+        titles.insert(&id.0, planner_list_title(title));
+    }
+    if titles.is_empty() {
+        return;
+    }
+    for meta in metas.iter_mut().filter(|meta| !meta.title_is_custom) {
+        if let Some(title) = titles.get(meta.id.0.as_str()) {
+            meta.title = Some(title.clone());
+        }
+    }
 }
 
 /// A stored consultation title as the list shows it.

@@ -11,8 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use banto_core::config::ActivityConfig;
 use banto_core::consultation;
+use banto_core::listing;
 pub use banto_core::model::SessionRow;
-use banto_core::model::{Activity, AgeBucket, AgentKind, SessionMeta};
+use banto_core::model::{Activity, AgentKind, SessionMeta};
 use banto_core::status::{AgeThresholds, age_bucket};
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_home::CodexHome;
@@ -37,18 +38,6 @@ pub fn thresholds_from(activity: &ActivityConfig) -> AgeThresholds {
     AgeThresholds {
         today: Duration::from_secs(activity.today_hours.saturating_mul(SECS_PER_HOUR)),
         week: Duration::from_secs(activity.week_days.saturating_mul(SECS_PER_DAY)),
-    }
-}
-
-/// Short plain-text tag for the `list` subcommand.
-pub fn activity_tag(activity: Activity) -> &'static str {
-    match activity {
-        Activity::Busy => "busy",
-        Activity::Waiting => "waiting",
-        Activity::Alive => "alive",
-        Activity::Idle(AgeBucket::Today) => "today",
-        Activity::Idle(AgeBucket::ThisWeek) => "week",
-        Activity::Idle(AgeBucket::Older) => "older",
     }
 }
 
@@ -274,56 +263,22 @@ fn activity_from_observations(
     }
 }
 
-/// Names the sessions of ended consultations and Plans: each one the store holds
-/// a title for is listed as "Goinkyo: <title>" ([`consultation::list_title`]) or
-/// "Planner: <title>" ([`consultation::planner_list_title`]) instead of whatever
-/// the provider derived: banto's own first prompt, or Claude's generated title,
-/// which read alike for every consultation.
-///
-/// Precedence is the operator's `/rename` first
-/// (`SessionMeta::title_is_custom`, left alone), then banto's title, then what
-/// the provider derived (`ai-title`, the first user message). It works on the
-/// metas, before [`rows_from_metas`], because that flag does not survive into a
-/// [`SessionRow`], whose `title` is already the winner of the provider's own
-/// precedence.
+/// [`consultation::apply_titles`] with the titles the store holds, before
+/// [`rows_from_metas`].
 ///
 /// Reads `consultations`, not `archived`: `D` deletes only the archived row, so a
 /// restored session keeps its name. A store read failure is tolerated, like
 /// [`mark_archived`]'s: the sessions keep the titles the provider gave them.
 pub(crate) fn apply_consultation_titles(metas: &mut [SessionMeta], store: &Store) {
-    let mut titles: HashMap<String, String> = HashMap::new();
-    for (id, title) in store.consultation_titles().unwrap_or_default() {
-        titles.insert(id.0, consultation::list_title(&title));
-    }
-    for (id, title) in store.planner_titles().unwrap_or_default() {
-        titles.insert(id.0, consultation::planner_list_title(&title));
-    }
-    if titles.is_empty() {
-        return;
-    }
-    for meta in metas.iter_mut().filter(|meta| !meta.title_is_custom) {
-        if let Some(title) = titles.get(&meta.id.0) {
-            meta.title = Some(title.clone());
-        }
-    }
+    consultation::apply_titles(
+        metas,
+        &store.consultation_titles().unwrap_or_default(),
+        &store.planner_titles().unwrap_or_default(),
+    );
 }
 
-/// Drop archived sessions from `rows` — the union of two independent facts:
-/// banto's own archive (soft-hide via `d` — see
-/// `App::open_confirm_archive_modal`/`confirm_modal`), and, for Codex,
-/// `SessionRow::source_archived` (`threads.archived`, set by `codex
-/// archive`). Two facts, not one: banto's archive is per-session-id and
-/// product-neutral, entirely independent of whatever the session's own
-/// product thinks; `source_archived` is the reverse — a fact banto can only
-/// ever read, since `~/.codex` stays read-only to it (never a write, so
-/// never an unarchive from banto's side either). Either one hides the row;
-/// neither is cleared by the other disagreeing. Concretely: unarchiving in
-/// Codex (`codex unarchive`) clears `source_archived` on the next reload,
-/// and the row reappears *unless* the operator separately archived that
-/// same session in banto too, in which case it stays hidden until banto's
-/// own archive is lifted — a real store write, unaffected by anything
-/// Codex reports. A store read failure is tolerated: nothing gets excluded
-/// rather than blocking the TUI.
+/// [`listing::mark_archived`] with the ids the store holds. A store read failure
+/// is tolerated: nothing gets excluded rather than blocking the TUI.
 pub(crate) fn mark_archived(rows: Vec<SessionRow>, store: &Store) -> Vec<SessionRow> {
     let archived: HashSet<String> = store
         .archived_ids()
@@ -331,45 +286,31 @@ pub(crate) fn mark_archived(rows: Vec<SessionRow>, store: &Store) -> Vec<Session
         .into_iter()
         .map(|id| id.0)
         .collect();
-    rows.into_iter()
-        // `source_archived` is still dropped outright, and always will be:
-        // it is the source product's own flag, banto can only read it, and a
-        // row offering `D` that banto could never carry out would be worse
-        // than one that is simply absent. banto's own archive is a different
-        // fact — carried on the row and hidden by `Reveal`, so `D` can reach
-        // it at the level that shows it.
-        .filter(|row| !row.source_archived)
-        .map(|mut row| {
-            row.archived = archived.contains(&row.id);
-            row
-        })
-        .collect()
+    listing::mark_archived(rows, &archived)
 }
 
 /// Load every known group, alphabetical by name. Tolerant: a read failure
 /// just means no groups are known yet, rather than blocking the TUI.
 pub(crate) fn load_groups(store: &Store) -> Vec<(i64, String)> {
-    let mut groups: Vec<(i64, String)> = store
-        .list_groups()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|g| (g.id, g.name))
-        .collect();
-    groups.sort_by(|a, b| a.1.cmp(&b.1));
-    groups
+    listing::groups_by_name(
+        store
+            .list_groups()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| (g.id, g.name))
+            .collect(),
+    )
 }
 
 /// Load the session -> group id map by walking each group's members (fewer
 /// queries than asking per-session). Tolerant: a read failure for one group
 /// just means its members show as ungrouped, rather than blocking the TUI.
 pub(crate) fn load_session_groups(store: &Store, groups: &[(i64, String)]) -> HashMap<String, i64> {
-    let mut map = HashMap::new();
-    for &(group_id, _) in groups {
-        for session_id in store.group_members(group_id).unwrap_or_default() {
-            map.insert(session_id.0, group_id);
-        }
-    }
-    map
+    let members = groups
+        .iter()
+        .map(|&(group_id, _)| (group_id, store.group_members(group_id).unwrap_or_default()))
+        .collect();
+    listing::session_groups(groups, &members)
 }
 
 /// Load the currently pinned session ids from the store. Tolerant: a read
@@ -414,7 +355,7 @@ pub(crate) fn load_directors(store: &Store) -> HashSet<String> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use banto_core::model::{AgentKind, SessionId};
+    use banto_core::model::{AgeBucket, AgentKind, SessionId};
 
     use super::*;
 
@@ -513,12 +454,12 @@ mod tests {
 
     #[test]
     fn activity_tags_cover_every_variant() {
-        assert_eq!(activity_tag(Activity::Busy), "busy");
-        assert_eq!(activity_tag(Activity::Waiting), "waiting");
-        assert_eq!(activity_tag(Activity::Alive), "alive");
-        assert_eq!(activity_tag(Activity::Idle(AgeBucket::Today)), "today");
-        assert_eq!(activity_tag(Activity::Idle(AgeBucket::ThisWeek)), "week");
-        assert_eq!(activity_tag(Activity::Idle(AgeBucket::Older)), "older");
+        assert_eq!(Activity::Busy.tag(), "busy");
+        assert_eq!(Activity::Waiting.tag(), "waiting");
+        assert_eq!(Activity::Alive.tag(), "alive");
+        assert_eq!(Activity::Idle(AgeBucket::Today).tag(), "today");
+        assert_eq!(Activity::Idle(AgeBucket::ThisWeek).tag(), "week");
+        assert_eq!(Activity::Idle(AgeBucket::Older).tag(), "older");
     }
 
     // -- codex_trust_notice ----------------------------------------------

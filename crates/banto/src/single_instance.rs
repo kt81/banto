@@ -51,8 +51,8 @@ pub fn claim_database(db_path: &Path) -> Result<Claim> {
             let by = holder.map_or_else(String::new, |pid| format!(" (process {pid})"));
             bail!(
                 "another banto{by} is already using the database {}: quit that banto, or start \
-                 this one on another database with BANTO_DATA_DIR, or the config key `data_dir` \
-                 or `db_path`",
+                 this one on another database with `--data-dir`, BANTO_DATA_DIR, or the config \
+                 key `data_dir` or `db_path`",
                 db_path.display()
             )
         }
@@ -96,10 +96,9 @@ mod tests {
             message.contains(&format!("process {}", std::process::id())),
             "{message}"
         );
-        for way in ["BANTO_DATA_DIR", "data_dir", "db_path"] {
+        for way in ["--data-dir", "BANTO_DATA_DIR", "data_dir", "db_path"] {
             assert!(message.contains(way), "{way}: {message}");
         }
-        assert!(!message.contains("--"), "a hidden flag is named: {message}");
         assert!(!message.contains('\n'), "one line: {message}");
         assert!(!message.contains("  "), "a stray run of spaces: {message}");
     }

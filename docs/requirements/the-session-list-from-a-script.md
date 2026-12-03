@@ -1,0 +1,157 @@
+# The session list from a script: `list --json`, `archive`, `unarchive`
+
+Three commands read and change the session list without the UI, for a script or for
+an agent that has never seen banto. Their manual is the help: `banto --help` for the
+workflow in one example, and `banto list --help`, `banto archive --help` and
+`banto unarchive --help` for the JSON shapes, the exit codes and what each refuses; a
+test collects every key the commands print from the real structs and fails when the
+page does not name it. This file says what the
+commands promise and where they stop. Why they are commands and not an MCP server or
+a skill: "Decision (2026-12-02): the session list is reached by commands".
+
+The modules: `banto_core::listing` (the row's shape and the refusal texts),
+`banto_core::archiving` (reading the ids, deciding which are unlisted, the outcome),
+and in the `banto` crate `list_json.rs`, `archive_cli.rs`, `ledger_cli.rs` (opening
+the database and reading the list) and `help.rs`.
+
+## `banto list --json`
+
+One line on standard output: an object with two keys.
+
+- `db_path`: the database it read.
+- `sessions`: the rows, newest first (by the last write; the session id breaks a tie).
+
+A row has these eleven keys, always all of them:
+
+| Key | Value |
+|---|---|
+| `id` | the session id |
+| `agent` | `"claude"` or `"codex"` |
+| `cwd` | the working directory, or `null` |
+| `archived` | `true` if archived in banto (the list's `d` key) |
+| `spawned` | `true` if an agent started the session (a subagent, a teammate), not a person |
+| `title` | the title as the list shows it, or `null` |
+| `activity` | `"busy"`, `"waiting"` or `"alive"` for a live process; `"today"`, `"week"` or `"older"` for none, by the age of the last write ("Activity indicator") |
+| `mtime` | the last write, in Unix seconds |
+| `pinned` | `true` if pinned |
+| `group` | the name of its group, or `null` |
+| `role` | `"director"` for a brigade's Director, otherwise `null` |
+
+*Which rows.* The list the UI shows with `a` pressed until archived sessions appear:
+agent-run sessions, archived sessions and Directors are all in it, each marked by its
+key. Not in it:
+
+- a session that is, right now, a brigade's Worker, Goinkyo or Planner (it belongs to
+  its brigade; a Worker dismissed from its brigade is an ordinary row again, and the
+  session of a Goinkyo or Planner that has ended is an archived row);
+- a Codex thread that Codex itself archived (`codex archive`): banto only reads that
+  flag and never writes it, so it has no archive mark of banto's to set or clear;
+- a session of a product the `agents` setting leaves out.
+
+*Titles.* The title is the list's, so the session of an ended Goinkyo is "Goinkyo:
+<title>" and that of an ended Planner "Planner: <title>". Plain `banto list` does not
+do this: it reads the session files and no database, so it has no archive marks, no
+pins or groups, shows brigade members, and titles those sessions as the provider does.
+Ids for `archive` and `unarchive` come from `list --json`.
+
+The read is one consistent read of the database. A database that cannot be read is an
+error (exit 1), never an empty list.
+
+## `banto archive` and `banto unarchive`
+
+The ids are given as arguments, or as a single `-` that reads them from standard
+input: one per line, CRLF or LF, blank lines skipped, a leading byte-order mark
+ignored. `-` mixed with ids is a usage error. An id given twice counts once.
+
+Every id must be in `list --json`. If any is not, nothing is written and the message
+(on standard error, exit 4) names each id that is not. A Director's row and a live
+row are listed, so they are accepted; scripts usually leave them out.
+
+The call changes all of its ids in one transaction or none. It prints one line:
+
+- `db_path`: the database that was written.
+- `changed`: the ids this call changed, in the order given.
+- `unchanged`: the ids that already were as asked.
+
+That line is an undo record: `changed` given to the opposite command puts the list
+back as it was, and an id that was archived before the call is not in `changed`, so it
+stays archived. Calling the same command again changes nothing and says so (`changed`
+is empty). A `-` that reads no id from standard input is a successful call with both arrays
+empty; no id argument and no `-` is a usage error.
+
+Archiving hides a session in banto's list and does nothing else: no file under an
+agent's home is touched, and a pane that session has open keeps running.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | done; also when `-` read no id from standard input (nothing changes, both arrays empty) |
+| 1 | any other failure, among them a database path inside an agent's home and a database that cannot be read |
+| 2 | wrong usage: no id argument and no `-`, or `-` mixed with ids |
+| 3 | refused: no database at that path, or a database whose schema is not the one this banto reads |
+| 4 | refused (`archive`, `unarchive`): an id is not in `list --json`; nothing was written |
+
+A refusal prints nothing on standard output; its reason, with what to do, goes to
+standard error. `list --json` and the two commands refuse a missing or foreign
+database in the same words.
+
+## How the database is opened
+
+The commands open the existing database and use it only if it is at exactly the schema
+this build knows. They never create it, never migrate it and never take the UI's
+single-instance lock, so they run beside a running UI (a write waits for a lock the UI
+holds, as the UI's own writes do). A missing file is exit 3: start the UI's banto
+once. The same holds for a database a newer banto migrated, and for one an older banto
+left behind.
+
+Where the database is follows the UI's resolution ("Configuration" in the README): the
+config file (`--config`, `$BANTO_CONFIG`, then the default places), then the data
+directory (`--data-dir`, `$BANTO_DATA_DIR`, `data_dir`, the default), or `db_path`. A
+data directory or `db_path` inside an agent's home is refused as it is for the UI.
+
+The only thing these commands write is the archive marks.
+
+## Known limits
+
+- **They can write to a different database from the UI's.** A command resolves the
+  location from its own flags and environment, and one run with another `--data-dir`,
+  `--config`, `BANTO_DATA_DIR` or `BANTO_CONFIG`, or with none of them, reaches another
+  database, which may exist and be at the right schema. Nothing compares it with a
+  running UI's. The case that matters most is an agent in a pane of the UI: a pane
+  inherits the UI's environment variables but not the flags the UI was started with, so
+  an agent in a pane of a UI started with `--data-dir` or `--config` writes to the
+  default-location database, and exits 0 when a database at the right schema is there
+  (otherwise exit 3, with the reason on standard error). A pane of a UI that was given
+  its place by `BANTO_DATA_DIR` or `BANTO_CONFIG` reaches the same database only when
+  the value is an absolute path: a relative one is made absolute against the working
+  directory of whoever resolves it, and a pane's is the session's, so it points
+  elsewhere (`BANTO_DATA_DIR=data` typed in a subdirectory gave exit 3). The only guard
+  is `db_path` in the output, which a script has to read; the help pages say so.
+- **The UI shows a change at its next reload of the list, not at once.** A reload is
+  caused by a change under an agent's home or by an action the UI itself takes; a write
+  to banto's database alone is not watched. How long that takes with no agent active
+  is not measured. A restart always shows it; no restart is needed otherwise.
+- **The names are banto's first promise to a program.** The command names, the key
+  names, the values of `activity` and `role` and the exit codes are what scripts will
+  depend on. No earlier part of banto offers a machine-facing contract, so there is no
+  precedent for how a change to one would be announced. A change is a dated decision
+  here.
+- **A sandboxed agent can read and not write.** Observed 2026-12-02 from a Codex session
+  (codex-cli 0.173.0) on a synthetic database in a folder of its own under `%LOCALAPPDATA%`. The
+  session's permissions, read from the instructions it was given and not inferred from
+  a config file, were `sandbox_mode=workspace-write` and `approvals_reviewer=auto_review`,
+  which allow writes only to the workspace and the system temporary directory. There
+  `list --json` exited 0 and read the list; `archive` and `unarchive` each exited 1
+  with nothing on standard output and `could not write <path>` on standard error, the
+  cause being SQLite's `attempt to write a readonly database` (error code 8). Nothing
+  was written (checked by reading the database again from outside the sandbox), no
+  approval was asked for and no permission was raised. Inferred, not tried: the real
+  data directory is the same kind of place, outside the writable roots, so a Codex
+  session with those settings would read the real list and fail to change it. An
+  operator who wants such a session to archive has to widen what its sandbox may
+  write, or run the command outside it; how to do that is Codex's setting, which this
+  file does not describe. The help page says what the failure means. Not observed for
+  Claude Code.
+- **Not measured:** what the UI shows for a live session or a Director that a command
+  archived, and a read of a database while the UI is writing a large transaction.

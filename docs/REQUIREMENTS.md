@@ -9,6 +9,8 @@ runs the ones you open in panes it hosts itself. There is one UI:
 - **The list** (the chōba, "the ledger") on the left: every session, read from the
   files Claude Code keeps under `~/.claude` and the index Codex keeps under `~/.codex`.
   banto never writes to either. Search, pin, group, archive, start a new session.
+  `banto list --json`, `banto archive` and `banto unarchive` read and change the same
+  list from a script.
 - **The panes** (the emporium) on the right: a session you pick is resumed in a pane
   banto owns, and stays alive in the background when you switch away. A session already
   running anywhere else is refused, never started twice, because resuming a running
@@ -62,6 +64,7 @@ What it does not hold
 - [Activity indicator](requirements/activity-indicator.md): How a session's busy, waiting or idle mark is chosen from the live file, the pane's own report and the transcript, in priority order.
 - [Goinkyo's product: `goinkyo_agent` (2026-11-23)](requirements/goinkyos-product-goinkyo-agent-2026-11-23.md): Which agent product a Goinkyo runs as, how the `goinkyo_agent` key resolves, and what differs for a Codex Goinkyo.
 - [The `agents` setting](requirements/the-agents-setting.md): Which agent products banto discovers sessions for, and how the `agents` config string is read and refused.
+- [The session list from a script](requirements/the-session-list-from-a-script.md): What `banto list --json`, `banto archive` and `banto unarchive` print and refuse, how they open the database, and where they stop.
 
 ### Decisions
 
@@ -82,6 +85,7 @@ What it does not hold
 - [Decision (2026-11-27): a session outside any brigade that goes quiet rings and marks too](requirements/decision-2026-11-27-a-session-outside-any-brigade-that-goes-quiet-rings-and-marks.md): Why a hosted session in no brigade rings and marks when it goes quiet, and how that follows the bell-always setting.
 - [Decision (2026-11-30): a task outside the Plan](requirements/decision-2026-11-30-a-task-outside-the-plan.md): How a Progress task marked `outside_plan` runs in parallel with a Plan and no longer blocks closing it.
 - [Decision (2026-12-02): agent homes follow the agent environment](requirements/decision-2026-12-02-agent-homes-follow-the-agent-environment.md): Why banto no longer has separate agent-home settings.
+- [Decision (2026-12-02): the session list is reached by commands](requirements/decision-2026-12-02-the-session-list-is-reached-by-commands.md): Why an agent or script reads and archives sessions through `banto` commands, not an MCP server or a skill, with no filters and the UI list's own refusals; what was left out.
 - [Decision (2026-12-02): a decision is written last in the turn](requirements/decision-2026-12-02-a-decision-is-written-last-in-the-turn.md): Why a Director calls `request_decision` first and writes the decision as the last text of its turn, and why `update_progress` says nothing of the turn.
 
 ### What was measured outside banto

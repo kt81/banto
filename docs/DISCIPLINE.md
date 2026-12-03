@@ -188,14 +188,23 @@ choice only for what `Cmd`s cannot express.
 
 ## 7. Multi-process reality
 
-banto is not one program: the UI, each `banto _mcp` server, and each
-`banto _hook` run are separate processes sharing one sqlite file.
+banto is not one program: the UI, each `banto _mcp` server, each
+`banto _hook` run, and each `banto list --json`, `banto archive` and
+`banto unarchive` call are separate processes sharing one sqlite file.
 The discipline applies **per process** — each gets its own (possibly tiny)
 core; `mcp::handle_line` is already nearly one. Between processes, the
 **store is the boundary**: cross-process ordering is governed by sqlite
 transactions and the busy timeout, not by `Event` ordering. Replay
 determinism (§5.3) is an in-process guarantee; cross-process races are
 tested by choosing the order in which store `Event`s are fed to each core.
+
+The three scripting commands are short-lived processes of the `_mcp` and `_hook`
+kind: they open the store through `Store::open_current` (never creating or
+migrating it) and take no instance lock, so they run beside a UI. What they
+decide is pure and sits in `banto_core::listing` and `banto_core::archiving`
+(a row's wire shape, which ids are unlisted, the outcome line); their one write
+is a single sqlite transaction. A write they make is not an `Event` the UI
+sees: it is seen at the UI's next reload, which reads the store.
 
 ## 8. Fixtures and replay (the oracle)
 
@@ -329,7 +338,10 @@ errors. A historical recorded `PtyExited` event with `Unknown` still follows
 the existing exit fold on replay. This entry was added by reading the current
 code, not by repeating the inventory sweep.
 File reads: session jsonl (head + tail chunks), `sessions/<pid>.json`,
-`config.toml`, dependency-free re-reads on live reload. Codex's reads (its
+`config.toml`, dependency-free re-reads on live reload. `banto list --json`, `archive`
+and `unarchive` read the same session files once each and the whole store in one
+read transaction (added on 2026-12-02 by reading the code, not by repeating the
+sweep). Codex's reads (its
 `threads` sqlite lookup, read-only, and a tail of the rollout `.jsonl` for the
 last turn marker) postdate this sweep and were added to the list on 2026-11-13
 by reading the code, not by repeating it: once a tick the relay reads them for
@@ -350,7 +362,9 @@ refuses databases with a WAL but no shared-memory sidecar, and rejects a
 replaced log file, rather than creating sidecars or trusting a changed source.
 These bounds apply to log rows and retained associations, not necessarily the
 number or cost of candidate-session queries.
-File writes: banto's own sqlite DB, per-member `--mcp-config` files, diagnostic logs
+File writes: banto's own sqlite DB (`banto archive` and `banto unarchive` write the
+archive marks to it in one transaction, with no instance lock; added on 2026-12-02
+by reading the code), per-member `--mcp-config` files, diagnostic logs
 (`BANTO_INPUT_LOG`, `BANTO_BELL_LOG`, one line per executed bell with its cause), and
 the pane lifecycle log `panes.log` under `logs/` (rotated at 4 MiB to `panes.log.1`,
 written by the UI process alone, content-free: `banto_core::pane_log` chooses the
@@ -374,6 +388,8 @@ expiry),
 provider's and the emporium's `PendingNew` instance — live watch, and the
 summary panel's relative-age display, whose read now sits at the draw-loop
 boundary and is injected into the view).
+Standard input: read to its end once by `banto archive -` and `banto unarchive -`
+(the ids, one per line; added on 2026-12-02 by reading the code).
 Input: crossterm key/mouse/paste/resize events; the ConPTY input quirks
 (headless SGR mouse, `\r` for Enter, chunk-boundary paste semantics) live
 at this boundary. A hosted screen tracks its own Win32 input mode from child

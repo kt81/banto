@@ -26,13 +26,17 @@
 //! `agents` that is not a product never gets this far: the config refuses it
 //! when it is read.
 
+mod archive_cli;
 mod briefing;
 mod build_info;
 mod codex_trust;
 mod embedded;
 mod exe;
+mod help;
 mod hook;
 mod launch;
+mod ledger_cli;
+mod list_json;
 mod mcp;
 mod session;
 mod single_instance;
@@ -59,11 +63,19 @@ use banto_io::provider::SessionProvider;
 use banto_io::provider::codex::CodexProvider;
 use banto_io::store::Store;
 
-use session::{activity_tag, load_rows, thresholds_from};
+use session::{load_rows, thresholds_from};
 
-/// Search and resume local Claude Code sessions.
+// The help texts are `help`'s, not doc comments: a bare `about` takes Cargo.toml's
+// description and ignores a doc comment, which is how this one used to say Claude
+// Code only. An option's description is a doc comment and must stay one line (see
+// `help`): `wrap_help` is off, so a long one prints as one long line.
 #[derive(Parser)]
-#[command(name = "banto", version = build_info::version(), about, long_about = None)]
+#[command(
+    name = "banto",
+    version = build_info::version(),
+    about = help::ABOUT,
+    after_help = help::top(),
+)]
 struct Cli {
     /// Internal: the Claude home resolved by the parent.
     #[arg(long, global = true, hide = true, value_name = "PATH")]
@@ -73,12 +85,7 @@ struct Cli {
     #[arg(long, global = true, hide = true, value_name = "PATH")]
     codex_home: Option<PathBuf>,
 
-    /// Explicit path to banto's own config.toml. Takes priority over
-    /// $BANTO_CONFIG and the XDG/~/.config/platform-default search. Every
-    /// config file must parse or banto does not start; this one must also
-    /// exist (a bad path is a startup error, not a silent fallback to
-    /// defaults), where a file banto looks for itself may be absent. A
-    /// leading ~ is the home directory.
+    /// Use this config.toml instead of searching for one; it must exist
     #[arg(
         long,
         global = true,
@@ -93,10 +100,13 @@ struct Cli {
     #[arg(long, global = true, hide = true, value_name = "PATH")]
     db_path: Option<PathBuf>,
 
-    /// Internal: banto's data directory as a parent banto resolved it — where
-    /// MCP configs, consultation requests and message logs live. Passed like
-    /// `--db-path`.
-    #[arg(long, global = true, hide = true, value_name = "PATH")]
+    /// Same as config `data_dir`; a config `db_path` still decides the database
+    //
+    // A parent banto also passes the data directory it resolved to every banto it
+    // starts (`_mcp`), like `--db-path`: the child then takes this flag alone. Unlike
+    // `--config` it is not in conflict with `--parent-config`, which would break
+    // every such child.
+    #[arg(long, global = true, value_name = "PATH")]
     data_dir: Option<PathBuf>,
 
     /// Internal: the config file a parent banto loaded, loaded again the same
@@ -120,10 +130,34 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print all sessions as plain text (newest first), one per line.
-    List,
-    /// Pull and print agent version facts retained by Claude Code and Codex.
-    /// This never changes banto's session list, tiles, or sidebar.
+    #[command(
+        about = help::LIST_ABOUT,
+        after_help = help::list_see_help(),
+        after_long_help = help::list_page(),
+    )]
+    List {
+        #[arg(long, help = help::JSON_FLAG)]
+        json: bool,
+    },
+    #[command(
+        about = help::ledger_about(archive_cli::Direction::Archive),
+        after_help = help::ledger_see_help(archive_cli::Direction::Archive),
+        after_long_help = help::ledger_page(archive_cli::Direction::Archive),
+    )]
+    Archive {
+        #[arg(required = true, value_name = "ID", help = help::IDS_ARG)]
+        ids: Vec<String>,
+    },
+    #[command(
+        about = help::ledger_about(archive_cli::Direction::Unarchive),
+        after_help = help::ledger_see_help(archive_cli::Direction::Unarchive),
+        after_long_help = help::ledger_page(archive_cli::Direction::Unarchive),
+    )]
+    Unarchive {
+        #[arg(required = true, value_name = "ID", help = help::IDS_ARG)]
+        ids: Vec<String>,
+    },
+    #[command(about = help::VERSIONS_ABOUT)]
     Versions,
     /// Internal: banto's MCP server on stdio (the brigade Director<->Worker
     /// mediation channel). Spawned by an embedded `claude` via `--mcp-config`;
@@ -263,7 +297,34 @@ fn main() -> Result<()> {
     let resolved_agents = banto_core::config::resolve_agents(&config.agents);
 
     match cli.command {
-        Some(Command::List) => {
+        Some(Command::List { json: true }) => {
+            let claude_home = resolved.claude_home()?;
+            let codex_home = resolved.codex_home();
+            let thresholds = thresholds_from(&config.activity);
+            list_json::build(
+                resolved.db_path()?,
+                &claude_home,
+                codex_home.as_ref(),
+                &thresholds,
+                &resolved_agents.enabled,
+            )?
+            .finish()
+        }
+        Some(Command::Archive { ids }) => run_archive(
+            archive_cli::Direction::Archive,
+            &ids,
+            &resolved,
+            &thresholds_from(&config.activity),
+            &resolved_agents.enabled,
+        ),
+        Some(Command::Unarchive { ids }) => run_archive(
+            archive_cli::Direction::Unarchive,
+            &ids,
+            &resolved,
+            &thresholds_from(&config.activity),
+            &resolved_agents.enabled,
+        ),
+        Some(Command::List { json: false }) => {
             let claude_home = resolved.claude_home()?;
             let codex_home = resolved.codex_home();
             let thresholds = thresholds_from(&config.activity);
@@ -384,6 +445,43 @@ fn open_store(resolved: &startup::Resolved) -> Result<Store> {
     Store::open(resolved.db_path()?).context("failed to open banto's database")
 }
 
+/// `banto archive` and `banto unarchive`: settle which ids the call means (the
+/// arguments, or standard input for a lone `-`), then the shared path.
+fn run_archive(
+    direction: archive_cli::Direction,
+    args: &[String],
+    resolved: &startup::Resolved,
+    thresholds: &AgeThresholds,
+    enabled_agents: &BTreeSet<AgentKind>,
+) -> Result<()> {
+    let ids = match banto_core::archiving::request(args) {
+        Ok(banto_core::archiving::Request::Ids(ids)) => ids,
+        Ok(banto_core::archiving::Request::Stdin) => {
+            let text = std::io::read_to_string(std::io::stdin())
+                .context("failed to read the session ids from standard input")?;
+            banto_core::archiving::ids_from_stdin(&text)
+        }
+        Err(mixed) => {
+            use clap::CommandFactory;
+            Cli::command()
+                .error(clap::error::ErrorKind::ArgumentConflict, mixed)
+                .exit()
+        }
+    };
+    let claude_home = resolved.claude_home()?;
+    let codex_home = resolved.codex_home();
+    archive_cli::run(
+        direction,
+        &ids,
+        resolved.db_path()?,
+        &claude_home,
+        codex_home.as_ref(),
+        thresholds,
+        enabled_agents,
+    )?
+    .finish()
+}
+
 /// `banto list`: one line per session — activity tag, id, title, cwd.
 fn run_list(
     claude_home: &ClaudeHome,
@@ -399,13 +497,7 @@ fn run_list(
             .cwd
             .as_ref()
             .map_or_else(|| "-".to_string(), |path| path.display().to_string());
-        println!(
-            "{:<5}  {}  {}  {}",
-            activity_tag(row.activity),
-            row.id,
-            title,
-            cwd
-        );
+        println!("{:<5}  {}  {}  {}", row.activity.tag(), row.id, title, cwd);
     }
     Ok(())
 }

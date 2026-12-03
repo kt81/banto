@@ -16,6 +16,15 @@ use crate::reading::ReadingState;
 /// coupling `App` to the store crate's types.
 pub type GroupId = i64;
 
+/// Whether the session list lists `row` at `reveal`: the level shows it, and it
+/// is not a brigade member's session (`hidden`: Workers, Goinkyo and Planners,
+/// hidden at every level). The query is not part of it. `App::compute_filtered`
+/// and `banto list --json` both ask this, so the two cannot disagree about which
+/// rows exist.
+pub fn is_listed(row: &SessionRow, hidden: &HashSet<String>, reveal: Reveal) -> bool {
+    reveal.shows(row) && !hidden.contains(&row.id)
+}
+
 /// Physical lines one session row occupies in the list: title and age, then
 /// cwd and agent (`banto_tui::view` draws exactly this many). A section
 /// header is always one line, so [`App::offset`]/[`App::viewport_height`]
@@ -221,6 +230,19 @@ pub enum Reveal {
 }
 
 impl Reveal {
+    /// Whether this level shows `row` at all: the one place the three levels
+    /// are turned into a yes or no, so the list, `hidden_count` and `banto list
+    /// --json` ([`is_listed`]) can never drift apart about what "hidden" means.
+    pub fn shows(self, row: &SessionRow) -> bool {
+        let machine_hidden = row.is_agent;
+        let operator_hidden = row.archived;
+        match self {
+            Reveal::Ordinary => !machine_hidden && !operator_hidden,
+            Reveal::Hidden => !operator_hidden,
+            Reveal::Archived => true,
+        }
+    }
+
     /// The next step of the `a` cycle, wrapping back to [`Self::Ordinary`].
     pub fn next(self) -> Self {
         match self {
@@ -1929,22 +1951,8 @@ impl App {
     fn hidden_count(&self) -> usize {
         rank_indices(&self.query, &self.haystacks)
             .into_iter()
-            .filter(|&i| !self.revealed(i))
+            .filter(|&i| !self.reveal.shows(&self.rows[i]))
             .count()
-    }
-
-    /// Whether the current [`Reveal`] level shows `rows[i]` at all —
-    /// the one place the three levels are turned into a yes or no, so
-    /// `compute_filtered` and `hidden_count` can never drift apart about
-    /// what "hidden" means.
-    fn revealed(&self, i: usize) -> bool {
-        let machine_hidden = self.rows[i].is_agent;
-        let operator_hidden = self.rows[i].archived;
-        match self.reveal {
-            Reveal::Ordinary => !machine_hidden && !operator_hidden,
-            Reveal::Hidden => !operator_hidden,
-            Reveal::Archived => true,
-        }
     }
 
     /// Seed the initial pinned-id set (loaded once from the store at
@@ -2338,8 +2346,7 @@ impl App {
     fn compute_filtered(&self) -> Vec<usize> {
         let mut ranked: Vec<usize> = rank_indices(&self.query, &self.haystacks)
             .into_iter()
-            .filter(|&i| self.revealed(i))
-            .filter(|&i| !self.hidden.contains(&self.rows[i].id))
+            .filter(|&i| is_listed(&self.rows[i], &self.hidden, self.reveal))
             .collect();
         if self.grouped_view_active(&ranked) {
             ranked.sort_by_key(|&i| self.section_rank(i));

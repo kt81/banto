@@ -157,6 +157,22 @@ pub enum Activity {
     Idle(AgeBucket),
 }
 
+impl Activity {
+    /// The one word for this state that text surfaces use: `banto list` and
+    /// `banto list --json`. The same six words in both, so a script written
+    /// against one reads the other.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Activity::Busy => "busy",
+            Activity::Waiting => "waiting",
+            Activity::Alive => "alive",
+            Activity::Idle(AgeBucket::Today) => "today",
+            Activity::Idle(AgeBucket::ThisWeek) => "week",
+            Activity::Idle(AgeBucket::Older) => "older",
+        }
+    }
+}
+
 /// Age buckets for sessions without a live process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgeBucket {
@@ -218,7 +234,7 @@ impl Quiescence {
 
 /// One session as shown in the list: its metadata plus computed activity.
 /// `banto::session` owns discovering these (`session::load_rows`, which
-/// needs `banto_io`'s provider/status); the plain-text `session::activity_tag`
+/// needs `banto_io`'s provider/status); the plain-text [`Activity::tag`]
 /// also stays there (the `list` subcommand's formatting, not consumed by
 /// either UI). The struct, its own field-only accessors, and the numeric
 /// formatting helpers below live here instead so both UI crates

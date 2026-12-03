@@ -7,11 +7,11 @@ provider/status/store/config modules once sketched here as
 
 ```
 crates/
-├─ banto-core/          # pure: Event -> State + Cmd (TEA/sans-IO), no I/O — app/engine/model/status/screen/program_state/codex_model (a family word → a Codex slug)/search/replay
+├─ banto-core/          # pure: Event -> State + Cmd (TEA/sans-IO), no I/O — app/engine/model/status/screen/program_state/codex_model (a family word → a Codex slug)/search/replay, listing (the row `list --json` prints, and its refusal texts) and archiving (the ids `archive` reads and the line it prints)
 ├─ banto-io/            # the outside world: everything that touches a filesystem, spawns a process, or talks to sqlite
 │  ├─ provider/         # SessionProvider trait + claude_code impl (JSONL) + codex impl (sqlite)
 │  ├─ status/           # live state (sessions/<pid>.json + PID liveness) — Claude Code only so far
-│  ├─ store/            # rusqlite: groups/pins/archived, brigades, UI preferences; migrations, and backup.rs (the copy taken before one)
+│  ├─ store/            # rusqlite: groups/pins/archived, brigades, UI preferences; migrations, and backup.rs (the copy taken before one), and ledger.rs (everything the list needs from the store, in one read)
 │  ├─ watch/            # filesystem watching (notify) for live TUI updates — `LiveWatch` (debounced reload trigger) + the raw change source
 │  ├─ data_dir.rs       # banto's own data directory (default `dirs::data_local_dir()/banto`, or the one the operator names): where each working file lives, the database included, and the sweep of ended members' files
 │  ├─ instance_lock.rs  # the exclusive lock beside the database that keeps a second banto UI off it, and its pid sidecar
@@ -22,7 +22,7 @@ crates/
 │  ├─ pty.rs            # PTY host abstraction (portable-pty)
 │  └─ config.rs         # config.toml: loading it, and where it is looked for (--config/BANTO_CONFIG/XDG/~/.config/dirs::config_dir)
 ├─ banto-tui/           # rendering from &State (ratatui, no terminal backend) — view (session list, summary), paint (vt100 screen → buffer cells), render_modal, strip (the title status of every tile; the message rows of a collapsed one), hints, text
-└─ banto/               # bin: clap subcommands (banto, banto _mcp, banto _hook, banto list, ...), the one UI's event loop and executors
+└─ banto/               # bin: clap subcommands (banto, banto _mcp, banto _hook, banto list, banto archive, ...), the one UI's event loop and executors
    ├─ main.rs           # clap CLI and dispatch
    ├─ exe.rs            # the banto executable, resolved once at UI start with its file identity, and re-checked at each member open
    ├─ build_info.rs     # what `banto --version` prints: package version, build commit, database schema
@@ -31,6 +31,8 @@ crates/
    ├─ session.rs        # discovery + activity classification into list rows, and the store loaders the list needs (pins, groups, archive, hidden members, Directors)
    ├─ launch.rs         # how an agent is started: AgentLaunch argv per product (`SessionStart`: a resume carries no model or effort, a creation may), CodexBrigade's `-c` overrides, [agent_binaries] selection, OpenContext, and `is_live` — the double-resume guard
    ├─ embedded/         # the UI: event loop + executors (emporium.rs), per-pane PTY handling, crossterm conversion, paste synthesis
+   ├─ list_json.rs, archive_cli.rs, ledger_cli.rs # `banto list --json`, `banto archive` / `unarchive`, and what they share: opening the existing database and reading the list
+   ├─ help.rs           # the text of the help pages of `banto`, `list`, `archive` and `unarchive`
    ├─ mcp.rs            # `banto _mcp`, the brigade mediation server
    ├─ hook.rs           # `banto _hook`, Codex's SessionStart hook (with briefing.rs, the shared role-briefing renderer)
    └─ codex_trust.rs    # the argv of the one-time approval pane for banto's own Codex hook

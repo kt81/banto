@@ -1912,6 +1912,7 @@ fn readable_roster(rows: Vec<(i64, BrigadeMember)>) -> Vec<BrigadeMember> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::run_against_a_held_write_lock;
 
     fn sid(s: &str) -> SessionId {
         SessionId(s.to_string())
@@ -6285,33 +6286,6 @@ mod tests {
     }
 
     // --- a transaction that reads first must wait for the write lock -----------
-
-    /// Runs `op` on a second connection to `db` while a third holds the write
-    /// lock (`BEGIN IMMEDIATE`), and returns whether `op` was still waiting after
-    /// a pause, then its result once the lock is let go.
-    ///
-    /// SQLite does not run the busy handler for a transaction that read first and
-    /// then asks for the write lock another connection holds (waiting could
-    /// deadlock with the holder), so such a transaction fails at once with
-    /// "database is locked" whatever `busy_timeout` says. Only a transaction that
-    /// takes the lock at `BEGIN` waits. `op` finishing during the pause is
-    /// therefore the failure being tested for; the pause is only how long to
-    /// look, and a slow machine can make a broken `op` look right but never a
-    /// correct one look broken (a correct one cannot finish before the lock is
-    /// released, short of the five-second `busy_timeout`).
-    fn run_against_a_held_write_lock<T: Send + 'static>(
-        db: &std::path::Path,
-        op: impl FnOnce(Store) -> T + Send + 'static,
-    ) -> (bool, T) {
-        let holder = rusqlite::Connection::open(db).unwrap();
-        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let store = Store::open_current(db).unwrap();
-        let worker = std::thread::spawn(move || op(store));
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let still_waiting = !worker.is_finished();
-        holder.execute_batch("COMMIT").unwrap();
-        (still_waiting, worker.join().unwrap())
-    }
 
     #[test]
     fn reading_a_page_of_messages_waits_for_a_held_write_lock_instead_of_failing() {

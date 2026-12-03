@@ -43,6 +43,25 @@ Planner は複数の用事にまたがり、かつ範囲や完了条件があな
 
 最初の Codex の Brigade ができる前に、banto は承認用のペインを 1 回だけ開きます。Codex は起動時に banto のフックを信頼してよいか確認しますが、確認は初回だけで、承認すれば以降の Brigade はすでに信頼済みだからです。
 
+### コマンド
+
+```sh
+banto                    # the UI
+banto list               # sessions as plain text, newest first; reads the session files only
+banto list --json        # the UI's list as one line of JSON: archive marks, pins, groups, roles
+banto archive ID...      # archive sessions; `-` reads the ids from standard input
+banto unarchive ID...    # put archived sessions back
+banto versions           # the agent versions Claude Code and Codex keep on record
+```
+
+スクリプトやエージェントがセッションをアーカイブするときは、`banto list --json` で一覧を読み、`jq` か `ConvertFrom-Json` で自分で絞り込み、ids を `banto archive -` に渡します。`archive` と `unarchive` はどちらも JSON を 1 行で出力します。その `changed` の ids を逆のコマンドに渡せば、呼び出しを取り消せます。`banto --help` には、そのバイナリをビルドした OS のシェルの例（Windows は PowerShell、それ以外は bash と `jq`）があり、JSON の形、終了コード、各コマンドが拒否する条件は `banto list --help`、`banto archive --help`、`banto unarchive --help` にそれぞれ載っています。実行中の UI は、次に一覧を再読み込みしたときに変更を表示します。
+
+エージェントに使わせるには、自分の `CLAUDE.md` か `AGENTS.md` に次の 1 行を足します。
+
+```text
+banto's session list can be read and changed with the `banto` command; run `banto --help` first.
+```
+
 ## なぜ tmux だけではだめなのか
 
 tmux はターミナルのウィンドウマネージャです。banto は Claude Code と Codex のセッションのライフサイクルマネージャで、セッションの id、ディレクトリ、まだ動いているかどうか、あなたがどう仕分けたかを知っています。行を選ぶと、たまたま `claude` が動いているシェルではなく、特定のひとつの会話、またはその会話をすでに持っているプロセスに戻ります。banto がペインを自分でホストするのは、マルチプレクサにはペインの隣のセッション一覧も、自分の Brigade を知っているセッションも、セッション間で中継されるメッセージも載せられないからです。
@@ -62,9 +81,11 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 **banto は `~/.claude` や `~/.codex` の下には何も書き込みません**。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベースは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
 
 - 設定: 既定では `dirs::config_dir()/banto/config.toml`（Windows: `%APPDATA%\banto\`）。解決順序は[設定](#設定)を参照してください
-- データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir` か `$BANTO_DATA_DIR` で別の場所を指定できます。`~/.claude` や `~/.codex` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、エージェントのフックは黙ってストアを開きません
+- データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude` や `~/.codex` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive` はエラーで止まり、エージェントのフックは黙ってストアを開きません
 
-データベースごとに banto の UI はひとつです。実行中の banto がすでに使っているデータベースを開こうとする 2 つ目の `banto` は、起動を拒否します。そのときは、データベースと、分かる場合は保持しているプロセスの id を示します（ロックはデータベースの隣の `banto.db.lock` です）。2 つ目を動かすには、専用のデータディレクトリかデータベース（`BANTO_DATA_DIR`、`data_dir`、`db_path`）を与えてください。
+データベースごとに banto の UI はひとつです。実行中の banto がすでに使っているデータベースを開こうとする 2 つ目の `banto` は、起動を拒否します。そのときは、データベースと、分かる場合は保持しているプロセスの id を示します（ロックはデータベースの隣の `banto.db.lock` です）。2 つ目を動かすには、専用のデータディレクトリかデータベース（`--data-dir`、`BANTO_DATA_DIR`、`data_dir`、`db_path`）を与えてください。
+
+`banto archive` と `banto unarchive` は、そのデータベースにアーカイブの印を書き込みます。ロックは取らないので、UI と並べて動かせます。データベースを作ることも移行することもなく、データベースがないとき、またはスキーマが違うときは、終了コード 3 で断ります。UI のペインで起動した banto は、UI の環境変数は引き継ぎますが、UI を起動したときのフラグは引き継ぎません。`banto --data-dir X` や `banto --config X` で UI を起動したなら、ペイン内のこれらのコマンドにも同じフラグを渡してください。渡さないと既定の場所を使い、そこにスキーマの合うデータベースがあれば終了コード 0、なければ終了コード 3 で終わります。`BANTO_DATA_DIR` や `BANTO_CONFIG` の相対パスはペインの作業ディレクトリから読まれるので、絶対パスで設定してください。どのデータベースを使ったかは、出力の `db_path` で分かります。
 
 例外がひとつあり、ここに名指しで書きます。Codex の sqlite データベースは、Codex が書き込み中の可能性があるときに読むので、SQLite 自身の読み取り専用の仕組みを使います。対象はセッション索引の `state_5.sqlite` と、生存確認の `logs_2.sqlite` です。`-wal` ファイルがあれば `mode=ro`、なければ `immutable=1` です。追加の書き込みが避けられないのは、クラッシュの残骸、つまり `-shm` なしに `-wal` が残っているケースだけです。そのとき、最初の `mode=ro` の open が新しい `-shm` を作り直します。約 32KB の一度きりの書き込みです。これは banto のデータではなく SQLite 自身の調整用インデックスで、Codex の次の実行でもどのみち作られます。「banto は書き込まない」という言葉がどの箇所でも文字どおりに成り立つよう、ここに明記します。
 
@@ -159,7 +180,7 @@ banto を終了し、同じインストール行を実行して、banto をま�
 
 ### アンインストール
 
-唯一の `banto` バイナリを削除します（`where.exe banto` / `command -v banto` で見つかります）。banto のデータも消すには、設定ディレクトリとデータディレクトリを削除します。データディレクトリには `banto.db` とそのロックファイル（`banto.db.lock`、`banto.db.lock.pid`）、`banto.db.before-v<N>` のコピー、作業ファイルがあります。`data_dir`、`BANTO_DATA_DIR`、`db_path` によって別の場所になっていることもあります。セッションは各エージェントが保管している場所に残ります。Codex が `<codex home>/config.toml` に持つ banto のフックの `trusted_hash` は、残しても害はありません。
+唯一の `banto` バイナリを削除します（`where.exe banto` / `command -v banto` で見つかります）。banto のデータも消すには、設定ディレクトリとデータディレクトリを削除します。データディレクトリには `banto.db` とそのロックファイル（`banto.db.lock`、`banto.db.lock.pid`）、`banto.db.before-v<N>` のコピー、作業ファイルがあります。`data_dir`、`BANTO_DATA_DIR`、`--data-dir`、`db_path` によって別の場所になっていることもあります。セッションは各エージェントが保管している場所に残ります。Codex が `<codex home>/config.toml` に持つ banto のフックの `trusted_hash` は、残しても害はありません。
 
 ## キー
 
@@ -191,7 +212,7 @@ Terminal.app では、ペインのキーに設定は要りません。Shift+Ente
 
 ```toml
 db_path = "..."                        # 上書き（任意）。空にすると起動エラー
-# banto がデータベースと作業ファイルを置く場所。`$BANTO_DATA_DIR` が優先されます。
+# banto がデータベースと作業ファイルを置く場所。`--data-dir` と `$BANTO_DATA_DIR` が優先されます。
 # 最初の [section] より上に書いてください。[brigade] の下に置くと brigade.data_dir
 # として読まれ、黙って無視されます。変えても何も移動せず、banto は新しい場所で
 # 空のデータベースを開きます。
