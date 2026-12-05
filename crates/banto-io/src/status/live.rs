@@ -46,6 +46,15 @@ pub struct LiveSession {
     /// or unrecognized value degrades to `None` rather than to a parse
     /// error.
     pub proc_start: Option<String>,
+    /// When the process started, in Unix milliseconds (JSON key `startedAt`).
+    /// The same unit on every platform, which `procStart` is not (a creation
+    /// FILETIME on Windows, clock ticks on Linux, `ps lstart` text on macOS): so it
+    /// is what a record's time is dated against ("was this written before this
+    /// process began"). Measured on Windows, it came 1.3 s after the creation time
+    /// `procStart` holds in three live files and 2.5 s in an earlier one; nothing
+    /// decides on that gap. `None` when absent or not an integer, never a reason to
+    /// drop the file.
+    pub started_at: Option<u64>,
     /// Version of the Claude binary running this session (JSON key
     /// `version`, observed 2026-08-07).  The live-state writer keeps this
     /// session fact stable across status rewrites, so it can differ from an
@@ -72,7 +81,18 @@ struct RawLiveSession {
     kind: Option<String>,
     name: Option<String>,
     proc_start: Option<String>,
+    #[serde(default, deserialize_with = "integer_or_nothing")]
+    started_at: Option<u64>,
     version: Option<String>,
+}
+
+/// Lenient like [`string_or_nothing`]: a `startedAt` of another type must not
+/// make the whole file, and with it a live session, disappear.
+fn integer_or_nothing<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(deserializer)?.as_u64())
 }
 
 fn string_or_nothing<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -125,6 +145,7 @@ fn parse_live_session_file(path: &Path) -> Option<LiveSession> {
         kind: raw.kind,
         name: raw.name,
         proc_start: raw.proc_start,
+        started_at: raw.started_at,
         version: raw.version,
     })
 }
@@ -159,6 +180,7 @@ mod tests {
                 "kind": "interactive",
                 "name": "fixture session",
                 "procStart": "1105463",
+                "startedAt": 1796446935077,
                 "version": "2.1.224"
             }"#,
         );
@@ -175,6 +197,7 @@ mod tests {
                 kind: Some("interactive".into()),
                 name: Some("fixture session".into()),
                 proc_start: Some("1105463".into()),
+                started_at: Some(1_796_446_935_077),
                 version: Some("2.1.224".into()),
             }]
         );
@@ -244,6 +267,7 @@ mod tests {
                 name: None,
                 proc_start: None,
                 version: None,
+                started_at: None,
             }]
         );
     }
@@ -340,6 +364,37 @@ mod tests {
                 session.pid
             );
             assert_eq!(session.waiting_for, None, "pid {}", session.pid);
+        }
+    }
+
+    #[test]
+    fn started_at_of_another_type_reads_as_absent_and_keeps_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "1.json",
+            r#"{"pid": 1, "startedAt": 1796446935077}"#,
+        );
+        for (pid, value) in [
+            (2, r#""2026-12-05T00:00:00Z""#),
+            (3, "-5"),
+            (4, "1.5"),
+            (5, "null"),
+            (6, "[1]"),
+        ] {
+            write(
+                dir.path(),
+                &format!("{pid}.json"),
+                &format!(r#"{{"pid": {pid}, "startedAt": {value}}}"#),
+            );
+        }
+        write(dir.path(), "7.json", r#"{"pid": 7}"#);
+        let mut sessions = read_live_sessions(dir.path());
+        sessions.sort_by_key(|session| session.pid);
+        assert_eq!(sessions.len(), 7, "every record is kept");
+        assert_eq!(sessions[0].started_at, Some(1_796_446_935_077));
+        for session in &sessions[1..] {
+            assert_eq!(session.started_at, None, "pid {}", session.pid);
         }
     }
 

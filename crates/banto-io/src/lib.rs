@@ -6,6 +6,7 @@
 //! - [`agent_versions`] pull-only readers for upstream agent-version facts
 //! - [`brigade_log`] the opt-in plain-text log of brigade messages (`[brigade] message_log`)
 //! - [`claude_home`] the root Claude Code stores its state under, plus its subdirs
+//! - [`claude_model`] the model and effort a Claude member last answered with (read from its own transcript)
 //! - [`codex_activity`] whether a Codex session is busy or idle right now (the relay engine's Codex-side signal)
 //! - [`codex_briefing`] whether a resumed Codex member already holds its brigade briefing (read from its rollout)
 //! - [`codex_catalog`] the model catalog compiled into the installed Codex (`codex debug models --bundled`)
@@ -31,6 +32,7 @@
 pub mod agent_versions;
 pub mod brigade_log;
 pub mod claude_home;
+pub mod claude_model;
 pub mod codex_activity;
 pub mod codex_briefing;
 pub mod codex_catalog;

@@ -488,6 +488,7 @@ mod tests {
             name: None,
             proc_start: None,
             version: None,
+            started_at: None,
         }
     }
 
@@ -737,6 +738,7 @@ mod tests {
         // exactly as before. A dead entry says nothing.
         let entry = |pid, status: Option<&str>, waiting_for: Option<&str>| LiveSession {
             waiting_for: waiting_for.map(str::to_string),
+            started_at: None,
             ..live_entry(pid, Some(SESSION_ID), status)
         };
         let shell = entry(100, Some(LIVE_STATUS_SHELL), None);
@@ -846,6 +848,7 @@ mod tests {
     fn waiting_entry(pid: u32, waiting_for: Option<&str>) -> LiveSession {
         LiveSession {
             waiting_for: waiting_for.map(str::to_string),
+            started_at: None,
             ..live_entry(pid, Some(SESSION_ID), Some("waiting"))
         }
     }
@@ -997,6 +1000,7 @@ mod tests {
     fn started(pid: u32, status: &str, proc_start: Option<&str>) -> LiveSession {
         LiveSession {
             proc_start: proc_start.map(str::to_string),
+            started_at: None,
             ..live_entry(pid, Some(SESSION_ID), Some(status))
         }
     }

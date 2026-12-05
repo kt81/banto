@@ -14362,6 +14362,7 @@ mod tests {
             name: None,
             proc_start: None,
             version: None,
+            started_at: None,
         }
     }
 
@@ -15796,6 +15797,7 @@ mod tests {
             name: None,
             proc_start: None,
             version: None,
+            started_at: None,
         }];
         assert!(
             build_open_launch(
@@ -15828,6 +15830,7 @@ mod tests {
             name: None,
             proc_start: None,
             version: None,
+            started_at: None,
         }];
         assert!(
             build_open_launch(
@@ -15854,6 +15857,7 @@ mod tests {
             name: None,
             proc_start: None,
             version: None,
+            started_at: None,
         }
     }
 

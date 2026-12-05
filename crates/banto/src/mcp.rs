@@ -71,6 +71,7 @@ use banto_core::config::{
     resolve_goinkyo_agent, resolve_planner_agent,
 };
 use banto_core::consultation::check_title;
+use banto_core::display_text::display_name;
 use banto_core::model::{
     AgentKind, BANTO_SENDER, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole, GOINKYO_TOKEN,
     InterruptOutcome, MemberToken, SessionId,
@@ -82,7 +83,10 @@ use banto_core::plan::{
 use banto_core::progress::{Progress, RawTask, check_progress, check_question};
 use banto_io::brigade_log::{BrigadeLog, Entry, EntryKind, Party, Recipient};
 use banto_io::claude_home::ClaudeHome;
-use banto_io::codex_activity::{is_thread_idle, owner_start_from_seconds};
+use banto_io::claude_model::{OwnAnswer, TranscriptRead, last_own_answer};
+use banto_io::codex_activity::{
+    ThreadRead, ThreadSettings, is_thread_idle, owner_start_from_seconds, thread_settings,
+};
 use banto_io::codex_home::CodexHome;
 use banto_io::codex_liveness::{SysinfoStartTime, thread_owner_started_at};
 use banto_io::codex_trust::{HookTrustState, hook_trust_state};
@@ -1040,6 +1044,20 @@ fn tool_brigade_status(ctx: &mut ServerContext) -> Value {
         out.push_str(&format!("\nYour {}s:\n", role_label(*peer_role)));
         for peer in group {
             let activity = peer_activity(peer, &live, &SysinfoProbe, ctx.codex_home.as_ref());
+            // A Director is told what its team runs with; nobody is told what the
+            // Director runs with, since only the Director acts on it.
+            let model = if peer.role == BrigadeRole::Director {
+                String::new()
+            } else {
+                let reading = read_member_model(
+                    peer,
+                    &live,
+                    &SysinfoProbe,
+                    &ctx.claude_home,
+                    ctx.codex_home.as_ref(),
+                );
+                format!(" {}", render_member_model(&reading, now_ms))
+            };
             let waiting = ctx
                 .store
                 .has_unseen_brigade_messages(brigade, &peer.token, peer.role)
@@ -1047,7 +1065,7 @@ fn tool_brigade_status(ctx: &mut ServerContext) -> Value {
             // The token first, then what a Director gave it to call it by and the
             // product it runs: additions to the line that was there before.
             out.push_str(&format!(
-                "  {}{} — {activity}{}{}{}{}\n",
+                "  {}{} — {activity}{model}{}{}{}{}\n",
                 labelled(&peer.token, peer.display_name.as_deref()),
                 peer.agent
                     .map(|agent| format!(" ({})", agent.label()))
@@ -1216,14 +1234,7 @@ fn peer_activity(
         live.iter()
             .filter(|entry| entry.session_id.as_deref() == Some(session_id.0.as_str()))
     };
-    let entry = named()
-        .filter(|entry| entry_is_alive(entry, probe))
-        .min_by_key(|entry| match entry.status.as_deref() {
-            Some(LIVE_STATUS_BUSY) => 0,
-            Some(LIVE_STATUS_WAITING) => 1,
-            Some(LIVE_STATUS_SHELL) => 2,
-            _ => 3,
-        });
+    let entry = alive_live_entry(&session_id.0, live, probe);
     match entry {
         None if named().next().is_some() => "not running".to_string(),
         // The turn has ended and a background command runs on: the bare word
@@ -1247,6 +1258,181 @@ fn peer_activity(
             },
             None => "not running".to_string(),
         },
+    }
+}
+
+/// The live file that speaks for `session_id` right now: of those naming it,
+/// only a process that is alive (see [`peer_activity`] for why a leftover file
+/// must not count), and among those the one reporting `busy`, then `waiting`, then
+/// `shell`, then any other. Equal rank keeps the listing order.
+fn alive_live_entry<'a>(
+    session_id: &str,
+    live: &'a [LiveSession],
+    probe: &dyn ProcessProbe,
+) -> Option<&'a LiveSession> {
+    live.iter()
+        .filter(|entry| entry.session_id.as_deref() == Some(session_id))
+        .filter(|entry| entry_is_alive(entry, probe))
+        .min_by_key(|entry| match entry.status.as_deref() {
+            Some(LIVE_STATUS_BUSY) => 0,
+            Some(LIVE_STATUS_WAITING) => 1,
+            Some(LIVE_STATUS_SHELL) => 2,
+            _ => 3,
+        })
+}
+
+/// What reading a peer's model and effort came to, before any wording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MemberModel {
+    /// No session id, no transcript, a transcript with no answer in it, or a thread
+    /// not in a database that was read: nothing has been said yet.
+    NoTurn,
+    /// A place that could not be read, or a record whose model is not in it. Kept
+    /// apart from [`Self::NoTurn`]: this is what a change in an agent's file format
+    /// or place looks like.
+    NotFound,
+    /// A Codex thread's own settings.
+    Codex(ThreadSettings),
+    /// A Claude member's last own answer, and what is known of the process that
+    /// would now answer.
+    Claude {
+        answer: OwnAnswer,
+        process: ProcessStart,
+    },
+}
+
+/// The start of the process a Claude member runs in now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProcessStart {
+    /// No live process names the session.
+    NoProcess,
+    /// One does, and its file has no readable `startedAt`.
+    Unknown,
+    /// Unix milliseconds.
+    At(u64),
+}
+
+/// Reads a peer's model and effort: a Codex thread's settings from its `threads`
+/// row, a Claude member's from its own transcript. The one source for each
+/// product, and no other: nothing is filled in from the config the member was
+/// launched under, which says what was asked for and not what ran.
+///
+/// A row of no recorded product (older rows) is tried as Claude first, because
+/// its transcript is found by the id alone, then as a Codex thread.
+fn read_member_model(
+    peer: &BrigadeMember,
+    live: &[LiveSession],
+    probe: &dyn ProcessProbe,
+    claude_home: &ClaudeHome,
+    codex_home: Option<&CodexHome>,
+) -> MemberModel {
+    let Some(session_id) = peer.session_id.as_ref() else {
+        return MemberModel::NoTurn;
+    };
+    let id = session_id.0.as_str();
+    let claude = || match last_own_answer(claude_home, id) {
+        TranscriptRead::NoTurn => MemberModel::NoTurn,
+        TranscriptRead::NotFound => MemberModel::NotFound,
+        TranscriptRead::Found(answer) => MemberModel::Claude {
+            answer,
+            process: match alive_live_entry(id, live, probe) {
+                None => ProcessStart::NoProcess,
+                Some(entry) => entry
+                    .started_at
+                    .map_or(ProcessStart::Unknown, ProcessStart::At),
+            },
+        },
+    };
+    // Without a Codex home, or with a database that will not read, banto cannot
+    // look in the one place a Codex thread's settings are kept: that is not a turn
+    // not yet taken. A thread missing from a database that was read is.
+    let codex = || match codex_home {
+        None => MemberModel::NotFound,
+        Some(home) => match thread_settings(home, id) {
+            ThreadRead::Row(settings) => MemberModel::Codex(settings),
+            ThreadRead::NoRow => MemberModel::NoTurn,
+            ThreadRead::Unreadable => MemberModel::NotFound,
+        },
+    };
+    match peer.agent {
+        Some(AgentKind::ClaudeCode) => claude(),
+        Some(AgentKind::Codex) => codex(),
+        // The store does not know the product, so each side's failure is only half of
+        // the story: a Codex database that cannot be read says nothing about a member
+        // that may be a Claude with no transcript yet, and the other way round. An
+        // answer from either side is the answer; otherwise the failure of one side
+        // stands only when the other side has nothing to add, and a thread that a
+        // database that was read does not have is the ordinary first-turn case.
+        None => match claude() {
+            found @ MemberModel::Claude { .. } => found,
+            claude_read => match codex() {
+                MemberModel::NoTurn => MemberModel::NoTurn,
+                MemberModel::NotFound => claude_read,
+                other => other,
+            },
+        },
+    }
+}
+
+/// The bracketed text `brigade_status` puts after a Worker's, a Goinkyo's or a
+/// Planner's activity, for a Director to read. Tool descriptions are not refreshed
+/// in a Claude that was resumed, so the words carry their own meaning.
+///
+/// A Claude member's effort is a value from a past record, and a resume may have
+/// changed it (a resumed Claude does not restore the effort it was created with, and
+/// writes the new one only with its next answer). So the line says how long ago it
+/// was written, and says so when it was written before the process now running
+/// started. Where that cannot be compared, the reason is in the line, and a
+/// record written by the running process says nothing more. The strings are the
+/// agents' own and pass through [`display_name`] as they are: no table of known
+/// names, and no check that a value is one.
+fn render_member_model(reading: &MemberModel, now_ms: i64) -> String {
+    const NO_RECORD: &str = "not found in its record";
+    // Not the alarm the missing model is: older models' answers and Codex rows
+    // without a setting are written that way as a matter of course.
+    const NO_EFFORT: &str = "no effort recorded";
+    let shown = |text: &str| display_name(text);
+    match reading {
+        MemberModel::NoTurn => "[model: no turn yet]".to_string(),
+        MemberModel::NotFound => format!("[model: {NO_RECORD}]"),
+        MemberModel::Codex(settings) => match settings.model.as_deref().and_then(shown) {
+            None => format!("[model: {NO_RECORD}]"),
+            Some(model) => match settings.effort.as_deref().and_then(shown) {
+                Some(effort) => format!("[{model}, effort {effort}: thread setting]"),
+                None => format!("[{model}, {NO_EFFORT}: thread setting]"),
+            },
+        },
+        MemberModel::Claude { answer, process } => {
+            let Some(model) = shown(&answer.model) else {
+                return format!("[model: {NO_RECORD}]");
+            };
+            let when = match answer.at_ms {
+                Some(at) => format!(
+                    "last answer {} ago",
+                    elapsed_label(now_ms.saturating_sub(i64::try_from(at).unwrap_or(i64::MAX)))
+                ),
+                None => "last answer".to_string(),
+            };
+            let Some(effort) = answer.effort.as_deref().and_then(shown) else {
+                return format!("[{model}, {NO_EFFORT}: {when}]");
+            };
+            let compared = match (answer.at_ms, process) {
+                (_, ProcessStart::NoProcess) => {
+                    ", not running; its next start is a resume, which may change the effort"
+                }
+                (_, ProcessStart::Unknown) => {
+                    ", and the process's start time is unknown, so it is not compared"
+                }
+                (None, ProcessStart::At(_)) => {
+                    ", and with no readable time it is not compared with the process start"
+                }
+                (Some(at), ProcessStart::At(started)) if at < *started => {
+                    ", before this process started; a resume may have changed the effort"
+                }
+                (Some(_), ProcessStart::At(_)) => "",
+            };
+            format!("[{model}, effort {effort}: {when}{compared}]")
+        }
     }
 }
 
@@ -3543,6 +3729,7 @@ mod tests {
             name: None,
             proc_start: None,
             version: None,
+            started_at: None,
         }
     }
 
@@ -3869,12 +4056,12 @@ mod tests {
         assert!(text.contains("worker-1"), "got {text:?}");
         assert!(text.contains("worker-2"), "got {text:?}");
         assert!(
-            text.contains("worker-2 — no session id yet; may be starting or may have exited — has unread mail from you"),
+            text.contains("worker-2 — no session id yet; may be starting or may have exited [model: no turn yet] — has unread mail from you"),
             "the addressed Worker is flagged, got {text:?}"
         );
         assert!(
             !text.contains(
-                "worker-1 — no session id yet; may be starting or may have exited — has unread"
+                "worker-1 — no session id yet; may be starting or may have exited [model: no turn yet] — has unread"
             ),
             "the unaddressed Worker is not, got {text:?}"
         );
@@ -6128,13 +6315,13 @@ mod tests {
 
         let text = result_text(&call(&mut ctx, &status_call()));
         assert!(
-            text.contains("  worker-1 \"impl\" (Claude) — no session id yet; may be starting or may have exited\n"),
+            text.contains("  worker-1 \"impl\" (Claude) — no session id yet; may be starting or may have exited [model: no turn yet]\n"),
             "{text}"
         );
         // Unnamed, product known; and no product known.
         assert!(
             text.contains(
-                "  worker-2 (Codex) — no session id yet; may be starting or may have exited\n"
+                "  worker-2 (Codex) — no session id yet; may be starting or may have exited [model: no turn yet]\n"
             ),
             "{text}"
         );
@@ -6680,6 +6867,507 @@ mod tests {
         assert!(text.contains("\nYour Directors:\n"), "got {text:?}");
     }
 
+    // -- model and effort in a Director's roster ---------------------------
+
+    const MODEL_NOW_MS: i64 = 1_796_450_000_000;
+    const MINUTE_MS: u64 = 60_000;
+    const HOUR_MS: u64 = 60 * MINUTE_MS;
+
+    fn claude_reading(
+        effort: Option<&str>,
+        at_ms: Option<u64>,
+        process: ProcessStart,
+    ) -> MemberModel {
+        MemberModel::Claude {
+            answer: OwnAnswer {
+                model: "model-a".to_string(),
+                effort: effort.map(str::to_string),
+                at_ms,
+            },
+            process,
+        }
+    }
+
+    fn ago(ms: u64) -> Option<u64> {
+        Some(MODEL_NOW_MS as u64 - ms)
+    }
+
+    #[test]
+    fn a_claude_answer_written_by_the_running_process_carries_no_mark() {
+        let reading = claude_reading(
+            Some("high"),
+            ago(12 * MINUTE_MS),
+            ProcessStart::At(MODEL_NOW_MS as u64 - HOUR_MS),
+        );
+        assert_eq!(
+            render_member_model(&reading, MODEL_NOW_MS),
+            "[model-a, effort high: last answer 12m ago]"
+        );
+    }
+
+    #[test]
+    fn a_claude_answer_older_than_the_running_process_says_a_resume_may_have_changed_it() {
+        let reading = claude_reading(
+            Some("xhigh"),
+            ago(3 * HOUR_MS),
+            ProcessStart::At(MODEL_NOW_MS as u64 - HOUR_MS),
+        );
+        assert_eq!(
+            render_member_model(&reading, MODEL_NOW_MS),
+            "[model-a, effort xhigh: last answer 3h ago, before this process started; \
+             a resume may have changed the effort]"
+        );
+    }
+
+    #[test]
+    fn a_claude_answer_that_cannot_be_dated_against_a_process_says_why() {
+        let at = ago(12 * MINUTE_MS);
+        let started = ProcessStart::At(MODEL_NOW_MS as u64 - HOUR_MS);
+        let cases = [
+            (
+                at,
+                ProcessStart::NoProcess,
+                "not running; its next start is a resume, which may change the effort",
+            ),
+            (
+                at,
+                ProcessStart::Unknown,
+                "start time is unknown, so it is not compared",
+            ),
+            (None, started, "no readable time it is not compared"),
+        ];
+        for (at, process, reason) in cases {
+            let text =
+                render_member_model(&claude_reading(Some("high"), at, process), MODEL_NOW_MS);
+            assert!(text.contains(reason), "{text}");
+            assert!(!text.contains("before this process started"), "{text}");
+        }
+        // An unreadable time leaves the elapsed time out of it.
+        let text = render_member_model(
+            &claude_reading(Some("high"), None, ProcessStart::NoProcess),
+            MODEL_NOW_MS,
+        );
+        assert!(
+            text.starts_with("[model-a, effort high: last answer, "),
+            "{text}"
+        );
+        assert!(!text.contains(" ago"), "{text}");
+    }
+
+    #[test]
+    fn a_claude_answer_with_no_effort_says_so_without_raising_the_alarm() {
+        let reading = claude_reading(None, ago(12 * MINUTE_MS), ProcessStart::NoProcess);
+        assert_eq!(
+            render_member_model(&reading, MODEL_NOW_MS),
+            "[model-a, no effort recorded: last answer 12m ago]"
+        );
+        let undated = claude_reading(None, None, ProcessStart::NoProcess);
+        assert_eq!(
+            render_member_model(&undated, MODEL_NOW_MS),
+            "[model-a, no effort recorded: last answer]"
+        );
+    }
+
+    #[test]
+    fn the_two_empty_readings_do_not_read_alike() {
+        let no_turn = render_member_model(&MemberModel::NoTurn, MODEL_NOW_MS);
+        let not_found = render_member_model(&MemberModel::NotFound, MODEL_NOW_MS);
+        assert_eq!(no_turn, "[model: no turn yet]");
+        assert_eq!(not_found, "[model: not found in its record]");
+        let nameless = MemberModel::Codex(ThreadSettings {
+            model: None,
+            effort: Some("high".to_string()),
+        });
+        assert_eq!(render_member_model(&nameless, MODEL_NOW_MS), not_found);
+    }
+
+    #[test]
+    fn a_codex_thread_says_its_settings_are_the_threads_own() {
+        let settings = |model: &str, effort: Option<&str>| {
+            MemberModel::Codex(ThreadSettings {
+                model: Some(model.to_string()),
+                effort: effort.map(str::to_string),
+            })
+        };
+        assert_eq!(
+            render_member_model(&settings("gpt-0-fixture", Some("high")), MODEL_NOW_MS),
+            "[gpt-0-fixture, effort high: thread setting]"
+        );
+        assert_eq!(
+            render_member_model(&settings("gpt-0-fixture", None), MODEL_NOW_MS),
+            "[gpt-0-fixture, no effort recorded: thread setting]"
+        );
+    }
+
+    #[test]
+    fn the_words_an_agent_wrote_are_shown_as_written_minus_what_steers_a_terminal() {
+        let reading = MemberModel::Codex(ThreadSettings {
+            model: Some("model-\u{1b}[31mx".to_string()),
+            effort: Some("not-a-level".to_string()),
+        });
+        let text = render_member_model(&reading, MODEL_NOW_MS);
+        assert_eq!(text, "[model-[31mx, effort not-a-level: thread setting]");
+        assert!(!text.contains('\u{1b}'));
+    }
+
+    /// A Claude home with `w1`'s transcript holding one answer written at
+    /// 2026-12-05T00:00:00Z (1796428800000 ms), and, when `started_at` is given
+    /// (JSON text, so `null` is possible), a live file of this very process
+    /// (alive for any probe) that says it started then. `effort` is left out of the
+    /// record when `None`.
+    fn claude_home_with_member(
+        started_at: Option<&str>,
+        effort: Option<&str>,
+    ) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let mut record = json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "timestamp": "2026-12-05T00:00:00.000Z",
+            "message": {"model": "model-a", "role": "assistant"},
+        });
+        if let Some(effort) = effort {
+            record["effort"] = json!(effort);
+        }
+        write_member_transcript(home.path(), &[record.to_string()]);
+        if let Some(started_at) = started_at {
+            std::fs::create_dir_all(home.path().join("sessions")).unwrap();
+            let pid = std::process::id();
+            std::fs::write(
+                home.path().join("sessions").join(format!("{pid}.json")),
+                format!(
+                    r#"{{"pid":{pid},"sessionId":"w1","status":"idle","startedAt":{started_at}}}"#
+                ),
+            )
+            .unwrap();
+        }
+        home
+    }
+
+    fn write_member_transcript(home: &Path, lines: &[String]) {
+        let project = home.join("projects").join("-fixture-project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("w1.jsonl"), lines.join("\n") + "\n").unwrap();
+    }
+
+    fn status_for(director_home: &Path, members: &[(&str, BrigadeRole, Option<&str>)]) -> String {
+        let mut ctx = ctx(
+            "dir-session",
+            Some(1),
+            Some("director"),
+            Some(BrigadeRole::Director),
+        );
+        ctx.claude_home = ClaudeHome::new(director_home.to_path_buf());
+        for (token, role, session) in members {
+            ctx.store
+                .add_brigade_member(
+                    1,
+                    token,
+                    *role,
+                    session.map(|id| SessionId(id.to_string())).as_ref(),
+                )
+                .unwrap();
+        }
+        let response = call(&mut ctx, &status_call());
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn worker_status(home: &Path) -> String {
+        status_for(home, &[("worker-1", BrigadeRole::Worker, Some("w1"))])
+    }
+
+    #[test]
+    fn a_directors_roster_marks_an_answer_older_than_the_live_process() {
+        let home = claude_home_with_member(Some("1796443200000"), Some("high"));
+        let text = worker_status(home.path());
+        assert!(
+            text.contains("worker-1 — idle [model-a, effort high: last answer "),
+            "{text}"
+        );
+        assert!(
+            text.contains(", before this process started; a resume may have changed the effort]"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_directors_roster_does_not_mark_an_answer_the_live_process_wrote() {
+        // The process started the evening before the answer.
+        let home = claude_home_with_member(Some("1796425200000"), Some("high"));
+        let text = worker_status(home.path());
+        assert!(
+            text.contains("worker-1 — idle [model-a, effort high: last answer "),
+            "{text}"
+        );
+        assert!(!text.contains("before this process started"), "{text}");
+        assert!(!text.contains("compare"), "{text}");
+        assert!(
+            text.contains(" ago] — ") || text.contains(" ago]\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_live_file_with_no_start_time_is_named_as_the_reason_for_no_mark() {
+        let home = claude_home_with_member(Some("null"), Some("high"));
+        let text = worker_status(home.path());
+        assert!(
+            text.contains("the process's start time is unknown"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_member_with_no_live_process_is_named_as_the_reason_for_no_mark() {
+        let home = claude_home_with_member(None, Some("high"));
+        let text = worker_status(home.path());
+        assert!(
+            text.contains("worker-1 — not running [model-a, effort high"),
+            "{text}"
+        );
+        assert!(
+            text.contains(", not running; its next start is a resume, which may change the effort"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_record_with_no_effort_names_the_effort_alone() {
+        let home = claude_home_with_member(Some("1796425200000"), None);
+        let text = worker_status(home.path());
+        assert!(
+            text.contains("[model-a, no effort recorded: last answer "),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_member_with_no_transcript_reads_as_no_turn_yet() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("projects").join("-fixture-project")).unwrap();
+        let text = worker_status(home.path());
+        assert!(text.contains("[model: no turn yet]"), "{text}");
+        assert!(!text.contains("not found"), "{text}");
+    }
+
+    #[test]
+    fn a_transcript_with_only_the_first_prompt_is_no_turn_yet() {
+        let home = tempfile::tempdir().unwrap();
+        let user = json!({"type": "user", "message": {"role": "user", "content": "x"}}).to_string();
+        write_member_transcript(home.path(), &[user]);
+        let text = worker_status(home.path());
+        assert!(text.contains("[model: no turn yet]"), "{text}");
+        assert!(!text.contains("not found"), "{text}");
+    }
+
+    #[test]
+    fn an_answer_record_with_no_readable_model_is_not_found_and_not_no_turn() {
+        let home = tempfile::tempdir().unwrap();
+        let no_model = json!({"type": "assistant", "message": {"role": "assistant"}}).to_string();
+        let user = json!({"type": "user", "message": {"role": "user", "content": "x"}}).to_string();
+        write_member_transcript(home.path(), &[user, no_model]);
+        let text = worker_status(home.path());
+        assert!(text.contains("[model: not found in its record]"), "{text}");
+        assert!(!text.contains("no turn yet"), "{text}");
+    }
+
+    #[test]
+    fn a_newest_answer_with_no_model_is_not_covered_by_an_older_answers_model() {
+        let home = claude_home_with_member(Some("1796425200000"), Some("high"));
+        let transcript = home.path().join("projects/-fixture-project/w1.jsonl");
+        let mut text = std::fs::read_to_string(&transcript).unwrap();
+        text.push_str(&json!({"type": "assistant", "message": {"role": "assistant"}}).to_string());
+        text.push('\n');
+        std::fs::write(&transcript, text).unwrap();
+        let text = worker_status(home.path());
+        assert!(text.contains("[model: not found in its record]"), "{text}");
+        assert!(!text.contains("model-a"), "{text}");
+    }
+
+    #[test]
+    fn a_claude_member_whose_projects_directory_cannot_be_read_is_not_found() {
+        let home = tempfile::tempdir().unwrap();
+        let text = worker_status(home.path());
+        assert!(text.contains("[model: not found in its record]"), "{text}");
+    }
+
+    #[test]
+    fn a_goinkyo_and_a_planner_are_shown_their_model_like_a_worker_is() {
+        let home = claude_home_with_member(Some("1796425200000"), Some("high"));
+        let text = status_for(
+            home.path(),
+            &[
+                ("goinkyo", BrigadeRole::Goinkyo, Some("w1")),
+                ("planner", BrigadeRole::Planner, None),
+            ],
+        );
+        assert!(
+            text.contains("[model-a, effort high: last answer "),
+            "{text}"
+        );
+        assert!(text.contains("[model: no turn yet]"), "{text}");
+    }
+
+    #[test]
+    fn a_worker_is_never_shown_the_directors_model_or_effort() {
+        let home = claude_home_with_member(Some("1796425200000"), Some("high"));
+        let mut ctx = ctx("w2", Some(1), Some("worker-1"), Some(BrigadeRole::Worker));
+        ctx.claude_home = ClaudeHome::new(home.path().to_path_buf());
+        ctx.store
+            .add_brigade_member(
+                1,
+                "director",
+                BrigadeRole::Director,
+                Some(&SessionId("w1".into())),
+            )
+            .unwrap();
+        let response = call(&mut ctx, &status_call());
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("\nYour Directors:\n"), "{text}");
+        assert!(!text.contains("model"), "{text}");
+        assert!(!text.contains("effort"), "{text}");
+    }
+
+    /// A Codex home whose thread `codex-worker` is live and whose `threads` row
+    /// holds `model` and `effort` (SQL literals: `NULL` or a quoted string).
+    fn codex_home_with_settings(model: &str, effort: &str) -> (tempfile::TempDir, CodexHome) {
+        let (dir, home) = codex_home_with_live_log("codex-worker", std::process::id());
+        let conn = rusqlite::Connection::open(home.threads_db_path()).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, \
+             model TEXT, reasoning_effort TEXT); \
+             INSERT INTO threads VALUES ('codex-worker', 'none.jsonl', {model}, {effort})"
+        ))
+        .unwrap();
+        (dir, home)
+    }
+
+    #[test]
+    fn a_codex_workers_model_and_effort_come_from_its_threads_row() {
+        let (_dir, home) = codex_home_with_settings("'gpt-0-fixture'", "'high'");
+        let text = status_of_codex_worker_in(home);
+        assert!(
+            text.contains("[gpt-0-fixture, effort high: thread setting]"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_codex_row_with_null_settings_is_not_found_and_not_no_turn() {
+        let (_dir, home) = codex_home_with_settings("NULL", "NULL");
+        let text = status_of_codex_worker_in(home);
+        assert!(text.contains("[model: not found in its record]"), "{text}");
+        let (_dir, home) = codex_home_with_settings("'gpt-0-fixture'", "NULL");
+        let text = status_of_codex_worker_in(home);
+        assert!(
+            text.contains("[gpt-0-fixture, no effort recorded: thread setting]"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_codex_database_of_an_older_schema_reads_as_not_found() {
+        // `with_rollout` makes a `threads` table with neither column.
+        let (_dir, home) = codex_home_with_live_log("codex-worker", std::process::id());
+        with_rollout(&home, "codex-worker", &["task_started"]);
+        let text = status_of_codex_worker_in(home);
+        assert!(text.contains("[model: not found in its record]"), "{text}");
+    }
+
+    #[test]
+    fn a_codex_worker_missing_from_a_database_that_was_read_reads_as_no_turn_yet() {
+        let (_dir, home) = codex_home_with_settings("'gpt-0-fixture'", "'high'");
+        let conn = rusqlite::Connection::open(home.threads_db_path()).unwrap();
+        conn.execute("DELETE FROM threads", []).unwrap();
+        drop(conn);
+        let text = status_of_codex_worker_in(home);
+        assert!(text.contains("[model: no turn yet]"), "{text}");
+    }
+
+    #[test]
+    fn a_codex_database_that_is_missing_or_will_not_answer_reads_as_not_found() {
+        // The live log is there and the threads database is not.
+        let (_dir, home) = codex_home_with_live_log("codex-worker", std::process::id());
+        let text = status_of_codex_worker_in(home);
+        assert!(text.contains("[model: not found in its record]"), "{text}");
+        assert!(!text.contains("no turn yet"), "{text}");
+        // A database with no `threads` table.
+        let (_dir, home) = codex_home_with_live_log("codex-worker", std::process::id());
+        rusqlite::Connection::open(home.threads_db_path())
+            .unwrap()
+            .execute("CREATE TABLE other (id TEXT)", [])
+            .unwrap();
+        let text = status_of_codex_worker_in(home);
+        assert!(text.contains("[model: not found in its record]"), "{text}");
+    }
+
+    #[test]
+    fn a_member_of_known_product_reads_only_its_own_products_record() {
+        let claude_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(claude_dir.path().join("projects").join("p")).unwrap();
+        let status = |agent: AgentKind| {
+            // The threads database is missing; no Claude transcript exists either.
+            let (_dir, codex) = codex_home_with_live_log("w1", std::process::id());
+            let mut ctx = ctx(
+                "dir-session",
+                Some(1),
+                Some("director"),
+                Some(BrigadeRole::Director),
+            );
+            ctx.claude_home = ClaudeHome::new(claude_dir.path().to_path_buf());
+            ctx.codex_home = Some(codex);
+            ctx.store
+                .add_brigade_member(
+                    1,
+                    "worker-1",
+                    BrigadeRole::Worker,
+                    Some(&SessionId("w1".into())),
+                )
+                .unwrap();
+            ctx.store.set_member_agent(1, "worker-1", agent).unwrap();
+            let response = call(&mut ctx, &status_call());
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        // A Claude member with no transcript yet is ordinary; the Codex database is not its record.
+        assert!(status(AgentKind::ClaudeCode).contains("[model: no turn yet]"));
+        // A Codex member whose database is missing is not.
+        assert!(status(AgentKind::Codex).contains("[model: not found in its record]"));
+    }
+
+    #[test]
+    fn a_member_of_unknown_product_with_no_transcript_does_not_read_a_codex_database_failure() {
+        // No agent is recorded for the member (`add_brigade_member` leaves it unset), no
+        // transcript exists, and the Codex database is missing: nothing is known to be wrong.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("projects").join("p")).unwrap();
+        let (_dir, codex) = codex_home_with_live_log("w1", std::process::id());
+        let mut ctx = ctx(
+            "dir-session",
+            Some(1),
+            Some("director"),
+            Some(BrigadeRole::Director),
+        );
+        ctx.claude_home = ClaudeHome::new(home.path().to_path_buf());
+        ctx.codex_home = Some(codex);
+        ctx.store
+            .add_brigade_member(
+                1,
+                "worker-1",
+                BrigadeRole::Worker,
+                Some(&SessionId("w1".into())),
+            )
+            .unwrap();
+        let response = call(&mut ctx, &status_call());
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("[model: no turn yet]"), "{text}");
+    }
+
     /// `contains` checks (above) can't catch an extra line, a reordered
     /// one, or a changed footer — only a full-text comparison actually
     /// backs the "byte-for-byte" claim in `tool_brigade_status`'s own
@@ -6709,8 +7397,8 @@ mod tests {
             "No unread mail for you.\n",
             "\n",
             "Your Workers:\n",
-            "  worker-1 — no session id yet; may be starting or may have exited\n",
-            "  worker-2 — no session id yet; may be starting or may have exited\n",
+            "  worker-1 — no session id yet; may be starting or may have exited [model: no turn yet]\n",
+            "  worker-2 — no session id yet; may be starting or may have exited [model: no turn yet]\n",
             "\n",
             "Reach one with send_to_peer (`to` addresses a single member; omitting it \
              broadcasts to every Worker).",

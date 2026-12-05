@@ -994,7 +994,10 @@ own pane; Claude warns about an invalid effort and ignores it); for Codex `-m
 and not checked (Codex knows its levels), among the `-c` overrides, ahead of the
 brigade's own. An empty or whitespace-only value passes nothing; any other is
 trimmed and passed as it is. A Director gets neither flag: no setting names its
-model or effort.
+model or effort. What a member runs with after a resume can differ from what it was
+created with, so the Director's `brigade_status` reads it from the agent's own record
+and not from these settings ("Decision (2026-12-05): a Director is shown what its team
+runs with").
 
 **A Codex model as a family word.** `worker_model` and `goinkyo_model` under
 `[brigade.codex]` (and the picker's Model field) are a slug or a family word, and a word has to meet the installed Codex's

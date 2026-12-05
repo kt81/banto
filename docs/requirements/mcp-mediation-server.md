@@ -499,6 +499,34 @@ is Claude Code's, and Codex reads the same `tools/list`:
   draft (version D) awaits the operator` when there is one, `, opened X ago.`; beside a
   Planner that is not running it adds that its Plan stays open, that the operator brings it
   back by opening the brigade again, and that the Director is not to call `open_planner`.
+  A Director's roster also ends each Worker's, Goinkyo's and Planner's activity with a
+  bracket naming its model and effort ("Decision (2026-12-05): a Director is shown
+  what its team runs with"); a Worker's, Goinkyo's or Planner's own call shows its
+  Director's row without one. A Claude member's is read from the last of its own
+  answers in its transcript, `[claude-sonnet-5-5, effort high: last answer 12m ago]`:
+  the model is `message.model`, the effort the record's top-level `effort`, and `last
+  answer` is the record's age. The newest answer record of its own is the one read, so a
+  newer record with no model is not covered by an older one. An answer written before the
+  live process started (the live file's `startedAt`) adds `, before this process
+  started; a resume may have changed the effort`; with no live process the bracket adds
+  `, not running; its next start is a resume, which may change the effort`, and with no
+  readable `startedAt` or no readable time it says it could not be compared. A Codex
+  member's is its thread's setting, `[gpt-6.1-terra, effort high: thread setting]`. A
+  record with a model and no effort says `no effort recorded` in the effort's place,
+  which older models' answers and some Codex rows do as a matter of course. Two brackets
+  stand for what could not be read: `[model: no turn yet]` (no session id, a projects
+  directory that was read and has no transcript for it, or a transcript read to its
+  start that holds no answer of the member's own, such as only the first prompt; for
+  Codex, a database that was read and has no `threads` row for it) and `[model: not
+  found in its record]` (a projects directory that cannot be read, an answer record of
+  the member's own with no model that is a string, a search that stopped at its 4 MiB
+  cap before the start of the file; for Codex, a database that is missing, will not
+  open or fails the query, or a row with no model), kept apart because the second is
+  what a change in an agent's file format or place looks like. For a member whose
+  product the store does not know, an answer from either product is the answer, and
+  one product's failure to read stands only when the other has nothing to add. The words
+  are the agent's own, shown through `display_text` and never completed from a
+  configured value.
 - `consult_goinkyo(kind, title, question, my_case, settled, unsettled, blind_spot[,
   their_case][, about][, alternatives])` — Director-only: files a written
   consultation request and creates the Goinkyo's member row (see "Brigade" above
@@ -679,7 +707,9 @@ is Claude Code's, and Codex reads the same `tools/list`:
 What the other tools show of a name, looked up live on every call and never
 cached in the server process (so a rename is visible to the very next call):
 `brigade_status` adds, per peer, the name in quotes after the token and the
-peer's agent product when the store knows it (`worker-3 "impl" (Claude) — idle`),
+peer's agent product when the store knows it (`worker-3 "impl" (Claude) — idle`;
+a Director's call adds the model bracket after the activity, as written under
+`brigade_status()` above),
 and the caller's own name to its `You are …` line; `check_messages` headers and
 `send_to_peer`'s `Delivered to …` add the name in quotes after the token
 (`[from worker-3 "impl" — to you]`).

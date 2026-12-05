@@ -100,7 +100,7 @@ fn source_column(conn: &Connection) -> &'static str {
     if has_source { "source" } else { "NULL" }
 }
 
-fn optional_column(conn: &Connection, name: &'static str) -> &'static str {
+pub(crate) fn optional_column(conn: &Connection, name: &'static str) -> &'static str {
     if conn
         .query_row(
             "SELECT 1 FROM pragma_table_info('threads') WHERE name = ?1",

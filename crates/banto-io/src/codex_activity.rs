@@ -101,6 +101,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::OptionalExtension;
 
 use crate::codex_home::CodexHome;
+use crate::provider::codex::optional_column;
 use crate::sqlite_ro::open_read_only;
 use crate::status::{days_from_civil, days_in_month};
 
@@ -266,6 +267,72 @@ fn rollout_path_for(codex_home: &CodexHome, session_id: &str) -> Option<PathBuf>
     path.map(PathBuf::from)
 }
 
+/// The model and reasoning effort Codex holds for a thread, from the same
+/// `threads` row [`rollout_path_for`] reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadSettings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// What looking a thread's settings up came to. A thread that is not in a
+/// database that was read is ordinary (a Worker that has not taken its first turn);
+/// a database that is not there, will not open or fails the query is not, since it is
+/// what Codex moving its state file or changing its schema looks like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadRead {
+    Row(ThreadSettings),
+    /// The database was read and has no row for the id.
+    NoRow,
+    /// There is no database, it did not open, or the query failed (`no such table:
+    /// threads`, for one).
+    Unreadable,
+}
+
+/// `threads.model` and `threads.reasoning_effort` for `session_id`. A column this
+/// Codex version does not have, or a NULL or non-text value in one, reads as `None`
+/// for that field alone: the row is still there, so a caller can tell a thread with no
+/// recorded setting from one that does not exist.
+///
+/// Each column is looked up by name first (the way `provider::codex` reads its
+/// optional ones) because a select naming a missing column fails the whole row,
+/// and this schema is Codex's to change.
+pub fn thread_settings(codex_home: &CodexHome, session_id: &str) -> ThreadRead {
+    let db_path = codex_home.threads_db_path();
+    if !db_path.exists() {
+        return ThreadRead::Unreadable;
+    }
+    let Ok(conn) = open_read_only(&db_path) else {
+        return ThreadRead::Unreadable;
+    };
+    let sql = format!(
+        "SELECT {}, {} FROM threads WHERE id = ?1",
+        optional_column(&conn, "model"),
+        optional_column(&conn, "reasoning_effort"),
+    );
+    let row = conn
+        .query_row(&sql, [session_id], |row| {
+            let text = |index| {
+                Ok::<_, rusqlite::Error>(match row.get_ref(index)? {
+                    rusqlite::types::ValueRef::Text(bytes) => {
+                        Some(String::from_utf8_lossy(bytes).into_owned())
+                    }
+                    _ => None,
+                })
+            };
+            Ok(ThreadSettings {
+                model: text(0)?,
+                effort: text(1)?,
+            })
+        })
+        .optional();
+    match row {
+        Ok(Some(settings)) => ThreadRead::Row(settings),
+        Ok(None) => ThreadRead::NoRow,
+        Err(_) => ThreadRead::Unreadable,
+    }
+}
+
 /// Reads `path` from the end, in a growing window (see [`TAIL_MAX_BYTES`]),
 /// and returns the most recent [`TurnMarker`] found, with the time its line
 /// says — a non-marker record
@@ -278,20 +345,53 @@ fn tail_turn_marker(path: &Path) -> Option<TurnRecord> {
 
 /// The growing-window tail read [`tail_turn_marker`] describes, for any scan of
 /// the tail that either finds its answer in a window or says to widen it.
-fn tail_find<T>(path: &Path, scan: fn(&[u8], bool) -> Option<T>) -> Option<T> {
-    let mut file = File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
+pub(crate) fn tail_find<T>(path: &Path, scan: fn(&[u8], bool) -> Option<T>) -> Option<T> {
+    match tail_search(path, scan) {
+        TailEnd::Found(found) => Some(found),
+        TailEnd::Exhausted | TailEnd::Unread => None,
+    }
+}
+
+/// How a growing-window tail search ended.
+pub(crate) enum TailEnd<T> {
+    Found(T),
+    /// The window reached the start of the file and `scan` found nothing in all of it.
+    Exhausted,
+    /// The search stopped before the start of the file: the cap was reached, or the file
+    /// could not be read.
+    Unread,
+}
+
+/// [`tail_find`] that says why it found nothing, for a caller that must tell "there is
+/// nothing in the file" from "the part that was read had nothing in it". `scan` may
+/// keep what it saw of the last window it was given.
+pub(crate) fn tail_search<T>(
+    path: &Path,
+    mut scan: impl FnMut(&[u8], bool) -> Option<T>,
+) -> TailEnd<T> {
+    let Ok(mut file) = File::open(path) else {
+        return TailEnd::Unread;
+    };
+    let Ok(size) = file.metadata().map(|meta| meta.len()) else {
+        return TailEnd::Unread;
+    };
     let mut window = TAIL_START_BYTES;
     loop {
         let read_size = window.min(size);
-        file.seek(SeekFrom::Start(size - read_size)).ok()?;
         let mut buf = vec![0u8; read_size as usize];
-        file.read_exact(&mut buf).ok()?;
-        if let Some(found) = scan(&buf, read_size < size) {
-            return Some(found);
+        if file.seek(SeekFrom::Start(size - read_size)).is_err()
+            || file.read_exact(&mut buf).is_err()
+        {
+            return TailEnd::Unread;
         }
-        if read_size >= size || window >= TAIL_MAX_BYTES {
-            return None;
+        if let Some(found) = scan(&buf, read_size < size) {
+            return TailEnd::Found(found);
+        }
+        if read_size >= size {
+            return TailEnd::Exhausted;
+        }
+        if window >= TAIL_MAX_BYTES {
+            return TailEnd::Unread;
         }
         window = (window * 4).min(TAIL_MAX_BYTES);
     }
@@ -348,7 +448,7 @@ fn parse_turn_marker(line: &str) -> Option<TurnRecord> {
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ` in UTC. The fraction may be missing or longer than
 /// three digits (cut to milliseconds); any other zone, a field out of range or a
 /// shape that is not this one is `None`, which reads as an undated line.
-fn parse_timestamp_ms(text: &str) -> Option<u64> {
+pub(crate) fn parse_timestamp_ms(text: &str) -> Option<u64> {
     let text = text.strip_suffix('Z')?;
     let (date, time) = text.split_once('T')?;
     let (time, fraction) = match time.split_once('.') {
@@ -671,6 +771,122 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let home = CodexHome::new(dir.path().to_path_buf());
         assert_eq!(rollout_path_for(&home, "t1"), None);
+    }
+
+    // -- thread_settings ------------------------------------------------
+
+    /// A `threads` table with the settings columns, as this Codex writes it.
+    fn threads_db_with_settings(dir: &TempDir) -> CodexHome {
+        let home = CodexHome::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root()).unwrap();
+        Connection::open(home.threads_db_path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL,                  model TEXT, reasoning_effort TEXT)",
+            )
+            .unwrap();
+        home
+    }
+
+    fn insert_thread(home: &CodexHome, values: &str) {
+        Connection::open(home.threads_db_path())
+            .unwrap()
+            .execute(
+                &format!(
+                    "INSERT INTO threads (id, rollout_path, model, reasoning_effort)                      VALUES ('t1', 'r.jsonl', {values})"
+                ),
+                [],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn thread_settings_reads_the_model_and_the_effort_as_written() {
+        let dir = TempDir::new().unwrap();
+        let home = threads_db_with_settings(&dir);
+        insert_thread(&home, "'gpt-0-fixture', 'high'");
+        assert_eq!(
+            thread_settings(&home, "t1"),
+            ThreadRead::Row(ThreadSettings {
+                model: Some("gpt-0-fixture".to_string()),
+                effort: Some("high".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn thread_settings_with_null_columns_is_a_row_with_nothing_in_it() {
+        let dir = TempDir::new().unwrap();
+        let home = threads_db_with_settings(&dir);
+        insert_thread(&home, "NULL, NULL");
+        assert_eq!(
+            thread_settings(&home, "t1"),
+            ThreadRead::Row(ThreadSettings {
+                model: None,
+                effort: None,
+            })
+        );
+        // One of them set does not borrow the other's answer.
+        Connection::open(home.threads_db_path())
+            .unwrap()
+            .execute("UPDATE threads SET model = 'gpt-0-fixture'", [])
+            .unwrap();
+        assert_eq!(
+            thread_settings(&home, "t1"),
+            ThreadRead::Row(ThreadSettings {
+                model: Some("gpt-0-fixture".to_string()),
+                effort: None,
+            })
+        );
+    }
+
+    #[test]
+    fn thread_settings_on_a_schema_without_the_columns_still_finds_the_row() {
+        let dir = TempDir::new().unwrap();
+        let home = threads_db(&dir);
+        Connection::open(home.threads_db_path())
+            .unwrap()
+            .execute(
+                "INSERT INTO threads (id, rollout_path) VALUES ('t1', 'r.jsonl')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            thread_settings(&home, "t1"),
+            ThreadRead::Row(ThreadSettings {
+                model: None,
+                effort: None,
+            })
+        );
+    }
+
+    #[test]
+    fn thread_settings_has_no_row_only_when_the_database_was_read() {
+        let dir = TempDir::new().unwrap();
+        let home = threads_db_with_settings(&dir);
+        assert_eq!(thread_settings(&home, "nope"), ThreadRead::NoRow);
+    }
+
+    #[test]
+    fn thread_settings_is_unreadable_for_a_missing_database_a_missing_table_and_a_bad_file() {
+        let empty = TempDir::new().unwrap();
+        let home = CodexHome::new(empty.path().to_path_buf());
+        assert_eq!(thread_settings(&home, "t1"), ThreadRead::Unreadable);
+
+        // A database that opens and has no `threads` table: Codex moved its state.
+        let dir = TempDir::new().unwrap();
+        let home = CodexHome::new(dir.path().to_path_buf());
+        Connection::open(home.threads_db_path())
+            .unwrap()
+            .execute("CREATE TABLE other (id TEXT)", [])
+            .unwrap();
+        assert_eq!(thread_settings(&home, "t1"), ThreadRead::Unreadable);
+
+        // A file that is not a database.
+        let dir = TempDir::new().unwrap();
+        let home = CodexHome::new(dir.path().to_path_buf());
+        std::fs::write(home.threads_db_path(), "not a database, only text").unwrap();
+        assert_eq!(thread_settings(&home, "t1"), ThreadRead::Unreadable);
     }
 
     // -- is_thread_idle: the full path ------------------------------------

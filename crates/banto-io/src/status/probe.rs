@@ -633,6 +633,7 @@ mod tests {
             name: None,
             proc_start: proc_start.map(str::to_string),
             version: None,
+            started_at: None,
         }
     }
 

@@ -799,6 +799,7 @@ mod tests {
             name: None,
             proc_start: None,
             version: None,
+            started_at: None,
         }
     }
 
@@ -808,6 +809,7 @@ mod tests {
     fn live_entry_with_proc_start(session_id: &str, pid: u32, proc_start: &str) -> LiveSession {
         LiveSession {
             proc_start: Some(proc_start.to_string()),
+            started_at: None,
             ..live_entry(session_id, pid)
         }
     }
