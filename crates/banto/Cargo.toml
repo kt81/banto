@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "A resident TUI that lists Claude Code and Codex sessions and resumes them in panes it hosts itself"
+description = "A full-screen terminal UI for Claude Code and Codex: every session on your machine in one searchable list, several running side by side as embedded panes, and a Director session that hands work to Worker sessions"
 
 [dependencies]
 anyhow = "1.0.104"

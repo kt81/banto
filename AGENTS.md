@@ -70,7 +70,8 @@ Four crates. The dependency direction is the discipline, not a preference —
   parts of `README.md`: the opening pitch and the line under it, the meaning of the
   name, the hero image, the summaries under "What it does", the demo and its caption,
   the supported platforms and the install lines. When one of those changes, update it
-  in the same commit. It carries no version number
+  in the same commit. It carries no version number. The pitch is also the `description`
+  in `crates/banto/Cargo.toml`
 - Keep clippy clean with `-D warnings`
 - Put every external process invocation (the agent processes, liveness probes, etc.) behind an abstraction (trait) and mock it in unit tests
 - **Comments earn their place.** Say what the code cannot: why it has this
