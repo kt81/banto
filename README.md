@@ -10,6 +10,9 @@ one box glowing mid-handoff](docs/assets/banto-hero.png)
 machine in one searchable list, several of them running side by side, and a Director
 session that hands work to Worker sessions.**
 
+Spec-driven orchestration: an orchestrator–workers setup anchored to a plan of record,
+with a progress ledger gated at plan completion.
+
 *番頭 (bantō) is the head clerk of a traditional Japanese merchant house, who
 stays on the premises and runs the shop.*
 

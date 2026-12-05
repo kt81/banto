@@ -8,6 +8,8 @@
 
 **Claude Code と Codex 向けの全画面ターミナル UI です。全セッションを 1 つの検索できる一覧にまとめ、複数を並べて動かし、Director から Worker へ仕事を渡します。**
 
+仕様駆動のオーケストレーション: 承認された計画を軸に Director が Worker を動かし、計画は進捗の記録がそろうまで完了にできません。
+
 *番頭（bantō）は昔ながらの日本の商家で、店に詰めて商いを切り盛りする筆頭の奉公人です。*
 
 ![WSL 上の banto。新しいセッションに名前を付けて Director にし、Worker を 3 つ（Claude Code が 2 つ、Codex が 1 つ）付ける。Director が各 Worker に役割名を付け、Worker は banto のリレーで報告を返す。Director が Goinkyo に相談し、最後に Director が並べた選択肢からあなたが選ぶ](docs/assets/brigade-demo.gif)
