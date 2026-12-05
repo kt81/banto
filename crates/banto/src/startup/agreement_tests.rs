@@ -534,3 +534,76 @@ fn awkward_paths_come_through_every_builder_and_back_unchanged() {
     let hook = world.resolve_hook(&invocations.hook_env, None);
     assert_agrees("_hook", &parent, &hook, false);
 }
+
+#[test]
+fn pane_environment_only_carries_explicit_locations_and_commands_agree() {
+    let world = World::new();
+    let explicit = world.parent_cwd.join("explicit.toml");
+    let configured_data = world.root.join("configured data");
+    std::fs::write(
+        &explicit,
+        format!(
+            "data_dir = {:?}\n",
+            configured_data.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let default_config = world.env().default_config.unwrap();
+    std::fs::create_dir_all(default_config.parent().unwrap()).unwrap();
+    std::fs::write(&default_config, "").unwrap();
+    let with_db = world.parent_cwd.join("with-db.toml");
+    let db = world.root.join("separate.db");
+    std::fs::write(
+        &with_db,
+        format!("db_path = {:?}\n", db.to_string_lossy().replace('\\', "/")),
+    )
+    .unwrap();
+    for case in [
+        "flag-data",
+        "env-data",
+        "flag-config",
+        "env-config",
+        "none",
+        "default-config",
+        "db-path",
+    ] {
+        let mut inputs = Inputs {
+            env: world.env(),
+            cwd: Some(world.parent_cwd.clone()),
+            ..Inputs::default()
+        };
+        match case {
+            "flag-data" => inputs.cli_data_dir = Some(PathBuf::from("relative-data")),
+            "env-data" => inputs.env.banto_data_dir = Some(PathBuf::from("relative-data")),
+            "flag-config" => inputs.cli_config = Some(PathBuf::from("explicit.toml")),
+            "env-config" => inputs.env.banto_config = Some(PathBuf::from("explicit.toml")),
+            "none" => inputs.env.default_config = None,
+            "db-path" => inputs.cli_config = Some(with_db.clone()),
+            _ => {}
+        }
+        let (config, ui) = resolve(&inputs, Strictness::Strict).unwrap();
+        let given = pane_env(&inputs, &config, &ui);
+        let expected_name = match case {
+            "flag-data" | "env-data" => Some("BANTO_DATA_DIR"),
+            "flag-config" | "env-config" | "db-path" => Some("BANTO_CONFIG"),
+            _ => None,
+        };
+        assert_eq!(given.len(), usize::from(expected_name.is_some()), "{case}");
+        if let Some(name) = expected_name {
+            assert_eq!(given[0].0, name, "{case}");
+            assert!(Path::new(&given[0].1).is_absolute(), "{case}");
+            let mut env = world.env();
+            match name {
+                "BANTO_DATA_DIR" => env.banto_data_dir = Some(given[0].1.clone().into()),
+                _ => env.banto_config = Some(given[0].1.clone().into()),
+            }
+            let child = Inputs {
+                env,
+                cwd: Some(world.child_cwd.clone()),
+                ..Inputs::default()
+            };
+            let (_, command) = resolve(&child, Strictness::Strict).unwrap();
+            assert_eq!(ui.db_path, command.db_path, "{case}");
+        }
+    }
+}

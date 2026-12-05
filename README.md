@@ -198,12 +198,11 @@ second one, give it its own data directory or database (`--data-dir`, `BANTO_DAT
 
 `banto archive` and `banto unarchive` write the archive marks into that database and take
 no lock, so they run beside the UI. They never create or migrate a database: a missing one,
-or one at another schema, is refused with exit code 3. A banto started in a pane of the UI
-inherits the UI's environment variables but not the flags the UI was started with: after
-`banto --data-dir X` or `banto --config X`, give the same flag to these commands there. Without
-it they use the default location: exit 0 if a database at this schema is there, else exit 3.
-A relative path in `BANTO_DATA_DIR` or `BANTO_CONFIG` is read from the pane's working directory,
-so set them absolute. `db_path` in their output says which database they used.
+or one at another schema, is refused with exit code 3. The UI passes explicitly selected
+data and config locations to its panes as absolute `BANTO_DATA_DIR` and `BANTO_CONFIG`
+values. Commands resolve their own flags and environment; a relative `data_dir` or
+`db_path` inside a config is resolved from the command's working directory and can select
+another database. Check `db_path` in the output.
 
 There is one named exception. Reading a Codex sqlite database (`state_5.sqlite` for the
 session index, `logs_2.sqlite` for liveness) while Codex might be writing it uses

@@ -114,20 +114,13 @@ The only thing these commands write is the archive marks.
 
 ## Known limits
 
-- **They can write to a different database from the UI's.** A command resolves the
-  location from its own flags and environment, and one run with another `--data-dir`,
-  `--config`, `BANTO_DATA_DIR` or `BANTO_CONFIG`, or with none of them, reaches another
-  database, which may exist and be at the right schema. Nothing compares it with a
-  running UI's. The case that matters most is an agent in a pane of the UI: a pane
-  inherits the UI's environment variables but not the flags the UI was started with, so
-  an agent in a pane of a UI started with `--data-dir` or `--config` writes to the
-  default-location database, and exits 0 when a database at the right schema is there
-  (otherwise exit 3, with the reason on standard error). A pane of a UI that was given
-  its place by `BANTO_DATA_DIR` or `BANTO_CONFIG` reaches the same database only when
-  the value is an absolute path: a relative one is made absolute against the working
-  directory of whoever resolves it, and a pane's is the session's, so it points
-  elsewhere (`BANTO_DATA_DIR=data` typed in a subdirectory gave exit 3). The only guard
-  is `db_path` in the output, which a script has to read; the help pages say so.
+- **They can write to a different database from the UI's.** The UI passes explicit
+  data and config locations to its panes as absolute environment variables. A command
+  still resolves its own flags and environment, so overrides can select another database;
+  check `db_path` in the output.
+- **Relative paths inside a config depend on the working directory.** A relative
+  `data_dir` or `db_path` is resolved against the resolving process's cwd, so a pane
+  can reach a different database from the UI even when both read the same config.
 - **The UI shows a change at its next reload of the list, not at once.** A reload is
   caused by a change under an agent's home or by an action the UI itself takes; a write
   to banto's database alone is not watched. How long that takes with no agent active

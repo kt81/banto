@@ -354,6 +354,30 @@ impl Resolved {
     }
 }
 
+/// Public location overrides for commands run in any hosted pane. Only a
+/// location the operator chose by flag or variable is passed: a default config
+/// may not exist, and `BANTO_CONFIG` refuses a missing file; an inherited
+/// `BANTO_DATA_DIR` beats a config's `data_dir`, so passing it always would
+/// override a command's own `--config`
+/// (`docs/requirements/decision-2026-12-05-explicit-locations-reach-hosted-panes.md`).
+pub fn pane_env(inputs: &Inputs, config: &Config, resolved: &Resolved) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if matches!(
+        data_dir_source(inputs, config),
+        Some((DataDirSource::Flag | DataDirSource::Variable, _))
+    ) && let Some(path) = &resolved.data_dir
+    {
+        env.push(("BANTO_DATA_DIR".into(), path.display().to_string()));
+    }
+    if !inputs.handed_over()
+        && (inputs.cli_config.is_some() || inputs.env.banto_config.is_some())
+        && let ConfigFile::File(path) = &resolved.config_file
+    {
+        env.push(("BANTO_CONFIG".into(), path.display().to_string()));
+    }
+    env
+}
+
 impl Inputs {
     /// Whether a parent banto handed this process its answers. A handed process
     /// finds nothing for itself that its parent did not pass.

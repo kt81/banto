@@ -88,6 +88,8 @@ What it does not hold
 - [Decision (2026-12-02): the session list is reached by commands](requirements/decision-2026-12-02-the-session-list-is-reached-by-commands.md): Why an agent or script reads and archives sessions through `banto` commands, not an MCP server or a skill, with no filters and the UI list's own refusals; what was left out.
 - [Decision (2026-12-02): a decision is written last in the turn](requirements/decision-2026-12-02-a-decision-is-written-last-in-the-turn.md): Why a Director calls `request_decision` first and writes the decision as the last text of its turn, and why `update_progress` says nothing of the turn.
 
+- [Decision (2026-12-05): explicit locations reach hosted panes](requirements/decision-2026-12-05-explicit-locations-reach-hosted-panes.md): Why the UI passes explicit data and config locations to panes, and the alternatives rejected.
+
 ### What was measured outside banto
 
 - [Data sources (measured 2026-07-19, Claude Code 2.1.215)](requirements/data-sources-measured-2026-07-19-claude-code-2-1-215.md): Where Claude Code keeps sessions, titles and live state on disk, what each file means, and how banto reads and identifies them.

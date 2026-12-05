@@ -49,10 +49,12 @@ pub fn claim_database(db_path: &Path) -> Result<Claim> {
         }),
         Err(LockOutcome::Held { holder }) => {
             let by = holder.map_or_else(String::new, |pid| format!(" (process {pid})"));
+            // A pane can inherit BANTO_DATA_DIR, which takes precedence over a
+            // config's data_dir, so suggesting that key would not always work.
             bail!(
                 "another banto{by} is already using the database {}: quit that banto, or start \
                  this one on another database with `--data-dir`, BANTO_DATA_DIR, or the config \
-                 key `data_dir` or `db_path`",
+                 key `db_path`",
                 db_path.display()
             )
         }
@@ -96,7 +98,7 @@ mod tests {
             message.contains(&format!("process {}", std::process::id())),
             "{message}"
         );
-        for way in ["--data-dir", "BANTO_DATA_DIR", "data_dir", "db_path"] {
+        for way in ["--data-dir", "BANTO_DATA_DIR", "db_path"] {
             assert!(message.contains(way), "{way}: {message}");
         }
         assert!(!message.contains('\n'), "one line: {message}");

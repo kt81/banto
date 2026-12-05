@@ -141,8 +141,12 @@ fn the_archive_pages_name_the_output_the_exit_codes_and_what_they_refuse() {
         assert!(text.contains("When the UI shows it"), "{verb}");
         assert!(text.contains("Which database"), "{verb}");
         assert!(
-            text.contains("only an absolute path"),
-            "{verb}: relative variables"
+            text.contains("explicitly selected"),
+            "{verb}: pane locations"
+        );
+        assert!(
+            text.contains("relative path inside a config"),
+            "{verb}: relative config paths"
         );
         // The terms a reader of this page does not need are not on it.
         for term in ["Goinkyo", "Planner"] {

@@ -133,8 +133,8 @@ bad key.
 **One banto UI per database.** A banto UI that would open a database another
 running banto UI already uses does not start: it exits non-zero with one line on
 standard error naming the database, the holder's process id when known, and the way
-out (quit that banto, or give this one another database through `BANTO_DATA_DIR`,
-or the config keys `data_dir` or `db_path`). The claim
+out (quit that banto, or give this one another database through `--data-dir`,
+`BANTO_DATA_DIR`, or the config key `db_path`). The claim
 is `single_instance::claim_database`, called in `main`'s UI arm and nowhere else:
 `_mcp` and `_hook` are the running UI's own children (the hook is the agent's) and
 open the database it holds without migrating it (see "Upgrading banto"), and `list` and

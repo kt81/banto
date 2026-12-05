@@ -426,6 +426,7 @@ fn main() -> Result<()> {
                     resolved_agents: &resolved_agents,
                     home: inputs.env.home.as_deref(),
                     child: &resolved,
+                    pane_env: &startup::pane_env(&inputs, &config, &resolved),
                     exe: &banto_exe,
                     boot_notices: startup::boot_notices(
                         &inputs,

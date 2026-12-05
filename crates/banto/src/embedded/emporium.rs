@@ -378,6 +378,8 @@ pub struct EmporiumSettings<'a> {
     /// every banto process it starts for a brigade member (`_mcp`, `_hook`), so
     /// they read the same ones.
     pub child: &'a crate::startup::Resolved,
+    /// Public location overrides for every hosted pane.
+    pub pane_env: &'a [(String, String)],
     /// The banto executable, resolved once at start (`crate::exe`): what every
     /// brigade member's banto children are started from.
     pub exe: &'a crate::exe::BantoExe,
@@ -486,6 +488,7 @@ pub fn run(
         codex_catalog: &CodexCli,
         codex_queue: &codex_queue,
         child: Some(settings.child),
+        pane_env: settings.pane_env,
         exe: settings.exe,
     };
     let (mut terminal, mut frame_output) = setup_terminal()?;
@@ -594,6 +597,7 @@ struct Deps<'a> {
     /// [`EmporiumSettings::child`]); `None` in a test, which then builds the
     /// argv and environment a hand-started child would get.
     child: Option<&'a crate::startup::Resolved>,
+    pane_env: &'a [(String, String)],
     /// The executable those children are started from, as it was at start; see
     /// [`crate::exe::BantoExe::check`] for what a member open asks of it.
     exe: &'a crate::exe::BantoExe,
@@ -1559,7 +1563,7 @@ fn execute_open_codex_trust_pane(
         deps.pty_host,
         &argv,
         cwd.as_deref(),
-        &[],
+        deps.pane_env,
         STRIPPED_CHILD_ENV_VARS,
         SPAWN_ROWS,
         SPAWN_COLS,
@@ -1902,7 +1906,9 @@ fn execute_open_embedded(
         }
     }
     let argv = launch.argv(&launch::agent_binary(target.agent, deps.agent_binaries));
-    let env = brigade_env(brigade.as_ref(), deps.child);
+    // Hooks need the private parent answers; commands use the public overrides.
+    let mut env = brigade_env(brigade.as_ref(), deps.child);
+    env.extend_from_slice(deps.pane_env);
     let discovery_since = SystemTime::now();
     let mut codex_log_scan = (target.agent == AgentKind::Codex && target.id.is_empty())
         .then(|| {
@@ -11790,6 +11796,7 @@ mod tests {
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
             child: None,
+            pane_env: &[],
             exe: crate::exe::test_support::current(),
         };
         let mut handles = HashMap::new();
@@ -11857,6 +11864,7 @@ mod tests {
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
             child: None,
+            pane_env: &[],
             exe: crate::exe::test_support::current(),
         };
         let mut handles = HashMap::new();
@@ -11928,6 +11936,7 @@ mod tests {
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
             child: None,
+            pane_env: &[],
             exe: crate::exe::test_support::current(),
         };
 
@@ -12074,6 +12083,7 @@ mod tests {
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
             child: None,
+            pane_env: &[],
             exe: crate::exe::test_support::current(),
         };
 
@@ -12125,6 +12135,7 @@ mod tests {
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
             child: None,
+            pane_env: &[],
             exe: crate::exe::test_support::current(),
         };
 
@@ -16236,6 +16247,7 @@ mod tests {
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
             child: None,
+            pane_env: &[],
             exe: crate::exe::test_support::current(),
         };
 
@@ -16321,6 +16333,7 @@ mod tests {
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
             child: None,
+            pane_env: &[],
             exe: crate::exe::test_support::current(),
         };
 
@@ -18283,6 +18296,7 @@ mod tests {
                 codex_catalog: &NoCatalog,
                 codex_queue: &NoQueue,
                 child: None,
+                pane_env: &[],
                 exe: crate::exe::test_support::current(),
             }
         }
@@ -18507,6 +18521,40 @@ mod tests {
                     .collect::<Vec<_>>()
             ]
         );
+    }
+
+    #[test]
+    fn ordinary_and_codex_trust_panes_receive_public_location_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let env = vec![(
+            "BANTO_DATA_DIR".to_string(),
+            dir.path().display().to_string(),
+        )];
+        let deps = Deps {
+            pane_env: &env,
+            ..fixture.deps()
+        };
+        let mut handles = HashMap::new();
+        let mut discovery = Vec::new();
+        execute_cmd(
+            open_embedded_cmd(AgentKind::ClaudeCode, "", dir.path()),
+            &deps,
+            &mut handles,
+            &mut discovery,
+        );
+        execute_cmd(
+            Cmd::OpenCodexTrustPane {
+                key: SessionKey::from_id("trust"),
+            },
+            &deps,
+            &mut handles,
+            &mut discovery,
+        );
+        let launches = fixture.launches();
+        assert_eq!(launches.len(), 2);
+        assert_eq!(launches[0].env, env);
+        assert_eq!(launches[1].env, env);
     }
 
     #[test]
@@ -18934,6 +18982,39 @@ mod tests {
             assert!(matches!(&events[..], [Event::Spawned { .. }]), "{events:?}");
             self.fixture.launches().last().unwrap().argv.clone()
         }
+    }
+
+    #[test]
+    fn brigade_member_receives_private_hook_and_public_pane_locations() {
+        let rig = BriefingRig::new();
+        let resolved = rig.resolved();
+        let inputs = crate::startup::Inputs {
+            cli_data_dir: resolved.data_dir.clone(),
+            ..Default::default()
+        };
+        let pane_env = crate::startup::pane_env(&inputs, &Default::default(), &resolved);
+        let deps = Deps {
+            child: Some(&resolved),
+            pane_env: &pane_env,
+            ..rig.fixture.deps()
+        };
+        let mut cmd = open_embedded_cmd(AgentKind::ClaudeCode, "", rig.data_dir.path());
+        if let Cmd::OpenEmbedded { brigade, .. } = &mut cmd {
+            *brigade = Some((rig.brigade_id, "worker-1".into(), BrigadeRole::Worker));
+        } else {
+            unreachable!();
+        }
+        let events = execute_cmd(cmd, &deps, &mut HashMap::new(), &mut Vec::new());
+        assert!(matches!(&events[..], [Event::Spawned { .. }]), "{events:?}");
+        let env = &rig.fixture.launches()[0].env;
+        let location = rig.data_dir.path().display().to_string();
+        assert!(env.contains(&("BANTO_DATA_DIR".into(), location.clone())));
+        assert!(env.contains(&("BANTO_PARENT_DATA_DIR".into(), location)));
+        assert!(env.contains(&("BANTO_PARENT_NO_CONFIG".into(), "1".into())));
+        assert!(env.contains(&(
+            "BANTO_PARENT_DB".into(),
+            resolved.db_path.unwrap().display().to_string()
+        )));
     }
 
     fn snapshot_line(last_section: &str) -> String {
@@ -20122,6 +20203,7 @@ second line"
         let deps = Deps {
             store: &world.store,
             child: None,
+            pane_env: &[],
             exe: crate::exe::test_support::current(),
             ..fixture.deps()
         };

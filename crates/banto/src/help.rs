@@ -103,11 +103,10 @@ Which database
   directory. The data directory is `--data-dir`, else $BANTO_DATA_DIR, else the config's
   `data_dir`, else banto's default; the config is `--config`, else $BANTO_CONFIG, else the
   default places. \"db_path\" in the output says which database was used: check it.
-  A banto started in a pane of the UI inherits the UI's environment variables, but not the
-  flags the UI was started with, and a relative path in a variable is read from the pane's
-  working directory: only an absolute path reaches the UI's database. If the UI was started
-  with --data-dir or --config, pass the same flag there. Otherwise this may use another
-  database: exit 0 if one is there at this schema, else exit 3 and the reason on stderr.";
+  The UI passes explicitly selected data and config locations to its panes as absolute
+  BANTO_DATA_DIR and BANTO_CONFIG values. Commands resolve their own flags and environment;
+  a relative path inside a config is resolved from the command's working directory and may
+  select another database. Check \"db_path\" before acting.";
 
 /// What an operator sees of a change made by `archive` or `unarchive`.
 const UI_TIMING: &str = "\
