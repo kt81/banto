@@ -66,6 +66,11 @@ Four crates. The dependency direction is the discipline, not a preference —
   updates `README.ja.md` in the same commit, leaving code blocks byte-identical
   except for the comments in the Configuration example, which are translated (its
   keys, values and section headers stay identical)
+- `site/index.html` is the one-page site (`.github/workflows/pages.yml`). It repeats
+  parts of `README.md`: the opening pitch, the meaning of the name, the hero image, the
+  summaries under "What it does", the demo and its caption, the supported platforms and
+  the install lines. When one of those changes, update it in the same commit. It
+  carries no version number
 - Keep clippy clean with `-D warnings`
 - Put every external process invocation (the agent processes, liveness probes, etc.) behind an abstraction (trait) and mock it in unit tests
 - **Comments earn their place.** Say what the code cannot: why it has this

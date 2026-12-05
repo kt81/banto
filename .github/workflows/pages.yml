@@ -1,0 +1,50 @@
+name: Pages
+
+# One hand-written page, site/index.html, so that something indexable links to the
+# repository. The images are copied from docs/assets while the artifact is assembled and
+# are not kept under site/, so each exists once in the repo. site/index.html names them
+# as assets/<file>, which resolves only in the assembled directory.
+#
+# The repository's Pages source must be set to "GitHub Actions" in Settings → Pages,
+# which no file here can do; until then the deploy step fails. configure-pages is left
+# out: it exists to feed a static site generator the site's URL and base path, and this
+# page has neither.
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - docs/assets/banto-hero.png
+      - docs/assets/brigade-demo.gif
+      - docs/assets/emporium-brigade.png
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# A deploy that is already running finishes and the newest queued one follows, so a quick
+# second push cannot cancel a half-published site.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: |
+          mkdir -p _site/assets
+          cp site/index.html _site/
+          cp docs/assets/banto-hero.png docs/assets/brigade-demo.gif docs/assets/emporium-brigade.png _site/assets/
+      - uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1

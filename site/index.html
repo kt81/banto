@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>banto (番頭): a terminal UI for Claude Code and Codex sessions</title>
+<meta name="description" content="A full-screen terminal UI for Claude Code and Codex: every session on your machine in one searchable list, several running side by side as embedded panes, and a Director session that hands work to Worker sessions. Windows, macOS and Linux.">
+<link rel="canonical" href="https://kt81.github.io/banto/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="banto">
+<meta property="og:title" content="banto (番頭): a terminal UI for Claude Code and Codex sessions">
+<meta property="og:description" content="A full-screen terminal UI for Claude Code and Codex: every session on your machine in one searchable list, several running side by side as embedded panes, and a Director session that hands work to Worker sessions. Windows, macOS and Linux.">
+<meta property="og:url" content="https://kt81.github.io/banto/">
+<meta property="og:image" content="https://kt81.github.io/banto/assets/banto-hero.png">
+<meta property="og:image:alt" content="The bantō at his counter, writing in a ledger whose rows glow like a terminal list, while clerks carry boxed sessions between the shelves, one box glowing mid-handoff">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root {
+  color-scheme: light dark;
+  --accent: #b5472f;
+  --line: color-mix(in srgb, CanvasText 16%, Canvas);
+  --soft: color-mix(in srgb, CanvasText 6%, Canvas);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --accent: #e8886f; }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 1.0625rem/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+a { color: LinkText; }
+.wrap { margin: 0 auto; padding: 0 1rem; max-width: 64rem; }
+.prose { max-width: 44rem; }
+img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+
+.bar { border-bottom: 1px solid var(--line); }
+.bar .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1.5rem;
+  padding-top: 0.6rem;
+  padding-bottom: 0.6rem;
+}
+.name { font-weight: 700; letter-spacing: 0.02em; }
+.bar nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; font-size: 0.95rem; }
+.bar nav a { color: inherit; text-decoration: none; opacity: 0.8; }
+.bar nav a:hover { opacity: 1; text-decoration: underline; }
+
+header.top { padding-top: 2.5rem; }
+h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 1rem; }
+.lead { font-size: 1.15rem; margin: 0 0 1.25rem; }
+.tagline {
+  margin: 0 0 1.25rem;
+  padding: 0.1rem 0 0.1rem 1rem;
+  border-left: 4px solid var(--accent);
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.gloss { margin: 0 0 2rem; opacity: 0.8; }
+.hero { margin: 0 0 1rem; }
+
+h2 { font-size: 1.4rem; margin: 3rem 0 1rem; }
+.grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+}
+.card { padding: 1.1rem 1.25rem 1.25rem; border: 1px solid var(--line); border-radius: 10px; }
+.card.wide { grid-column: 1 / -1; }
+.card h3 { font-size: 1.1rem; margin: 0 0 0.5rem; }
+.card p { margin: 0 0 0.6rem; }
+.card p:last-child { margin-bottom: 0; }
+.card figure { margin: 1rem 0 0; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+
+figure { margin: 0; }
+figcaption { margin-top: 0.5rem; font-size: 0.9rem; opacity: 0.75; }
+.demo { margin-top: 3rem; }
+
+pre {
+  margin: 0.5rem 0 1rem;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+pre code { font-size: inherit; }
+
+footer { margin-top: 4rem; border-top: 1px solid var(--line); font-size: 0.95rem; }
+footer .wrap { padding-top: 1.25rem; padding-bottom: 2.5rem; }
+footer p { margin: 0 0 0.4rem; }
+</style>
+</head>
+<body>
+<div class="bar">
+<div class="wrap">
+<span class="name">banto 番頭</span>
+<nav>
+<a href="https://github.com/kt81/banto">GitHub</a>
+<a href="https://github.com/kt81/banto/releases">Releases</a>
+<a href="https://github.com/kt81/banto/blob/main/README.ja.md" lang="ja" hreflang="ja">日本語</a>
+</nav>
+</div>
+</div>
+
+<main class="wrap">
+<header class="top">
+<h1>banto (番頭): a terminal UI for Claude Code and Codex sessions</h1>
+<p class="lead prose">A full-screen terminal UI for Claude Code and Codex: every session on your machine in one searchable list, several running side by side as embedded panes, and a Director session that hands work to Worker sessions. Windows, macOS and Linux.</p>
+<p class="tagline prose">Spec-driven orchestration: an orchestrator–workers setup anchored to a plan of record, with a progress ledger gated at plan completion.</p>
+<p class="gloss prose"><em>番頭 (bantō) is the head clerk of a traditional Japanese merchant house, who stays on the premises and runs the shop.</em></p>
+<img class="hero" src="assets/banto-hero.png" width="1672" height="941" alt="The bantō at his counter, writing in a ledger whose rows glow like a terminal list, while clerks carry boxed sessions between the shelves, one box glowing mid-handoff">
+</header>
+
+<section>
+<h2>What it does</h2>
+<div class="grid">
+
+<div class="card">
+<h3>One list of every session</h3>
+<p>Every Claude Code and Codex session on the machine is in one list, read from the files those agents already write, without writing to them. Search it, pin, group and archive, and start a new session in a directory you pick or type.</p>
+</div>
+
+<div class="card">
+<h3>Resume in panes</h3>
+<p>Pick a session and it resumes in a pane beside the list, with no id to look up. Several run side by side, and the ones you are not looking at stay alive in the background. A session already running somewhere else is refused with a message and never started twice, since resuming a running session forks its history.</p>
+</div>
+
+<div class="card wide">
+<h3>A Director and its Workers</h3>
+<p>Make a session the Director and banto starts Worker sessions beside it, Claude Code or Codex, mixed freely. banto relays their messages through its own MCP server and, by default, wakes an idle member that has unread ones, so a round trip between the Director and a Worker needs no human in between.</p>
+<p>The Director can consult a Goinkyo, an advisor session, for a second opinion, and a decision only you can make is flagged until you take it up in the Director's pane.</p>
+<figure>
+<img src="assets/emporium-brigade.png" width="1547" height="913" loading="lazy" alt="banto's panes side by side: the session list on the left, a Director's pane in the middle, and a Worker's pane on the right with two more Workers' tiles beneath it">
+</figure>
+</div>
+
+<div class="card">
+<h3>A plan of record</h3>
+<p>When the scope or completion of a piece of work is not settled in your words, the Director opens a Planner, a session that works the Plan out with you before anyone builds, and nothing is settled until you approve a draft. The reading screen, read-only apart from that approval, shows the open decision, the Plan and Progress, the Director's record of the state of the work and its tasks.</p>
+<p>banto refuses to close a Plan as completed while it was never approved or its tasks are not done.</p>
+</div>
+
+<div class="card">
+<h3>From a script</h3>
+<p>The session list can be read and archived from a script: <code>banto list --json</code> prints it as one line of JSON, and <code>banto archive</code> and <code>banto unarchive</code> set and clear the archive marks. A running UI shows a change when it next reloads its list.</p>
+</div>
+
+</div>
+</section>
+
+<figure class="demo">
+<img src="assets/brigade-demo.gif" width="1690" height="1020" loading="lazy" alt="banto on WSL: a new session is renamed and made a Director with three Workers, two Claude Code and one Codex; the Director gives them role names, they report back over banto's relay, the Director consults the Goinkyo, and you pick one of the options the Director lays out">
+<figcaption>Recorded on WSL and sped up 3 to 5×, and 40× while the Goinkyo (an advisor session the Director consults) is thinking.</figcaption>
+</figure>
+
+<section class="prose">
+<h2>Install</h2>
+
+<p>Prebuilt binaries: Windows x64, Linux x64 with glibc 2.35 or newer, and macOS on Apple silicon. Intel Macs and Windows on ARM have no prebuilt binary.</p>
+
+<p>Windows: type this into an open PowerShell (Windows PowerShell 5.1 or PowerShell 7; no <code>-ExecutionPolicy</code> wrapper is needed):</p>
+<pre><code>irm https://github.com/kt81/banto/releases/latest/download/install.ps1 | iex</code></pre>
+
+<p>Linux and macOS:</p>
+<pre><code>curl -fsSL https://github.com/kt81/banto/releases/latest/download/install.sh | sh</code></pre>
+</section>
+
+<section class="prose">
+<h2>Links</h2>
+<ul>
+<li><a href="https://github.com/kt81/banto">banto on GitHub</a>: source, documentation and issues</li>
+<li><a href="https://github.com/kt81/banto/releases">Releases</a></li>
+<li><a href="https://github.com/kt81/banto/blob/main/README.ja.md" lang="ja" hreflang="ja">日本語の README</a></li>
+</ul>
+</section>
+</main>
+
+<footer>
+<div class="wrap">
+<p>Licensed under either of <a href="https://github.com/kt81/banto/blob/main/LICENSE-APACHE">Apache License, Version 2.0</a> or <a href="https://github.com/kt81/banto/blob/main/LICENSE-MIT">MIT license</a> at your option.</p>
+<p><a href="https://github.com/kt81/banto">github.com/kt81/banto</a></p>
+</div>
+</footer>
+</body>
+</html>
