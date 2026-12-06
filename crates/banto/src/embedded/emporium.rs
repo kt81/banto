@@ -5017,7 +5017,8 @@ enum BenchRowPaint {
     /// The whole row in one style, blank cells and buttons included: the row
     /// being moved, and the selected row.
     Flat(Style),
-    /// The name and the state word in the waiting colour, no background.
+    /// The name, the state word and the buttons in the waiting colour, no
+    /// background.
     Waiting,
     Plain,
 }
