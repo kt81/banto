@@ -21,7 +21,7 @@ crates/
 │  ├─ codex_catalog.rs  # the model catalog compiled into the installed Codex: `codex debug models --bundled` behind a trait, bounded by a timeout
 │  ├─ pty.rs            # PTY host abstraction (portable-pty)
 │  └─ config.rs         # config.toml: loading it, and where it is looked for (--config/BANTO_CONFIG/XDG/~/.config/dirs::config_dir)
-├─ banto-tui/           # rendering from &State (ratatui, no terminal backend) — view (session list, summary), paint (vt100 screen → buffer cells), render_modal, strip (the title status of every tile; the message rows of a collapsed one), hints, text
+├─ banto-tui/           # rendering from &State (ratatui, no terminal backend) — view (session list, summary), paint (vt100 screen → buffer cells), render_modal, strip (title status for tiles and bench rows; the Director’s stage line), hints, text
 └─ banto/               # bin: clap subcommands (banto, banto _mcp, banto _hook, banto list, banto archive, ...), the one UI's event loop and executors
    ├─ main.rs           # clap CLI and dispatch
    ├─ exe.rs            # the banto executable, resolved once at UI start with its file identity, and re-checked at each member open

@@ -226,7 +226,7 @@ fn a_collapsed_tile_keeps_its_size_and_is_floored_when_it_opens_again() {
     let worker = panes[1].clone();
     let before = state.screens[&worker].size();
     toggle_minimize(&mut state, &worker);
-    // Collapsed, and the terminal shrinks to almost nothing: the strip is not
+    // Collapsed, and the terminal shrinks to almost nothing: the bench row is not
     // resized (its child keeps the screen it has), and what it has is above the
     // floor.
     let cmds = send(

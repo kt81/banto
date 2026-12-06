@@ -582,11 +582,9 @@ fn the_notice_quotes_the_interrupts_own_first_line_not_the_newest_message() {
     let obs = RelayObservation {
         glance: Some(MemberGlance {
             inbound: Some(MessageGlance {
-                created_at_ms: 2,
                 line: "carry on".to_string(),
                 from_token: Some(DIRECTOR_TOKEN.to_string()),
             }),
-            sent: None,
         }),
         ..claude(&rig, running_turn())
     };
@@ -608,11 +606,9 @@ fn the_decision_line_quotes_the_interrupts_own_first_line_too() {
     let obs = RelayObservation {
         glance: Some(MemberGlance {
             inbound: Some(MessageGlance {
-                created_at_ms: 2,
                 line: "carry on".to_string(),
                 from_token: Some(DIRECTOR_TOKEN.to_string()),
             }),
-            sent: None,
         }),
         ..claude(&rig, running_turn())
     };

@@ -1,5 +1,7 @@
 # Decision (2026-12-06): a Director adds and dismisses Workers
 
+*Status (2026-12-06): the collapsed-tile display measured here is superseded by [the bench decision](decision-2026-12-06-a-crowded-stack-becomes-a-bench.md).*
+
 **A Director adds Workers with `add_workers` and dismisses them with `remove_workers`,
 only when the operator asked or gave permission in advance.** What each tool does is
 written in "MCP mediation server"; the limit and the profiles are in "Brigade"; this

@@ -314,10 +314,10 @@ pub(super) const MIGRATIONS: &[&str] = &[
     //
     // `brigade_members.joined_after_id`: the highest message id that existed when
     // the member joined (`insert_member` writes it in the same statement as the
-    // row, from the same value that seeds the read cursor). The two glances a
-    // collapsed tile shows only look at messages past it, so a new member does not
-    // show a broadcast queued before it existed, and a Goinkyo — whose token is
-    // reused by every consultation — does not show the previous one's lines. A message
+    // row, from the same value that seeds the read cursor). The glance the
+    // nudge status quotes only looks at messages past it, so a new member does not
+    // quote a broadcast queued before it existed, and a Goinkyo — whose token is
+    // reused by every consultation — does not quote the previous one's lines. A message
     // id, not a time: ids are never reused and are ordered across processes, a
     // clock is neither. It is on the member's own row so that a dismissed member's
     // value goes with it and the next member under the token starts fresh. 0, the

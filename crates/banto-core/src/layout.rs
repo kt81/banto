@@ -43,15 +43,26 @@ pub const MIN_STACK_TILE_HEIGHT: u16 = 4;
 /// The master tile's default share of the pane area's width, in permille.
 pub const DEFAULT_MASTER_PERMILLE: u16 = 500;
 
-/// Rows a collapsed stack tile takes: its title row (the top border, which
-/// carries the label, the status and the buttons exactly as an open tile's
-/// does), the two message rows, and its bottom border.
-pub const COLLAPSED_TILE_HEIGHT: u16 = 4;
+/// Rows each open stack tile is given before the bench may take more than it
+/// needs to show every collapsed member: while the stack is at least
+/// `members + 2 + OPEN_TILE_COMFORT_HEIGHT * open tiles` rows tall the bench
+/// lists everyone, and below that it becomes a window that scrolls (see
+/// [`Bench`]).
+pub const OPEN_TILE_COMFORT_HEIGHT: u16 = 12;
+
+/// Fewest rows a scrolling bench keeps, however many open tiles want the room:
+/// its two border rows and three members. A bench with fewer members than
+/// that is only as tall as they are.
+pub const BENCH_MIN_HEIGHT: u16 = 5;
 
 /// The stack column's default width while every stack tile is collapsed, in
-/// columns. A width, not a share: a strip needs a fixed amount of room to be
-/// readable however wide the terminal is.
-pub const DEFAULT_COLLAPSED_STACK_WIDTH: u16 = 36;
+/// columns. A width, not a share: a bench row needs a fixed amount of room to be
+/// readable however wide the terminal is. 44 is what the longest row the
+/// product makes needs: `worker-16` with `12m · Claude · waiting` fits in 43
+/// (the frame and the row's own margin included), and one more column is left
+/// as air. A width the operator dragged to is kept as theirs, so changing this
+/// moves only the brigades that never had one saved.
+pub const DEFAULT_COLLAPSED_STACK_WIDTH: u16 = 44;
 
 /// Width of one title-row button (`[S]`, `[_]`, `[+]`).
 const BUTTON_WIDTH: u16 = 3;
@@ -87,8 +98,11 @@ pub struct BrigadeLayout {
     /// The member the operator soloed, if any: while that member is a staged
     /// tile — the master or a stack tile — every stack tile but it is shown
     /// collapsed, whatever `minimized` says. An overlay, never a rewrite, so
-    /// turning it off brings back exactly what was collapsed before. Named for the mixer's solo, not
-    /// `Stage::Solo` (a single session that is no brigade's).
+    /// turning it off brings back exactly what was collapsed before — except
+    /// that opening a row of the bench during a solo ends it and writes the
+    /// collapsed ones into `minimized` (see the engine's `open_member`). Named
+    /// for the mixer's solo, not `Stage::Solo` (a single session that is no
+    /// brigade's).
     pub solo_member: Option<MemberToken>,
 }
 
@@ -132,7 +146,7 @@ impl BrigadeLayout {
     /// member that has any now *or had any in `previous`* — the last
     /// arrangement the store was given. The store leaves a member the snapshot
     /// does not list exactly as it is, so a member whose arrangement was just
-    /// cleared (a collapsed tile opened by "restore all") has to be listed,
+    /// cleared (a collapsed member opened by "restore all") has to be listed,
     /// with nothing set, to be cleared there too.
     pub fn to_stored(&self, previous: Option<&BrigadeLayout>) -> StoredLayout {
         let mut tokens: std::collections::BTreeSet<&MemberToken> =
@@ -248,7 +262,7 @@ pub fn master_width(area_width: u16, permille: u16) -> u16 {
     }
 }
 
-/// The master tile's width when the stack beside it is all strips and wants
+/// The master tile's width when the stack beside it is only the bench and wants
 /// `stack_width` columns.
 ///
 /// **Invariant: the result is never narrower than [`master_width`] at the same
@@ -261,9 +275,9 @@ pub fn master_width(area_width: u16, permille: u16) -> u16 {
 /// stack keeps [`MIN_STACK_WIDTH`] and the master [`MIN_MASTER_WIDTH`] when
 /// both fit, one column each in a pane area too narrow for that. (Both clamps
 /// preserve the invariant: the ordinary split already respects them.) So the
-/// preference can make the strips narrower than the ordinary stack but never
+/// preference can make the bench narrower than the ordinary stack but never
 /// wider.
-pub fn master_width_beside_strips(area_width: u16, stack_width: u16, master_permille: u16) -> u16 {
+pub fn master_width_beside_bench(area_width: u16, stack_width: u16, master_permille: u16) -> u16 {
     let ordinary = master_width(area_width, master_permille);
     let stack_width = stack_width.min(area_width - ordinary);
     if area_width >= MIN_MASTER_WIDTH + MIN_STACK_WIDTH {
@@ -384,6 +398,7 @@ pub fn stage_tiles(
         DEFAULT_COLLAPSED_STACK_WIDTH,
         stack_weights,
         &[],
+        0,
     )
     .tiles
 }
@@ -391,26 +406,106 @@ pub fn stage_tiles(
 /// Where [`place`] put every tile, and how.
 struct Placement {
     tiles: Vec<(SessionKey, Rect)>,
-    /// Per tile (`tiles` order, the master's entry always false): drawn as a
-    /// strip.
+    /// Per tile (`tiles` order, the master's entry always false): a member of
+    /// the bench rather than an open tile.
     collapsed: Vec<bool>,
     /// Every stack tile is collapsed (and there is at least one).
     all_collapsed: bool,
+    bench: Option<Bench>,
 }
 
-/// [`stage_tiles`] with collapsed tiles (`collapsed`: one flag per stack tile,
-/// in `panes` order; a missing one counts as expanded).
+/// The bench: one bordered list at the bottom of the stack column holding every
+/// collapsed member, one row each, in stack order (a member collapsed by solo
+/// included). Not the roster, which is every member of the Brigade.
 ///
-/// The stack is always the right-hand column. A collapsed tile keeps its
-/// place in the order at [`COLLAPSED_TILE_HEIGHT`] rows; the expanded tiles
-/// share the rest by their weights (four rows at least). While *every* stack
-/// tile is collapsed the column narrows to `collapsed_stack_width` columns
-/// (the master taking the rest), the strips stack from the top, and the space
-/// below them is empty: there is nothing there to draw or to hit.
+/// Its height depends on neither the terminal's nor the headcount, as far as
+/// the open tiles allow: while the column has `members + 2` rows for it and
+/// [`OPEN_TILE_COMFORT_HEIGHT`] for each open tile it lists everyone; below
+/// that it is a window of whatever the open tiles leave, never under
+/// [`BENCH_MIN_HEIGHT`] (or `members + 2` when that is less). With no open tile
+/// it is the whole column, the rows filling from the top. A member outside
+/// the window has an empty rect in `Geometry::tiles`, so it is neither drawn
+/// nor a target of any press.
 ///
-/// A column too short for its strips and the expanded tiles' minimums
-/// degrades to a plain proportional split of the rows it has — every tile
-/// shrinks, none is dropped — rather than panicking.
+/// Where the window starts is the caller's: [`LayoutPrefs::bench_first`] is
+/// clamped to what the window can show, never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bench {
+    /// The bordered list, borders included: the bottom rows of the stack column
+    /// (all of it with no open tile), and the whole column's width.
+    pub frame: Rect,
+    /// Every collapsed member, in stack order — the rows of the list whether
+    /// or not they are in the window.
+    pub members: Vec<SessionKey>,
+    /// The index in `members` of the window's first row.
+    pub first: usize,
+    /// How many rows the window shows: `members[first..first + shown]`.
+    pub shown: usize,
+    /// The frame's whole top border row, when members are hidden above the
+    /// window: what a press on the marker lands on.
+    pub above: Option<Rect>,
+    /// The whole bottom border row, when members are hidden below it.
+    pub below: Option<Rect>,
+}
+
+/// Which edge of the bench a hidden-members marker is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BenchEdge {
+    /// Members are hidden above the window (the frame's top edge).
+    Above,
+    /// Members are hidden below the window (the frame's bottom edge).
+    Below,
+}
+
+impl Bench {
+    /// How many members are hidden above the window.
+    pub fn hidden_above(&self) -> usize {
+        self.first
+    }
+
+    /// How many members are hidden below the window.
+    pub fn hidden_below(&self) -> usize {
+        self.members.len() - self.first - self.shown
+    }
+
+    /// The members in the window, top to bottom.
+    pub fn visible(&self) -> &[SessionKey] {
+        &self.members[self.first..self.first + self.shown]
+    }
+
+    /// The furthest the window can start: the value to clamp a scroll to.
+    pub fn max_first(&self) -> usize {
+        self.members.len() - self.shown
+    }
+
+    /// Whether the window shows `key`.
+    pub fn shows(&self, key: &SessionKey) -> bool {
+        self.visible().contains(key)
+    }
+}
+
+/// [`stage_tiles`] with collapsed members (`collapsed`: one flag per stack tile,
+/// in `panes` order; a missing one counts as expanded) and the bench's window
+/// starting at its `bench_first`th member.
+///
+/// The stack is always the right-hand column. Its collapsed members are one row
+/// each in the [`Bench`] at the bottom; the open tiles come above it in stack
+/// order and share the rest by their weights (four rows at least). While
+/// *every* stack tile is collapsed the column narrows to
+/// `collapsed_stack_width` columns (the master taking the rest) and the bench
+/// is the whole column: its rows fill it from the top, and what is left is
+/// empty frame, with nothing there to draw or to hit.
+///
+/// Open tiles are not squeezed below [`OPEN_TILE_COMFORT_HEIGHT`] for the
+/// sake of a bench that can scroll instead (see [`Bench`]); a column too short
+/// even for four rows each degrades to a plain proportional split of the rows
+/// it has, and one with fewer rows than the bench's frame truncates it, rather
+/// than panicking. The bench is placed first, though, at least
+/// [`BENCH_MIN_HEIGHT`] rows (or `members + 2` when that is less): where that
+/// leaves the open tiles no row, they get none. A column of three rows with one
+/// open tile and two collapsed ones is all frame, and the open tile is a rect
+/// of height 0 — still a tile, in `Geometry::tiles` and in focus order, that
+/// nothing draws or hits (`is_empty`).
 fn place(
     pane_area: Rect,
     stage: &Stage,
@@ -418,16 +513,19 @@ fn place(
     collapsed_stack_width: u16,
     stack_weights: &[u16],
     collapsed_in: &[bool],
+    bench_first: usize,
 ) -> Placement {
     let single = |key: &SessionKey| Placement {
         tiles: vec![(key.clone(), pane_area)],
         collapsed: vec![false],
         all_collapsed: false,
+        bench: None,
     };
     let nothing = || Placement {
         tiles: Vec::new(),
         collapsed: Vec::new(),
         all_collapsed: false,
+        bench: None,
     };
     match stage {
         Stage::Empty => nothing(),
@@ -447,7 +545,7 @@ fn place(
                 let mut collapsed_flags = vec![false];
                 collapsed_flags.extend(&collapsed);
                 let master_w = if all_collapsed {
-                    master_width_beside_strips(
+                    master_width_beside_bench(
                         pane_area.width,
                         collapsed_stack_width,
                         master_permille,
@@ -464,65 +562,103 @@ fn place(
                     width: pane_area.width - master_w,
                     ..pane_area
                 };
-                let collapsed_count = collapsed.iter().filter(|c| **c).count() as u16;
-                let expanded_count = n as u16 - collapsed_count;
-                let fixed = COLLAPSED_TILE_HEIGHT.saturating_mul(collapsed_count);
-                let fits = expanded_count > 0
-                    && stack.height >= fixed.saturating_add(MIN_STACK_TILE_HEIGHT * expanded_count);
-                let heights: Vec<u16> = if fits {
-                    // Collapsed tiles keep their fixed height; the expanded
-                    // ones share the rest by their weights.
-                    let shared: Vec<u16> = weights
-                        .iter()
-                        .zip(&collapsed)
-                        .filter(|(_, c)| !**c)
-                        .map(|(w, _)| *w)
-                        .collect();
-                    let mut shared =
-                        stack_heights(stack.height - fixed, &shared, MIN_STACK_TILE_HEIGHT)
-                            .into_iter();
-                    collapsed
-                        .iter()
-                        .map(|c| {
-                            if *c {
-                                COLLAPSED_TILE_HEIGHT
-                            } else {
-                                shared.next().unwrap_or(0)
-                            }
-                        })
-                        .collect()
-                } else if all_collapsed && stack.height >= fixed {
-                    // All strips and room for them: four rows each from the
-                    // top, the rest of the column left empty.
-                    vec![COLLAPSED_TILE_HEIGHT; n]
-                } else if collapsed_count == 0 {
-                    stack_heights(stack.height, &weights, MIN_STACK_TILE_HEIGHT)
+                let members = collapsed.iter().filter(|c| **c).count();
+                let open_weights: Vec<u16> = weights
+                    .iter()
+                    .zip(&collapsed)
+                    .filter(|(_, c)| !**c)
+                    .map(|(w, _)| *w)
+                    .collect();
+                let rows = usize::from(stack.height);
+                // The bench's frame: every member and two borders when the
+                // open tiles keep their comfortable height beside it, else
+                // what they leave (a window), but not under the minimum. With
+                // no open tile beside it, the whole column: the rows fill from
+                // the top and what is left over is empty frame.
+                let bench_height = if members == 0 {
+                    0
+                } else if open_weights.is_empty() {
+                    rows
                 } else {
-                    // Not enough room for the strips and the expanded tiles'
-                    // minimums (or for the strips alone): split what there
-                    // is in proportion to what each would like.
-                    let wanted: Vec<u16> = collapsed
-                        .iter()
-                        .map(|c| {
-                            if *c {
-                                COLLAPSED_TILE_HEIGHT
-                            } else {
-                                MIN_STACK_TILE_HEIGHT
-                            }
-                        })
-                        .collect();
-                    stack_heights(stack.height, &wanted, 1)
+                    let every = members + 2;
+                    let comfort = usize::from(OPEN_TILE_COMFORT_HEIGHT) * open_weights.len();
+                    let wanted = if rows >= every + comfort {
+                        every
+                    } else {
+                        rows.saturating_sub(comfort)
+                            .max(every.min(usize::from(BENCH_MIN_HEIGHT)))
+                    };
+                    wanted.min(rows)
+                };
+                // At most `stack.height`, so it fits.
+                let bench_height = bench_height as u16;
+                let mut open_heights = stack_heights(
+                    stack.height - bench_height,
+                    &open_weights,
+                    MIN_STACK_TILE_HEIGHT,
+                )
+                .into_iter();
+                // The bench sits under the open tiles, which take the rows above
+                // it.
+                let frame = Rect {
+                    y: stack.y + (stack.height - bench_height),
+                    height: bench_height,
+                    ..stack
+                };
+                // Never past the frame, so a frame too small for borders
+                // still has every rect inside the pane area.
+                let inner = Rect::new(
+                    frame.x + frame.width.min(1),
+                    frame.y + frame.height.min(1),
+                    frame.width.saturating_sub(2),
+                    bench_height.saturating_sub(2),
+                );
+                let shown = members.min(usize::from(inner.height));
+                let first = if shown == 0 {
+                    0
+                } else {
+                    bench_first.min(members - shown)
                 };
                 let mut tiles = vec![(director.clone(), master)];
+                let mut bench_members = Vec::new();
                 let mut y = stack.y;
-                for (worker, height) in workers.iter().zip(heights) {
-                    tiles.push((worker.clone(), Rect { y, height, ..stack }));
-                    y += height;
+                for (worker, is_collapsed) in workers.iter().zip(&collapsed) {
+                    if *is_collapsed {
+                        let at = bench_members.len();
+                        bench_members.push(worker.clone());
+                        // A member outside the window is nowhere: an empty
+                        // rect owns no button, label or drop slot.
+                        let row = if (first..first + shown).contains(&at) {
+                            Rect::new(inner.x, inner.y + (at - first) as u16, inner.width, 1)
+                        } else {
+                            Rect::new(inner.x, frame.y, 0, 0)
+                        };
+                        tiles.push((worker.clone(), row));
+                    } else {
+                        let height = open_heights.next().unwrap_or(0);
+                        tiles.push((worker.clone(), Rect { y, height, ..stack }));
+                        y += height;
+                    }
                 }
+                let marker = |row: Rect| (!is_empty(row) && frame.height >= 2).then_some(row);
+                let bench = (members > 0).then(|| Bench {
+                    above: marker(Rect { height: 1, ..frame }).filter(|_| first > 0),
+                    below: marker(Rect {
+                        y: frame.y + frame.height.saturating_sub(1),
+                        height: 1,
+                        ..frame
+                    })
+                    .filter(|_| members - first - shown > 0),
+                    frame,
+                    members: bench_members,
+                    first,
+                    shown,
+                });
                 Placement {
                     tiles,
                     collapsed: collapsed_flags,
                     all_collapsed,
+                    bench,
                 }
             }
         },
@@ -611,11 +747,19 @@ pub struct Geometry {
     /// tiles — what a press picks a tile up by. Just the label: the rest of
     /// a title row is not assumed to be inert.
     labels: Vec<(SessionKey, Rect)>,
-    /// Per tile, in `tiles` order: drawn as a strip (the master never is).
+    /// Per tile, in `tiles` order: a row of the bench, not an open tile (the
+    /// master never is). Such a tile's rect is its one row inside the bench's
+    /// frame, the frame's inner width wide, or empty ([`is_empty`]) when the
+    /// bench's window does not show it.
     pub collapsed: Vec<bool>,
     /// Every stack tile is collapsed: the stack column is narrowed to the
     /// collapsed stack width and the master takes the rest.
     pub all_collapsed: bool,
+    /// The bench, when any stack tile is collapsed; `None` otherwise. `tiles`
+    /// stays in `panes` order (stack order) whatever is on screen where: the
+    /// bench's rows run in stack order, below the open tiles in stack order,
+    /// and `tiles` interleaves the two as `panes` does.
+    pub bench: Option<Bench>,
     /// The title-row buttons of every stack tile that has room for them.
     buttons: Vec<TileButton>,
 }
@@ -656,7 +800,21 @@ impl Geometry {
             .find(|handle| handle.hits.iter().any(|hit| hit.contains(at)))
     }
 
-    /// Whether the tile of `key` is drawn as a strip.
+    /// Which marker of the bench a press at (`column`, `row`) lands on: the
+    /// whole top or bottom border row, where members are hidden past it.
+    pub fn marker_at(&self, column: u16, row: u16) -> Option<BenchEdge> {
+        let bench = self.bench.as_ref()?;
+        let at = ratatui_core::layout::Position::new(column, row);
+        if bench.above.is_some_and(|marker| marker.contains(at)) {
+            Some(BenchEdge::Above)
+        } else if bench.below.is_some_and(|marker| marker.contains(at)) {
+            Some(BenchEdge::Below)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the tile of `key` is a row of the bench (collapsed).
     pub fn is_collapsed(&self, key: &SessionKey) -> bool {
         self.tiles
             .iter()
@@ -687,16 +845,21 @@ impl Geometry {
     /// The slot (an index into `tiles`, so into `panes`; always a stack tile)
     /// that a pointer on `row` is over while moving a tile: the tile the row
     /// falls in, the first stack slot above the stack, the last below it —
-    /// including the empty space under a column of strips, which is "below".
-    /// `None` when there is no stack to drop into.
+    /// including the empty space under the open tiles or a bench, which is
+    /// "below". `None` when there is no stack to drop into.
+    ///
+    /// "Above", "below" and "in between" are by what is on screen, which is not
+    /// `panes` order once something is collapsed: the open tiles come first,
+    /// then the bench's rows, whatever the order they are stored in.
     pub fn drop_slot(&self, row: u16) -> Option<usize> {
         let stack = self.tiles.get(1..).filter(|stack| stack.len() >= 2)?;
         // Only a tile that is on screen can be dropped onto: one with no rows
         // is not there to point at, and the slots past the last visible tile
         // are "below" it.
-        let visible: Vec<usize> = (0..stack.len())
+        let mut visible: Vec<usize> = (0..stack.len())
             .filter(|at| !is_empty(stack[*at].1))
             .collect();
+        visible.sort_by_key(|at| (stack[*at].1.y, *at));
         let (first, last) = (*visible.first()?, *visible.last()?);
         if row < stack[first].1.y {
             return Some(first + 1);
@@ -709,14 +872,23 @@ impl Geometry {
     }
 
     /// The line that previews moving the tile at `from` to the slot `to`: the
-    /// top edge of the target tile when moving up, its bottom edge when
-    /// moving down, across the stack's width. `None` when `to` is `from`.
+    /// top edge of the target tile when the target is above the moved tile on
+    /// screen, its bottom edge when below, across the target's width. `None`
+    /// when `to` is `from`, or the target is not on screen.
+    ///
+    /// Where the tile lands in the stored order is `to` in `panes`, which is
+    /// not always where this line is: a member of the bench and an open tile
+    /// are in different places on screen whatever their order.
     pub fn move_line(&self, from: usize, to: usize) -> Option<Rect> {
         let target = self.tiles.get(to)?.1;
-        let row = match to.cmp(&from) {
-            std::cmp::Ordering::Equal => return None,
-            std::cmp::Ordering::Less => target.y,
-            std::cmp::Ordering::Greater => target.y + target.height.saturating_sub(1),
+        if to == from || is_empty(target) {
+            return None;
+        }
+        let origin = self.tiles.get(from)?.1;
+        let row = if (target.y, to) < (origin.y, from) {
+            target.y
+        } else {
+            target.y + target.height.saturating_sub(1)
         };
         Some(Rect::new(target.x, row, target.width, 1))
     }
@@ -786,9 +958,19 @@ pub fn title_text(label: &str) -> String {
 /// [`title_text`] is, clipped to the tile's inner width the way ratatui's
 /// `Block` clips a title (by display width, between the two corners).
 pub fn title_columns(tile: Rect, label: &str) -> (u16, u16) {
-    let room = usize::from(tile.width.saturating_sub(2));
+    columns_of_label(tile, label, 1)
+}
+
+/// [`title_columns`] for a row of the bench: the same text, from the row's first
+/// column, because the row has no corners to keep off.
+pub fn row_title_columns(row: Rect, label: &str) -> (u16, u16) {
+    columns_of_label(row, label, 0)
+}
+
+fn columns_of_label(tile: Rect, label: &str, inset: u16) -> (u16, u16) {
+    let room = usize::from(tile.width.saturating_sub(2 * inset));
     let width = UnicodeWidthStr::width(title_text(label).as_str()).min(room) as u16;
-    let start = tile.x.saturating_add(1);
+    let start = tile.x.saturating_add(inset);
     (start, start.saturating_add(width))
 }
 
@@ -805,6 +987,9 @@ pub struct LayoutPrefs<'a> {
     pub stack_weights: &'a [u16],
     /// One entry per stack tile, in `panes` order: shown collapsed.
     pub stack_collapsed: &'a [bool],
+    /// Which member of the bench the window starts at (see [`Bench`]).
+    /// Clamped to what the window can show, so a stale value is harmless.
+    pub bench_first: usize,
     /// The tile in the master position has a member to solo, so it gets a
     /// `[S]` button. (The geometry knows keys, not members.)
     pub master_soloable: bool,
@@ -827,6 +1012,7 @@ pub fn geometry(
         collapsed_stack_width,
         stack_weights,
         stack_collapsed,
+        bench_first,
         master_soloable,
     } = *prefs;
     let areas = layout(area, sidebar_width);
@@ -834,6 +1020,7 @@ pub fn geometry(
         tiles,
         collapsed,
         all_collapsed,
+        bench,
     } = place(
         areas.pane,
         stage,
@@ -841,6 +1028,7 @@ pub fn geometry(
         collapsed_stack_width,
         stack_weights,
         stack_collapsed,
+        bench_first,
     );
     let body_height = areas.pane.height;
     let mut handles = Vec::new();
@@ -883,25 +1071,31 @@ pub fn geometry(
             if is_empty(*tile) {
                 continue;
             }
-            let (_, label_end) = title_columns(*tile, &label_of(key));
             if index == 0 {
+                let (_, label_end) = title_columns(*tile, &label_of(key));
                 if master_soloable {
-                    buttons.extend(buttons_for(key, *tile, label_end, false, false));
+                    buttons.extend(buttons_for(key, *tile, label_end, 1, false, false));
                 }
+            } else if collapsed[index] {
+                let (_, label_end) = row_title_columns(*tile, &label_of(key));
+                buttons.extend(buttons_for(key, *tile, label_end, 0, true, true));
             } else {
-                buttons.extend(buttons_for(key, *tile, label_end, collapsed[index], true));
+                let (_, label_end) = title_columns(*tile, &label_of(key));
+                buttons.extend(buttons_for(key, *tile, label_end, 1, false, true));
             }
         }
     }
 
     // The master/stack boundary exists whatever is collapsed (what dragging
-    // it sets depends on whether the stack is all strips). The row boundaries
-    // below lie between expanded tiles, so an all-strips stack has none.
+    // it sets depends on whether the stack is only the bench). The row boundaries
+    // below lie between open tiles, so a stack of only the bench has none.
     if let Stage::Brigade { id, .. } = stage
         && tiles.len() >= 2
     {
         let master = tiles[0].1;
-        let stack_x = tiles[1].1.x;
+        // Where the stack column starts, which a collapsed member's own rect (a
+        // row inside the bench's border) does not say.
+        let stack_x = master.right();
         let pane = areas.pane;
         let room = pane.width >= MIN_MASTER_WIDTH + MIN_STACK_WIDTH;
         if stack_x > pane.x {
@@ -911,7 +1105,7 @@ pub fn geometry(
                 hits: vec![Rect::new(stack_x - 1, pane.y, 2, pane.height)],
                 position: stack_x,
                 // While every tile is collapsed the master is never narrower
-                // than the ordinary split's (see `master_width_beside_strips`),
+                // than the ordinary split's (see `master_width_beside_bench`),
                 // so that is as far left as the boundary may be dragged.
                 min: if room {
                     pane.x
@@ -954,8 +1148,9 @@ pub fn geometry(
             // column — the screen edge, where a pointer lands when the
             // boundary is grabbed from the right. Except the lower row's
             // label cells (the tile's own: the handle it is picked up by to
-            // be moved, [`Geometry::label_at`]) and its buttons. With a
-            // collapsed tile in between there is only the upper row.
+            // be moved, [`Geometry::label_at`]) and its buttons. Open tiles
+            // always touch: the collapsed members are in the bench, not
+            // between them.
             let mut hits = vec![Rect::new(above.x + 1, position - 1, above.width - 1, 1)];
             if below.y == position {
                 let (_, label_end) = title_columns(below, &label_of(below_key));
@@ -998,11 +1193,15 @@ pub fn geometry(
 
     let mut labels = Vec::new();
     if matches!(stage, Stage::Brigade { .. }) && tiles.len() >= 3 {
-        for (key, tile) in &tiles[1..] {
+        for (index, (key, tile)) in tiles.iter().enumerate().skip(1) {
             if is_empty(*tile) {
                 continue;
             }
-            let (start, end) = title_columns(*tile, &label_of(key));
+            let (start, end) = if collapsed[index] {
+                row_title_columns(*tile, &label_of(key))
+            } else {
+                title_columns(*tile, &label_of(key))
+            };
             if end > start {
                 labels.push((key.clone(), Rect::new(start, tile.y, end - start, 1)));
             }
@@ -1016,6 +1215,7 @@ pub fn geometry(
         labels,
         collapsed,
         all_collapsed,
+        bench,
         buttons,
     }
 }
@@ -1028,22 +1228,24 @@ pub fn is_empty(tile: Rect) -> bool {
 
 /// The title-row buttons of a tile — solo and collapse for a stack tile, solo
 /// alone (`with_minimize` false) for the master — right-aligned and ending just
-/// before the right corner, when the row has room for the label, one gap cell
-/// and all of them; none otherwise (the keys still work).
+/// before the right corner (`inset` 1; a row of the bench has none, `inset` 0),
+/// when the row has room for the label, one gap cell and all of them; none
+/// otherwise (the keys still work).
 fn buttons_for(
     key: &SessionKey,
     tile: Rect,
     label_end: u16,
+    inset: u16,
     collapsed: bool,
     with_minimize: bool,
 ) -> Vec<TileButton> {
     let count = if with_minimize { 2 } else { 1 };
-    let inner = tile.width.saturating_sub(2);
-    let label_width = label_end.saturating_sub(tile.x.saturating_add(1));
-    if inner < label_width + 1 + count * BUTTON_WIDTH || tile.width < 2 {
+    let inner = tile.width.saturating_sub(2 * inset);
+    let label_width = label_end.saturating_sub(tile.x.saturating_add(inset));
+    if inner < label_width + 1 + count * BUTTON_WIDTH || tile.width < 2 * inset {
         return Vec::new();
     }
-    let first = tile.x + tile.width - 1 - count * BUTTON_WIDTH;
+    let first = tile.x + tile.width - inset - count * BUTTON_WIDTH;
     let mut buttons = vec![TileButton {
         key: key.clone(),
         kind: ButtonKind::Solo,
@@ -1303,6 +1505,7 @@ mod tests {
                 collapsed_stack_width: DEFAULT_COLLAPSED_STACK_WIDTH,
                 stack_weights: &vec![1; panes.len().saturating_sub(1)],
                 stack_collapsed: &[],
+                bench_first: 0,
                 master_soloable: false,
             },
             label_of,
@@ -1434,7 +1637,7 @@ mod tests {
         );
     }
 
-    // --- collapsed tiles ------------------------------------------------------
+    // --- collapsed members ----------------------------------------------------
 
     fn geo_collapsed(width: u16, height: u16, panes: &[&str], collapsed: &[bool]) -> Geometry {
         geo_collapsed_weighted(width, height, panes, collapsed, &vec![1; panes.len() - 1])
@@ -1456,6 +1659,7 @@ mod tests {
                 collapsed_stack_width: DEFAULT_COLLAPSED_STACK_WIDTH,
                 stack_weights: weights,
                 stack_collapsed: collapsed,
+                bench_first: 0,
                 master_soloable: false,
             },
             &|key| key.as_str().to_string(),
@@ -1483,30 +1687,46 @@ mod tests {
         }
     }
 
+    /// The bench's frame of a geometry that has one.
+    fn bench_of(g: &Geometry) -> &Bench {
+        g.bench.as_ref().expect("a bench")
+    }
+
     #[test]
-    fn a_collapsed_tile_keeps_its_place_at_four_rows_and_the_rest_share_what_is_left() {
-        assert_eq!(
-            COLLAPSED_TILE_HEIGHT, 4,
-            "border, title row's two body rows, border"
-        );
+    fn a_collapsed_member_is_one_row_of_the_bench_and_the_open_tiles_share_what_is_above() {
         let g = geo_collapsed(120, 40, &["d", "w1", "w2", "w3"], &[false, true, false]);
-        // 39 stack rows: 4 for the strip, 35 shared by two equal weights.
-        assert_eq!(heights(&g).iter().sum::<u16>(), 39);
-        assert_eq!(heights(&g)[1], COLLAPSED_TILE_HEIGHT);
-        assert!(
-            heights(&g)[0].abs_diff(heights(&g)[2]) <= 1,
-            "{:?}",
-            heights(&g)
+        let (pane, bench) = (g.areas.pane, bench_of(&g));
+        let stack_x = g.tiles[1].1.x;
+        // One member: the frame is its row and the two borders, at the bottom of
+        // the stack column and as wide as it.
+        assert_eq!(bench.frame.height, 3);
+        assert_eq!(
+            (bench.frame.x, bench.frame.bottom()),
+            (stack_x, pane.bottom())
+        );
+        assert_eq!(bench.members, vec![key("w2")]);
+        assert_eq!((bench.first, bench.shown), (0, 1));
+        assert_eq!((bench.hidden_above(), bench.hidden_below()), (0, 0));
+        // Its row is the frame's inner width and one row high.
+        assert_eq!(
+            g.tiles[2].1,
+            Rect::new(
+                bench.frame.x + 1,
+                bench.frame.y + 1,
+                bench.frame.width - 2,
+                1
+            )
         );
         assert_eq!(g.collapsed, vec![false, false, true, false]);
         assert!(g.is_collapsed(&key("w2")) && !g.is_collapsed(&key("w1")));
-        // In order, touching, filling the stack.
-        let mut y = g.tiles[1].1.y;
-        for (_, tile) in &g.tiles[1..] {
-            assert_eq!(tile.y, y);
-            y += tile.height;
-        }
-        assert_eq!(y, 39);
+        // The open tiles are above the bench in stack order, touching, and
+        // share the 36 rows left by equal weights.
+        let (w1, w3) = (g.tiles[1].1, g.tiles[3].1);
+        assert_eq!(w1.y, pane.y);
+        assert_eq!(w3.y, w1.bottom());
+        assert_eq!(w3.bottom(), bench.frame.y);
+        assert_eq!(w1.height + w3.height, 36);
+        assert!(w1.height.abs_diff(w3.height) <= 1);
         // The master is untouched.
         assert_eq!(
             g.tiles[0].1,
@@ -1514,35 +1734,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn with_nothing_collapsed_there_is_no_bench() {
+        for n in 1..=5 {
+            let mut panes = vec!["d"];
+            panes.extend(["w1", "w2", "w3", "w4", "w5"].iter().take(n));
+            assert_eq!(geo_collapsed(120, 40, &panes, &vec![false; n]).bench, None);
+        }
+        assert_eq!(geo(120, 40, &["d"]).bench, None);
+    }
+
     /// `n` collapsed Workers under a Director, on a terminal `height` rows tall.
-    fn collapsed_workers(height: u16, n: usize) -> Vec<u16> {
+    fn all_collapsed_workers(height: u16, n: usize) -> Geometry {
         let names: Vec<String> = std::iter::once("d".to_string())
             .chain((1..=n).map(|i| format!("w{i}")))
             .collect();
         let panes: Vec<&str> = names.iter().map(String::as_str).collect();
-        let g = geo_collapsed(120, height, &panes, &vec![true; n]);
+        // 150 wide, not 120: the bench is never wider than the ordinary stack
+        // beside the master, which at 120 is 42, short of the default.
+        let g = geo_collapsed(150, height, &panes, &vec![true; n]);
         assert!(g.all_collapsed);
-        heights(&g)
+        g
     }
 
     #[test]
-    fn how_many_collapsed_workers_fit_before_they_shrink() {
-        // The stack has the terminal's rows less the status bar's one, and a
-        // collapsed tile is four rows: 5 fit on 24 rows, 9 on 40.
-        assert_eq!(collapsed_workers(24, 5), vec![COLLAPSED_TILE_HEIGHT; 5]);
-        assert_eq!(collapsed_workers(40, 9), vec![COLLAPSED_TILE_HEIGHT; 9]);
-        // One more and every strip gives a little rather than the last being
-        // dropped (they still sum to the rows there are).
-        for (height, n) in [(24, 6), (40, 10)] {
-            let h = collapsed_workers(height, n);
-            assert_eq!(h.iter().sum::<u16>(), height - 1, "{n} on {height}");
-            assert!(h.iter().min().unwrap() < &COLLAPSED_TILE_HEIGHT, "{h:?}");
-        }
-        // The terminal height N collapsed Workers need is 4N + 1.
-        for n in 1..=12usize {
-            let need = 4 * n as u16 + 1;
-            assert_eq!(collapsed_workers(need, n), vec![COLLAPSED_TILE_HEIGHT; n]);
-            assert!(collapsed_workers(need - 1, n).iter().any(|h| *h < 4), "{n}");
+    fn an_all_collapsed_bench_lists_everyone_while_the_column_has_rows_and_then_scrolls() {
+        // The column has the terminal's rows less the status bar's one, and the
+        // bench needs two borders and a row each: 37 members fill 39 rows.
+        for (height, fits) in [(24u16, 21usize), (40, 37)] {
+            let g = all_collapsed_workers(height, fits);
+            let bench = bench_of(&g);
+            assert_eq!(bench.frame.height, fits as u16 + 2, "{height}");
+            assert_eq!((bench.shown, bench.hidden_below()), (fits, 0));
+            assert!(bench.above.is_none() && bench.below.is_none());
+            assert!(g.tiles[1..].iter().all(|(_, r)| r.height == 1));
+            // One more and the window is what the column has, with the rest
+            // below it.
+            let g = all_collapsed_workers(height, fits + 1);
+            let bench = bench_of(&g);
+            assert_eq!(bench.frame.height, height - 1, "the whole column");
+            assert_eq!((bench.shown, bench.hidden_below()), (fits, 1));
+            assert_eq!(bench.hidden_above(), 0);
+            assert_eq!(
+                bench.below,
+                Some(Rect::new(
+                    bench.frame.x,
+                    bench.frame.bottom() - 1,
+                    bench.frame.width,
+                    1
+                ))
+            );
+            assert!(bench.above.is_none());
         }
     }
 
@@ -1555,6 +1797,269 @@ mod tests {
         let panes: Vec<&str> = names.iter().map(String::as_str).collect();
         let flags: Vec<bool> = (0..workers).map(|i| i < collapsed).collect();
         geo_collapsed(width, height, &panes, &flags)
+    }
+
+    /// A brigade of a Director and `workers` Workers, the ones at `collapsed`
+    /// (indices into the Workers) collapsed, the bench's window asked to start
+    /// at `first`, on a `height`-row terminal.
+    fn geo_bench(height: u16, workers: usize, collapsed: &[usize], first: usize) -> Geometry {
+        let names: Vec<String> = std::iter::once("d".to_string())
+            .chain((1..=workers).map(|i| format!("w{i}")))
+            .collect();
+        let panes: Vec<&str> = names.iter().map(String::as_str).collect();
+        let flags: Vec<bool> = (0..workers).map(|i| collapsed.contains(&i)).collect();
+        geometry(
+            Rect::new(0, 0, 120, height),
+            &brigade_stage(&panes),
+            &LayoutPrefs {
+                sidebar_width: SIDEBAR_WIDTH,
+                master_permille: DEFAULT_MASTER_PERMILLE,
+                collapsed_stack_width: DEFAULT_COLLAPSED_STACK_WIDTH,
+                stack_weights: &vec![1; workers],
+                stack_collapsed: &flags,
+                bench_first: first,
+                master_soloable: false,
+            },
+            &|key| key.as_str().to_string(),
+        )
+    }
+
+    #[test]
+    fn the_two_sizes_the_bench_trades_between_are_named() {
+        assert_eq!(OPEN_TILE_COMFORT_HEIGHT, 12);
+        assert_eq!(BENCH_MIN_HEIGHT, 5, "two borders and three members");
+    }
+
+    #[test]
+    fn the_bench_lists_everyone_while_each_open_tile_keeps_twelve_rows_and_then_scrolls() {
+        // 120x40: the stack column is 39 rows.
+        // Two open tiles want 24 rows: 14 collapsed need 16 and do not fit, 13
+        // need 15 and do.
+        let open = |g: &Geometry| -> Vec<u16> {
+            g.tiles[1..]
+                .iter()
+                .filter(|(k, _)| !g.is_collapsed(k))
+                .map(|(_, r)| r.height)
+                .collect()
+        };
+        let collapsed_of = |n: usize| -> Vec<usize> { (0..n).collect() };
+        let g = geo_bench(40, 15, &collapsed_of(13), 0);
+        let bench = bench_of(&g);
+        assert_eq!((bench.frame.height, bench.shown), (15, 13));
+        assert_eq!(open(&g), vec![12, 12], "the rest, shared by weight");
+        assert_eq!(open(&g).iter().sum::<u16>() + bench.frame.height, 39);
+        assert!(bench.above.is_none() && bench.below.is_none());
+
+        let g = geo_bench(40, 16, &collapsed_of(14), 0);
+        let bench = bench_of(&g);
+        assert_eq!(bench.frame.height, 15, "39 less two times twelve");
+        assert_eq!((bench.shown, bench.hidden_below()), (13, 1));
+        assert_eq!(open(&g), vec![12, 12]);
+
+        // Three open tiles leave 3 rows, under the minimum of 5: the bench takes
+        // 5 (three members) and the open tiles go below twelve.
+        let g = geo_bench(40, 13, &collapsed_of(10), 0);
+        let bench = bench_of(&g);
+        assert_eq!((bench.frame.height, bench.shown), (5, 3));
+        assert_eq!(open(&g).iter().sum::<u16>(), 34);
+        assert!(open(&g).iter().all(|h| *h >= MIN_STACK_TILE_HEIGHT));
+
+        // Fewer members than the minimum has room for: the frame is just them.
+        let g = geo_bench(40, 5, &[0, 1], 0);
+        assert_eq!(bench_of(&g).frame.height, 4);
+        assert_eq!(bench_of(&g).shown, 2);
+        let g = geo_bench(40, 5, &[0, 1], 0);
+        assert_eq!(open(&g).iter().sum::<u16>(), 39 - 4);
+    }
+
+    #[test]
+    fn a_bench_with_no_open_tile_beside_it_takes_the_whole_column() {
+        for members in [1usize, 3, 10, 37, 60] {
+            let g = all_collapsed_workers(40, members);
+            let (pane, bench) = (g.areas.pane, bench_of(&g));
+            assert_eq!(bench.frame.height, pane.height, "{members} members");
+            assert_eq!(bench.frame.y, pane.y, "{members} members");
+            assert_eq!(bench.frame.width, DEFAULT_COLLAPSED_STACK_WIDTH);
+            // The rows fill it from the top; a bench with room to spare leaves
+            // the rest of the frame empty rather than shrinking it.
+            assert_eq!(
+                bench.shown,
+                members.min(usize::from(pane.height) - 2),
+                "{members} members"
+            );
+        }
+    }
+
+    #[test]
+    fn the_windows_start_is_clamped_at_use_and_the_markers_follow_it() {
+        let all: Vec<usize> = (0..16).collect();
+        // 16 collapsed and two open on 40 rows: a window of 13 rows.
+        let at = |first: usize| geo_bench(40, 18, &all, first);
+        let g = at(0);
+        let bench = bench_of(&g);
+        assert_eq!((bench.first, bench.shown, bench.max_first()), (0, 13, 3));
+        assert!(bench.above.is_none());
+        let below = bench.below.expect("three hidden below");
+        assert_eq!(
+            below,
+            Rect::new(
+                bench.frame.x,
+                bench.frame.bottom() - 1,
+                bench.frame.width,
+                1
+            )
+        );
+        assert_eq!(g.marker_at(below.x + 4, below.y), Some(BenchEdge::Below));
+        assert_eq!(g.marker_at(below.x, below.y), Some(BenchEdge::Below));
+        assert_eq!(
+            g.marker_at(below.right() - 1, below.y),
+            Some(BenchEdge::Below)
+        );
+        assert_eq!(
+            g.marker_at(below.x + 4, below.y - 1),
+            None,
+            "a member's row"
+        );
+        assert_eq!(
+            g.marker_at(below.x + 4, bench.frame.y),
+            None,
+            "no hidden above"
+        );
+
+        let g = at(2);
+        let bench = bench_of(&g);
+        assert_eq!(
+            (bench.first, bench.hidden_above(), bench.hidden_below()),
+            (2, 2, 1)
+        );
+        let above = bench.above.expect("two hidden above");
+        assert_eq!(
+            above,
+            Rect::new(bench.frame.x, bench.frame.y, bench.frame.width, 1)
+        );
+        assert_eq!(g.marker_at(above.x + 7, above.y), Some(BenchEdge::Above));
+        assert!(bench.below.is_some());
+
+        // Past the end: clamped to the furthest start, and nothing below it.
+        let g = at(1000);
+        let bench = bench_of(&g);
+        assert_eq!((bench.first, bench.hidden_below()), (3, 0));
+        assert!(bench.below.is_none() && bench.above.is_some());
+        // The preference itself is a number the layout never rewrites: asking
+        // again with room gives the start asked for.
+        assert_eq!(bench_of(&geo_bench(40, 18, &all, 3)).first, 3);
+        let roomy = geo_bench(80, 18, &all, 1000);
+        assert_eq!(
+            (bench_of(&roomy).first, bench_of(&roomy).hidden_below()),
+            (0, 0)
+        );
+        assert!(bench_of(&roomy).above.is_none() && bench_of(&roomy).below.is_none());
+    }
+
+    #[test]
+    fn a_member_outside_the_window_has_an_empty_rect_and_no_target_of_any_kind() {
+        let all: Vec<usize> = (0..16).collect();
+        let g = geo_bench(40, 18, &all, 2);
+        let bench = bench_of(&g);
+        let frame = bench.frame;
+        for (at, member) in bench.members.iter().enumerate() {
+            let rect = g.tiles.iter().find(|(k, _)| k == member).unwrap().1;
+            if (2..15).contains(&at) {
+                assert_eq!(
+                    rect,
+                    Rect::new(
+                        frame.x + 1,
+                        frame.y + 1 + (at - 2) as u16,
+                        frame.width - 2,
+                        1
+                    ),
+                    "{at}"
+                );
+                assert!(g.buttons().iter().any(|b| &b.key == member), "{at}");
+            } else {
+                assert!(is_empty(rect), "{at}: {rect:?}");
+                assert!(g.buttons().iter().all(|b| &b.key != member), "{at}");
+                assert!(
+                    (0..40).all(|y| (0..120).all(|x| g.label_at(x, y) != Some(member))),
+                    "{at}"
+                );
+                let index = g.tiles.iter().position(|(k, _)| k == member).unwrap();
+                for row in 0..45 {
+                    assert_ne!(g.drop_slot(row), Some(index), "{at}: row {row}");
+                }
+            }
+        }
+        assert_eq!(bench.visible(), &bench.members[2..15]);
+        assert!(bench.shows(&bench.members[2]) && !bench.shows(&bench.members[1]));
+    }
+
+    #[test]
+    fn tiles_stay_in_the_order_of_panes_whatever_is_collapsed() {
+        // w1 open, w2 collapsed, w3 open, w4 collapsed: the tiles are still the
+        // panes, in order, though the screen has w1 w3 w2 w4.
+        let g = geo_bench(40, 4, &[1, 3], 0);
+        assert_eq!(
+            g.tiles.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["d", "w1", "w2", "w3", "w4"]
+        );
+        assert_eq!(g.collapsed, vec![false, false, true, false, true]);
+        let ys: Vec<u16> = g.tiles.iter().map(|(_, r)| r.y).collect();
+        assert!(ys[1] < ys[3] && ys[3] < ys[2] && ys[2] < ys[4], "{ys:?}");
+        assert_eq!(bench_of(&g).members, vec![key("w2"), key("w4")]);
+        // A press finds the tile on screen, not the one in that place of the list.
+        assert_eq!(g.drop_slot(ys[2]), Some(2));
+        assert_eq!(g.drop_slot(ys[4]), Some(4));
+        assert_eq!(g.drop_slot(ys[1]), Some(1));
+        assert_eq!(g.drop_slot(ys[3]), Some(3));
+        // Dropping onto a row above puts the line over it, and onto one below
+        // puts the line under it, by where they are and not by their numbers.
+        let (w1, w2, w3) = (g.tiles[1].1, g.tiles[2].1, g.tiles[3].1);
+        assert_eq!(
+            g.move_line(1, 2),
+            Some(Rect::new(w2.x, w2.bottom() - 1, w2.width, 1))
+        );
+        assert_eq!(g.move_line(2, 3), Some(Rect::new(w3.x, w3.y, w3.width, 1)));
+        assert_eq!(g.move_line(3, 1), Some(Rect::new(w1.x, w1.y, w1.width, 1)));
+        assert_eq!(g.move_line(1, 1), None);
+    }
+
+    #[test]
+    fn no_height_or_headcount_makes_the_bench_panic_or_leave_the_pane() {
+        for height in 0..=30u16 {
+            for workers in [1usize, 2, 3, 6, 12, 30] {
+                for collapsed in [0usize, 1, 3, workers / 2, workers] {
+                    for first in [0usize, 1, 5, 99] {
+                        let all: Vec<usize> = (0..collapsed.min(workers)).collect();
+                        let g = geo_bench(height, workers, &all, first);
+                        let pane = g.areas.pane;
+                        assert_eq!(g.tiles.len(), workers + 1);
+                        for (key, tile) in &g.tiles {
+                            assert!(
+                                is_empty(*tile)
+                                    || (tile.x >= pane.x
+                                        && tile.y >= pane.y
+                                        && tile.right() <= pane.right()
+                                        && tile.bottom() <= pane.bottom()),
+                                "{key:?} {tile:?} outside {pane:?}: {height} rows, {workers} \
+                                 workers, {collapsed} collapsed, from {first}"
+                            );
+                        }
+                        if let Some(bench) = &g.bench {
+                            assert!(bench.frame.bottom() <= pane.bottom(), "{height}");
+                            assert!(bench.first + bench.shown <= bench.members.len());
+                            for marker in [bench.above, bench.below].into_iter().flatten() {
+                                assert!(
+                                    marker.height == 1
+                                        && bench.frame.contains(marker.as_position()),
+                                    "{marker:?} in {:?}",
+                                    bench.frame
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1654,10 +2159,11 @@ mod tests {
             &[false, true, false],
             &[1, 50, 3],
         );
-        // The collapsed tile's weight is nothing to anyone: 35 rows by 1:3.
+        // The collapsed member's weight is nothing to anyone: 36 rows, below
+        // the bench's three, by 1:3.
         let h = heights(&g);
-        assert_eq!(h[1], COLLAPSED_TILE_HEIGHT);
-        assert_eq!(h[0] + h[2], 35);
+        assert_eq!(h[1], 1, "its row of the bench");
+        assert_eq!(h[0] + h[2], 36);
         assert!(h[2] > 2 * h[0], "{h:?}");
     }
 
@@ -1684,29 +2190,67 @@ mod tests {
                 }
             }
         }
-        // One row short of the strip plus two minimums: proportional, summing.
+        // A column that cannot give the open tiles four rows each shares what
+        // the bench leaves them in proportion, and the two still fill it.
         let g = geo_collapsed(120, 14, &["d", "w1", "w2", "w3"], &[false, true, false]);
-        assert_eq!(heights(&g).iter().sum::<u16>(), g.areas.pane.height);
+        let (h, bench) = (heights(&g), bench_of(&g));
+        assert_eq!(bench.frame.height + h[0] + h[2], g.areas.pane.height);
     }
 
     #[test]
-    fn when_every_stack_tile_is_collapsed_the_stack_is_a_narrow_column_of_strips_from_the_top() {
-        let g = geo_collapsed(120, 40, &["d", "w1", "w2", "w3"], &[true, true, true]);
+    fn a_column_the_bench_fills_leaves_its_one_open_tile_no_row_and_nothing_breaks() {
+        // One open Worker and two collapsed ones: the bench takes its frame
+        // (`members + 2` = 4 rows, or what the column has) before the open tile
+        // gets any, so a column of four rows or fewer leaves it none.
+        let mut seen = Vec::new();
+        for height in 0..=40u16 {
+            let g = geo_collapsed(120, height, &["d", "w1", "w2", "w3"], &[false, true, true]);
+            let pane = g.areas.pane;
+            let open = g.tiles[1].1;
+            let bench = bench_of(&g);
+            if pane.height <= 4 {
+                assert!(is_empty(open), "{} rows: {open:?}", pane.height);
+                assert_eq!(bench.frame.height, pane.height, "{} rows", pane.height);
+                // Nothing of it to draw or to press.
+                assert!(g.buttons().iter().all(|b| b.key != key("w1")));
+                assert_eq!(g.label_at(open.x, open.y), None);
+            } else if pane.height <= 16 {
+                assert_eq!(open.height, pane.height - 4, "{} rows", pane.height);
+            }
+            // The tile is still in the list, in order, and inside the pane.
+            assert_eq!(g.tiles.len(), 4);
+            assert_eq!(g.collapsed, vec![false, false, true, true]);
+            assert!(open.bottom() <= pane.bottom());
+            seen.push(pane.height);
+        }
+        for rows in [0u16, 1, 2, 3, 4, 5] {
+            assert!(seen.contains(&rows), "no terminal gave {rows} pane rows");
+        }
+    }
+
+    #[test]
+    fn when_every_stack_tile_is_collapsed_the_stack_is_a_narrow_bench_from_the_top() {
+        let g = geo_collapsed(150, 40, &["d", "w1", "w2", "w3"], &[true, true, true]);
         assert!(g.all_collapsed);
         let pane = g.areas.pane;
         let master = g.tiles[0].1;
         // The column is the collapsed stack width wide; the master has the rest.
+        let frame = bench_of(&g).frame;
+        assert_eq!(frame.width, DEFAULT_COLLAPSED_STACK_WIDTH);
+        assert_eq!(frame.x, pane.x + pane.width - DEFAULT_COLLAPSED_STACK_WIDTH);
         for (key, tile) in &g.tiles[1..] {
-            assert_eq!(tile.width, DEFAULT_COLLAPSED_STACK_WIDTH, "{key:?}");
-            assert_eq!(tile.x, pane.x + pane.width - DEFAULT_COLLAPSED_STACK_WIDTH);
+            assert_eq!(tile.width, DEFAULT_COLLAPSED_STACK_WIDTH - 2, "{key:?}");
+            assert_eq!(tile.x, frame.x + 1);
         }
         assert_eq!(master.width, pane.width - DEFAULT_COLLAPSED_STACK_WIDTH);
         assert_eq!(master.height, pane.height, "the master is as tall as ever");
-        // Strips: four rows each, stacked from the top in stack order.
-        let mut y = pane.y;
+        // The frame is the whole column; one row each, stacked from the top in
+        // stack order, inside it.
+        assert_eq!((frame.y, frame.height), (pane.y, pane.height));
+        let mut y = pane.y + 1;
         for (key, tile) in &g.tiles[1..] {
-            assert_eq!(tile.y, y, "{key:?} follows the previous strip");
-            assert_eq!(tile.height, COLLAPSED_TILE_HEIGHT);
+            assert_eq!(tile.y, y, "{key:?} follows the previous row");
+            assert_eq!(tile.height, 1);
             y += tile.height;
         }
         assert_eq!(
@@ -1716,8 +2260,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["w1", "w2", "w3"]
         );
-        // Below them the column is empty: nothing there to draw or hit.
-        assert!(y < pane.y + pane.height);
+        // Below them the frame is empty: nothing there to draw or hit.
+        assert!(y + 2 < frame.bottom());
         let empty_row = y + 2;
         assert!(
             g.tiles
@@ -1744,18 +2288,23 @@ mod tests {
                     collapsed_stack_width: preferred,
                     stack_weights: &[1, 1],
                     stack_collapsed: &[true, true],
+                    bench_first: 0,
                     master_soloable: false,
                 },
                 &|key| key.as_str().to_string(),
             );
-            (g.tiles[0].1.width, g.tiles[1].1.width, g.areas.pane.width)
+            (
+                g.tiles[0].1.width,
+                g.bench.as_ref().unwrap().frame.width,
+                g.areas.pane.width,
+            )
         };
         // A pane area 84 wide (120 - 36), the ordinary stack 42 of it. A
         // preference narrower than that is used as is.
         assert_eq!(width_with(120, 30), (54, 30, 84));
         // Too small: the stack keeps its minimum...
         assert_eq!(width_with(120, 2).1, MIN_STACK_WIDTH);
-        // ...too large: the strips never get more than the ordinary stack
+        // ...too large: the bench never gets more than the ordinary stack
         // would have (the master is never narrower than in the ordinary
         // split).
         assert_eq!(width_with(120, 50), (42, 42, 84));
@@ -1773,6 +2322,20 @@ mod tests {
         let open = geo_collapsed(120, 40, &["d", "w1", "w2"], &[true, false]);
         assert!(!open.all_collapsed);
         assert_eq!(open.tiles[0].1.width, 42);
+    }
+
+    #[test]
+    fn the_default_collapsed_stack_width_holds_the_longest_bench_row_where_the_terminal_has_room() {
+        let width_at = |terminal: u16| {
+            geo_collapsed(terminal, 40, &["d", "w1", "w2"], &[true, true])
+                .bench
+                .map(|bench| bench.frame.width)
+        };
+        // Room: the pane area's half is at least the default.
+        assert_eq!(width_at(150), Some(DEFAULT_COLLAPSED_STACK_WIDTH));
+        // None: at 120 columns the ordinary stack is 42, and the bench is never
+        // wider than that, so the default is not reached.
+        assert_eq!(width_at(120), Some(42));
     }
 
     #[test]
@@ -1794,6 +2357,7 @@ mod tests {
                                 collapsed_stack_width: preferred,
                                 stack_weights: &[1, 1],
                                 stack_collapsed: collapsed,
+                                bench_first: 0,
                                 master_soloable: true,
                             },
                             &|key| key.as_str().to_string(),
@@ -1813,7 +2377,7 @@ mod tests {
                     );
                     // The tiles still partition the pane area's width.
                     assert_eq!(
-                        after.width + collapsed.tiles[1].1.width,
+                        after.width + collapsed.bench.as_ref().unwrap().frame.width,
                         collapsed.areas.pane.width,
                         "{context}"
                     );
@@ -1931,23 +2495,24 @@ mod tests {
     }
 
     #[test]
-    fn more_strips_than_rows_degrade_proportionally_and_nothing_panics() {
-        // Ten strips want 40 rows; the pane has 39. Every strip shrinks a
-        // little rather than the last being dropped or clipped.
-        let panes: Vec<&str> = [
-            "d", "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10",
-        ]
-        .to_vec();
-        let g = geo_collapsed(120, 40, &panes, &[true; 10]);
+    fn more_members_than_rows_scroll_in_a_window_and_nothing_panics() {
+        // Forty members want 42 rows; the pane has 39. The bench shows a
+        // window of what fits, never dropping or clipping a row it draws.
+        let names: Vec<String> = (1..=40).map(|i| format!("w{i}")).collect();
+        let mut panes = vec!["d"];
+        panes.extend(names.iter().map(String::as_str));
+        let g = geo_collapsed(120, 40, &panes, &[true; 40]);
         assert!(g.all_collapsed);
-        assert_eq!(heights(&g).iter().sum::<u16>(), g.areas.pane.height);
-        assert!(heights(&g).iter().all(|h| *h >= 3), "{:?}", heights(&g));
-        // Enough rows for all of them: four each from the top, the rest empty.
-        let roomy = geo_collapsed(120, 50, &panes, &[true; 10]);
-        assert_eq!(heights(&roomy), vec![COLLAPSED_TILE_HEIGHT; 10]);
+        let bench = bench_of(&g);
+        assert_eq!(bench.frame.height, g.areas.pane.height);
+        assert_eq!((bench.first, bench.shown), (0, 37));
+        // Roomy: one row each from the top, the rest empty.
+        let few = geo_collapsed(120, 50, &panes[..11], &[true; 10]);
+        assert_eq!(heights(&few), vec![1; 10]);
         for height in 0..14 {
             for width in 0..60 {
                 let _ = geo_collapsed(width, height, &["d", "w1", "w2"], &[true, true]);
+                let _ = geo_collapsed(width, height, &panes, &[true; 40]);
             }
         }
     }
@@ -1960,7 +2525,7 @@ mod tests {
         assert!(kinds.contains(&&Boundary::Master { brigade: 1 }));
         assert!(
             kinds.iter().all(|b| !matches!(b, Boundary::Stack { .. })),
-            "no row handle between strips"
+            "no row handle in a bench"
         );
         let handle = all
             .handles()
@@ -1968,13 +2533,14 @@ mod tests {
             .find(|h| matches!(h.boundary, Boundary::Master { .. }))
             .unwrap();
         assert_eq!(
-            handle.position, all.tiles[1].1.x,
+            handle.position,
+            bench_of(&all).frame.x,
             "at the narrow column's edge"
         );
         assert_eq!(
             handle.hits()[0].height,
             all.areas.pane.height,
-            "the full body height, strips or not"
+            "the full body height, bench or not"
         );
         let column = geo_collapsed(120, 40, &["d", "w1", "w2", "w3"], &[true, true, false]);
         assert!(
@@ -2005,19 +2571,16 @@ mod tests {
             }
         );
         let (w1, w2, w3) = (g.tiles[1].1, g.tiles[2].1, g.tiles[3].1);
-        // The upper tile's bottom border row only: the tiles are not adjacent.
-        assert_eq!(handle.position, w1.y + w1.height);
-        assert_eq!(handle.hits().len(), 1);
-        assert_eq!(what_is_at(&g, w1.x + 5, w1.y + w1.height - 1), "stack");
+        // The collapsed member is in the bench, so the two open tiles touch and
+        // the boundary is the ordinary two rows.
+        assert_eq!(w3.y, w1.bottom());
+        assert_eq!(handle.position, w1.bottom());
+        assert_eq!(what_is_at(&g, w1.x + 5, w1.bottom() - 1), "stack");
+        assert_eq!(what_is_at(&g, w3.x + 20, w3.y), "stack");
         assert_eq!(
             what_is_at(&g, w2.x + 5, w2.y),
             "none",
-            "the strip's own title row"
-        );
-        assert_eq!(
-            what_is_at(&g, w3.x + 20, w3.y),
-            "none",
-            "a title row past a gap is not a handle"
+            "the member's row in the bench"
         );
         // It moves the two expanded tiles against each other, keeping both at
         // four rows or more.
@@ -2068,9 +2631,15 @@ mod tests {
             assert_eq!(buttons[0].text, "[S]");
             assert_eq!(buttons[1].kind, ButtonKind::Minimize);
             assert_eq!(buttons[1].text, text_of_minimize);
-            let right_corner = tile.x + tile.width - 1;
-            assert_eq!(buttons[0].rect, Rect::new(right_corner - 6, tile.y, 3, 1));
-            assert_eq!(buttons[1].rect, Rect::new(right_corner - 3, tile.y, 3, 1));
+            // An open tile's buttons stop before its corner; a bench row has no
+            // corner, so a collapsed member's end at its last cell.
+            let end = if name == "w2" {
+                tile.x + tile.width
+            } else {
+                tile.x + tile.width - 1
+            };
+            assert_eq!(buttons[0].rect, Rect::new(end - 6, tile.y, 3, 1));
+            assert_eq!(buttons[1].rect, Rect::new(end - 3, tile.y, 3, 1));
         }
         // The master has none.
         assert!(g.buttons().iter().all(|b| b.key.as_str() != "d"));
@@ -2147,18 +2716,14 @@ mod tests {
     fn among_strips_the_drop_slot_is_by_row_and_the_empty_space_below_is_the_last_slot() {
         let g = geo_collapsed(120, 40, &["d", "w1", "w2", "w3"], &[true, true, true]);
         let (w1, w2, w3) = (g.tiles[1].1, g.tiles[2].1, g.tiles[3].1);
-        assert_eq!(g.drop_slot(w1.y + 1), Some(1));
-        assert_eq!(g.drop_slot(w2.y + 2), Some(2));
-        assert_eq!(g.drop_slot(w3.y + 4), Some(3));
-        assert_eq!(
-            g.drop_slot(w3.y + w3.height + 6),
-            Some(3),
-            "under the strips"
-        );
+        assert_eq!(g.drop_slot(w1.y), Some(1));
+        assert_eq!(g.drop_slot(w2.y), Some(2));
+        assert_eq!(g.drop_slot(w3.y), Some(3));
+        assert_eq!(g.drop_slot(w3.y + w3.height + 6), Some(3), "under the rows");
         assert_eq!(
             g.move_line(3, 1),
             Some(Rect::new(w1.x, w1.y, w1.width, 1)),
-            "a horizontal line across the strip column"
+            "a horizontal line across the stack column"
         );
         assert_eq!(
             g.move_line(1, 3),
@@ -2176,6 +2741,7 @@ mod tests {
                 collapsed_stack_width: DEFAULT_COLLAPSED_STACK_WIDTH,
                 stack_weights: &vec![1; panes.len().saturating_sub(1)],
                 stack_collapsed: &[],
+                bench_first: 0,
                 master_soloable: true,
             },
             &|key| key.as_str().to_string(),
@@ -2230,6 +2796,7 @@ mod tests {
                 collapsed_stack_width: DEFAULT_COLLAPSED_STACK_WIDTH,
                 stack_weights: &[],
                 stack_collapsed: &[],
+                bench_first: 0,
                 master_soloable: true,
             },
             &|k| k.as_str().to_string(),
@@ -2245,6 +2812,7 @@ mod tests {
                 collapsed_stack_width: DEFAULT_COLLAPSED_STACK_WIDTH,
                 stack_weights: &[1],
                 stack_collapsed: &[],
+                bench_first: 0,
                 master_soloable: true,
             },
             &|_| "a-much-longer-master-label".to_string(),
@@ -2464,6 +3032,7 @@ mod tests {
                 collapsed_stack_width: DEFAULT_COLLAPSED_STACK_WIDTH,
                 stack_weights: &[1, 1, 1],
                 stack_collapsed: &[],
+                bench_first: 0,
                 master_soloable: false,
             },
             &|k| k.as_str().to_string(),

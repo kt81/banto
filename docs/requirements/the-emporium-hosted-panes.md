@@ -24,7 +24,7 @@ none of the *decisions* live in the shell. `BANTO_RECORD_EVENTS=<path>`
 captures every `Event` fed into `update` as a replay stream (`docs/DISCIPLINE.md`
 §8) — a captured file contains real session content (keystrokes, pasted text,
 PTY output, the first line of each live member's newest brigade messages, which
-the relay `Tick` carries for the collapsed tiles) and must never be committed. (A
+the relay `Tick` carries) and must never be committed. (A
 Tick also carries each brigade's open decision request as its sequence number alone:
 no agent-written text.)
 
@@ -187,13 +187,16 @@ name someone gave, unquoted a token (a name cannot contain `"`, so the quotes
 cannot be broken): `relay: nudged "impl" of "banto開発" ← "docs": stage 2 is done`,
 `worker "impl" exited — restarting`, `"impl", worker-3 of "A" and "docs" of "B"`.
 One helper decides it, so no status can forget.
-Worker tiles can be reordered within the stack (the master stays first): drag a
-tile by its title label. From the press the tile's border and title are drawn
+Members can be reordered within the bench or within the open stack tiles (the
+Director stays first): drag a row or tile by its title label. From the press the tile's border and title are drawn
 in yellow; once the pointer moves, its label follows the pointer (reversed
 yellow, cut to the screen) and a yellow line shows the edge where the tile would
 land, chosen by the pointer's row alone; the tile drops on release, and every
-cue disappears on release and on every cancel. Or use
-`Shift`+`Up`/`Down` after the prefix chord. The order of the tiles in a
+cue disappears on release and on every cancel. A drag across the bench/open-tile
+boundary offers no preview or drop, and dragging does not scroll the bench. Or use
+`Shift`+`Up`/`Down` after the prefix chord (on the bench, with or without it).
+One order is saved: moving a member changes only the slots occupied by its own side,
+leaving the other side’s members in their slots. The order of the tiles in a
 brigade's stack changes only when the operator moves a tile: not by the brigade
 leaving the stage and coming back, not by a restart, not by a pane exiting and
 being relaunched, not by which pane happens to arrive first. It is decided in one
@@ -224,13 +227,56 @@ brigade that predates schema v7 has the order that migration wrote — Director,
 then Workers numbered by their old session ids — because the order the members
 had joined was not kept when the table was rebuilt; the rows come out in that
 numbering order in the bundled SQLite, which SQLite does not promise.
-A stack tile can be collapsed to a four-row strip (its title row, two message rows,
-border) that shows status-like facts instead of the session's screen, which keeps
-running untouched: the `[_]` button in its title row (or `m`), `[+]` to open it
-again. The strip's title row is the one every tile has ("The title row of a tile",
-below): the label, then agent · activity (anchored on the right), then the buttons,
-from one function (`tile_status`) and one painter (`paint_tile_title`); the strip
-itself is only the two message rows under it. The word is one of three, in the
+A stack tile can be collapsed to one row in the framed bench at the bottom of the
+stack; the session keeps running. Use `[_]` on its title or prefix+`m` to collapse
+it, and `[+]` on its bench row to open it. Open tiles remain above the bench in their
+saved order; bench rows follow the same order. Without collapsed members there is no
+bench. There are no message rows on the bench; `[brigade] message_log = true` records
+brigade messages in a log.
+
+**A bench row.** The name is plain text on the left, with `[S]` and `[+]` on the
+right and right-aligned `age · product · state` before the buttons, for example
+`12m · Claude · waiting`. The grey age is the time since the session list row's
+last write, using the same `now`, `5m`, `3h`, `2d` notation; a member with no list
+row has no age. An open tile's title has no age. When room runs out, the product,
+age, then state word are dropped in that order; the name stays. Fit is calculated
+with at least three cells for age, or its actual width when wider, so changing digits
+does not make fields flicker. A waiting row uses waiting-coloured text for its name,
+state and `[S]` / `[+]` buttons. While the bench is focused, selection reverses the whole row as one
+uniform band, including spaces and buttons; a waiting selection uses waiting colour.
+A row being dragged has a yellow band, which takes priority.
+
+**Dividing the stack.** Let its height be H, the number of collapsed members c and
+the number of open tiles k. When H ≥ c + 2 + 12k, the bench takes c rows plus its two
+border rows, and open tiles share the remainder by weight. With no open tiles the
+bench frame fills the column instead. Otherwise the bench becomes
+a scrolling window of H − 12k rows, with a minimum of five rows including the borders
+and three members, or c + 2 rows when c is less than three. Open tiles share what is
+left by weight and may be shorter than 12 rows. Their four-row minimum and equal
+sharing when space runs short remain. At very small heights the bench frame can take
+all rows, leaving an open tile at zero height: it is not drawn or clickable, though it
+may retain focus. The 12-row
+comfort height and five-row bench minimum may change after a real-terminal check.
+
+The wheel over the bench scrolls one row per notch; while focused, if selection falls
+outside the window, it moves to the nearest visible row. Its position follows the member at
+the top of the window as members arrive or leave, is not saved across a restart and is
+discarded when the brigade closes. It moves automatically to follow selection or to
+clamp a position that no longer fits after a count or height change. Rows outside the
+window are not drawn or clickable. The frame’s top and bottom edges show the
+number hidden on that side, for example `▴ 5` or `▾ 14 · waiting 2`; a hidden waiting
+count uses the waiting colour. The count and click use the same attention set as an
+unfocused tile’s colour: it can include a BEL latch and differ briefly from a row’s
+activity word. Clicking an indicator moves to the nearest hidden waiting
+member on that side, or by one window when none there is waiting. When room is short,
+the indicator drops the waiting count (for example `▾ 4`), then disappears if even
+that cannot fit. The top border also carries `bench (N)`, where N is the number of
+bench members; its tab uses the focus colour when focused. When space is short the
+top border tries title plus full indicator, full indicator alone, short indicator
+alone, then nothing; text is never cut. A press anywhere on an indicator edge is an
+indicator press.
+
+The word is one of three, in the
 sidebar dot's
 colours, or none: **busy**, **waiting**, **idle**. For a pane banto hosts it is
 decided by `EmporiumState::pane_word`: **waiting** when the pane waits on the
@@ -273,53 +319,29 @@ member's live-file word shown for a pane with no list row changes none of them. 
 product shown is the row's, else the one the relay resolved for the member. For Codex,
 whose session files record neither busy nor waiting, the word comes from the pane's own
 report once it has made one (`blocked` reads waiting, `working` busy, `idle`, `done` and
-`error` idle; "Codex data sources") and until then from the shell's sample. The two body
-rows read `← <age> <first line of the last message sent to this member>` and `→ <age>
-<first line of the last message this member sent>`, from banto's own brigade message
-store, read without touching any read cursor (a glance is not a delivery), counting only
-messages past the member's own join point (`brigade_members.joined_after_id`, schema v18:
-so a new member shows no broadcast sent before it joined, and a new Goinkyo shows none of
-the previous consultation's lines, even before its first observation, since what the relay
-read about the previous one is forgotten when a consultation ends and when the next is
-summoned; a member from before v18 has no bound) and re-read only when a message has been
-appended; each is reduced at the store to its first non-empty line with control characters
-removed and cut to 200 characters, then clipped to the row by display width, and blank
-when there is none. A collapsed tile that is waiting for the operator still shows the
-waiting colour on its border. A tile's `[S]` button (or `z`) *solos* it, as on an audio
-mixer: every other stack tile is shown collapsed until the solo is turned off (the master
-tile has an `[S]` button too, and no collapse button: soloing it collapses the whole
-stack, which then narrows as described below). Turning the solo off brings back exactly
-what had been collapsed one by one (the solo is an overlay on those choices, never a
-rewrite; it is unrelated to the single-session "solo" stage). `M` clears both. Both
-buttons sit right-aligned in every stack tile's title row, only where the row has room for
-the label, a gap and both. When every stack tile is collapsed the stack stays the
-right-hand column but narrows to a width of its own (the "collapsed stack width", 36
-columns until moved, per brigade; a width in columns, not a share, since a strip needs a
-fixed amount of room to be readable on any terminal) and the master takes the rest; the
-strips stack from the top in order and the space below them is left empty (at four rows
-each a 24-row terminal holds 5 collapsed Workers and a 40-row one 9, the stack being the
-terminal's rows less the status bar's one; one more and every strip gives a little rather
-than the last being dropped, down to the title row alone at one row; below one row a tile
-is not drawn at all: a tile with no rows or no columns, which a stack with more tiles than
-rows has, draws nothing and owns no button, label or drop slot (`layout::is_empty`), and
-keeps its place in the order and in the focus ring. *Why:* such a tile was placed on the
-next tile's top row and its buttons were still built, so a press on a visible tile's `[S]`
-or minimise button could resolve to the invisible one, and with the status on the title
-row it would also have painted over its neighbour. Known and not fixed: focus cycling (F3)
-can land on such an invisible tile). The master is never narrower there than in the
-ordinary split at the same width (the strips can be narrower than the ordinary stack,
-never wider), so whatever fit on it before — its title with its `[S]` button — still fits.
-Opening any tile returns to the ordinary master share. Dragging the master/stack edge sets
-whichever of the two preferences is in force (the collapsed width while every tile is
-collapsed, the master's share otherwise); the master's PTY is resized once on entering and
-once on leaving that state. A collapsed tile is not focusable (the focus ring, F3 and the
-arrows skip it; the pane number opens it first); its label still moves it. A collapsed
-tile's child is not resized, since a repaint into a grid of a row or two would wreck the
-screen the operator comes back to; it is sized when it opens. The row resize handle lies
-between expanded neighbours and writes the heights they end up with as their weights; a
-collapsed tile's weight is scaled by the same factor, so it opens at the share it had
-rather than at a stale number from some earlier terminal size. **Putting the sizes back**
-(prefix + `=`, from the sidebar or a pane, on a staged brigade). Forgets every row weight
+`error` idle; "Codex data sources") and until then from the shell's sample.
+
+A tile's `[S]` button (or prefix+`z`) solos it: every other stack member
+appears on the bench until solo is turned off. The Director has `[S]` too; soloing it
+puts the whole stack on the bench. Ordinarily ending solo restores the earlier individual
+open/closed choices. Opening a bench member during solo with `m`, Enter, `[+]`, or by
+bringing its pane forward from the list ends solo and leaves only the soloed member and
+the newly opened member open; the other members stay collapsed and their saved choices
+become collapsed. `M` opens all and clears solo. Buttons appear only when the row has
+room for the label, a gap and both.
+
+When every stack member is collapsed the stack stays on the right but narrows to its
+own preferred width (44 columns by default, per brigade), capped at the ordinary stack width.
+A saved width other than the old default of 36 stays as chosen; the old default was
+stored as NULL and now reads as 44. The bench frame fills the stack's
+height, with members at the top and any spare space inside the frame. The Director is never narrower than in the ordinary split at
+the same width.
+Opening a tile returns to the ordinary master share. Dragging the master/stack edge
+changes the collapsed width or master share, whichever is in use. A bench member's
+child keeps its previous size until opened. The row resize handle lies between open
+neighbours and saves their resulting heights as weights; a collapsed member's weight is
+scaled by the same factor, so it opens at the share it had. **Putting the sizes back**
+(prefix + `=`, from the list, bench or a pane, on a staged brigade). Forgets every row weight
 the layout holds for the brigade — staged members' and off-stage ones' alike, so a member
 reopened later brings no old height back — and returns the master share and the collapsed
 stack width to their defaults. It leaves the arrangement alone: stack order, collapsed
@@ -451,24 +473,58 @@ highlighted group; on the Create and Leave rows they do nothing.
 | `B` | Appoint Director + auto-spawn Workers (on a Director: disband) |
 | `b` | Spawn one more Worker into the staged cell |
 | `x` | End what the selected row hosts (with the list focused and no dialog or search box taking the key). On a Director's row: close its brigade (confirm; "Closing a brigade"), whether it is on stage or not and whether its own pane still exists; a status line says so when nothing of it is running. On a single session's row with an open pane: end its process (confirm). On a row with nothing hosted: a status line, nothing else. It never dismisses: a Worker's or Goinkyo's row (members are not listed, at any reveal level, so one shows at most for the moment between its session appearing and the next reload) answers with a status line pointing to prefix-`x` on its tile |
-| `F2` | Move focus between the list and the panes |
-| `F3` | Make the next pane of the staged brigade the current one (collapsed tiles are skipped); pressed from the list, the keyboard stays on the list |
-| `F4` | Switch the quiet bell between silent-while-the-pane-that-went-quiet-is-focused, a Director's or a lone session's (the default), and ringing there too (bell only, no mark); says which in the status line, and a standing `BELL ALWAYS` badge shows left of the counts while it is on. One keystroke from the list or from a pane, taken by banto like `F2`/`F3` and never forwarded to the agent; with a modal or the search box open the key goes to that, and with the prefix armed it is an unbound prefix key (no toggle), as for `F2`/`F3` |
-| `F5` | Open the reading screen (**The reading screen.** below): a read-only modal with a brigade's open decision and its Progress. From a pane it reads the staged brigade; from the list, the selected row's brigade (a Director's, or a hosted member's), otherwise the staged one; with none, a status line says so and nothing opens. It stages and resumes nobody. Taken by banto like `F2`/`F3`/`F4` and never forwarded to the agent; with a modal or the search box open the key goes to that |
+| `F2` | Move focus between the list and the panes; from the bench, return to the list |
+| `F3` | Cycle Director → open tiles → bench → Director; from the list, keep list focus and cycle open panes only |
+| `F4` | Switch the quiet bell between silent-while-the-pane-that-went-quiet-is-focused, a Director's or a lone session's (the default), and ringing there too (bell only, no mark); says which in the status line, and a standing `BELL ALWAYS` badge shows left of the counts while it is on. One keystroke from the list, bench or a pane, taken by banto like `F2`/`F3` and never forwarded to the agent; with a modal or the search box open the key goes to that, and with the prefix armed it is an unbound prefix key (no toggle), as for `F2`/`F3` |
+| `F5` | Open the reading screen (**The reading screen.** below): a read-only modal with a brigade's open decision and its Progress. From a pane or the bench it reads the staged brigade; from the list, the selected row's brigade (a Director's, or a hosted member's), otherwise the staged one; with none, a status line says so and nothing opens. It stages and resumes nobody. Taken by banto like `F2`/`F3`/`F4` and never forwarded to the agent; with a modal or the search box open the key goes to that |
 | `q`/`Esc` (list focused) | Quit — at once when every hosted session is known to be idle (or none is hosted); otherwise the first press only shows the sessions it counts, each with its reason, for example `Esc again to quit — 2 not idle: a (unknown), b (busy)`, background commands as `(bg)` or `2 in background: x, y` (the forms and the naming are in "Is it idle? (the quit question)") and a second `q`/`Esc` within 3 seconds quits, since quitting ends every hosted process. N counts hosted sessions (staged or off-stage, collapsed tiles included) that are not known idle; "Is it idle? (the quit question)" below says what that is. Any other key, a mouse press, the focus leaving the list, every session becoming known idle or the window running out drops the prompt silently. Esc stays one of the two keys because an IME swallows `q`. Once quitting is decided the status line reads `Closing — ending N session(s)…` until the process exits. |
-| prefix chord (`Ctrl+B` default, `[keys] prefix` in config.toml; matched as below), from sidebar or pane, then: | |
-| … `o`/`Tab` | cycle focus through sidebar and panes |
-| … arrows | directional pane navigation |
-| … `Shift`+`Up`/`Down` | move the focused stack tile one slot up/down (focus stays on it) |
-| … `m` | collapse the focused stack tile to a strip, or open it again |
-| … `z` | solo the focused tile (the master included; every stack tile but the soloed one is collapsed), or turn its solo off |
+| prefix chord (`Ctrl+B` default, `[keys] prefix` in config.toml; matched as below), from list, bench or pane, then: | |
+| … `o`/`Tab` | cycle focus through list → Director → open tiles → bench |
+| … arrows | move between places; the bench is one place, with the Director to its left and the last open tile above; Director right goes to the first open tile, or the bench if none |
+| … `Shift`+`Up`/`Down` | move the focused stack tile or selected bench member one slot within its own side |
+| … `m` | collapse the focused stack tile; on the bench, open the selection and keep bench focus |
+| … `z` | solo the focused tile or selected bench member, or turn its solo off |
 | … `M` | open every collapsed tile and turn the solo off |
 | … `=` | put the staged brigade's tile sizes back to the defaults (see the layout paragraph) |
-| … `1`-`9` | jump to pane N |
+| … `1`-`9` | focus open pane N, counting the Director first and then open tiles from top to bottom; bench members have no number, and an out-of-range number says `prefix: no such pane` |
 | … `s` | back to the sidebar |
 | … `Esc` | cancel the prefix: nothing else happens — focus stays, nothing reaches the child |
-| … `x` | dismiss the focused Worker or Goinkyo from its brigade (one confirmation: it leaves for good — membership, read cursor and the mail addressed to it — and its session is archived, not deleted, as a Goinkyo's is, see "Ending a consultation"); on a Director's tile, close the whole brigade (confirm; "Closing a brigade"); on the Planner's tile, close the brigade's open Plan (confirm; **The Planner.**, *Ending*, in "Brigade"); on a single session, end its process (confirm) |
-| … `b`/`Ctrl+B` | send a literal prefix chord through to the child |
+| … `x` | dismiss the focused Worker or Goinkyo (or the selected member on the bench) from its brigade (one confirmation: it leaves for good — membership, read cursor and the mail addressed to it — and its session is archived, not deleted, as a Goinkyo's is, see "Ending a consultation"); on a Director's tile, close the whole brigade (confirm; "Closing a brigade"); on the Planner's tile, close the brigade's open Plan (confirm; **The Planner.**, *Ending*, in "Brigade"); on a single session, end its process (confirm) |
+| … `b`/`Ctrl+B` | send a literal prefix chord through to the child; on the bench, send nothing |
+
+**Bench keys.** A click on a row selects that member and focuses the bench; a click
+on the title or empty frame space focuses it. On entering the bench, including by
+Prefix+`o` or F3, the window stays put and selection moves to its nearest edge if
+outside it. Boundary drags, indicators and buttons take precedence. The
+bench has one selection per brigade, kept by member token for the run. On first entry
+it selects the first row. Selection movement follows the window on entry and the
+window follows subsequent selection movement. While focused, the
+frame is cyan and the selected row is reversed as a single band. No key
+reaches an agent, including Prefix+Prefix, Prefix+`b`, Tab and Ctrl+C.
+
+| Key on the bench | Action |
+|---|---|
+| `j` / `k`, Up / Down, PageUp / PageDown, Home / End | Move the selection. |
+| `m` | Open the selected member and keep bench focus if any members remain; otherwise focus the pane. |
+| Enter | Open the selected member and focus its pane. |
+| `z` | Solo the selected member. |
+| `x` | Close or dismiss the selection, with confirmation. |
+| Shift+Up / Shift+Down | Move the selection one place within the bench. |
+
+The letter keys and Shift+Up / Shift+Down have the same action with Prefix. A move
+at the edge is refused with `already at the top of the bench` or `already at the
+bottom of the bench`. Prefix+arrows leave the bench only to the left or up; other
+directions stop. `q` and Esc do nothing on the bench. A wheel over an open tile is handled as with list focus.
+If the bench disappears while focused, focus moves to the focused pane, or to the list
+if there is none. If the selected member leaves the bench, selection moves to the
+member below, or the one above if there is none below. F3 cycles through the Director,
+open tiles and bench, except from the list where it cycles open panes without leaving
+the list. `M` and `=` work only after Prefix, including on the bench.
+
+On Windows, a burst of two or more character, Enter or Tab key events within 25 ms
+is discarded as a paste on the bench. Unmodified `j` and `k` bypass the guard for
+key repeat, so can act during a paste; a single-character paste or a burst with gaps
+of 25 ms or more cannot be distinguished from typing either.
 
 The prefix chord is matched by the physical key, not by how a platform spells
 it: only a character key arms; a Control chord (`C-<char>`) arms on a key with
@@ -480,7 +536,8 @@ never arms, because on Windows AltGr arrives as Ctrl+Alt. Tab, Enter and Esc
 never arm even where they encode to the same byte as a chord (`C-i`, `C-m`,
 `C-[`), so those chords arm only in a terminal that reports them as their own
 keys, not in one that sends the legacy byte. Pressing the prefix
-twice sends the chord's own key to the child, so what arms and what is sent
+twice sends the chord's own key to the child except on the bench, where it sends
+nothing, so what arms and what is sent
 come from one table (`key_encode::ctrl_byte`). The hint line names a Control
 chord as `Ctrl+B`, `Ctrl+Space`.
 
@@ -491,8 +548,8 @@ pane`, `F4 bell`, `F5 read`, …, plus `D restore` while an archived row is on s
 focused, only what banto itself takes there — the configured prefix chord as the
 operator would name it (`Ctrl+B`, or a bare character), `F2 list`, `F3 next
 pane` when the staged brigade has more than one tile that is not collapsed, `F4 bell`
-always and `F5 read` when a brigade is staged; while
-searching, the search keys. A transient status replaces the hints. The text is
+always and `F5 read` when a brigade is staged; with the bench focused, its selection
+and action keys; while searching, the search keys. A transient status replaces the hints. The text is
 built by one pure function (`banto_tui::hints`). While the quiet bell's switch
 is on, the badge `BELL ALWAYS` stands in the right-hand segment of the bar, left
 of the match counts, whichever focus and whichever left-hand text (hints, a
@@ -502,12 +559,9 @@ way first, then the counts, then the badge's tail.
 Multiline paste and file drag&drop into panes are synthesized into bracketed
 pastes host-side, since the Windows console never reports pastes as pastes.
 
-**The title row of a tile.** Every staged tile, collapsed or open, has the same title
-row, drawn by one function (`paint_tile_title`): the border, the label, the status
-`Agent · word`, then `[S]` and `[_]` (`[+]` on a collapsed tile). The status is the
-list's words and colours, from the one function `tile_status`, so a collapsed and an
-open tile cannot look different (a test renders the same pane both ways and compares
-the rows cell for cell, but for the button that now opens instead of collapsing). It
+**The title row of a tile.** Every open tile has a title row: label,
+`Agent · word`, then `[S]` and `[_]`. A bench row also has the list-row age and
+is described above. On an open tile the status
 is drawn in the stretch of the top border between the label and the buttons, anchored
 on the right: it ends one border cell before the first button (before the corner when
 there are none), with a space on each side, and the spare border lies between the
@@ -519,24 +573,22 @@ test draws labels of different widths, with a waiting tile and a `bg` tile among
 ones, and compares the columns). It is drawn while the tile is being dragged too, in
 its own colours on the border and label the gesture colours; the drop line and the
 ghost label are painted over the finished frame, so where they cross it they win;
-hit-testing is the same. When the room is short it gives way the same way in both
-states: the agent label first (`idle`, `idle · bg`), then the whole status. The word
+hit-testing is the same. When an open tile has little room, its status gives way: the agent label first (`idle`, `idle · bg`), then the whole status. The word
 is never cut or shortened, and the label never sheds. A session whose turn has ended
 with a background command still running has the mark `bg` after the word (`Claude ·
 idle · bg`), in grey, not busy's or waiting's colour. It sheds with the word and is
 never drawn alone: the word and its mark are kept or dropped together, so `bg` never
 appears or disappears without the word, and a pane whose activity is not known draws
 none. A pane whose activity is not known shows its agent alone (`Claude`), then
-nothing; a pane with neither shows nothing. At the default collapsed width (36
-columns) a plain label such as `worker-1` still leaves room for `Claude · idle`, a
+nothing; a pane with neither shows nothing. At a width of 36 columns a plain label such as `worker-1` still leaves room for `Claude · idle`, a
 15-cell label such as `実装 (worker-1)` for the word alone, and a label of 19 cells
 or more, such as `レビュー (worker-11)` (20), for no status at all. The widths at
 which the steps fall are in the tests, not here. There is no output age on the row:
 it left on 2026-11-22 (item 11 of "Decision (2026-11-13): quitting asks about what
 could be lost; a quiet brigade rings"). Every tile's label is a
-tab: reversed cyan when the tile is focused (a collapsed tile never is), reversed
-yellow while it is being moved, otherwise black on grey; the status never has a
-background. A Director's open decision request puts the fixed tag `▸ decision`, in
+tab: reversed cyan when the tile is focused, reversed yellow while it is being
+moved, otherwise black on grey. Bench row colours follow the rule above.
+The status never has a background. A Director's open decision request puts the fixed tag `▸ decision`, in
 the waiting colour, after everything: `label ── Claude · busy · ▸ decision
 ─[buttons]`. The status sheds with the tag kept, as `Agent · word · ▸ decision`, then
 `word · ▸ decision` (`word · bg · ▸ decision` for a background pane), then the tag
@@ -547,13 +599,11 @@ that Director's pane: the key that submits what was typed, which reaches the chi
 carriage return. Another key, a paste, a mouse event, a focus change, Shift+Enter,
 Alt+Enter, Ctrl+J, an Enter into another pane and a relay wake do not clear it.
 Clearing removes the tag and clears the stored request only if it is still that
-request, so a newer one is never wiped. Disbanding the brigade drops it. There is no
-collapsed-body rule: a collapsed
-Director cannot exist today. On the Director's list row (whenever its brigade has an
+request, so a newer one is never wiped. Disbanding the brigade drops it. A Director
+cannot be collapsed into the bench. On the Director's list row (whenever its brigade has an
 open request, staged or not) the tag is on line two in place of the cwd, only when it
 fits beside the agent label and a two-cell gap, and otherwise the row is as it was.
-The status is on the open tile's title, and the collapsed tile uses the same row (item 10 of "Decision (2026-11-13): quitting asks about what could be lost; a quiet
-brigade rings"). *Why the age is not on it:* the age was kept only as Codex's one liveness signal; that lapsed when a Codex tile got its word from the pane's own report. *Why
+The status is on the open tile's title; the bench row also shows the list-row age. *Why the age is not on it:* the age was kept only as Codex's one liveness signal; that lapsed when a Codex tile got its word from the pane's own report. *Why
 the status is on the right:* so the words line up down a stack of tiles instead of
 starting wherever each label happens to end. *Why the label is a tab in every state:*
 with three or more open tiles stacked on the Worker side their title rows were hard to
@@ -850,8 +900,8 @@ is focused) is drawn in the focus colour (cyan) and its title reversed, which
 outranks the waiting colour, so a focused Waiting tile looks like any focused tile
 (every other tile's title is the grey tab, except a tile being moved's, whatever its
 border says); an unfocused one is magenta when Waiting and dark grey when not; a tile
-being moved is yellow; a collapsed tile is never the focused one, so its border shows
-the waiting colour. The list row's dot and the sidebar count show the Waiting session
+being moved is yellow; a waiting member on the bench has a waiting-coloured label.
+The list row's dot and the sidebar count show the Waiting session
 whatever the focus. The sidebar's title counts the visible Waiting sessions of
 either product (`banto · waiting N`). The bell rings for the *ring set*: the display
 set minus a Claude session that is Waiting only because a dialog is open

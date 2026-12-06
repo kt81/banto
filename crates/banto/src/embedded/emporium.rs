@@ -62,7 +62,7 @@ use banto_core::input::InputEvent;
 use banto_core::layout::title_text;
 use banto_core::model::{
     AgentKind, Brigade, BrigadeId, BrigadeMember, BrigadeRole, DIRECTOR_TOKEN, MemberGlance,
-    MemberToken, MessageGlance, Quiescence, SessionId, SessionToOpen,
+    MemberToken, Quiescence, SessionId, SessionToOpen, humanize_age_compact,
 };
 use banto_core::pane_log as pane_lines;
 use banto_core::plan::{
@@ -96,10 +96,9 @@ use banto_io::store::{
     ClosedPlan, Notice, PlanApproval, PlanClosed, PlanClosing, SCHEMA_VERSION, Store,
 };
 use banto_tui::paint;
-use banto_tui::strip::{
-    StripData, StripMessage, render_stage_line, render_strip, render_title_status,
-};
+use banto_tui::strip::{StripData, render_bench_status, render_stage_line, render_title_status};
 use banto_tui::view::{self, WAITING_ACTIVITY_COLOR};
+use unicode_width::UnicodeWidthStr;
 
 use crate::launch;
 use crate::session;
@@ -4754,54 +4753,70 @@ fn draw(
         );
     } else {
         let focused_key = state.stage.focused_key().cloned();
+        // The bench's frame goes down first: its rows are drawn inside it.
+        if let Some(bench) = &geometry.bench {
+            paint_bench_frame(
+                frame.buffer_mut(),
+                bench,
+                state.attention_panes(),
+                focus == Focus::Bench,
+            );
+        }
         for (index, (key, rect)) in tiles.iter().enumerate() {
-            let Some(screen) = state.screens.get(key) else {
-                continue;
-            };
             // A tile with no rows or no columns is not on screen: it draws no
-            // border, label, status, buttons, strip or pane, and writes nothing
+            // border, label, status, buttons, bench row or pane, and writes nothing
             // onto the tile placed at the same row.
             if banto_core::layout::is_empty(*rect) {
                 continue;
             }
             let collapsed = geometry.collapsed[index];
-            // A collapsed tile is never the focused one (the core keeps focus
-            // off it), so its border carries attention only.
+            // A collapsed member is never the focused one (the core keeps focus
+            // off it), so its row carries attention only.
             let focused_tile =
                 !collapsed && focus == Focus::Pane && focused_key.as_ref() == Some(key);
             let waiting = state.attention_panes().contains(key);
             let marked = marked_tile == Some(key);
-            let mut status = tile_status(state, app, key);
-            // The one place a tile's title row is drawn, collapsed or open.
-            let content = paint_tile_title(
-                frame.buffer_mut(),
-                &geometry,
-                &TitleRow {
-                    key,
-                    rect: *rect,
-                    label: &state.tile_label(key),
-                    status: &status,
-                    focused: focused_tile,
-                    waiting,
-                    marked,
-                    soloed: state.soloed_key() == Some(key),
-                },
-            );
+            // The bench's selection is shown only while the bench has the keys:
+            // otherwise nothing would act on it, and a mark would promise it.
+            let selected = collapsed
+                && focus == Focus::Bench
+                && state.member_token_for(key).is_some()
+                && state.member_token_for(key) == state.bench_selected().map(String::as_str);
+            let status = tile_status(state, app, key);
+            let title = TitleRow {
+                key,
+                rect: *rect,
+                label: &state.tile_label(key),
+                status: &status,
+                // Only a bench row says how long ago its session was written; an
+                // open tile's title row is the state of the pane now.
+                age: collapsed
+                    .then(|| app.row_for_id(key.as_str()))
+                    .flatten()
+                    .map(|row| humanize_age_compact(row.mtime, now)),
+                focused: focused_tile,
+                waiting,
+                marked,
+                selected,
+                soloed: state.soloed_key() == Some(key),
+            };
+            if collapsed {
+                // The child keeps running untouched; its row is all there is.
+                paint_bench_row(frame.buffer_mut(), &geometry, &title);
+                continue;
+            }
+            // A row never needs a screen: a Worker whose process ended and whose
+            // reopen is held has none (`hold_relaunch`), and on the bench it is
+            // still a row with a name, a state and buttons that are pressable.
+            // An open tile has nothing to show without one.
+            let Some(screen) = state.screens.get(key) else {
+                continue;
+            };
+            // The one place an open tile's title row is drawn.
+            let content = paint_tile_title(frame.buffer_mut(), &geometry, &title);
             // The state of the work, on the Director's bottom border row only.
             if let Some(glance) = state.director_progress(key) {
                 render_stage_line(frame.buffer_mut(), *rect, glance, now);
-            }
-            if collapsed {
-                // The child keeps running untouched; only its facts are shown.
-                let facts = state.member_facts(key);
-                status.inbound = facts
-                    .and_then(|facts| facts.inbound.as_ref())
-                    .map(strip_message);
-                status.sent = facts
-                    .and_then(|facts| facts.sent.as_ref())
-                    .map(strip_message);
-                render_strip(frame.buffer_mut(), content, &status, now);
-                continue;
             }
             let cursor = paint_pane(
                 frame.buffer_mut(),
@@ -4876,15 +4891,6 @@ fn draw(
 /// waiting magenta (`border_style`), so it cannot be mistaken for either.
 const DRAG_LINE_COLOR: Color = Color::Yellow;
 
-/// A stored message glance as the strip draws it.
-fn strip_message(glance: &MessageGlance) -> StripMessage {
-    let millis = u64::try_from(glance.created_at_ms).unwrap_or(0);
-    StripMessage {
-        at: SystemTime::UNIX_EPOCH + Duration::from_millis(millis),
-        text: glance.line.clone(),
-    }
-}
-
 /// The colour of a tile's border: the gesture colour while it is being moved,
 /// else focus, waiting and plain as `border_style` has them.
 fn tile_border_color(focused: bool, waiting: bool, marked: bool) -> Color {
@@ -4924,16 +4930,16 @@ fn paint_tile_buttons(
 }
 
 /// What a staged tile says about its pane's state, as its title row draws it
-/// (and a collapsed tile's body adds the messages): the one place the product and
-/// the activity are decided, so no two tiles or states can disagree. The
-/// activity is `EmporiumState::pane_word`: waiting when the pane
+/// (an open tile's border row, a collapsed member's row of the bench): the one
+/// place the product and the activity are decided, so no two tiles or states can
+/// disagree. The activity is `EmporiumState::pane_word`: waiting when the pane
 /// waits on the operator (the decision the marks, the count and the bell read,
 /// and the member's live status of this tick), else busy or idle from what banto
 /// has read of it (the decision the quit question uses), else none, with a mark
 /// beside an idle one whose turn has ended but whose background command still
 /// runs (`EmporiumState::pane_background`); the product is the row's, else the
-/// one the relay resolved before there is a row. Computed
-/// per staged tile on every frame, by a few map lookups.
+/// one the relay resolved before there is a row. Computed per staged tile on
+/// every frame, by a few map lookups.
 fn tile_status(state: &EmporiumState, app: &App, key: &SessionKey) -> StripData {
     let row = app.row_for_id(key.as_str());
     let facts = state.member_facts(key);
@@ -4942,8 +4948,6 @@ fn tile_status(state: &EmporiumState, app: &App, key: &SessionKey) -> StripData 
             .map(|row| row.agent)
             .or_else(|| facts.and_then(|facts| facts.agent)),
         activity: state.pane_word(app, key),
-        inbound: None,
-        sent: None,
         // Only a Director's tile has one, and it stays while that pane is focused:
         // it is "not answered yet", not "not looked at yet".
         request: state.has_request(key),
@@ -4957,22 +4961,29 @@ struct TitleRow<'a> {
     rect: Rect,
     label: &'a str,
     status: &'a StripData,
+    /// The time since the session was last written, as the list row writes it
+    /// (`now`, `5m`, `3h`, `2d`): set for a collapsed member's row of the bench
+    /// only, and not when the session has no row.
+    age: Option<String>,
     focused: bool,
     waiting: bool,
     marked: bool,
+    /// The bench's selection while the bench has the focus; only a row of the
+    /// bench is ever this.
+    selected: bool,
     soloed: bool,
 }
 
-/// Draw a tile's title row — the border, the label, the status and the buttons —
-/// for every staged tile, collapsed or open, and return the tile's content area
-/// (inside the border). The only place that does it, so the two states cannot
-/// look different: the label (a tab in every state: reversed cyan when focused,
-/// which a collapsed tile never is, otherwise `pane_title`'s slate), then
-/// `Agent · word` as far as there is room, right-anchored against the buttons
-/// and with no background, then `[S]` and `[_]` or `[+]`. Also while the tile
-/// is being dragged: the gesture colours the border and the label, and the
-/// status keeps its own colours on top of that; the drop line and the ghost
-/// label are painted over the finished frame, so where they cross it they win.
+/// Draw an open tile's title row — the border, the label, the status and the
+/// buttons — and return the tile's content area (inside the border). A collapsed
+/// member never comes here: it is a row of the bench ([`paint_bench_row`]). The
+/// label is a tab (reversed cyan when focused, otherwise `pane_title`'s slate),
+/// then `Agent · word` as far as there is room, right-anchored against the
+/// buttons and with no background, then `[S]` and `[_]` (the Director's tile has
+/// `[S]` alone). Also while the tile is being dragged: the gesture colours the
+/// border and the label, and the status keeps its own colours on top of that; the
+/// drop line and the ghost label are painted over the finished frame, so where
+/// they cross it they win.
 fn paint_tile_title(
     buffer: &mut Buffer,
     geometry: &banto_core::layout::Geometry,
@@ -4997,6 +5008,264 @@ fn paint_tile_title(
         title.status,
     );
     content
+}
+
+/// How one row of the bench is painted. [`bench_row_paint`] is the one place
+/// that decides it, so a row cannot be two things at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BenchRowPaint {
+    /// The whole row in one style, blank cells and buttons included: the row
+    /// being moved, and the selected row.
+    Flat(Style),
+    /// The name and the state word in the waiting colour, no background.
+    Waiting,
+    Plain,
+}
+
+/// The row's paint, by priority: being moved (yellow, reversed); selected and
+/// waiting (the waiting colour, reversed); selected (the default colours,
+/// reversed); waiting; plain. A selected row drops the colours of its time,
+/// product, state and buttons because reversed colour cells beside each other
+/// read as noise; being waiting or being moved already owns a colour, so those
+/// two pick it for the whole row rather than add a mark.
+fn bench_row_paint(row: &TitleRow) -> BenchRowPaint {
+    let reversed = Style::default().add_modifier(Modifier::REVERSED);
+    if row.marked {
+        BenchRowPaint::Flat(reversed.fg(DRAG_LINE_COLOR))
+    } else if row.selected && row.waiting {
+        BenchRowPaint::Flat(reversed.fg(WAITING_ACTIVITY_COLOR))
+    } else if row.selected {
+        BenchRowPaint::Flat(reversed)
+    } else if row.waiting {
+        BenchRowPaint::Waiting
+    } else {
+        BenchRowPaint::Plain
+    }
+}
+
+/// Draw a collapsed member's row of the bench: the name as plain text at the left,
+/// then `[S]` and `[+]` at the right end, and between them, against the buttons,
+/// `time · product · state` ([`render_bench_status`]). A row has no border to sit
+/// in; the geometry's `row_title_columns` and button cells say where.
+fn paint_bench_row(buffer: &mut Buffer, geometry: &banto_core::layout::Geometry, row: &TitleRow) {
+    let (start, end) = banto_core::layout::row_title_columns(row.rect, row.label);
+    let paint = bench_row_paint(row);
+    let flat = match paint {
+        BenchRowPaint::Flat(style) => Some(style),
+        _ => None,
+    };
+    if let Some(style) = flat {
+        buffer.set_style(row.rect, style);
+    }
+    let name_style = match paint {
+        BenchRowPaint::Flat(style) => style,
+        BenchRowPaint::Waiting => Style::default().fg(WAITING_ACTIVITY_COLOR),
+        BenchRowPaint::Plain => Style::default(),
+    };
+    buffer.set_stringn(
+        start,
+        row.rect.y,
+        title_text(row.label),
+        usize::from(end - start),
+        name_style,
+    );
+    let own_buttons = Style::default().fg(if row.waiting {
+        WAITING_ACTIVITY_COLOR
+    } else {
+        Color::DarkGray
+    });
+    for button in geometry
+        .buttons()
+        .iter()
+        .filter(|button| &button.key == row.key)
+    {
+        let mut style = flat.unwrap_or(own_buttons);
+        // A reversed row would un-reverse the soloed button.
+        if flat.is_none() && row.soloed && button.kind == ButtonKind::Solo {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        buffer.set_stringn(
+            button.rect.x,
+            button.rect.y,
+            button.text,
+            usize::from(button.rect.width),
+            style,
+        );
+    }
+    let right_edge = geometry
+        .buttons()
+        .iter()
+        .filter(|button| &button.key == row.key)
+        .map(|button| button.rect.x)
+        .min()
+        .unwrap_or(row.rect.right());
+    if right_edge > end {
+        render_bench_status(
+            buffer,
+            row.rect.y,
+            (end, right_edge),
+            row.status,
+            row.age.as_deref(),
+            flat,
+        );
+    }
+}
+
+/// Draw the bench's frame, its title on the top edge, and a marker on the
+/// border row at each edge that has members hidden behind it. The title is
+/// `bench (14)`, the number of members whatever the window shows, in the tab an
+/// open tile's title is (the focus colour while the bench has the keys); it is
+/// only drawn, the top edge as a whole stays what a press on the marker lands
+/// on. `waiting` is the set the tiles colour their borders by, so a hidden
+/// member is counted by the same fact that would colour its row were it in the
+/// window. A bench that has the focus takes the colour a focused tile's border
+/// has.
+fn paint_bench_frame(
+    buffer: &mut Buffer,
+    bench: &banto_core::layout::Bench,
+    waiting: &HashSet<SessionKey>,
+    focused: bool,
+) {
+    ratatui::widgets::Widget::render(
+        Block::bordered().border_style(border_style(focused, false)),
+        bench.frame,
+        buffer,
+    );
+    let count = |members: &[SessionKey]| members.iter().filter(|key| waiting.contains(key)).count();
+    let end = bench.first + bench.shown;
+    let top = Rect::new(bench.frame.x, bench.frame.y, bench.frame.width, 1);
+    let title = pane_title(&format!("bench ({})", bench.members.len()), focused);
+    let hidden_above = &bench.members[..bench.first];
+    let marker = bench
+        .above
+        .map(|_| (BENCH_MARKER_ABOVE, hidden_above.len(), count(hidden_above)));
+    paint_bench_edge(buffer, top, Some(title), marker);
+    if let Some(row) = bench.below {
+        let hidden = &bench.members[end..];
+        paint_bench_edge(
+            buffer,
+            row,
+            None,
+            Some((BENCH_MARKER_BELOW, hidden.len(), count(hidden))),
+        );
+    }
+}
+
+/// The marker glyphs. The small triangles, not `▲` `▼`: those are East Asian
+/// Ambiguous, which a terminal set to wide ambiguous characters draws two
+/// cells across, pushing the border's corner off the row. These are Neutral,
+/// like the `▸` the stage line already uses.
+const BENCH_MARKER_ABOVE: &str = "\u{25b4}";
+const BENCH_MARKER_BELOW: &str = "\u{25be}";
+
+/// A hidden-members marker as `(text, is_waiting)` pieces, widest first:
+/// `▾ 4 · waiting 1` with the waiting piece alone in the waiting colour, then
+/// `▾ 4` (in that colour when anything hidden waits). With nobody waiting there
+/// is the one.
+fn bench_marker_steps(glyph: &str, hidden: usize, waiting: usize) -> Vec<Vec<(String, bool)>> {
+    let head = format!(" {glyph} {hidden}");
+    let mut steps = Vec::new();
+    if waiting > 0 {
+        steps.push(vec![
+            (head.clone(), false),
+            (format!(" \u{b7} waiting {waiting} "), true),
+        ]);
+    }
+    steps.push(vec![(format!("{head} "), waiting > 0)]);
+    steps
+}
+
+/// What a bench frame's edge says and where, relative to the edge's first cell.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BenchEdgePlan {
+    /// The title tab is drawn, one cell after the corner.
+    title: bool,
+    marker: Vec<(String, bool)>,
+    /// The column the marker starts at.
+    marker_at: u16,
+}
+
+/// Decide what fits on an edge `width` cells wide whose title tab is `title_width`
+/// cells (none for an edge with no title) and which has `marker` (glyph, hidden,
+/// waiting) when members are hidden behind it. The title and the whole marker
+/// beside it; failing that the whole marker; failing that the shortened one;
+/// failing that nothing. An edge with no marker takes the title alone, or
+/// nothing when it does not fit. Never a piece cut in the middle, so a narrow
+/// frame loses a word rather than shows half of it. The title yields to the
+/// marker: the marker says what is out of sight, the title only what the frame is.
+fn bench_edge_plan(
+    width: u16,
+    title_width: Option<usize>,
+    marker: Option<(&str, usize, usize)>,
+) -> BenchEdgePlan {
+    // Cells between the corners.
+    let inner = usize::from(width.saturating_sub(2));
+    let Some((glyph, hidden, waiting)) = marker else {
+        return match title_width {
+            Some(title) if title <= inner => BenchEdgePlan {
+                title: true,
+                ..BenchEdgePlan::default()
+            },
+            _ => BenchEdgePlan::default(),
+        };
+    };
+    let steps = bench_marker_steps(glyph, hidden, waiting);
+    let width_of =
+        |step: &[(String, bool)]| step.iter().map(|(text, _)| text.width()).sum::<usize>();
+    // A marker ends a cell of line short of the right corner, and starts a cell of
+    // line after whatever is before it.
+    let fits = |step: &[(String, bool)], at: usize| {
+        at + width_of(step) <= usize::from(width.saturating_sub(2))
+    };
+    if let (Some(title), Some(full)) = (title_width, steps.first()) {
+        let at = 1 + title + 1;
+        if fits(full, at) {
+            return BenchEdgePlan {
+                title: true,
+                marker: full.clone(),
+                marker_at: at as u16,
+            };
+        }
+    }
+    for step in steps {
+        if fits(&step, 2) {
+            return BenchEdgePlan {
+                title: false,
+                marker: step,
+                marker_at: 2,
+            };
+        }
+    }
+    BenchEdgePlan::default()
+}
+
+/// Write what [`bench_edge_plan`] decides into the border `row` of the bench's
+/// frame. The cells of the row are the geometry's (`Bench::above`,
+/// `Bench::below`), the whole row, so a press anywhere on it lands on the
+/// marker; the text is only what it says.
+fn paint_bench_edge(
+    buffer: &mut Buffer,
+    row: Rect,
+    title: Option<Span<'static>>,
+    marker: Option<(&str, usize, usize)>,
+) {
+    let title_width = title.as_ref().map(|title| title.content.width());
+    let plan = bench_edge_plan(row.width, title_width, marker);
+    if plan.title
+        && let Some(title) = &title
+    {
+        buffer.set_string(row.x.saturating_add(1), row.y, &title.content, title.style);
+    }
+    let mut x = row.x.saturating_add(plan.marker_at);
+    for (text, is_waiting) in plan.marker {
+        let style = if is_waiting {
+            Style::default().fg(WAITING_ACTIVITY_COLOR)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        buffer.set_string(x, row.y, &text, style);
+        x = x.saturating_add(text.width() as u16);
+    }
 }
 
 /// Draw `status` on `key`'s title row between its label and its buttons. The
@@ -5388,21 +5657,22 @@ struct TickTimings {
     goinkyo_roster: Duration,
 }
 
-/// Which members' message glances have been read, and at which newest message
-/// id, so a tick with no new message reads nothing. Lives in the event loop,
+/// Which members' message glances (the newest message addressed to each) have
+/// been read, and at which newest message id, so a tick with no new message
+/// reads nothing. Lives in the event loop,
 /// next to the other per-run shell state; the core never sees it (it keeps the
 /// glances themselves, `engine::MemberFacts`).
 ///
-/// Two answers are not gated. A member with unseen mail has its inbound glance
-/// read every tick: the relay may nudge it in this very tick and quote that
-/// mail, and any comparison of message ids leaves a window in which a message
-/// arrives between the comparison and the read. (The sent glance of such a
-/// member is still gated, from the copy kept here.) And with no newest id at
-/// all — the lookup failed — everything is read.
+/// Two answers are not gated. A member with unseen mail has its glance read
+/// every tick: the relay may nudge it in this very tick and quote that mail,
+/// and any comparison of message ids leaves a window in which a message
+/// arrives between the comparison and the read. And with no newest id at all —
+/// the lookup failed — everything is read.
 ///
-/// Measured on a synthetic store of 6000 messages over 6 brigades: the two
-/// reads for three members cost about 0.6 ms, and a member nobody has ever
-/// written to or heard from about 0.4 ms on its own (no index on
+/// Measured on a synthetic store of 6000 messages over 6 brigades, when each
+/// member's glance was two reads (the newest message it was sent and the newest
+/// it sent): the reads for three members cost about 0.6 ms, and a member nobody
+/// had ever written to or heard from about 0.4 ms on its own (no index on
 /// `brigade_messages`, so the scan runs the whole table) — per tick, every
 /// second. The gate is one 40 us rowid lookup.
 #[derive(Default)]
@@ -5432,9 +5702,6 @@ struct GlanceRead {
     /// again next tick rather than skipped.
     newest_message: i64,
     session_id: String,
-    /// The sent half, kept so a member whose inbound half is re-read every
-    /// tick (it has unseen mail) does not also re-read this one.
-    sent: Option<MessageGlance>,
 }
 
 /// Who a glance is read for.
@@ -5466,8 +5733,8 @@ impl GlanceGate {
     /// The member's glance if it needs reading: never read yet, a message has
     /// been appended since, or `has_unseen` (see the type's doc). `None` means
     /// "nothing new": the core keeps what it holds. A failed read also answers
-    /// `None` and is retried next tick, so a transient error never blanks a
-    /// tile.
+    /// `None` and is retried next tick, so a transient error never blanks what the
+    /// core holds.
     fn read(
         &mut self,
         store: &Store,
@@ -5483,33 +5750,25 @@ impl GlanceGate {
         } = member;
         let id = (brigade_id, token.to_string());
         self.visited.insert(id.clone());
-        let known_sent = match (newest_message, self.read_at.get(&id)) {
-            (Some(newest), Some(read))
-                if read.newest_message == newest && read.session_id == session_id =>
-            {
-                Some(read.sent.clone())
-            }
-            _ => None,
-        };
-        if known_sent.is_some() && !has_unseen {
+        let known = newest_message.is_some_and(|newest| {
+            self.read_at
+                .get(&id)
+                .is_some_and(|read| read.newest_message == newest && read.session_id == session_id)
+        });
+        if known && !has_unseen {
             return None;
         }
         let inbound = store.latest_inbound_glance(brigade_id, token, role).ok()?;
-        let sent = match known_sent {
-            Some(sent) => sent,
-            None => store.latest_sent_glance(brigade_id, token).ok()?,
-        };
         if let Some(newest_message) = newest_message {
             self.read_at.insert(
                 id,
                 GlanceRead {
                     newest_message,
                     session_id: session_id.to_string(),
-                    sent: sent.clone(),
                 },
             );
         }
-        Some(MemberGlance { inbound, sent })
+        Some(MemberGlance { inbound })
     }
 }
 
@@ -5675,8 +5934,8 @@ fn log_slow_iteration(
 /// fixture.** Unlike `BANTO_INPUT_LOG` (which deliberately logs a paste's
 /// length, never its text), this recorder writes every event whole —
 /// keystrokes, pasted text, PTY output chunks, session ids, and — in every
-/// relay `Tick` — the first line of each live member's newest brigade
-/// messages (what a collapsed tile shows; `RelayObservation::glance`). A real
+/// relay `Tick` — the first line of each live member's newest inbound brigade
+/// message (what a nudge quotes; `RelayObservation::glance`). A real
 /// capture necessarily contains real session content; repo invariant 2 ("never
 /// bring real session data into the repository") applies with full force.
 /// `banto_core::replay`'s own fixtures are hand-written synthetic streams
@@ -6166,14 +6425,7 @@ mod tests {
         let mut cache = HashMap::new();
         terminal
             .draw(|frame| {
-                let _ = draw(
-                    frame,
-                    app,
-                    state,
-                    SystemTime::now(),
-                    Instant::now(),
-                    &mut cache,
-                );
+                let _ = draw(frame, app, state, test_clock(), Instant::now(), &mut cache);
             })
             .unwrap();
         terminal.backend().buffer().clone()
@@ -6631,14 +6883,7 @@ mod tests {
         let mut cache = HashMap::new();
         terminal
             .draw(|frame| {
-                let _ = draw(
-                    frame,
-                    app,
-                    state,
-                    SystemTime::now(),
-                    Instant::now(),
-                    &mut cache,
-                );
+                let _ = draw(frame, app, state, test_clock(), Instant::now(), &mut cache);
             })
             .unwrap();
         status_row(terminal.backend().buffer())
@@ -7239,7 +7484,7 @@ mod tests {
         let mut cache = HashMap::new();
         terminal
             .draw(|frame| {
-                let _ = draw(frame, app, state, SystemTime::now(), tick, &mut cache);
+                let _ = draw(frame, app, state, test_clock(), tick, &mut cache);
             })
             .unwrap();
         terminal.backend().buffer().clone()
@@ -7370,18 +7615,22 @@ mod tests {
         (text_at(buffer, rect.x, rect.y, rect.width), rect)
     }
 
-    /// The brigade of Workers a Director's `add_workers` made, drawn on a
-    /// terminal `height` rows tall: sixteen of them, every row written collapsed,
-    /// created by the tick from their rows and landed. The text of each screen row.
-    fn screen_of_tool_made_workers(height: u16) -> Vec<String> {
-        const WORKERS: usize = 16;
+    /// The brigade a Director's `add_workers` made, on a terminal 120 columns and
+    /// `height` rows: `workers` Workers whose rows say `activity(n)`, the first
+    /// `open` of them written open and the rest collapsed, created by the tick
+    /// from their rows and landed, with the quiescence sample the tick would
+    /// have read.
+    fn tool_made_workers(
+        workers: usize,
+        open: usize,
+        height: u16,
+        activity: impl Fn(usize) -> Activity,
+    ) -> (EmporiumState, App, Instant) {
         let key_id = |n: usize| format!("new-worker::1::worker-{n}");
-        // Busy, waiting, and a live process that is idle. A row says what the live
-        // file says; the quiescence sample below is what the tick would have read.
-        let activities = [Activity::Busy, Activity::Waiting, Activity::Alive];
-        let rows = (1..=WORKERS)
+        // A row says what the live file says.
+        let rows = (1..=workers)
             .map(|n| SessionRow {
-                activity: activities[n % 3],
+                activity: activity(n),
                 ..test_row(&key_id(n), AgentKind::ClaudeCode)
             })
             .collect();
@@ -7394,7 +7643,7 @@ mod tests {
             Event::Resized { width: 120, height },
             now,
         );
-        let tokens: Vec<String> = (1..=WORKERS).map(|n| format!("worker-{n}")).collect();
+        let tokens: Vec<String> = (1..=workers).map(|n| format!("worker-{n}")).collect();
         let mut roster = vec!["director".to_string()];
         roster.extend(tokens.iter().cloned());
         let layout = banto_core::model::StoredLayout {
@@ -7403,11 +7652,12 @@ mod tests {
             solo_member: None,
             members: tokens
                 .iter()
-                .map(|token| banto_core::model::StoredMemberLayout {
+                .enumerate()
+                .map(|(at, token)| banto_core::model::StoredMemberLayout {
                     token: token.clone(),
                     stack_rank: None,
                     row_weight: None,
-                    minimized: true,
+                    minimized: at >= open,
                 })
                 .collect(),
         };
@@ -7444,7 +7694,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(keys.len(), WORKERS, "{cmds:?}");
+        assert_eq!(keys.len(), workers, "{cmds:?}");
         for key in keys {
             engine::update(
                 &mut state,
@@ -7454,9 +7704,9 @@ mod tests {
                 now,
             );
         }
-        let samples = (1..=WORKERS)
+        let samples = (1..=workers)
             .map(|n| {
-                let reading = match activities[n % 3] {
+                let reading = match activity(n) {
                     Activity::Busy | Activity::Waiting => Quiescence::NotIdle,
                     _ => Quiescence::Idle,
                 };
@@ -7470,21 +7720,868 @@ mod tests {
             Event::QuiescenceSampled { samples },
             now,
         );
-        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, height)).unwrap();
+        (state, app, now)
+    }
+
+    /// `state` drawn on a `width` x `height` terminal.
+    fn draw_sized(
+        state: &EmporiumState,
+        app: &App,
+        now: Instant,
+        width: u16,
+        height: u16,
+    ) -> Buffer {
+        let mut terminal =
+            Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         let mut cache = HashMap::new();
         terminal
             .draw(|frame| {
-                let _ = draw(frame, &app, &state, SystemTime::now(), now, &mut cache);
+                let _ = draw(frame, app, state, test_clock(), now, &mut cache);
             })
             .unwrap();
-        let buffer = terminal.backend().buffer();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The text of each screen row of sixteen collapsed Workers a Director made,
+    /// busy, waiting and idle in turn, on a terminal `height` rows tall.
+    fn screen_of_tool_made_workers(height: u16) -> Vec<String> {
+        let activities = [Activity::Busy, Activity::Waiting, Activity::Alive];
+        let (state, app, now) = tool_made_workers(16, 0, height, |n| activities[n % 3]);
+        let buffer = draw_sized(&state, &app, now, 120, height);
         (0..height)
-            .map(|y| text_at(buffer, 0, y, buffer.area.width))
+            .map(|y| text_at(&buffer, 0, y, buffer.area.width))
             .collect()
     }
 
-    /// The first column of the stack at 120 columns: the list takes 36, the master 46.
-    const STACK_COLUMN: usize = 82;
+    // --- the bench: its frame, its rows, the markers of what is hidden -----------
+
+    /// `workers` Workers on a 120x24 terminal, the first `open` of them open and the
+    /// rest on the bench, those numbered in `waiting` waiting on the operator.
+    fn bench_scene(
+        workers: usize,
+        open: usize,
+        waiting: &[usize],
+    ) -> (EmporiumState, App, Instant) {
+        tool_made_workers(workers, open, 24, |n| {
+            if waiting.contains(&n) {
+                Activity::Waiting
+            } else {
+                Activity::Alive
+            }
+        })
+    }
+
+    fn bench_of(state: &EmporiumState) -> banto_core::layout::Bench {
+        state
+            .geometry(Rect::new(0, 0, 120, 24))
+            .bench
+            .expect("a bench")
+    }
+
+    /// Turn the wheel over the bench `notches` rows (down when positive).
+    fn wheel_bench(state: &mut EmporiumState, app: &mut App, notches: i32) {
+        use banto_core::input::MouseEventKind;
+        let frame = bench_of(state).frame;
+        let kind = if notches > 0 {
+            MouseEventKind::ScrollDown
+        } else {
+            MouseEventKind::ScrollUp
+        };
+        for _ in 0..notches.abs() {
+            mouse(
+                state,
+                app,
+                &BrigadeConfig::default(),
+                kind,
+                frame.x + 2,
+                frame.y + 1,
+            );
+        }
+    }
+
+    fn worker_key(n: usize) -> SessionKey {
+        SessionKey::from_id(&format!("new-worker::1::worker-{n}"))
+    }
+
+    /// The text of a row of the screen over `rect`'s columns.
+    fn row_in(buffer: &Buffer, rect: Rect, y: u16) -> String {
+        text_at(buffer, rect.x, y, rect.width)
+    }
+
+    /// The first cell of `needle` in `row`, as a column of the screen.
+    fn column_of(buffer: &Buffer, rect: Rect, y: u16, needle: &str) -> u16 {
+        let text = row_in(buffer, rect, y);
+        let at = text
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} is not in {text:?}"));
+        rect.x + text[..at].chars().count() as u16
+    }
+
+    #[test]
+    fn a_bench_that_holds_everyone_is_a_frame_of_rows_with_no_marker_and_nothing_under_it() {
+        let (state, app, now) = bench_scene(16, 0, &[]);
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let bench = bench_of(&state);
+        let frame = bench.frame;
+        // Everyone fits: two border rows and sixteen of members, no window.
+        assert_eq!((bench.first, bench.shown), (0, 16));
+        assert_eq!((bench.above, bench.below), (None, None));
+        // Nothing is open, so the frame takes the column's whole height (the
+        // status bar keeps the last row) instead of the 18 its rows need.
+        assert_eq!((frame.y, frame.height), (0, 23));
+        // The narrow column the all-collapsed brigade has: the default width, but
+        // never more than the half of the 84 columns beside the list that an
+        // ordinary stack gets.
+        assert_eq!(
+            frame.width,
+            banto_core::layout::DEFAULT_COLLAPSED_STACK_WIDTH.min(42)
+        );
+        let top = row_in(&buffer, frame, frame.y);
+        let bottom = row_in(&buffer, frame, frame.bottom() - 1);
+        // The top edge says what the frame is and counts the whole roster; with
+        // nothing hidden there is no marker, and the rest of it is line. The
+        // bottom is a bare line.
+        let after_title = top.strip_prefix("\u{250c} bench (16) ").expect(&top);
+        for border in [
+            after_title.trim_end_matches('\u{2510}'),
+            &bottom[3..bottom.len() - 3],
+        ] {
+            assert!(border.chars().all(|c| c == '\u{2500}'), "{border:?}");
+        }
+        assert!(
+            top.starts_with('\u{250c}') && top.ends_with('\u{2510}'),
+            "{top:?}"
+        );
+        assert!(
+            bottom.starts_with('\u{2514}') && bottom.ends_with('\u{2518}'),
+            "{bottom:?}"
+        );
+        for n in 1..=16u16 {
+            let row = row_in(&buffer, frame, frame.y + n);
+            assert!(row.starts_with('\u{2502}'), "{row:?}");
+            assert!(row_names(&row, &format!("worker-{n}")), "row {n}: {row:?}");
+            assert!(row.contains("[S][+]"), "{row:?}");
+        }
+        // The rows past the sixteenth are the frame's own: empty inside it.
+        for y in frame.y + 17..frame.bottom() - 1 {
+            let row = row_in(&buffer, frame, y);
+            assert!(
+                row.trim_matches('\u{2502}').trim().is_empty(),
+                "row {y}: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn forty_members_on_the_bench_are_a_window_of_the_stack_and_its_markers_count_what_is_hidden() {
+        // Waiting: two the first window shows (7, 14), one at its last row (21),
+        // two beyond it (28, 35).
+        let waiting = [7, 14, 21, 28, 35];
+        let (mut state, mut app, now) = bench_scene(40, 0, &waiting);
+        let screen = |state: &EmporiumState, app: &App| {
+            let buffer = draw_sized(state, app, now, 120, 24);
+            (bench_of(state), buffer)
+        };
+
+        // At the top: twenty-one rows between the frame's borders, nothing above.
+        let (bench, buffer) = screen(&state, &app);
+        assert_eq!((bench.frame.height, bench.first, bench.shown), (23, 0, 21));
+        assert_eq!(bench.above, None);
+        let top = row_in(&buffer, bench.frame, bench.frame.y);
+        assert!(
+            top.starts_with("\u{250c} bench (40) \u{2500}") && !top.contains('\u{25b4}'),
+            "the whole roster is counted, the window is not: {top:?}"
+        );
+        let below = bench.below.expect("members hidden below");
+        // Not the three it shows that wait: the two past the window.
+        assert!(
+            row_in(&buffer, below, below.y).contains("\u{25be} 19 \u{b7} waiting 2"),
+            "{:?}",
+            row_in(&buffer, below, below.y)
+        );
+
+        // Halfway: both edges have a marker; the upper one counts nobody waiting
+        // and says no more than the count.
+        wheel_bench(&mut state, &mut app, 5);
+        let (bench, buffer) = screen(&state, &app);
+        assert_eq!((bench.first, bench.shown), (5, 21));
+        let (above, below) = (bench.above.unwrap(), bench.below.unwrap());
+        let upper = row_in(&buffer, above, above.y);
+        assert!(upper.contains(" \u{25b4} 5 \u{2500}"), "{upper:?}");
+        assert!(!upper.contains("waiting"), "{upper:?}");
+        // Members 6..=26 are in the window; 28 and 35 are the hidden waiting.
+        let lower = row_in(&buffer, below, below.y);
+        assert!(lower.contains("\u{25be} 14 \u{b7} waiting 2"), "{lower:?}");
+
+        // At the end: nothing below, and the waiting that scrolled out above is
+        // counted: 7 and 14, not the 21 in the window's first row.
+        wheel_bench(&mut state, &mut app, 40);
+        let (bench, buffer) = screen(&state, &app);
+        assert_eq!(bench.first, 19);
+        assert_eq!(bench.below, None);
+        let above = bench.above.unwrap();
+        let upper = row_in(&buffer, above, above.y);
+        assert!(upper.contains("\u{25b4} 19 \u{b7} waiting 2"), "{upper:?}");
+        assert!(
+            upper.starts_with('\u{250c}') && upper.ends_with('\u{2510}'),
+            "{upper:?}"
+        );
+        let bottom = row_in(&buffer, bench.frame, bench.frame.bottom() - 1);
+        assert!(
+            bottom.starts_with('\u{2514}') && bottom.ends_with('\u{2518}'),
+            "{bottom:?}"
+        );
+        assert!(
+            bottom.chars().skip(1).take(34).all(|c| c == '\u{2500}'),
+            "{bottom:?}"
+        );
+        // Only the window's rows are drawn: the member that scrolled off is not
+        // on the screen at all.
+        let rows: String = (0..24).map(|y| row_in(&buffer, bench.frame, y)).collect();
+        assert!(!row_names(&rows, "worker-19"));
+        assert!(row_names(&rows, "worker-20") && row_names(&rows, "worker-40"));
+    }
+
+    #[test]
+    fn a_marker_says_its_waiting_count_in_the_waiting_colour_and_its_count_in_plain_grey() {
+        let (state, app, now) = bench_scene(40, 0, &[28, 35]);
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let below = bench_of(&state).below.unwrap();
+        let glyph = column_of(&buffer, below, below.y, "\u{25be}");
+        let waiting = column_of(&buffer, below, below.y, "waiting");
+        assert_eq!(buffer[(glyph, below.y)].fg, Color::Gray);
+        assert_eq!(buffer[(glyph + 2, below.y)].fg, Color::Gray, "the count");
+        // The separator and the word and its number are the waiting piece.
+        for x in waiting - 2..waiting + "waiting 2".len() as u16 {
+            assert_eq!(
+                buffer[(x, below.y)].fg,
+                WAITING_ACTIVITY_COLOR,
+                "column {x}"
+            );
+        }
+        // And the line on either side of the marker is the frame's own.
+        assert_eq!(buffer[(below.x + 1, below.y)].fg, Color::DarkGray);
+        assert_eq!(buffer[(below.right() - 2, below.y)].fg, Color::DarkGray);
+    }
+
+    /// The tile of Worker `n` (a bench row when it is collapsed).
+    fn worker_rect(state: &EmporiumState, n: usize) -> Rect {
+        state
+            .geometry(Rect::new(0, 0, 120, 24))
+            .tiles
+            .iter()
+            .find(|(key, _)| *key == worker_key(n))
+            .map(|(_, rect)| *rect)
+            .expect("the member is placed")
+    }
+
+    /// The cell of `rect`'s row where `needle` starts.
+    fn cell_of(buffer: &Buffer, rect: Rect, needle: &str) -> ratatui::buffer::Cell {
+        buffer[(column_of(buffer, rect, rect.y, needle), rect.y)].clone()
+    }
+
+    #[test]
+    fn a_waiting_member_on_the_bench_is_a_row_in_the_waiting_colour() {
+        let (state, app, now) = bench_scene(16, 0, &[7]);
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        // The name and the state word, in the waiting colour, on no background.
+        let rect = worker_rect(&state, 7);
+        for needle in ["worker-7", "waiting"] {
+            let cell = cell_of(&buffer, rect, needle);
+            assert_eq!(cell.fg, WAITING_ACTIVITY_COLOR, "{needle}");
+            assert_eq!(cell.bg, Color::Reset, "{needle}");
+            assert!(!cell.modifier.contains(Modifier::REVERSED), "{needle}");
+        }
+        // The buttons carry it as they do on a tile.
+        assert_eq!(
+            cell_of(&buffer, rect, "[S]").fg,
+            WAITING_ACTIVITY_COLOR,
+            "the buttons"
+        );
+        // A calm row's name is plain text: no tab, no colour of its own.
+        let calm = worker_rect(&state, 6);
+        let name = cell_of(&buffer, calm, "worker-6");
+        assert_eq!((name.fg, name.bg), (Color::Reset, Color::Reset));
+        assert_eq!(cell_of(&buffer, calm, "[S]").fg, Color::DarkGray);
+        // Its time is grey and its word is the list's colour for it.
+        assert_eq!(cell_of(&buffer, calm, "12m").fg, Color::DarkGray);
+        assert_eq!(
+            cell_of(&buffer, calm, "idle").fg,
+            banto_tui::view::activity_color(Activity::Alive)
+        );
+    }
+
+    /// `state` drawn on a 120x24 terminal whose clock reads `elapsed` after the
+    /// epoch the test rows were last written at.
+    fn draw_after(state: &EmporiumState, app: &App, now: Instant, elapsed: Duration) -> Buffer {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
+        let mut cache = HashMap::new();
+        terminal
+            .draw(|frame| {
+                let _ = draw(
+                    frame,
+                    app,
+                    state,
+                    SystemTime::UNIX_EPOCH + elapsed,
+                    now,
+                    &mut cache,
+                );
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The bench rows of `bench_scene(5, 1, &[3])`: one open Worker and the
+    /// column the bench shares with it, 40 wide, where `12m · Claude · waiting`
+    /// has exactly the room its row leaves.
+    fn one_open_scene() -> (EmporiumState, App, Instant) {
+        bench_scene(5, 1, &[3])
+    }
+
+    #[test]
+    fn a_bench_row_is_the_name_then_the_time_product_and_state_against_the_buttons() {
+        let (state, app, now) = one_open_scene();
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let rect = worker_rect(&state, 3);
+        let text = row_in(&buffer, rect, rect.y);
+        // The name is plain text one cell in; the status ends one cell short of
+        // the buttons, which end the row.
+        assert!(text.starts_with(" worker-3 "), "{text:?}");
+        assert!(
+            text.ends_with("12m \u{b7} Claude \u{b7} waiting [S][+]"),
+            "{text:?}"
+        );
+        let status_at = column_of(&buffer, rect, rect.y, "12m");
+        assert_eq!(status_at, rect.right() - 6 - 1 - 22);
+        // Grey time, the product's own colour, the waiting colour for the word.
+        assert_eq!(buffer[(status_at, rect.y)].fg, Color::DarkGray);
+        assert_eq!(
+            cell_of(&buffer, rect, "Claude").fg,
+            banto_tui::view::agent_label_color(AgentKind::ClaudeCode)
+        );
+        assert_eq!(cell_of(&buffer, rect, "waiting").fg, WAITING_ACTIVITY_COLOR);
+        // A quiet row says `idle`, as the list does.
+        let calm = worker_rect(&state, 2);
+        assert!(
+            row_in(&buffer, calm, calm.y).contains("12m \u{b7} Claude \u{b7} idle [S][+]"),
+            "{:?}",
+            row_in(&buffer, calm, calm.y)
+        );
+    }
+
+    #[test]
+    fn the_time_is_the_lists_own_value_and_format() {
+        let (state, app, now) = one_open_scene();
+        for (elapsed, expected) in [
+            (Duration::from_secs(30), "now"),
+            (Duration::from_secs(5 * 60), "5m"),
+            (Duration::from_secs(3 * 3600), "3h"),
+            (Duration::from_secs(2 * 86_400), "2d"),
+            (Duration::from_secs(20 * 86_400), "2w"),
+        ] {
+            let buffer = draw_after(&state, &app, now, elapsed);
+            let rect = worker_rect(&state, 2);
+            let text = row_in(&buffer, rect, rect.y);
+            assert!(
+                text.contains(&format!("{expected} \u{b7} Claude \u{b7} idle")),
+                "{expected}: {text:?}"
+            );
+            assert_eq!(
+                expected,
+                humanize_age_compact(SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH + elapsed)
+            );
+        }
+    }
+
+    #[test]
+    fn a_time_of_two_or_three_cells_does_not_change_whether_the_product_shows() {
+        let (state, app, now) = one_open_scene();
+        // Worker 3's row has room for `12m · Claude · waiting`, no more: whatever
+        // the clock reads up to three cells, the product stays.
+        for elapsed in [
+            Duration::from_secs(10),
+            Duration::from_secs(9 * 60),
+            Duration::from_secs(12 * 60),
+            Duration::from_secs(3 * 3600),
+        ] {
+            let buffer = draw_after(&state, &app, now, elapsed);
+            let rect = worker_rect(&state, 3);
+            let text = row_in(&buffer, rect, rect.y);
+            assert!(text.contains("Claude"), "{elapsed:?}: {text:?}");
+            assert!(!text.contains("  Claude"), "no padding: {text:?}");
+        }
+        // Four cells (`104w`) is wider than the three it is counted as: the
+        // product goes, the time and the word stay.
+        let buffer = draw_after(&state, &app, now, Duration::from_secs(104 * 7 * 86_400));
+        let rect = worker_rect(&state, 3);
+        let text = row_in(&buffer, rect, rect.y);
+        assert!(text.contains("104w \u{b7} waiting [S][+]"), "{text:?}");
+        assert!(!text.contains("Claude"), "{text:?}");
+    }
+
+    #[test]
+    fn at_the_default_column_the_product_goes_before_the_time_and_the_time_before_the_word() {
+        // On a 108-column terminal the column is 36, the half of the area beside
+        // the list that an ordinary stack gets and the most a bench ever has, as
+        // dragging the border in would leave it, so a bench row is 34 wide:
+        // the buttons take 6 and the status's two spaces 2, and the name the rest.
+        // The word is `waiting` here, 7 cells.
+        for (name, expected) in [
+            // ` worker-1 ` leaves 16: `12m · Claude · waiting` (22) does not fit,
+            // `12m · waiting` (13) does.
+            (None, "12m \u{b7} waiting"),
+            // `実装 (worker-1)` leaves 9: only the word.
+            (Some(IMPLEMENTATION), "waiting"),
+            // `レビュー (worker-1)` leaves 5: not even the word, and the name is
+            // still whole.
+            (Some(REVIEW), ""),
+        ] {
+            let (mut state, mut app, brigade, tick) =
+                scene(108, [Activity::Alive, Activity::Waiting, Activity::Alive]);
+            if let Some(name) = name {
+                name_worker_1(&mut state, &mut app, &brigade, name, tick);
+            }
+            for id in [W1, W2] {
+                toggle_minimize_for_test_at(
+                    &mut state,
+                    &mut app,
+                    &brigade,
+                    &SessionKey::from_id(id),
+                    108,
+                );
+            }
+            let buffer = render_at(&state, &app, 108, tick);
+            assert_eq!(
+                status_segment(&state, &buffer, W1, 108),
+                expected,
+                "named {name:?}"
+            );
+            // A wide glyph's second cell reads as a space, so compare without them.
+            let label = name.map_or("worker-1".to_string(), |name| format!("{name} (worker-1)"));
+            let (row, _) = title_row(&state, &buffer, W1, 108);
+            assert!(
+                row.replace(' ', "").contains(&label.replace(' ', "")),
+                "the name is never dropped: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_with_no_row_has_no_time_and_an_open_tile_never_has_one() {
+        let (mut state, mut app, now) = one_open_scene();
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        // Open: the Director's and the Worker's title rows say what the pane is
+        // doing, and no time.
+        for rect in [
+            state.geometry(Rect::new(0, 0, 120, 24)).tiles[0].1,
+            worker_rect(&state, 1),
+        ] {
+            let text = row_in(&buffer, rect, rect.y);
+            assert!(text.contains("Claude"), "{text:?}");
+            assert!(!text.contains("12m"), "{text:?}");
+        }
+        // However old the session is.
+        let buffer = draw_after(&state, &app, now, Duration::from_secs(3 * 86_400));
+        let rect = worker_rect(&state, 1);
+        let text = row_in(&buffer, rect, rect.y);
+        assert!(!text.contains("3d") && text.contains("idle"), "{text:?}");
+        // A collapsed member whose session has no row says no time: it is
+        // not a role that decides it.
+        app.replace_rows(Vec::new());
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let rect = worker_rect(&state, 2);
+        let text = row_in(&buffer, rect, rect.y);
+        assert!(
+            text.starts_with(" worker-2 ") && !text.contains("12m"),
+            "{text:?}"
+        );
+        state.focus = Focus::Sidebar;
+    }
+
+    #[test]
+    fn a_bench_row_being_moved_is_one_yellow_reversed_row_even_when_it_waits_or_is_selected() {
+        use banto_core::input::{MouseButton, MouseEventKind};
+        let (mut state, mut app, now) = one_open_scene();
+        let brigade = BrigadeConfig::default();
+        let rect = worker_rect(&state, 3);
+        // Selected too, so the grab has to win over the selection and the wait.
+        state.focus = Focus::Bench;
+        mouse(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::Down(MouseButton::Left),
+            rect.x + 2,
+            rect.y,
+        );
+        assert!(
+            state
+                .drag_overlay(Rect::new(0, 0, 120, 24))
+                .is_some_and(|overlay| overlay.marked.is_some()),
+            "the press grabbed the row"
+        );
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let styles: HashSet<_> = (rect.x..rect.right())
+            .map(|x| {
+                let cell = &buffer[(x, rect.y)];
+                (cell.fg, cell.bg, cell.modifier)
+            })
+            .collect();
+        assert_eq!(
+            styles,
+            HashSet::from([(DRAG_LINE_COLOR, Color::Reset, Modifier::REVERSED)])
+        );
+        // The text is the row's, unchanged.
+        let text = row_in(&buffer, rect, rect.y);
+        assert!(
+            text.contains("worker-3") && text.contains("waiting") && text.contains("[S][+]"),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn the_bench_frame_names_itself_on_the_top_edge_and_the_markers_sit_to_its_right() {
+        let (mut state, mut app, now) = bench_scene(40, 0, &[28]);
+        wheel_bench(&mut state, &mut app, 5);
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let bench = bench_of(&state);
+        let top = row_in(&buffer, bench.frame, bench.frame.y);
+        // Title, a cell of line, the marker with the waiting hidden below not in it.
+        assert!(
+            top.starts_with("\u{250c} bench (40) \u{2500} \u{25b4} 5 \u{2500}"),
+            "{top:?}"
+        );
+        // The title is the tab an open tile's title is: slate, then cyan with the
+        // focus.
+        let title = &buffer[(bench.frame.x + 2, bench.frame.y)];
+        assert_eq!((title.fg, title.bg), (Color::Black, Color::Gray));
+        state.focus = Focus::Bench;
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let title = &buffer[(bench.frame.x + 2, bench.frame.y)];
+        assert_eq!(title.fg, Color::Cyan);
+        assert!(title.modifier.contains(Modifier::REVERSED));
+        // The title is only drawn: the whole top edge is still the marker's.
+        assert_eq!(
+            bench.above,
+            Some(Rect::new(
+                bench.frame.x,
+                bench.frame.y,
+                bench.frame.width,
+                1
+            ))
+        );
+        // The bottom edge has no title, the marker alone.
+        let bottom = row_in(&buffer, bench.frame, bench.frame.bottom() - 1);
+        assert!(!bottom.contains("bench"), "{bottom:?}");
+        assert!(bottom.contains("\u{25be}"), "{bottom:?}");
+    }
+
+    #[test]
+    fn a_bench_row_is_drawn_whether_or_not_its_member_has_a_screen() {
+        // A Worker whose process ended and whose reopen is held has no screen
+        // but keeps its place in the stage, and its buttons stay where the
+        // geometry puts them: the row has to be there to say what they are.
+        let (mut state, app, now) = bench_scene(4, 0, &[]);
+        state.screens.remove(&worker_key(2));
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let geometry = state.geometry(Rect::new(0, 0, 120, 24));
+        let rect = geometry
+            .tiles
+            .iter()
+            .find(|(key, _)| *key == worker_key(2))
+            .map(|(_, rect)| *rect)
+            .expect("the held member is still placed");
+        let row = row_in(&buffer, rect, rect.y);
+        assert!(row_names(&row, "worker-2"), "{row:?}");
+        assert!(row.contains("[S][+]"), "{row:?}");
+        // The row beside it is as it is with a screen.
+        let next = geometry
+            .tiles
+            .iter()
+            .find(|(key, _)| *key == worker_key(3))
+            .map(|(_, rect)| *rect)
+            .unwrap();
+        assert!(row_names(&row_in(&buffer, next, next.y), "worker-3"));
+    }
+
+    /// Whether every cell of `rect`'s row is reversed.
+    fn row_is_reversed(buffer: &Buffer, rect: Rect) -> bool {
+        (rect.x..rect.right()).all(|x| buffer[(x, rect.y)].modifier.contains(Modifier::REVERSED))
+    }
+
+    /// Whether no cell of `rect`'s row is reversed.
+    fn row_is_not_reversed(buffer: &Buffer, rect: Rect) -> bool {
+        (rect.x..rect.right()).all(|x| !buffer[(x, rect.y)].modifier.contains(Modifier::REVERSED))
+    }
+
+    #[test]
+    fn a_bench_with_the_focus_reverses_its_selected_row_whole_and_turns_its_frame_cyan() {
+        use banto_core::input::{KeyCode, KeyEvent, Modifiers};
+        let (mut state, mut app, now) = bench_scene(16, 0, &[3]);
+        let brigade = BrigadeConfig::default();
+        let key = |state: &mut EmporiumState, app: &mut App, code| {
+            engine::update(
+                state,
+                app,
+                &brigade,
+                Event::Input(InputEvent::Key(KeyEvent::new(code, Modifiers::NONE))),
+                now,
+            );
+        };
+        let frame = bench_of(&state).frame;
+
+        // Not focused: no row is reversed, the frame is the quiet colour, and the
+        // frame's edge beside a row is the frame's own line, with no arrow.
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        for n in 1..=16 {
+            assert!(row_is_not_reversed(&buffer, worker_rect(&state, n)), "{n}");
+            assert_eq!(
+                buffer[(frame.x, worker_rect(&state, n).y)].symbol(),
+                "\u{2502}"
+            );
+        }
+        assert_eq!(buffer[(frame.x, frame.y)].fg, Color::DarkGray);
+
+        // Focused with the second row selected: that row, all of it, is one
+        // reversed style, and no other row is.
+        state.focus = Focus::Bench;
+        key(&mut state, &mut app, KeyCode::Home);
+        key(&mut state, &mut app, KeyCode::Char('j'));
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let selected = worker_rect(&state, 2);
+        assert!(row_is_reversed(&buffer, selected));
+        let styles: HashSet<_> = (selected.x..selected.right())
+            .map(|x| {
+                let cell = &buffer[(x, selected.y)];
+                (cell.fg, cell.bg, cell.modifier)
+            })
+            .collect();
+        assert_eq!(
+            styles,
+            HashSet::from([(Color::Reset, Color::Reset, Modifier::REVERSED)]),
+            "one style from the name to the buttons, the gaps and the buttons included"
+        );
+        let text = row_in(&buffer, selected, selected.y);
+        assert!(
+            text.contains("worker-2") && text.contains("12m") && text.contains("[S][+]"),
+            "{text:?}"
+        );
+        for n in [1usize, 3, 4] {
+            assert!(row_is_not_reversed(&buffer, worker_rect(&state, n)), "{n}");
+        }
+        assert_eq!(buffer[(frame.x, frame.y)].fg, Color::Cyan, "the frame");
+        assert_eq!(
+            buffer[(frame.x, selected.y)].symbol(),
+            "\u{2502}",
+            "no arrow"
+        );
+
+        // A selected row that is waiting is one reversed row in the waiting
+        // colour.
+        key(&mut state, &mut app, KeyCode::Char('j'));
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let selected = worker_rect(&state, 3);
+        let styles: HashSet<_> = (selected.x..selected.right())
+            .map(|x| {
+                let cell = &buffer[(x, selected.y)];
+                (cell.fg, cell.bg, cell.modifier)
+            })
+            .collect();
+        assert_eq!(
+            styles,
+            HashSet::from([(WAITING_ACTIVITY_COLOR, Color::Reset, Modifier::REVERSED)])
+        );
+        assert!(row_is_not_reversed(&buffer, worker_rect(&state, 2)));
+
+        // Back to the list: the selection goes with the keys.
+        state.focus = Focus::Sidebar;
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        assert!(row_is_not_reversed(&buffer, worker_rect(&state, 3)));
+        assert_eq!(buffer[(frame.x, frame.y)].fg, Color::DarkGray);
+    }
+
+    #[test]
+    fn with_open_tiles_the_bench_is_the_top_of_the_column_and_they_share_what_it_leaves() {
+        use banto_core::layout::{BENCH_MIN_HEIGHT, OPEN_TILE_COMFORT_HEIGHT};
+        for workers in [16usize, 40] {
+            // One open tile: the tile keeps its comfortable height at the top
+            // of the column, and the bench under it is a window of 9 rows.
+            let (state, app, now) = bench_scene(workers, 1, &[]);
+            let bench = bench_of(&state);
+            let buffer = draw_sized(&state, &app, now, 120, 24);
+            assert_eq!(
+                (bench.frame.y, bench.frame.height),
+                (OPEN_TILE_COMFORT_HEIGHT, 23 - OPEN_TILE_COMFORT_HEIGHT)
+            );
+            assert_eq!(bench.shown, 9, "{workers} workers");
+            let geometry = state.geometry(Rect::new(0, 0, 120, 24));
+            let open = geometry
+                .tiles
+                .iter()
+                .find(|(key, _)| *key == worker_key(1))
+                .map(|(_, rect)| *rect)
+                .unwrap();
+            assert_eq!(open.y, 0);
+            assert_eq!(open.bottom(), bench.frame.y, "the bench directly under it");
+            assert_eq!(open.height, OPEN_TILE_COMFORT_HEIGHT);
+            assert_eq!((open.x, open.width), (bench.frame.x, bench.frame.width));
+            // The open tile is drawn as ever: its label and its [S][_] on its own
+            // title row; its body is the pane's.
+            let title = row_in(&buffer, open, open.y);
+            assert!(
+                title.contains(" worker-1 ") && title.contains("[S][_]"),
+                "{title:?}"
+            );
+            assert!(title.starts_with('\u{250c}'), "{title:?}");
+
+            // Two open: the bench does not go under its least, at the foot of the
+            // column, and the tiles are squeezed below the comfortable height to
+            // share what is left above it.
+            let (state, app, now) = bench_scene(workers, 2, &[]);
+            let bench = bench_of(&state);
+            let buffer = draw_sized(&state, &app, now, 120, 24);
+            assert_eq!(bench.frame.height, BENCH_MIN_HEIGHT, "{workers} workers");
+            assert_eq!(bench.frame.bottom(), 23);
+            assert_eq!(bench.shown, usize::from(BENCH_MIN_HEIGHT) - 2);
+            let geometry = state.geometry(Rect::new(0, 0, 120, 24));
+            let heights: Vec<u16> = [1, 2]
+                .iter()
+                .map(|n| {
+                    geometry
+                        .tiles
+                        .iter()
+                        .find(|(key, _)| *key == worker_key(*n))
+                        .map(|(_, rect)| rect.height)
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(
+                heights.iter().sum::<u16>(),
+                23 - BENCH_MIN_HEIGHT,
+                "{heights:?}"
+            );
+            assert!(
+                heights
+                    .iter()
+                    .all(|h| (4..OPEN_TILE_COMFORT_HEIGHT).contains(h)),
+                "{heights:?}"
+            );
+            // Three rows of the window, and the marker under them says the rest.
+            let hidden = workers - 2 - 3;
+            let below = bench.below.unwrap();
+            let marker = row_in(&buffer, below, below.y);
+            assert!(
+                marker.contains(&format!("\u{25be} {hidden} ")),
+                "{marker:?}"
+            );
+            for (n, row) in (3..=5).zip(1..) {
+                let text = row_in(&buffer, bench.frame, bench.frame.y + row);
+                assert!(row_names(&text, &format!("worker-{n}")), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_hidden_marker_of_a_bench_with_open_tiles_counts_the_waiting_it_hides() {
+        let (state, app, now) = bench_scene(16, 1, &[14]);
+        let buffer = draw_sized(&state, &app, now, 120, 24);
+        let below = bench_of(&state).below.unwrap();
+        let marker = row_in(&buffer, below, below.y);
+        // Workers 2..=10 are the window; 11..=16 are hidden, 14 among them.
+        assert!(marker.contains("\u{25be} 6 \u{b7} waiting 1"), "{marker:?}");
+    }
+
+    /// The marker of an edge `room` cells wide between its two cells of line, with
+    /// no title in the way.
+    fn marker_in(room: u16, glyph: &str, hidden: usize, waiting: usize) -> Vec<(String, bool)> {
+        bench_edge_plan(room + 4, None, Some((glyph, hidden, waiting))).marker
+    }
+
+    #[test]
+    fn a_marker_sheds_its_waiting_count_and_then_itself_before_it_leaves_its_row() {
+        let parts = |room| marker_in(room, "\u{25be}", 4, 1);
+        // " ▾ 4" and " · waiting 1 ": the second piece alone is the waiting colour.
+        assert_eq!(
+            parts(17),
+            vec![
+                (" \u{25be} 4".to_string(), false),
+                (" \u{b7} waiting 1 ".to_string(), true)
+            ]
+        );
+        // One cell short of the whole: the count, in the waiting colour as it
+        // is all that is left to say that something waits.
+        assert_eq!(parts(16), vec![(" \u{25be} 4 ".to_string(), true)]);
+        assert_eq!(parts(5), vec![(" \u{25be} 4 ".to_string(), true)]);
+        assert_eq!(parts(4), Vec::new());
+        // With nobody waiting there is no waiting piece, and the count is plain.
+        assert_eq!(
+            marker_in(40, "\u{25b4}", 12, 0),
+            vec![(" \u{25b4} 12 ".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_bench_edge_gives_up_its_title_before_its_marker_and_its_marker_before_it_leaves() {
+        // " bench (14) " is 12 cells; " ▴ 4" and " · waiting 1 " are 4 and 13.
+        let title = Some(12);
+        let marker = Some(("\u{25b4}", 4, 1));
+        let plan = |width| bench_edge_plan(width, title, marker);
+        // Corner, title, a cell of line, the whole marker, a cell of line, corner.
+        let whole = 1 + 12 + 1 + 17 + 1 + 1;
+        let at_whole = plan(whole);
+        assert!(at_whole.title, "{at_whole:?}");
+        assert_eq!((at_whole.marker.len(), at_whole.marker_at), (2, 14));
+        // One cell narrower: the title goes and the whole marker stays, where it
+        // is with no title.
+        let narrower = plan(whole - 1);
+        assert!(!narrower.title, "{narrower:?}");
+        assert_eq!((narrower.marker.len(), narrower.marker_at), (2, 2));
+        // Narrower than the whole marker needs: the short one.
+        let short = plan(2 + 17 + 1);
+        assert!(!short.title && short.marker.len() == 1, "{short:?}");
+        assert_eq!(short.marker[0], (" \u{25b4} 4 ".to_string(), true));
+        // Narrower than that: nothing, and no half of a piece.
+        assert_eq!(plan(2 + 5 + 1), BenchEdgePlan::default());
+        // The edge with no marker keeps the title when it fits between the
+        // corners, and draws nothing when it does not.
+        let alone = |width| bench_edge_plan(width, title, None);
+        assert_eq!(
+            alone(14),
+            BenchEdgePlan {
+                title: true,
+                ..BenchEdgePlan::default()
+            }
+        );
+        assert_eq!(alone(13), BenchEdgePlan::default());
+        // An edge with neither says nothing.
+        assert_eq!(bench_edge_plan(40, None, None), BenchEdgePlan::default());
+    }
+
+    #[test]
+    fn a_terminal_too_small_for_the_bench_still_draws_whatever_fits() {
+        for (workers, open) in [(40usize, 0usize), (40, 2), (3, 1)] {
+            for height in 1..=9u16 {
+                for width in [12u16, 40, 80, 120] {
+                    let (mut state, mut app, _) = bench_scene(workers, open, &[2]);
+                    let now = Instant::now();
+                    engine::update(
+                        &mut state,
+                        &mut app,
+                        &BrigadeConfig::default(),
+                        Event::Resized { width, height },
+                        now,
+                    );
+                    // Nothing to assert but that it is drawn and every cell is the
+                    // terminal's: a panic or an out-of-range write is the failure.
+                    let buffer = draw_sized(&state, &app, now, width, height);
+                    assert_eq!(buffer.area, Rect::new(0, 0, width, height));
+                }
+            }
+        }
+    }
+
+    /// The first column of the stack at 120 columns: the list takes 36, the master 40.
+    const STACK_COLUMN: usize = 76;
 
     /// Whether `row` carries `token` whole (`worker-1` is not `worker-12`).
     fn row_names(row: &str, token: &str) -> bool {
@@ -7674,10 +8771,10 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_and_an_expanded_tile_render_the_same_title_row_for_every_state_and_product() {
+    fn a_collapsed_and_an_expanded_tile_say_the_same_status_for_every_state_and_product() {
         use banto_core::model::AgeBucket::Today;
         // What it is, the row's activity, what the Codex pane reported, and the
-        // status the title and the strip both show.
+        // status the title and the bench row both show.
         type Case = (
             &'static str,
             AgentKind,
@@ -7786,27 +8883,39 @@ mod tests {
                 row.contains(&format!(" {expected} ")),
                 "{what}: the title row is {row:?}"
             );
-            // Collapsed, the same tile has the same title row, cell for cell,
-            // but for the button that now opens it.
+            // Collapsed, the same member is one row of the bench that says the
+            // same status in the same colours, with the button that now opens
+            // it. (It is drawn without a border, so its columns are not the
+            // open tile's.)
             let key = SessionKey::from_id(id);
             toggle_minimize_for_test(&mut state, &mut app, &brigade, &key);
             let collapsed_buffer = render_at(&state, &app, 160, now);
             let (collapsed_row, strip) = title_row(&state, &collapsed_buffer, id, 160);
-            assert_eq!(strip.height, banto_core::engine::COLLAPSED_TILE_HEIGHT);
-            assert_eq!(
-                collapsed_row,
-                row.replace("[_]", "[+]"),
-                "{what}: collapsed or open, one title row"
+            assert_eq!(strip.height, 1);
+            assert!(
+                collapsed_row.trim_end().ends_with("[S][+]"),
+                "{collapsed_row:?}"
             );
-            for x in strip.x..strip.x + strip.width {
-                let (open, shut) = (&buffer[(x, open_tile.y)], &collapsed_buffer[(x, strip.y)]);
-                if open.symbol() != "_" && open.symbol() != "+" {
-                    assert_eq!(
-                        (open.fg, open.bg, open.modifier),
-                        (shut.fg, shut.bg, shut.modifier),
-                        "{what}: column {x}"
-                    );
-                }
+            let status = expected.to_string();
+            let find = |row: &str| {
+                let cells: Vec<char> = row.chars().collect();
+                let needle: Vec<char> = status.chars().collect();
+                cells
+                    .windows(needle.len())
+                    .position(|window| window == needle.as_slice())
+                    .expect("the status is on the row") as u16
+            };
+            let (open_at, shut_at) = (find(&row), find(&collapsed_row));
+            for offset in 0..status.chars().count() as u16 {
+                let (open, shut) = (
+                    &buffer[(open_tile.x + open_at + offset, open_tile.y)],
+                    &collapsed_buffer[(strip.x + shut_at + offset, strip.y)],
+                );
+                assert_eq!(
+                    (open.symbol(), open.fg, open.bg, open.modifier),
+                    (shut.symbol(), shut.fg, shut.bg, shut.modifier),
+                    "{what}: status cell {offset}"
+                );
             }
         }
     }
@@ -7864,22 +8973,24 @@ mod tests {
             .find(|(tile, _)| *tile == key)
             .map(|(_, rect)| *rect)
             .unwrap();
-        let (_, label_end) = banto_core::layout::title_columns(rect, &state.tile_label(&key));
+        // A bench row has no border cell on either side of its label and buttons.
+        let (label, edge) = if geometry.is_collapsed(&key) {
+            let (_, end) = banto_core::layout::row_title_columns(rect, &state.tile_label(&key));
+            (end, rect.right() + 1)
+        } else {
+            let (_, end) = banto_core::layout::title_columns(rect, &state.tile_label(&key));
+            (end, rect.right())
+        };
         let buttons_at = geometry
             .buttons()
             .iter()
             .filter(|button| button.key == key)
             .map(|button| button.rect.x)
             .min()
-            .unwrap_or(rect.right() - 1);
-        text_at(
-            buffer,
-            label_end + 1,
-            rect.y,
-            buttons_at - 1 - (label_end + 1),
-        )
-        .trim_matches(|c: char| c == ' ' || c == '\u{2500}')
-        .to_string()
+            .unwrap_or(edge - 1);
+        text_at(buffer, label + 1, rect.y, buttons_at - 1 - (label + 1))
+            .trim_matches(|c: char| c == ' ' || c == '\u{2500}')
+            .to_string()
     }
 
     #[test]
@@ -7991,34 +9102,42 @@ mod tests {
     }
 
     #[test]
-    fn at_the_default_collapsed_width_a_long_label_leaves_no_room_for_a_status() {
-        // All collapsed, terminal 120: the stack column is 36 wide, so the status
-        // gets 36 - 14 - the label's cells: `Claude · idle` for `worker-1` (8), the
-        // word alone for `実装 (worker-1)` (15), and nothing from 19 cells up, as
-        // for `レビュー (worker-11)` (20).
+    fn at_the_default_collapsed_width_a_long_label_leaves_room_only_for_what_is_left_of_the_status()
+    {
+        // All collapsed, terminal 140 (wide enough for the column to be its default,
+        // which it never is past the half of the area): the bench row is 42 wide (the column's 44
+        // less its border), a row has no corner, and the status's pieces get
+        // 42 - 6 for the buttons - 2 for its spaces - the label's cells. The
+        // product goes first, then the time, then the word:
+        // `worker-1` (10 with its margins) leaves 24, `12m · Claude · idle` is 19;
+        // `実装 (worker-1)` leaves 17, `12m · idle` is 10; the review name leaves 13
+        // and the doubled one 5, which is the word alone.
+        let twice = format!("{REVIEW}{REVIEW}");
         for (name, expected) in [
-            (None, "Claude \u{b7} idle"),
-            (Some(IMPLEMENTATION), "idle"),
-            (Some(REVIEW), ""),
+            (None, "12m \u{b7} Claude \u{b7} idle"),
+            (Some(IMPLEMENTATION), "12m \u{b7} idle"),
+            (Some(REVIEW), "12m \u{b7} idle"),
+            (Some(twice.as_str()), "idle"),
         ] {
-            let (mut state, mut app, brigade, tick) = labelled_pair(120, name);
+            let (mut state, mut app, brigade, tick) = labelled_pair(140, name);
             for id in [W1, W2] {
                 toggle_minimize_for_test_at(
                     &mut state,
                     &mut app,
                     &brigade,
                     &SessionKey::from_id(id),
-                    120,
+                    140,
                 );
             }
-            let buffer = render_at(&state, &app, 120, tick);
-            let (_, rect) = title_row(&state, &buffer, W1, 120);
+            let buffer = render_at(&state, &app, 140, tick);
+            let (_, rect) = title_row(&state, &buffer, W1, 140);
             assert_eq!(
                 rect.width,
-                banto_core::layout::DEFAULT_COLLAPSED_STACK_WIDTH
+                banto_core::layout::DEFAULT_COLLAPSED_STACK_WIDTH - 2,
+                "inside the bench's border"
             );
             assert_eq!(
-                status_segment(&state, &buffer, W1, 120),
+                status_segment(&state, &buffer, W1, 140),
                 expected,
                 "named {name:?}"
             );
@@ -8194,7 +9313,7 @@ mod tests {
         let mut cache = HashMap::new();
         terminal
             .draw(|frame| {
-                let _ = draw(frame, app, state, SystemTime::now(), tick, &mut cache);
+                let _ = draw(frame, app, state, test_clock(), tick, &mut cache);
             })
             .unwrap();
         terminal.backend().buffer().clone()
@@ -8316,11 +9435,10 @@ mod tests {
     }
 
     #[test]
-    fn a_degraded_stack_gives_a_collapsed_tile_three_two_or_one_row_and_never_loses_its_title_row()
-    {
-        // Workers collapsed on a 24-row terminal (23 stack rows): 7 get 3 or 4
-        // rows each, 11 get 2 or 3, 23 get 1.
-        for (workers, smallest) in [(5usize, 4u16), (7, 3), (11, 2), (23, 1)] {
+    fn a_crowded_bench_scrolls_and_every_row_it_draws_keeps_its_label_and_buttons() {
+        // Workers all collapsed on a 24-row terminal (23 column rows): the bench
+        // lists 21 of them between its borders, and hides the rest.
+        for (workers, shown) in [(5usize, 5usize), (21, 21), (22, 21), (23, 21)] {
             let (mut state, mut app, brigade) =
                 staged_brigade_of_workers_with_rows(workers, Vec::new());
             let area = Rect::new(0, 0, 120, 24);
@@ -8358,31 +9476,28 @@ mod tests {
             }
             let geometry = state.geometry(area);
             assert!(geometry.all_collapsed, "{workers} workers");
-            let heights: Vec<u16> = geometry.tiles[1..].iter().map(|(_, r)| r.height).collect();
-            assert_eq!(
-                *heights.iter().min().unwrap(),
-                smallest,
-                "{workers}: {heights:?}"
-            );
+            let visible: Vec<_> = geometry.tiles[1..]
+                .iter()
+                .filter(|(_, r)| !banto_core::layout::is_empty(*r))
+                .collect();
+            assert_eq!(visible.len(), shown, "{workers} workers");
             let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
             let mut cache = HashMap::new();
             terminal
                 .draw(|frame| {
-                    let _ = draw(frame, &app, &state, SystemTime::now(), now, &mut cache);
+                    let _ = draw(frame, &app, &state, test_clock(), now, &mut cache);
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer();
-            for (key, rect) in &geometry.tiles[1..] {
+            for (key, rect) in visible {
+                assert_eq!(rect.height, 1, "{workers} workers");
                 let title = text_at(buffer, rect.x, rect.y, rect.width);
                 assert!(
                     title.contains(" worker-"),
-                    "{workers} workers, {} rows: the title row of {} is {title:?}",
-                    rect.height,
+                    "{workers} workers: the row of {} is {title:?}",
                     key.as_str()
                 );
-                if rect.height >= 2 {
-                    assert!(title.contains("[S][+]"), "{title:?}");
-                }
+                assert!(title.contains("[S][+]"), "{title:?}");
             }
         }
     }
@@ -8465,7 +9580,11 @@ mod tests {
             .find(|(tile, _)| *tile == key)
             .map(|(_, rect)| *rect)
             .unwrap();
-        let (start, end) = banto_core::layout::title_columns(rect, &state.tile_label(&key));
+        let (start, end) = if geometry.is_collapsed(&key) {
+            banto_core::layout::row_title_columns(rect, &state.tile_label(&key))
+        } else {
+            banto_core::layout::title_columns(rect, &state.tile_label(&key))
+        };
         let buttons_at = geometry
             .buttons()
             .iter()
@@ -8482,22 +9601,18 @@ mod tests {
     }
 
     #[test]
-    fn every_unfocused_tile_label_is_a_slate_tab_and_its_status_has_no_background() {
-        // Focus on the list, so no tile is the focused one: the Director's tile,
-        // an open stack tile and a collapsed strip all go through the same label
-        // style. Worker 1 is Waiting, so its border is magenta; its label is
-        // slate all the same.
+    fn every_unfocused_open_tile_label_is_a_slate_tab_and_its_status_has_no_background() {
+        // Focus on the list, so no tile is the focused one: the Director's tile
+        // and an open stack tile go through the same label style. Worker 1 is
+        // Waiting, so its border is magenta; its label is slate all the same. A
+        // collapsed member's name is plain text and has a test of its own.
         let (mut state, mut app, brigade, now) =
             scene(160, [Activity::Busy, Activity::Waiting, Activity::Alive]);
         state.focus = Focus::Sidebar;
         let collapsed = SessionKey::from_id(W2);
         toggle_minimize_for_test(&mut state, &mut app, &brigade, &collapsed);
         let buffer = render_at(&state, &app, 160, now);
-        for (what, id) in [
-            ("the Director's tile", DIR),
-            ("an open stack tile", W1),
-            ("a collapsed strip", W2),
-        ] {
+        for (what, id) in [("the Director's tile", DIR), ("an open stack tile", W1)] {
             let (label, status) = label_and_status_cells(&state, &buffer, id, 160);
             assert!(label.len() >= 3, "{what}: a label with its padding");
             for (at, cell) in label.iter().enumerate() {
@@ -8625,7 +9740,7 @@ mod tests {
         assert!(state.attention_panes().contains(&key), "marked");
         assert_eq!(state.visible_waiting_count(), 1, "counted");
 
-        // The strip of the same pane says the same.
+        // The bench row of the same pane says the same.
         toggle_minimize_for_test(&mut state, &mut app, &brigade, &key);
         let buffer = render_at(&state, &app, 160, now);
         assert_eq!(
@@ -8649,9 +9764,11 @@ mod tests {
             now,
         );
         let buffer = render_at(&state, &app, 160, now);
+        // What it says of the pane is as before; the row adds the time its session
+        // was last written.
         assert_eq!(
             status_segment(&state, &buffer, W1, 160),
-            "Codex \u{b7} waiting"
+            "12m \u{b7} Codex \u{b7} waiting"
         );
         assert_eq!(state.visible_waiting_count(), 1);
     }
@@ -8776,7 +9893,7 @@ mod tests {
                 .geometry(Rect::new(0, 0, 160, 40))
                 .is_collapsed(&SessionKey::from_id(W1));
             let title = status_segment(state, &buffer, W1, 160);
-            // A collapsed tile's status is the same title row's.
+            // A collapsed member's status is the same title row's.
             let strip = collapsed.then(|| title.clone());
             (title, strip)
         };
@@ -8807,11 +9924,14 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, Cmd::RingHostBell { .. }))
         );
-        // The strip of the same pane says the same.
+        // The bench row of the same pane says the same, with the time its row adds.
         toggle_minimize_for_test(&mut state, &mut app, &brigade, &key);
-        assert_eq!(both(&state, &app).1.as_deref(), Some(claude_idle));
+        assert_eq!(
+            both(&state, &app).1.as_deref(),
+            Some(format!("12m \u{b7} {claude_idle}").as_str())
+        );
 
-        // The row goes: the kept report counts again, on the strip too.
+        // The row goes: the kept report counts again, on the bench row too.
         update(&mut state, &mut app, loaded(Vec::new()));
         assert_eq!(both(&state, &app).1.as_deref(), Some(waiting));
         assert!(state.attention_panes().contains(&key));
@@ -8821,7 +9941,10 @@ mod tests {
             ..test_row(W1, AgentKind::Codex)
         };
         update(&mut state, &mut app, loaded(vec![codex]));
-        assert_eq!(both(&state, &app).1.as_deref(), Some(waiting));
+        assert_eq!(
+            both(&state, &app).1.as_deref(),
+            Some(format!("12m \u{b7} {waiting}").as_str())
+        );
         assert_eq!(state.visible_waiting_count(), 1);
     }
 
@@ -8935,7 +10058,7 @@ mod tests {
                 .any(|cmd| matches!(cmd, Cmd::RingHostBell { .. })),
             "rung for"
         );
-        // The strip says the same once it is collapsed.
+        // The bench row says the same once it is collapsed.
         toggle_minimize_for_test(&mut state, &mut app, &brigade, &key);
         assert_eq!(title(&state, &app), "Claude \u{b7} waiting");
         // A tick that observed nothing leaves no word (the product it was
@@ -8993,7 +10116,7 @@ mod tests {
         let buffer = render_at(&state, &app, 160, now);
         assert_eq!(
             status_segment(&state, &buffer, W1, 160),
-            "Claude \u{b7} waiting"
+            "12m \u{b7} Claude \u{b7} waiting"
         );
     }
 
@@ -9064,12 +10187,12 @@ mod tests {
             )
         };
         let (text, colour) = status_row(&state, &app, "busy");
-        assert_eq!(text, "Codex \u{b7} busy");
+        assert_eq!(text, "12m \u{b7} Codex \u{b7} busy");
         assert_eq!(colour, banto_tui::view::activity_color(Activity::Busy));
 
         said(&mut state, &mut app, &brigade, W2, REPORT_BLOCKED, now);
         let (text, colour) = status_row(&state, &app, "waiting");
-        assert_eq!(text, "Codex \u{b7} waiting");
+        assert_eq!(text, "12m \u{b7} Codex \u{b7} waiting");
         assert_eq!(colour, WAITING_ACTIVITY_COLOR);
 
         said(
@@ -9083,7 +10206,7 @@ mod tests {
         // Nothing reported any more, and nothing read: no word. The sample the
         // shell takes next decides (the row's own "alive" never says it).
         let buffer = render_at(&state, &app, 160, now);
-        assert_eq!(status_segment(&state, &buffer, W2, 160), "Codex");
+        assert_eq!(status_segment(&state, &buffer, W2, 160), "12m \u{b7} Codex");
         sampled(
             &mut state,
             &mut app,
@@ -9091,11 +10214,14 @@ mod tests {
             &[(W2, Quiescence::Idle)],
             now,
         );
-        assert_eq!(status_row(&state, &app, "idle").0, "Codex \u{b7} idle");
+        assert_eq!(
+            status_row(&state, &app, "idle").0,
+            "12m \u{b7} Codex \u{b7} idle"
+        );
     }
 
     #[test]
-    fn a_collapsed_tile_is_a_title_row_and_two_body_rows_and_shows_waiting() {
+    fn a_collapsed_member_is_one_bench_row_that_shows_waiting() {
         use banto_core::input::{MouseButton, MouseEventKind};
         let mut waiting = test_row("new-worker::1::worker-1", AgentKind::ClaudeCode);
         waiting.activity = Activity::Waiting;
@@ -9138,40 +10264,24 @@ mod tests {
         let geometry = state.geometry(area);
         let strip = geometry.tiles[1].1;
         assert!(geometry.is_collapsed(&geometry.tiles[1].0));
-        assert_eq!(strip.height, banto_core::engine::COLLAPSED_TILE_HEIGHT);
+        assert_eq!(strip.height, 1, "one row of the bench");
 
         let buffer = render(&state, &app);
-        // Title row: the label, then the buttons ending before the corner.
-        assert_eq!(text_at(&buffer, strip.x + 1, strip.y, 10), " worker-1 ");
-        let right = strip.x + strip.width - 1;
+        // The label, then the buttons ending at the row's last cell: a bench row
+        // has no corner to stop short of.
+        assert_eq!(text_at(&buffer, strip.x, strip.y, 10), " worker-1 ");
+        let right = strip.x + strip.width;
         assert_eq!(text_at(&buffer, right - 6, strip.y, 6), "[S][+]");
         // The status is on that same row: the activity word, in the waiting
-        // colour, and the agent before it, which a 42-column tile has room for.
+        // colour, and the agent before it.
         assert_eq!(
             status_segment(&state, &buffer, W1, 120),
-            "Claude \u{b7} waiting"
+            "12m \u{b7} Claude \u{b7} waiting"
         );
         assert_eq!(
             word_colour(&state, &buffer, W1, 120, "waiting"),
             WAITING_ACTIVITY_COLOR
         );
-        // The two body rows are the messages, blank here, and then the border.
-        for y in [strip.y + 1, strip.y + 2] {
-            assert_eq!(text_at(&buffer, strip.x + 1, y, 30).trim_end(), "");
-        }
-        // A tile waiting for the operator is the one case he must not miss:
-        // the collapsed tile's border shows it.
-        for (x, y) in [
-            (strip.x, strip.y + 2),
-            (strip.x + 7, strip.y + strip.height - 1),
-            (right, strip.y + 2),
-        ] {
-            assert_eq!(
-                buffer[(x, y)].fg,
-                WAITING_ACTIVITY_COLOR,
-                "border cell ({x},{y})"
-            );
-        }
 
         // The expanded tile beside it: its buttons say [_], its [S] is plain
         // until it is soloed, then reversed.
@@ -9208,7 +10318,7 @@ mod tests {
         assert_eq!(text_at(&soloed, w2_right - 3, w2.y, 3), "[_]");
     }
 
-    // --- message glances: store -> gate -> Event -> state -> strip ---------------
+    // --- message glances: store -> gate -> Event -> state ---------------
 
     #[test]
     fn the_gate_reads_a_member_once_then_again_only_when_a_message_is_appended() {
@@ -9349,7 +10459,7 @@ mod tests {
     }
 
     #[test]
-    fn a_member_with_unseen_mail_has_its_inbound_glance_read_every_tick_whatever_the_ids_say() {
+    fn a_member_with_unseen_mail_has_its_glance_read_every_tick_whatever_the_ids_say() {
         let store = Store::open_in_memory().unwrap();
         let brigade = store.create_brigade("cell").unwrap();
         let send = |from: &str, to_role, body: &str| {
@@ -9375,20 +10485,17 @@ mod tests {
             first.inbound.as_ref().map(|g| g.line.as_str()),
             Some("first")
         );
-        assert_eq!(first.sent.as_ref().map(|g| g.line.as_str()), Some("reply"));
 
         // The very same newest id: nothing unseen, the gate still skips...
         assert_eq!(read(&mut gate, false), None);
-        // ...but with unseen mail the inbound half is read again, and picks up
-        // a message the stale `newest` does not know about.
+        // ...but with unseen mail the glance is read again, and picks up a
+        // message the stale `newest` does not know about.
         send("director", BrigadeRole::Worker, "landed just now");
         let again = read(&mut gate, true).expect("unseen mail: read, ids equal or not");
         assert_eq!(
             again.inbound.as_ref().map(|g| g.line.as_str()),
             Some("landed just now")
         );
-        // The sent half came from what the gate kept, not from a second query.
-        assert_eq!(again.sent, first.sent);
         // And it is still skipped once nothing is unseen. (The stale id: a
         // message that landed mid-gather is read next tick, when the id moves.)
         assert_eq!(read(&mut gate, false), None);
@@ -10167,24 +11274,21 @@ mod tests {
         // `staged_worker` queued "hi" from worker-1 to the Director.
         let worker_glance = worker.glance.as_ref().expect("first read");
         assert_eq!(
-            worker_glance.sent.as_ref().map(|g| g.line.as_str()),
-            Some("hi")
+            worker_glance.inbound, None,
+            "what a member sent is not part of its glance"
         );
-        assert_eq!(worker_glance.inbound, None);
         let director_glance = director.glance.as_ref().expect("first read");
         assert_eq!(
             director_glance.inbound.as_ref().map(|g| g.line.as_str()),
             Some("hi")
         );
-        assert_eq!(director_glance.sent, None);
         assert!(
             worker.agent.is_some(),
             "the resolved product travels with it"
         );
 
         // The next tick with no new message reads nothing for a member with
-        // nothing unseen, and the inbound half again for the Director, whose
-        // mail is still unread (and whose sent half is what the gate kept).
+        // nothing unseen, and again for the Director, whose mail is still unread.
         let quiet = gather(&mut gate);
         assert!(
             quiet
@@ -10340,112 +11444,45 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_tiles_message_rows_come_through_an_observation_and_clip_by_width() {
-        use banto_core::input::{MouseButton, MouseEventKind};
+    fn a_workers_title_row_names_the_product_the_relay_resolved_when_the_list_has_no_row_for_it() {
         let (mut state, mut app, brigade) = staged_brigade_of_two_workers();
-        let area = Rect::new(0, 0, 120, 40);
-        let key = SessionKey::from_id("new-worker::1::worker-1");
-        let observation = |glance: Option<MemberGlance>, agent| RelayObservation {
-            unseen_batch: Default::default(),
-            brigade_id: 1,
-            token: "worker-1".to_string(),
-            key: key.clone(),
-            wake_pending: false,
-            has_unseen: false,
-            is_idle_this_tick: None,
-            agent,
-            live: None,
-            glance,
-            briefed_since_launch: None,
-        };
-        let now_ms = i64::try_from(
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_millis(),
-        )
-        .unwrap();
+        let key = SessionKey::from_id(W1);
         engine::update(
             &mut state,
             &mut app,
             &brigade,
             Event::Tick {
-                relay: vec![observation(
-                    Some(MemberGlance {
-                        inbound: Some(MessageGlance {
-                            created_at_ms: now_ms - 5 * 60 * 1000,
-                            line: "run the whole suite and report".to_string(),
-                            from_token: Some("director".to_string()),
-                        }),
-                        sent: Some(MessageGlance {
-                            created_at_ms: now_ms,
-                            line: "\u{30c6}\u{30b9}\u{30c8}".repeat(40),
-                            from_token: Some("worker-1".to_string()),
-                        }),
-                    }),
-                    Some(AgentKind::Codex),
-                )],
+                relay: vec![RelayObservation {
+                    unseen_batch: Default::default(),
+                    brigade_id: 1,
+                    token: "worker-1".to_string(),
+                    key: key.clone(),
+                    wake_pending: false,
+                    has_unseen: false,
+                    is_idle_this_tick: None,
+                    agent: Some(AgentKind::Codex),
+                    live: None,
+                    glance: None,
+                    briefed_since_launch: None,
+                }],
                 brigades: Vec::new(),
             },
             Instant::now(),
         );
-        let minimize = state
-            .geometry(area)
-            .buttons()
-            .iter()
-            .find(|b| b.key == key && b.kind == ButtonKind::Minimize)
-            .cloned()
-            .unwrap();
-        mouse(
-            &mut state,
-            &mut app,
-            &brigade,
-            MouseEventKind::Down(MouseButton::Left),
-            minimize.rect.x,
-            minimize.rect.y,
-        );
-        let strip = state.geometry(area).tiles[1].1;
-        let inner = strip.width - 2;
 
+        // An open tile: the product and no word, since the pane has said nothing.
         let buffer = render(&state, &app);
-
-        // The title row says what is known of a pane the list has no row for and
-        // that has written nothing: the product the relay resolved, and no word.
+        assert!(!state.geometry(Rect::new(0, 0, 120, 40)).is_collapsed(&key));
         assert_eq!(status_segment(&state, &buffer, W1, 120), "Codex");
-        // The two body rows are the messages, the first row the inbound one.
-        let inbound = text_at(&buffer, strip.x + 1, strip.y + 1, inner);
-        assert!(
-            inbound.starts_with("\u{2190} 5m run the whole suite and report"),
-            "{inbound:?}"
-        );
-        let sent = text_at(&buffer, strip.x + 1, strip.y + 2, inner);
-        // A wide character's second cell reads as a space in the buffer.
-        let compact: String = sent.chars().filter(|c| *c != ' ').collect();
-        assert!(
-            compact.starts_with("\u{2192}now\u{30c6}\u{30b9}\u{30c8}"),
-            "{sent:?}"
-        );
-        // Wide text is cut by display width at the content edge, ellipsis
-        // included, and nothing spills onto the border.
-        assert!(compact.ends_with('\u{2026}'), "{sent:?}");
-        let right = strip.x + strip.width - 1;
-        assert_eq!(buffer[(right, strip.y + 2)].symbol(), "\u{2502}");
 
-        // An observation that re-read nothing leaves the rows as they are.
-        engine::update(
-            &mut state,
-            &mut app,
-            &brigade,
-            Event::Tick {
-                relay: vec![observation(None, None)],
-                brigades: Vec::new(),
-            },
-            Instant::now(),
-        );
+        // The same member as a bench row: the same status, from the same facts.
+        toggle_minimize_for_test_at(&mut state, &mut app, &brigade, &key, 120);
+        assert!(state.geometry(Rect::new(0, 0, 120, 40)).is_collapsed(&key));
         let buffer = render(&state, &app);
-        assert!(
-            text_at(&buffer, strip.x + 1, strip.y + 1, 20).starts_with("\u{2190} 5m run the whole")
-        );
+        assert_eq!(status_segment(&state, &buffer, W1, 120), "Codex");
+
+        // A Worker the relay resolved nothing for says nothing of a product.
+        assert_eq!(status_segment(&state, &buffer, W2, 120), "");
     }
 
     #[test]
@@ -10498,7 +11535,8 @@ mod tests {
         assert_eq!(text_at(&after, right - 3, master.y, 3), "[S]");
         // Soloing the master collapsed every stack tile: their buttons read [+].
         let stack = state.geometry(area).tiles[1].1;
-        let stack_right = stack.x + stack.width - 1;
+        // A bench row has no corner, so its buttons end at its last cell.
+        let stack_right = stack.x + stack.width;
         assert_eq!(text_at(&after, stack_right - 3, stack.y, 3), "[+]");
     }
 
@@ -10792,7 +11830,7 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_tile_shows_no_output_age_however_long_the_pane_has_been_quiet() {
+    fn a_collapsed_tile_shows_when_its_session_was_written_not_how_long_its_pane_has_been_quiet() {
         let (mut state, mut app, brigade, now) =
             scene(120, [Activity::Alive, Activity::Alive, Activity::Alive]);
         toggle_minimize_for_test_at(
@@ -10806,7 +11844,7 @@ mod tests {
             let buffer = render_at(&state, &app, 120, now + Duration::from_secs(quiet));
             assert_eq!(
                 status_segment(&state, &buffer, W1, 120),
-                "Claude \u{b7} idle",
+                "12m \u{b7} Claude \u{b7} idle",
                 "{quiet}s after the pane wrote"
             );
         }
@@ -14744,6 +15782,12 @@ mod tests {
     /// discovered" fact `gather_relay_observations` resolves a member's
     /// product from, mirroring how `session::rows_from_metas` would have
     /// built it.
+    /// The clock the drawing tests draw by: twelve minutes after the epoch the
+    /// rows' `mtime` is, so a bench row reads `12m` whatever day the test runs.
+    fn test_clock() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(12 * 60)
+    }
+
     fn test_row(id: &str, agent: AgentKind) -> SessionRow {
         SessionRow {
             id: id.to_string(),

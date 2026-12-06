@@ -2698,8 +2698,8 @@ impl App {
     ///
     /// Reads `rows`, not `base_rows`, so the activity it returns is the one the
     /// list shows, with what a hosted pane has said about itself laid over
-    /// ([`Self::set_reported_activity`]). The collapsed tile's strip draws its
-    /// activity from this row, and reading the raw one showed a Codex Worker
+    /// ([`Self::set_reported_activity`]). A collapsed member's row of the
+    /// bench draws its activity from this row, and reading the raw one showed a Codex Worker
     /// that reported `working` as plain "alive".
     pub fn row_for_id(&self, id: &str) -> Option<&SessionRow> {
         self.row_index.get(id).map(|&at| &self.rows[at])

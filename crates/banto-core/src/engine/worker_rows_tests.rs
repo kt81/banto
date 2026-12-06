@@ -195,7 +195,7 @@ fn a_row_a_tool_wrote_is_created_with_its_own_values_and_enters_collapsed_at_the
     );
     assert!(
         scene.state.brigade_layouts[&1].minimized.contains(THIRD),
-        "the strip exists before the pane does"
+        "the bench row exists before the pane does"
     );
 
     scene.settle(cmds, Arrival::InOrder);

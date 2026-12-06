@@ -1,5 +1,7 @@
 # Decision (2026-11-13): quitting asks about what could be lost; a quiet brigade rings
 
+*Status (2026-12-06): item 10’s four-row collapsed tiles are superseded by [the bench decision](decision-2026-12-06-a-crowded-stack-becomes-a-bench.md). Bench rows show the list row’s time since last write; this differs from the PTY output time removed from tile titles in item 11.*
+
 Three decisions about when banto speaks up, and nine steps that followed them
 (4 to 12). What each one does is written in "The emporium: hosted panes"; this
 entry keeps what was decided, why, and what was turned down, and names where the

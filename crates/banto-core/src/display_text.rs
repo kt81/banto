@@ -6,7 +6,7 @@
 //! characters, and a title is whatever the agent or the provider stored — the
 //! providers fold its whitespace and nothing more. So every such text is
 //! reduced here, once, before it is cut to width or interpolated into a status
-//! or a strip, and nowhere else decides what is "safe".
+//! or a title row, and nowhere else decides what is "safe".
 
 use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;

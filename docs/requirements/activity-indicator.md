@@ -21,7 +21,7 @@ This is the display of the session list (the list row and its dot, `banto list`'
 tags, and through the display decision `displayed_activity` the counts and marks;
 `banto_core::model::Activity`). A tile's word is a separate decision, `pane_word`,
 which says busy, waiting or idle and never "alive" ("The emporium: hosted panes",
-the strip and title paragraph). One more step applies to the list for the sessions
+the bench and title paragraphs). One more step applies to the list for the sessions
 banto itself hosts: a row of such a session whose own activity says there is no live
 process (step 5, dormant) is shown as live (`Alive`) while the pane lasts
 (`App::set_hosted_ids`), since the process is the one banto started; the Codex check

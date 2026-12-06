@@ -7,7 +7,7 @@
 //! - [`render_modal`] rendering `Modal` as a centered overlay
 //! - [`paint`] `vt100` screen -> ratatui buffer cells (the emporium's panes)
 //! - [`view`] the shared session-list / summary panel widgets
-//! - [`strip`] the body of a collapsed stack tile, from a plain data struct
+//! - [`strip`] the status a tile's title row and a bench row carry, from a plain data struct
 //! - [`hints`] the emporium's status-bar key hints, as text
 //! - [`text`] column-aware text truncation, shared by `render_modal`/`view`
 

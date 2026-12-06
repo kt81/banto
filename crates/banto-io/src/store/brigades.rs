@@ -588,7 +588,7 @@ impl Store {
     /// the limit below the brigade's size does not make an empty request an error.
     ///
     /// The rows are written with `minimized = 1`: a Worker made this way appears
-    /// as a collapsed strip and not as a tile that takes space from the pane the
+    /// as a row of the bench and not as a tile that takes space from the pane the
     /// operator is reading. Nothing reads it back here; the UI reads it from the
     /// layout the first time it makes the pane (`Self::brigade_layout`). A Worker
     /// the operator adds is not written this way.
@@ -1442,7 +1442,7 @@ impl Store {
     /// matching message is past the cursor, and the newest matching message
     /// has an id at least as large, so it is past the cursor too — it is
     /// *the* newest unread one. Once everything is read this is the newest
-    /// read one, which is what the collapsed tile shows.
+    /// read one, which is what a nudge that repeats itself quotes.
     ///
     /// Only messages past the member's own `joined_after_id` count: mail queued
     /// before it joined is not mail it could ever receive (delivery starts at
@@ -1450,8 +1450,8 @@ impl Store {
     /// A token with no member row, or a row from before that column, has no
     /// bound.
     ///
-    /// Read-only and never touches the read cursor: what the operator glances
-    /// at on a collapsed tile must not count as the member having read it.
+    /// Read-only and never touches the read cursor: looking at a message here
+    /// must not count as the member having read it.
     pub fn latest_inbound_glance(
         &self,
         brigade_id: BrigadeId,
@@ -1459,8 +1459,7 @@ impl Store {
         recipient_role: BrigadeRole,
     ) -> Result<Option<MessageGlance>, StoreError> {
         self.glance(
-            "SELECT substr(ltrim(body, char(9, 10, 11, 12, 13, 32)), 1, ?4), created_at_ms,
-                    from_session
+            "SELECT substr(ltrim(body, char(9, 10, 11, 12, 13, 32)), 1, ?4), from_session
              FROM brigade_messages
              WHERE brigade_id = ?1 AND to_role = ?2
                AND (to_member IS NULL OR to_member = ?3)
@@ -1473,28 +1472,6 @@ impl Store {
                 member_token,
                 GLANCE_READ_CHARS
             ],
-        )
-    }
-
-    /// The newest message `member_token` sent in `brigade_id`, reduced to a
-    /// one-line glance. Read-only. Bounded by the member's `joined_after_id`
-    /// like [`Self::latest_inbound_glance`]: a sender is identified only by its
-    /// token, and the Goinkyo's is reused, so what an earlier holder of the
-    /// token sent is not this member's.
-    pub fn latest_sent_glance(
-        &self,
-        brigade_id: BrigadeId,
-        member_token: &str,
-    ) -> Result<Option<MessageGlance>, StoreError> {
-        self.glance(
-            "SELECT substr(ltrim(body, char(9, 10, 11, 12, 13, 32)), 1, ?3), created_at_ms,
-                    from_session
-             FROM brigade_messages
-             WHERE brigade_id = ?1 AND from_session = ?2
-               AND id > COALESCE((SELECT joined_after_id FROM brigade_members
-                                  WHERE brigade_id = ?1 AND member_token = ?2), 0)
-             ORDER BY id DESC LIMIT 1",
-            params![brigade_id, member_token, GLANCE_READ_CHARS],
         )
     }
 
@@ -1519,15 +1496,10 @@ impl Store {
         let row = self
             .conn
             .query_row(sql, params, |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .optional()?;
-        Ok(row.map(|(body, created_at_ms, from_token)| MessageGlance {
-            created_at_ms,
+        Ok(row.map(|(body, from_token)| MessageGlance {
             line: glance_line(&body),
             from_token: Some(from_token),
         }))
@@ -1843,18 +1815,18 @@ const MAX_STORED_RANK: u32 = 10_000;
 /// nothing (control or format characters only), which yields a blank glance.
 const GLANCE_READ_CHARS: i64 = 4096;
 
-/// The longest a glance line is cut to, in characters. The drawing clips by
-/// display width on top of this.
+/// The longest a glance line is cut to, in characters.
 const GLANCE_LINE_CHARS: usize = 200;
 
-/// A message body reduced to one line for a collapsed tile: its first
+/// A message body reduced to one line, the one a nudge quotes: its first
 /// non-empty line, with control characters and Unicode format characters
 /// removed (a tab counts as a space) and surrounding whitespace trimmed, cut
 /// to [`GLANCE_LINE_CHARS`] characters. Done where the text leaves the store,
 /// so nothing a member wrote — an escape sequence, a stray newline, a bidi
-/// override that would reorder the row, zero-width padding — can steer how
-/// the strip is drawn. The reduction itself is `banto_core::display_text::display_safe`,
-/// the one policy for text someone else wrote.
+/// override that would reorder the line, zero-width padding — can break the
+/// status line that quotes it. The reduction itself is
+/// `banto_core::display_text::display_safe`, the one policy for text someone
+/// else wrote.
 pub fn glance_line(body: &str) -> String {
     body.split('\n')
         .map(|line| display_safe(line).trim().to_string())
@@ -5545,7 +5517,7 @@ mod tests {
     }
 
     #[test]
-    fn the_inbound_glance_names_its_sender_and_the_sent_glance_the_member_itself() {
+    fn the_inbound_glance_names_its_sender() {
         let store = Store::open_in_memory().unwrap();
         let br = store.create_brigade("a").unwrap();
         store
@@ -5586,8 +5558,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(to_director.from_token.as_deref(), Some("worker-1"));
-        let sent = store.latest_sent_glance(br, "worker-1").unwrap().unwrap();
-        assert_eq!(sent.from_token.as_deref(), Some("worker-1"));
     }
 
     #[test]
@@ -5689,46 +5659,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sent_glance_is_the_newest_message_that_member_sent_in_that_brigade() {
-        let store = Store::open_in_memory().unwrap();
-        let a = store.create_brigade("a").unwrap();
-        let b = store.create_brigade("b").unwrap();
-        store
-            .enqueue_brigade_message(a, "worker-1", BrigadeRole::Director, None, "first")
-            .unwrap();
-        store
-            .enqueue_brigade_message(a, "worker-2", BrigadeRole::Director, None, "from two")
-            .unwrap();
-        store
-            .enqueue_brigade_message(a, "worker-1", BrigadeRole::Director, None, "second")
-            .unwrap();
-        store
-            .enqueue_brigade_message(b, "worker-1", BrigadeRole::Director, None, "other brigade")
-            .unwrap();
-        store
-            .enqueue_brigade_message(a, "director", BrigadeRole::Worker, None, "to them")
-            .unwrap();
-
-        assert_eq!(
-            line_of(store.latest_sent_glance(a, "worker-1").unwrap()),
-            Some("second".to_string())
-        );
-        assert_eq!(
-            line_of(store.latest_sent_glance(a, "worker-2").unwrap()),
-            Some("from two".to_string())
-        );
-        assert_eq!(
-            line_of(store.latest_sent_glance(b, "worker-1").unwrap()),
-            Some("other brigade".to_string())
-        );
-        assert_eq!(store.latest_sent_glance(a, "worker-3").unwrap(), None);
-        assert_eq!(
-            line_of(store.latest_sent_glance(a, "director").unwrap()),
-            Some("to them".to_string())
-        );
-    }
-
-    #[test]
     fn a_new_members_inbound_glance_skips_mail_queued_before_it_joined() {
         let mut store = Store::open_in_memory().unwrap();
         let br = store.create_brigade("cell").unwrap();
@@ -5758,41 +5688,6 @@ mod tests {
                     .unwrap()
             ),
             Some("for you".to_string())
-        );
-    }
-
-    #[test]
-    fn a_replaced_goinkyo_does_not_show_the_previous_ones_sent_line() {
-        let mut store = Store::open_in_memory().unwrap();
-        let br = store.create_brigade("cell").unwrap();
-        store
-            .add_brigade_member(br, "goinkyo", BrigadeRole::Goinkyo, None)
-            .unwrap();
-        store
-            .enqueue_brigade_message(br, "goinkyo", BrigadeRole::Director, None, "my verdict")
-            .unwrap();
-        assert_eq!(
-            line_of(store.latest_sent_glance(br, "goinkyo").unwrap()),
-            Some("my verdict".to_string()),
-            "the first Goinkyo's own line shows for it"
-        );
-
-        assert!(store.dismiss_worker(br, "goinkyo").unwrap());
-        store
-            .add_brigade_member(br, "goinkyo", BrigadeRole::Goinkyo, None)
-            .unwrap();
-
-        assert_eq!(
-            store.latest_sent_glance(br, "goinkyo").unwrap(),
-            None,
-            "the token is reused, the member is not: it has sent nothing yet"
-        );
-        store
-            .enqueue_brigade_message(br, "goinkyo", BrigadeRole::Director, None, "second opinion")
-            .unwrap();
-        assert_eq!(
-            line_of(store.latest_sent_glance(br, "goinkyo").unwrap()),
-            Some("second opinion".to_string())
         );
     }
 
@@ -5847,24 +5742,6 @@ mod tests {
     }
 
     #[test]
-    fn a_glance_carries_when_the_message_was_queued() {
-        let store = Store::open_in_memory().unwrap();
-        let br = store.create_brigade("a").unwrap();
-        let before = system_time_to_unix_ms(SystemTime::now());
-        store
-            .enqueue_brigade_message(br, "director", BrigadeRole::Worker, None, "hi")
-            .unwrap();
-        let after = system_time_to_unix_ms(SystemTime::now());
-
-        let glance = store
-            .latest_inbound_glance(br, "worker-1", BrigadeRole::Worker)
-            .unwrap()
-            .unwrap();
-
-        assert!((before..=after).contains(&glance.created_at_ms));
-    }
-
-    #[test]
     fn reading_a_glance_never_advances_the_cursor() {
         let mut store = Store::open_in_memory().unwrap();
         let br = store.create_brigade("a").unwrap();
@@ -5879,7 +5756,6 @@ mod tests {
             store
                 .latest_inbound_glance(br, "worker-1", BrigadeRole::Worker)
                 .unwrap();
-            store.latest_sent_glance(br, "director").unwrap();
         }
 
         assert!(
@@ -6009,24 +5885,13 @@ mod tests {
         store
             .enqueue_brigade_message(br, "director", BrigadeRole::Worker, None, &body)
             .unwrap();
-        store
-            .enqueue_brigade_message(
-                br,
-                "worker-1",
-                BrigadeRole::Director,
-                None,
-                &format!("{lead}reply line"),
-            )
-            .unwrap();
 
         let inbound = store
             .latest_inbound_glance(br, "worker-1", BrigadeRole::Worker)
             .unwrap()
             .unwrap();
-        let sent = store.latest_sent_glance(br, "worker-1").unwrap().unwrap();
 
         assert_eq!(inbound.line, "the headline");
-        assert_eq!(sent.line, "reply line");
     }
 
     #[test]
@@ -6046,8 +5911,8 @@ mod tests {
         assert_eq!(glance.line, "headline");
     }
 
-    /// Throwaway measurement, not a check: what the two glance reads add to
-    /// one relay tick for three members on a store of a few thousand messages
+    /// Throwaway measurement, not a check: what the glance read adds to one
+    /// relay tick for three members on a store of a few thousand messages
     /// across several brigades. Synthetic data only. Run with
     /// `cargo test -p banto-io --release glance_cost -- --ignored --nocapture`.
     #[test]
@@ -6090,19 +5955,9 @@ mod tests {
         for _ in 0..ticks {
             for (br, token, role) in members {
                 std::hint::black_box(store.latest_inbound_glance(br, token, role).unwrap());
-                std::hint::black_box(store.latest_sent_glance(br, token).unwrap());
             }
         }
         let per_tick = start.elapsed() / ticks;
-        // What the relay adds per tick for a member with unseen mail: its
-        // inbound half only (the sent half is kept by the gate).
-        let start = std::time::Instant::now();
-        for _ in 0..ticks {
-            for (br, token, role) in members {
-                std::hint::black_box(store.latest_inbound_glance(br, token, role).unwrap());
-            }
-        }
-        let inbound_only = start.elapsed() / ticks;
         let start = std::time::Instant::now();
         for _ in 0..ticks {
             std::hint::black_box(store.max_brigade_message_id().unwrap());
@@ -6116,12 +5971,10 @@ mod tests {
                     .latest_inbound_glance(brigades[3], "worker-9", BrigadeRole::Goinkyo)
                     .unwrap(),
             );
-            std::hint::black_box(store.latest_sent_glance(brigades[3], "worker-9").unwrap());
         }
         let never = start.elapsed() / ticks;
         println!(
             "glance reads, 6000 messages / 6 brigades: 3 members {per_tick:?} per tick; \
-             inbound half only, 3 members {inbound_only:?}; \
              one never-matching member {never:?}; MAX(id) gate {gate:?}"
         );
     }

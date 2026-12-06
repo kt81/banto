@@ -3,12 +3,10 @@
 //! reads nothing from the engine, so what it can show is exactly what
 //! [`StripData`] carries.
 //!
-//! Two parts, one for each place a tile has room. The status — agent, activity
-//! word — is one row of the tile's TITLE, for every tile, collapsed
-//! or not ([`title_status_parts`], [`render_title_status`]). The body of a
-//! collapsed tile ([`render_strip`]) is the two rows under that title: the last
-//! message the member was sent and the last it sent (`← 5m run the tests`,
-//! `→ now done, see the diff`).
+//! The status — agent, activity word — is one row for every member, an open
+//! tile's TITLE ([`title_status_parts`], [`render_title_status`]) or a collapsed
+//! member's row of the bench, which adds the time since the session was last
+//! written ([`bench_status_parts`], [`render_bench_status`]).
 //! The colours are the session list's own (`view::activity_color`,
 //! `view::agent_label_color`), shared rather than copied, so a tile and the
 //! sidebar dot cannot drift apart.
@@ -23,20 +21,14 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use unicode_width::UnicodeWidthStr;
 
-use crate::text::truncate_to_width;
 use crate::view::{activity_color, activity_word, agent_label_color};
 
 /// What a staged tile shows about its pane. Every field is optional: a member
-/// with no session row yet may have no agent or activity. The agent and activity
-/// are the title's status; the two messages are the collapsed body's rows.
+/// with no session row yet may have no agent or activity.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StripData {
     pub agent: Option<AgentKind>,
     pub activity: Option<Activity>,
-    /// The newest message addressed to the member (first body row).
-    pub inbound: Option<StripMessage>,
-    /// The newest message the member sent (second body row).
-    pub sent: Option<StripMessage>,
     /// The Director's brigade has an open request for the operator's decision:
     /// the fixed tag ([`REQUEST_TAG`]) is drawn on the title row after the status
     /// ([`title_request_parts`]). Only a Director's tile has one.
@@ -47,82 +39,21 @@ pub struct StripData {
     pub background: bool,
 }
 
-/// One message as a strip row shows it: when, and its first line (already
-/// reduced where it left the store; this only clips it to the row).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StripMessage {
-    pub at: SystemTime,
-    pub text: String,
-}
-
 const SEPARATOR: &str = " \u{b7} ";
 
 /// The mark a tile draws after `idle` while a background command of the session is
 /// still running.
 pub const BACKGROUND_MARK: &str = "bg";
 
-/// Draw the collapsed body's rows into `area` (the tile's content area: no
-/// border): the last message received on the first row, the last sent on the
-/// second. The status is not here; it is the title's. `now` is the clock the
-/// messages' ages are measured against.
-pub fn render_strip(buffer: &mut Buffer, area: Rect, data: &StripData, now: SystemTime) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    for (offset, arrow, message) in [(0, "\u{2190}", &data.inbound), (1, "\u{2192}", &data.sent)] {
-        if offset < area.height
-            && let Some(message) = message
-        {
-            let row = Rect {
-                y: area.y + offset,
-                height: 1,
-                ..area
-            };
-            render_message_row(buffer, row, arrow, message, now);
-        }
-    }
-}
-
-/// `<arrow> <age> <first line>`, the line clipped by display width to what
-/// is left of the row. A row with no message is left blank.
-fn render_message_row(
-    buffer: &mut Buffer,
-    row: Rect,
-    arrow: &str,
-    message: &StripMessage,
-    now: SystemTime,
-) {
-    let age = humanize_age_compact(message.at, now);
-    let prefix = format!("{arrow} {age} ");
-    let prefix_width = prefix.width() as u16;
-    buffer.set_stringn(
-        row.x,
-        row.y,
-        &prefix,
-        usize::from(row.width),
-        Style::default().fg(Color::DarkGray),
-    );
-    if prefix_width < row.width {
-        let room = row.width - prefix_width;
-        buffer.set_stringn(
-            row.x + prefix_width,
-            row.y,
-            truncate_to_width(&message.text, room),
-            usize::from(room),
-            Style::default(),
-        );
-    }
-}
-
 /// One coloured piece of the title status.
 type Part = Option<(String, Color)>;
 
-/// The status a tile's title row carries, for every tile, collapsed or not:
-/// agent label, then activity word, in the list's own words and colours (busy,
-/// waiting, idle), from the same [`StripData`] — so one decision, drawn in one
-/// place, whatever the tile's state. A session whose turn has ended with a
-/// background command still running reads `idle · bg` ([`BACKGROUND_MARK`])
-/// where the word is.
+/// The status an open tile's title row carries: agent label, then activity
+/// word, in the list's own words and colours (busy, waiting, idle), from the
+/// same [`StripData`] as a bench row's ([`bench_status_parts`]), so the product
+/// and the word are decided once whatever the tile's state. A session whose
+/// turn has ended with a background command still running reads `idle · bg`
+/// ([`BACKGROUND_MARK`]) where the word is.
 ///
 /// As `room` cells run out the agent label goes first (`idle`), then everything:
 /// never half a word, and never the word without its mark. A pane with no
@@ -142,10 +73,12 @@ pub fn title_status_parts(data: &StripData, room: usize) -> Vec<(String, Color)>
 /// and the status beside a request ([`title_request_parts`]) shed the same way.
 /// The mark is never a step of its own: it is kept exactly when the word is.
 ///
-/// There is no output age here, on purpose. It was dropped at the operator's
-/// request, and the reason once given for keeping it (that for Codex it was the
-/// only liveness signal) lapsed when a Codex tile got a word from the pane's own
-/// report; do not add it back for Codex (item 11 of
+/// There is no age here, on purpose: a tile's title row says what the pane is
+/// doing now, and how long ago the session was last written is what a bench row
+/// adds ([`bench_status_parts`]). What was removed from the title row on
+/// 2026-11-22 was the age of the pane's *output*, which was kept for Codex as its
+/// only liveness signal until a Codex tile got a word from the pane's own report;
+/// do not add that one back (item 11 of
 /// `docs/requirements/decision-2026-11-13-quitting-asks-about-what-could-be-lost-a-quiet-brigade-rings.md`).
 fn status_ladder(data: &StripData) -> Vec<Vec<(String, Color)>> {
     let agent: Part = data
@@ -182,6 +115,147 @@ fn status_ladder(data: &StripData) -> Vec<Vec<(String, Color)>> {
 
 fn parts_width(parts: &[(String, Color)]) -> usize {
     parts.iter().map(|(text, _)| text.width()).sum()
+}
+
+/// What a bench row's status can lose as the column narrows, in the order it is
+/// lost: the product first, then the time, then the state word. The name is not
+/// here because it is never lost. The one place the order is written, so a
+/// change of it is one line.
+const BENCH_DROP_ORDER: [BenchPiece; 3] = [BenchPiece::Product, BenchPiece::Age, BenchPiece::State];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BenchPiece {
+    Product,
+    Age,
+    State,
+}
+
+/// The width the time counts for when a row decides what fits, whatever it reads
+/// now (`now`, `5m`, `12m` are 3, 2 and 3 cells). Without it the time would come
+/// and go as the clock moved from `9m` to `10m`, and the product beside it with
+/// it. A time wider than this (`104w`) counts for its own width.
+const AGE_FIT_WIDTH: usize = 3;
+
+/// One piece of a bench row's status: what is drawn and the cells it counts for
+/// when deciding whether it fits, which is not always the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BenchText {
+    text: String,
+    color: Color,
+    fit: usize,
+}
+
+/// Every step of a bench row's status, widest first: `12m · Claude · waiting`,
+/// then without the product, then without the time too, then nothing — each
+/// step keeping what [`BENCH_DROP_ORDER`] has not yet dropped. A step that keeps
+/// nothing, or that the wider step already is (no time to shed), is not there.
+/// The background mark goes with the state word, as on a title row.
+///
+/// A bench row has no request tag: only a Director has one, and a Director is
+/// never on the bench.
+fn bench_ladder(data: &StripData, age: Option<&str>) -> Vec<Vec<BenchText>> {
+    let mut ladder: Vec<Vec<BenchText>> = Vec::new();
+    for dropped in 0..=BENCH_DROP_ORDER.len() {
+        let gone = &BENCH_DROP_ORDER[..dropped];
+        let mut pieces: Vec<BenchText> = Vec::new();
+        let mut push = |piece: BenchPiece, text: String, color: Color, fit: usize| {
+            if gone.contains(&piece) {
+                return;
+            }
+            if !pieces.is_empty() {
+                pieces.push(BenchText {
+                    text: SEPARATOR.to_string(),
+                    color: Color::DarkGray,
+                    fit: SEPARATOR.width(),
+                });
+            }
+            pieces.push(BenchText { text, color, fit });
+        };
+        if let Some(age) = age {
+            let fit = age.width().max(AGE_FIT_WIDTH);
+            push(BenchPiece::Age, age.to_string(), Color::DarkGray, fit);
+        }
+        if let Some(agent) = data.agent {
+            let label = agent.label().to_string();
+            let fit = label.width();
+            push(BenchPiece::Product, label, agent_label_color(agent), fit);
+        }
+        if let Some(activity) = data.activity {
+            let word = activity_word(activity).to_string();
+            let fit = word.width();
+            push(BenchPiece::State, word, activity_color(activity), fit);
+            if data.background {
+                push(
+                    BenchPiece::State,
+                    BACKGROUND_MARK.to_string(),
+                    Color::Gray,
+                    BACKGROUND_MARK.width(),
+                );
+            }
+        }
+        if !pieces.is_empty() && ladder.last() != Some(&pieces) {
+            ladder.push(pieces);
+        }
+    }
+    ladder
+}
+
+/// The status a collapsed member's row of the bench carries, right-aligned
+/// against its buttons: `12m · Claude · waiting`, the time since the session was
+/// last written (`age`, as the list row writes it, none when there is no row),
+/// the product, the state word. The first step of [`bench_ladder`] that fits in
+/// `room` cells, with the time counted as at least [`AGE_FIT_WIDTH`] wide; what is
+/// returned is the real text, with no padding.
+pub fn bench_status_parts(
+    data: &StripData,
+    age: Option<&str>,
+    room: usize,
+) -> Vec<(String, Color)> {
+    bench_ladder(data, age)
+        .into_iter()
+        .find(|pieces| pieces.iter().map(|piece| piece.fit).sum::<usize>() <= room)
+        .map(|pieces| {
+            pieces
+                .into_iter()
+                .map(|piece| (piece.text, piece.color))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Draw [`bench_status_parts`] on row `y` into the cells `from..to`, set off by a
+/// space on each side and ending at `to` like [`render_title_status`]. With
+/// `flat` every piece, separators included, takes that one style instead of its
+/// own colour: a selected or dragged row is one colour end to end. Returns the
+/// number of cells used.
+pub fn render_bench_status(
+    buffer: &mut Buffer,
+    y: u16,
+    (from, to): (u16, u16),
+    data: &StripData,
+    age: Option<&str>,
+    flat: Option<Style>,
+) -> u16 {
+    let room = usize::from(to.saturating_sub(from)).saturating_sub(2);
+    let parts = bench_status_parts(data, age, room);
+    if parts.is_empty() {
+        return 0;
+    }
+    let used = parts_width(&parts) as u16 + 2;
+    let mut x = to - used;
+    buffer.set_string(x, y, " ", flat.unwrap_or_default());
+    x += 1;
+    for (text, color) in &parts {
+        buffer.set_string(
+            x,
+            y,
+            text,
+            flat.unwrap_or_else(|| Style::default().fg(*color)),
+        );
+        x += text.width() as u16;
+    }
+    buffer.set_string(x, y, " ", flat.unwrap_or_default());
+    used
 }
 
 /// The fixed tag a Director's tile and list row carry while its brigade waits on
@@ -325,129 +399,6 @@ mod tests {
 
     fn row_text(buffer: &Buffer, y: u16, width: u16) -> String {
         (0..width).map(|x| buffer[(x, y)].symbol()).collect()
-    }
-
-    fn draw(width: u16, data: &StripData) -> Buffer {
-        let area = Rect::new(0, 0, width, 2);
-        let mut buffer = Buffer::empty(area);
-        render_strip(
-            &mut buffer,
-            area,
-            data,
-            SystemTime::UNIX_EPOCH + Duration::from_secs(10_000),
-        );
-        buffer
-    }
-
-    fn busy_claude() -> StripData {
-        StripData {
-            agent: Some(AgentKind::ClaudeCode),
-            activity: Some(Activity::Busy),
-            ..StripData::default()
-        }
-    }
-
-    /// The clock `draw` measures message ages against.
-    fn clock() -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_secs(10_000)
-    }
-
-    fn said(secs_ago: u64, text: &str) -> Option<StripMessage> {
-        Some(StripMessage {
-            at: clock() - Duration::from_secs(secs_ago),
-            text: text.to_string(),
-        })
-    }
-
-    #[test]
-    fn the_strip_draws_only_the_two_message_rows_and_never_a_status() {
-        let data = StripData {
-            inbound: said(300, "run the tests please"),
-            sent: said(5, "done, see the diff"),
-            ..busy_claude()
-        };
-        let buffer = draw(40, &data);
-        assert_eq!(
-            row_text(&buffer, 0, 40).trim_end(),
-            "\u{2190} 5m run the tests please"
-        );
-        assert_eq!(
-            row_text(&buffer, 1, 40).trim_end(),
-            "\u{2192} now done, see the diff"
-        );
-        // The arrow and age are dim, the message itself is plain.
-        assert_eq!(buffer[(0, 0)].fg, Color::DarkGray);
-        assert_eq!(buffer[(2, 0)].fg, Color::DarkGray);
-        assert_eq!(buffer[(5, 0)].fg, Color::Reset);
-        // Nothing of the agent, word or age anywhere in the area.
-        let nothing = draw(40, &busy_claude());
-        assert_eq!(row_text(&nothing, 0, 40).trim_end(), "");
-        assert_eq!(row_text(&nothing, 1, 40).trim_end(), "");
-    }
-
-    #[test]
-    fn a_row_with_no_message_is_blank_and_the_other_still_shows() {
-        let only_sent = StripData {
-            sent: said(7200, "shipped"),
-            ..busy_claude()
-        };
-        let buffer = draw(40, &only_sent);
-        assert_eq!(row_text(&buffer, 0, 40).trim_end(), "");
-        assert_eq!(row_text(&buffer, 1, 40).trim_end(), "\u{2192} 2h shipped");
-    }
-
-    #[test]
-    fn a_long_line_is_cut_with_an_ellipsis_by_display_width() {
-        let data = StripData {
-            inbound: said(0, "abcdefghijklmnopqrstuvwxyz"),
-            ..busy_claude()
-        };
-        // "<- now " is 6 cells; 10 columns leave 4: three letters and the ellipsis.
-        assert_eq!(
-            row_text(&draw(10, &data), 0, 10),
-            "\u{2190} now abc\u{2026}"
-        );
-        // Wide characters count two cells and are never split: 5 cells left
-        // fit two of them (4 cells) and the ellipsis would make 5, so one
-        // character and the ellipsis (3 cells) is what fits in the rest.
-        let wide = StripData {
-            inbound: said(0, "\u{30c6}\u{30b9}\u{30c8}\u{30c6}\u{30b9}\u{30c8}"),
-            ..busy_claude()
-        };
-        let buffer = draw(11, &wide);
-        let line = row_text(&buffer, 0, 11);
-        assert!(line.starts_with("\u{2190} now \u{30c6}"), "{line:?}");
-        assert!(line.contains('\u{2026}'), "{line:?}");
-        // A row narrower than the prefix itself clips the prefix and draws no text.
-        assert_eq!(row_text(&draw(4, &wide), 0, 4), "\u{2190} no");
-    }
-
-    #[test]
-    fn a_one_row_area_has_only_the_inbound_row() {
-        let data = StripData {
-            inbound: said(0, "hi"),
-            sent: said(0, "yo"),
-            ..busy_claude()
-        };
-        let area = Rect::new(0, 0, 30, 1);
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 30, 3));
-        render_strip(&mut buffer, area, &data, clock());
-        assert_eq!(row_text(&buffer, 0, 30).trim_end(), "\u{2190} now hi");
-        assert_eq!(row_text(&buffer, 1, 30).trim_end(), "");
-        assert_eq!(row_text(&buffer, 2, 30).trim_end(), "");
-    }
-
-    #[test]
-    fn an_empty_area_draws_nothing() {
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 5, 3));
-        let now = SystemTime::UNIX_EPOCH;
-        let data = StripData {
-            inbound: said(0, "hi"),
-            ..busy_claude()
-        };
-        render_strip(&mut buffer, Rect::new(0, 0, 0, 3), &data, now);
-        render_strip(&mut buffer, Rect::new(0, 0, 5, 0), &data, now);
-        assert_eq!(row_text(&buffer, 0, 5).trim_end(), "");
     }
 
     fn texts(parts: &[(String, Color)]) -> String {
@@ -667,30 +618,6 @@ mod tests {
             "Claude \u{b7} \u{25b8} decision"
         );
         assert_eq!(texts(&title_request_parts(&no_word, 18)), REQUEST_TAG);
-    }
-
-    #[test]
-    fn a_collapsed_tile_body_never_carries_a_request_it_is_the_titles() {
-        // The tag is on the title row, which a collapsed tile draws the same way, so
-        // the body keeps its messages whatever the Director's brigade is waiting on.
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        let message = |text: &str| StripMessage {
-            at: now,
-            text: text.to_string(),
-        };
-        let mut data = director(true);
-        data.inbound = Some(message("run the tests"));
-        data.sent = Some(message("done, see the diff"));
-        let area = Rect::new(0, 0, 40, 2);
-        let mut buffer = Buffer::empty(area);
-        render_strip(&mut buffer, area, &data, now);
-        let row = |y: u16| -> String {
-            (0..area.width)
-                .map(|x| buffer[(x, y)].symbol().to_string())
-                .collect::<String>()
-        };
-        assert!(row(0).contains("run the tests"), "{:?}", row(0));
-        assert!(!row(0).contains('\u{25b8}') && !row(1).contains('\u{25b8}'));
     }
 
     #[test]
@@ -921,5 +848,136 @@ mod tests {
         let row = stage_row(&buffer, 3, 60);
         assert!(row.contains("now one two[31m"), "{row:?}");
         assert!(!row.contains('\u{1b}'));
+    }
+
+    // --- a bench row's status -------------------------------------------------
+
+    fn bench_at(data: &StripData, age: Option<&str>, room: usize) -> String {
+        texts(&bench_status_parts(data, age, room))
+    }
+
+    #[test]
+    fn a_bench_status_is_the_time_the_product_and_the_word_in_the_lists_colours() {
+        let data = pane(AgentKind::ClaudeCode, Activity::Waiting);
+        let parts = bench_status_parts(&data, Some("12m"), 80);
+        assert_eq!(texts(&parts), "12m \u{b7} Claude \u{b7} waiting");
+        assert_eq!(
+            parts[0].1,
+            Color::DarkGray,
+            "the time is grey like the list's"
+        );
+        assert_eq!(parts[2].1, agent_label_color(AgentKind::ClaudeCode));
+        assert_eq!(parts[4].1, activity_color(Activity::Waiting));
+        // No row, no time; the title row's own status never has one.
+        assert_eq!(bench_at(&data, None, 80), "Claude \u{b7} waiting");
+        assert_eq!(
+            texts(&title_status_parts(&data, 80)),
+            "Claude \u{b7} waiting"
+        );
+    }
+
+    #[test]
+    fn a_bench_status_drops_the_product_then_the_time_then_the_word() {
+        let data = pane(AgentKind::ClaudeCode, Activity::Waiting);
+        // `12m · Claude · waiting` is 22 cells, with the time counted as 3.
+        for (room, expected) in [
+            (22, "12m \u{b7} Claude \u{b7} waiting"),
+            (21, "12m \u{b7} waiting"),
+            (13, "12m \u{b7} waiting"),
+            (12, "waiting"),
+            (7, "waiting"),
+            (6, ""),
+        ] {
+            assert_eq!(bench_at(&data, Some("12m"), room), expected, "{room}");
+        }
+        // The mark goes with the word, and the product still goes first.
+        let background = StripData {
+            background: true,
+            ..pane(AgentKind::Codex, Activity::Alive)
+        };
+        assert_eq!(
+            bench_at(&background, Some("5m"), 40),
+            "5m \u{b7} Codex \u{b7} idle \u{b7} bg"
+        );
+        assert_eq!(
+            bench_at(&background, Some("5m"), 17),
+            "5m \u{b7} idle \u{b7} bg"
+        );
+        assert_eq!(bench_at(&background, Some("5m"), 9), "idle \u{b7} bg");
+        assert_eq!(bench_at(&background, Some("5m"), 8), "");
+    }
+
+    #[test]
+    fn the_time_counts_for_three_cells_so_a_clock_that_ticks_does_not_move_the_product() {
+        let data = pane(AgentKind::ClaudeCode, Activity::Alive);
+        // Whatever the digits, `now` `9m` `10m` `3h` take the same step at the same
+        // room, and what is drawn is the real text, not padded.
+        for room in 15..=30 {
+            let shown: Vec<bool> = ["now", "9m", "10m", "3h", "2d"]
+                .iter()
+                .map(|age| bench_at(&data, Some(age), room).contains("Claude"))
+                .collect();
+            assert!(shown.iter().all(|&s| s == shown[0]), "{room}: {shown:?}");
+        }
+        assert_eq!(
+            bench_at(&data, Some("9m"), 40),
+            "9m \u{b7} Claude \u{b7} idle"
+        );
+        // A time wider than three counts for what it is.
+        let wide = "12m \u{b7} Claude \u{b7} idle".width();
+        assert_eq!(
+            bench_at(&data, Some("12m"), wide),
+            "12m \u{b7} Claude \u{b7} idle"
+        );
+        assert_eq!(bench_at(&data, Some("104w"), wide), "104w \u{b7} idle");
+        assert_eq!(
+            bench_at(&data, Some("104w"), wide + 1),
+            "104w \u{b7} Claude \u{b7} idle"
+        );
+    }
+
+    #[test]
+    fn a_bench_status_with_less_to_say_keeps_what_it_has() {
+        // No word known: the time and the product, and the time alone.
+        let no_word = StripData {
+            agent: Some(AgentKind::Codex),
+            ..StripData::default()
+        };
+        assert_eq!(bench_at(&no_word, Some("2d"), 40), "2d \u{b7} Codex");
+        assert_eq!(bench_at(&no_word, Some("2d"), 5), "2d");
+        assert_eq!(bench_at(&no_word, Some("2d"), 2), "");
+        // Nothing but a row: the time on its own is the second step to go, and
+        // with no word to keep there is nothing left.
+        let nothing = StripData::default();
+        assert_eq!(bench_at(&nothing, Some("2d"), 40), "2d");
+        assert_eq!(bench_at(&nothing, None, 40), "");
+    }
+
+    #[test]
+    fn a_bench_status_is_drawn_against_the_right_edge_and_flat_when_asked() {
+        let data = pane(AgentKind::ClaudeCode, Activity::Waiting);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 40, 1));
+        let used = render_bench_status(&mut buffer, 0, (4, 40), &data, Some("5m"), None);
+        assert_eq!(used, "5m \u{b7} Claude \u{b7} waiting".width() as u16 + 2);
+        assert_eq!(buffer[(40 - used + 1, 0)].symbol(), "5");
+        assert_eq!(buffer[(40 - used + 1, 0)].fg, Color::DarkGray);
+        // Flat: every piece, separators included, is the one style.
+        let flat = Style::default().add_modifier(ratatui::style::Modifier::REVERSED);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 40, 1));
+        render_bench_status(&mut buffer, 0, (4, 40), &data, Some("5m"), Some(flat));
+        for x in 40 - used..40 {
+            assert_eq!(
+                (buffer[(x, 0)].fg, buffer[(x, 0)].modifier),
+                (Color::Reset, ratatui::style::Modifier::REVERSED),
+                "{x}"
+            );
+        }
+        // Too narrow for even the word: nothing, and nothing is touched.
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 40, 1));
+        assert_eq!(
+            render_bench_status(&mut buffer, 0, (30, 38), &data, Some("5m"), None),
+            0
+        );
+        assert!(row_text(&buffer, 0, 40).trim().is_empty());
     }
 }

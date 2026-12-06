@@ -675,14 +675,14 @@ pub struct UnseenBatch {
     pub newest: i64,
 }
 
-/// A brigade message reduced to what a collapsed tile shows: when it was
-/// queued and the first line of its body (see
-/// `banto_io::store::glance_line` for the reduction). Message text in a plain
-/// data struct, so it travels in an `Event` and shows up in a recorded
-/// stream (`BANTO_RECORD_EVENTS`).
+/// A brigade message reduced to the first line of its body (see
+/// `banto_io::store::glance_line` for the reduction), the one the nudge quotes.
+/// Message text in a plain data struct, so it travels in an `Event` and shows
+/// up in a recorded stream (`BANTO_RECORD_EVENTS`). A stream recorded when the
+/// glance also carried `created_at_ms` still reads: serde skips a field this
+/// struct no longer has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageGlance {
-    pub created_at_ms: i64,
     pub line: String,
     /// The member token of whoever queued the message (`from_session` holds a
     /// token despite its name). `None` in a capture recorded before this
@@ -717,13 +717,14 @@ pub struct StoredLayout {
     pub members: Vec<StoredMemberLayout>,
 }
 
-/// What a collapsed tile shows of a member's mail, as the shell read it from
-/// the store this tick: the newest message addressed to the member and the
-/// newest it sent (either may not exist).
+/// The newest message addressed to a member, as the shell read it from the
+/// store this tick (it may not exist). A struct of one field rather than the
+/// bare option: it is what `RelayObservation::glance` carries, and a stream
+/// recorded when it also held the message the member last sent
+/// (`"sent": ...`) still reads, the extra field ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberGlance {
     pub inbound: Option<MessageGlance>,
-    pub sent: Option<MessageGlance>,
 }
 
 /// Why a hosted child process exited, as far as banto could tell — plain

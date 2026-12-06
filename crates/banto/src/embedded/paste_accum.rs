@@ -55,25 +55,39 @@ pub(super) const PASTE_SIZE_CAP: usize = 65536;
 
 /// Whether `input` is eligible to join the accumulator: only a key that
 /// would otherwise be forwarded straight to a focused pane, or typed
-/// straight into an open text field, unchanged — a plain `Char` (no
+/// straight into an open text field, or taken by the bench for a command
+/// unchanged — a plain `Char` (no
 /// ctrl/alt; shift is fine, a shifted char already arrives pre-uppercased
 /// per crossterm's convention — see `convert.rs`'s
 /// `shifted_uppercase_char_preserves_both_the_uppercase_code_and_shift`),
-/// `Enter`, or `Tab` — and only while either a pane has focus OR `app` is in
+/// `Enter`, or `Tab` — and only while either a pane or the bench has focus OR `app` is in
 /// a text-entry context ([`App::accepts_text_input`] — Search mode, or a
 /// modal with a text field), with no prefix chord armed either way.
 /// Deliberately NOT widened to the whole sidebar: `j`/`k` list navigation
 /// (and any other sidebar command key) must keep dispatching immediately,
 /// not wait out a [`PASTE_GAP`] flush delay behind an accumulated run —
 /// that cost is already accepted inside a pane and imperceptible while
-/// typing text, but would make ordinary list browsing feel laggy. Widening
-/// past a pane at all is low-risk specifically because a false-positive
+/// typing text, but would make ordinary list browsing feel laggy.
+/// Widening past a pane at all is low-risk specifically because a false-positive
 /// coalesce in a text-entry context is benign (the same characters land
 /// either way, unlike a pane where Paste vs. Key changes the bracketed
 /// framing) — the one real trade-off is a typist landing Enter within
 /// [`PASTE_GAP`] (25ms) of the preceding character getting it absorbed into
 /// the burst instead of confirming immediately (the measured human floor
 /// was 31ms, so this is unlikely but possible; a second Enter confirms).
+///
+/// The bench is widened for the opposite reason to a text field's: its keys
+/// are commands (`x` dismisses, `z` solos, Enter opens), so a paste or an IME
+/// commit arriving as a burst of key events would run them one by one. Joined
+/// into one `Paste`, which the bench ignores, nothing runs. A single
+/// character pasted or committed on its own looks like a typed one and is not
+/// caught. `j` and `k` are the exception: they only move the selection, which
+/// costs nothing to run one by one, and they are the keys that get held down —
+/// an auto-repeat faster than [`PASTE_GAP`] (a quick setting on macOS) would
+/// otherwise be taken for a paste and dropped, and the selection would not
+/// move. A paste of `j`, `x` and Enter therefore still moves; only the `x` and
+/// the Enter, joined, are dropped.
+///
 /// Everything else (an armed prefix, a ctrl/alt-modified key, arrows,
 /// F-keys, mouse, resize, a real `InputEvent::Paste` on a non-Windows
 /// backend) is out of scope and must never come near the buffer.
@@ -81,13 +95,18 @@ pub(super) fn is_in_scope(state: &EmporiumState, app: &App, input: &InputEvent) 
     if state.prefix_armed.is_some() {
         return false;
     }
-    if state.focus != Focus::Pane && !app.accepts_text_input() {
+    if !matches!(state.focus, Focus::Pane | Focus::Bench) && !app.accepts_text_input() {
         return false;
     }
     match input {
         InputEvent::Key(key) => {
+            let moves_the_bench_selection = state.focus == Focus::Bench
+                && !app.accepts_text_input()
+                && !key.modifiers.shift
+                && matches!(key.code, KeyCode::Char('j' | 'k'));
             !key.modifiers.ctrl
                 && !key.modifiers.alt
+                && !moves_the_bench_selection
                 && matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Tab)
         }
         _ => false,
@@ -250,6 +269,47 @@ mod tests {
     fn a_plain_char_in_pane_focus_is_in_scope() {
         let state = pane_state();
         assert!(is_in_scope(&state, &idle_app(), &InputEvent::Key(key('a'))));
+    }
+
+    #[test]
+    fn plain_keys_in_the_bench_are_in_scope_so_a_burst_of_them_is_a_paste() {
+        // Typed at the bench, a burst is not `m` `z` `x`: it becomes a paste,
+        // which the bench ignores, rather than keys that act on a selection.
+        let mut state = pane_state();
+        state.focus = Focus::Bench;
+        let app = idle_app();
+        for input in [
+            InputEvent::Key(key('m')),
+            InputEvent::Key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE)),
+            InputEvent::Key(KeyEvent::new(KeyCode::Tab, Modifiers::NONE)),
+        ] {
+            assert!(is_in_scope(&state, &app, &input), "{input:?}");
+        }
+        // The arrows the bench navigates with are not accumulated.
+        assert!(!is_in_scope(
+            &state,
+            &app,
+            &InputEvent::Key(KeyEvent::new(KeyCode::Down, Modifiers::NONE))
+        ));
+    }
+
+    #[test]
+    fn j_and_k_in_the_bench_are_never_held_back_whatever_their_pace() {
+        // A held key repeats faster than PASTE_GAP on some machines; it must move
+        // the selection, not be joined into a paste the bench ignores.
+        let mut state = pane_state();
+        state.focus = Focus::Bench;
+        let app = idle_app();
+        for c in ['j', 'k'] {
+            assert!(!is_in_scope(&state, &app, &InputEvent::Key(key(c))), "{c}");
+        }
+        // The keys that act on a member stay in scope next to them.
+        for c in ['x', 'z', 'm', 'M', '='] {
+            assert!(is_in_scope(&state, &app, &InputEvent::Key(key(c))), "{c}");
+        }
+        // Only the bench's own focus: a pane still takes every character.
+        let pane = pane_state();
+        assert!(is_in_scope(&pane, &app, &InputEvent::Key(key('j'))));
     }
 
     #[test]

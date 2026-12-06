@@ -25,6 +25,20 @@ const LIST_HINTS: &str = "j/k move · Enter open · F2 pane · B brigade/disband
                           F3 next pane · F4 bell · F5 read · / search · n new · d archive · g group · \
                           Tab grouped/flat · p pin · a reveal · q/Esc quit";
 
+/// What the bench's keys do while it has the focus: the keys that act on its
+/// selection, after the ways out (`idle_hints`), because the bar is clipped
+/// from its right end and the way out is what must survive. The prefix chord is
+/// the operator's own label and is named there: the stack-wide keys (`M`
+/// restore, `=` reset sizes) are only the chord's, and `F3` is always a way out
+/// of the bench, the Director being in the ring it steps through.
+///
+/// `Shift+Up/Down` (move the selected member within the bench) is not offered:
+/// with it the whole line was 131 columns, and the bar's left segment is the
+/// terminal's width less the match count, 111 or so at 120 columns. The line
+/// is 108 with the default chord. The dragging that does the same is in the
+/// requirements, and the prefix line names the keys that reorder tiles.
+const BENCH_HINTS: &str = "j/k move · m open · Enter open+focus · x dismiss · z solo";
+
 /// Appended only while an archived row is on screen. The bar was already tight
 /// enough that the operator named it as the constraint on adding anything at
 /// all, and `D` has nothing to act on at the two reveal levels that show
@@ -41,9 +55,10 @@ pub struct IdleHintsInput<'a> {
     /// The configured prefix chord as the operator would name it
     /// (`PrefixKey::label`).
     pub prefix_label: &'a str,
-    /// How many tiles `F3` can step through: the staged brigade's tiles that are
-    /// not collapsed, and 0 when what is staged is not a brigade — `F3` does
-    /// nothing there, so it is not offered.
+    /// How many places `F3` can step through: the staged brigade's tiles that
+    /// are not collapsed, plus the bench when it is on screen, and 0 when what
+    /// is staged is not a brigade — `F3` does nothing there, so it is not
+    /// offered. A Director alone beside a bench is 2: `F3` goes between them.
     pub focusable_tiles: usize,
 }
 
@@ -60,6 +75,10 @@ pub fn idle_hints(input: &IdleHintsInput<'_>) -> String {
             }
             hints
         }
+        Focus::Bench => format!(
+            "{} prefix · F2 list · F3 next pane · F5 read · {BENCH_HINTS}",
+            input.prefix_label
+        ),
         Focus::Pane => {
             let mut hints = format!("{} prefix · F2 list", input.prefix_label);
             if input.focusable_tiles > 1 {
@@ -143,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn f3_is_offered_only_with_more_than_one_focusable_tile() {
+    fn f3_is_offered_only_with_more_than_one_place_to_step_through() {
         for (tiles, offered) in [(0, false), (1, false), (2, true), (5, true)] {
             let mut pane = input(Focus::Pane, Mode::Normal);
             pane.focusable_tiles = tiles;
@@ -197,5 +216,31 @@ mod tests {
         assert!(!PREFIX_HINTS.contains("kill"));
         assert!(PREFIX_HINTS.contains("Shift+Up/Down reorder"));
         assert!(!PREFIX_HINTS.contains("bell"), "F4 is not a prefix key");
+    }
+
+    #[test]
+    fn bench_focus_names_the_way_out_first_then_the_keys_that_act_on_its_selection() {
+        let hints = idle_hints(&input(Focus::Bench, Mode::Normal));
+        assert_eq!(
+            hints,
+            "Ctrl+B prefix · F2 list · F3 next pane · F5 read · \
+             j/k move · m open · Enter open+focus · x dismiss · z solo"
+        );
+        // The bar's left segment at 120 columns is 111 or so (the terminal less
+        // the match count), and a clipped bench line must lose its keys, not the
+        // way out: the exits come first, as on the pane's line.
+        assert!(hints.chars().count() <= 110, "{}", hints.chars().count());
+        assert!(hints.starts_with(&idle_hints(&input(Focus::Pane, Mode::Normal))[..40]));
+        let exits_end = hints.find("j/k").unwrap();
+        for exit in ["F2 list", "F3 next pane", "F5 read"] {
+            assert!(hints.find(exit).unwrap() < exits_end, "{exit}");
+        }
+        // `M` and `=` act on the whole stack, so they are the chord's and not
+        // offered as bare keys here.
+        assert!(!hints.contains("M restore"));
+        assert!(!hints.contains("= reset"));
+        // One line, with no run of spaces left by a broken string continuation.
+        assert!(!hints.contains('\n'));
+        assert!(!hints.contains("  "));
     }
 }

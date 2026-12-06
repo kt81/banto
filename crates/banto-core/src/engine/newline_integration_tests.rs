@@ -133,7 +133,6 @@ fn unknown_claude_disabled_and_conflicting_agent_keep_legacy_input() {
         MemberFacts {
             agent: Some(AgentKind::ClaudeCode),
             inbound: None,
-            sent: None,
             live: None,
         },
     );

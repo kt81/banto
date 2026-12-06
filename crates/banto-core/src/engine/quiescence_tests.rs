@@ -8231,8 +8231,8 @@ fn an_output_chunk_with_no_new_report_does_not_recompute_the_overlay_and_one_wit
 // --- every surface that names a pane's activity agrees with the report -----------------------------
 
 /// What the surfaces of the core read for `id`: the list row (None when the
-/// list does not show it), the summary panel's row, and the row the collapsed
-/// tile's strip is drawn from.
+/// list does not show it), the summary panel's row, and the row a collapsed
+/// member's row of the bench is drawn from.
 fn surfaces_of(
     app: &mut App,
     id: &str,
@@ -8284,7 +8284,7 @@ fn a_codex_panes_reported_activity_reaches_the_list_the_summary_and_the_strip() 
             (Some(expected), Some(expected), Some(expected)),
             "listed pane after {what}"
         );
-        // The member is not in the list, but the strip reads its row.
+        // The member is not in the list, but its bench row reads its row.
         assert_eq!(
             surfaces_of(&mut app, "w1"),
             (None, None, Some(expected)),
@@ -10146,7 +10146,6 @@ fn a_hosted_member_that_is_not_on_the_stage_does_not_make_staging_ring_for_its_d
 
 fn glance_line(line: &str) -> crate::model::MessageGlance {
     crate::model::MessageGlance {
-        created_at_ms: 1,
         line: line.to_string(),
         from_token: Some(GOINKYO_TOKEN.to_string()),
     }
@@ -10157,17 +10156,16 @@ fn facts_of_goinkyo(state: &EmporiumState) -> Option<&MemberFacts> {
 }
 
 #[test]
-fn a_goinkyos_glance_lines_do_not_outlive_its_consultation() {
-    // Observed with lines while it lives.
+fn a_goinkyos_glance_line_does_not_outlive_its_consultation() {
+    // Observed with a line while it lives.
     let (mut state, mut app, ..) = quiet_fixture();
     let g = host(&mut state, 1, GOINKYO_TOKEN, "g1");
-    let line = glance_line("a verdict");
+    let line = glance_line("a question");
     let observation = RelayObservation {
         unseen_batch: Default::default(),
         live: None,
         glance: Some(MemberGlance {
-            inbound: None,
-            sent: Some(line),
+            inbound: Some(line),
         }),
         brigade_id: 1,
         token: GOINKYO_TOKEN.to_string(),
@@ -10190,8 +10188,8 @@ fn a_goinkyos_glance_lines_do_not_outlive_its_consultation() {
         at,
     );
     assert!(
-        facts_of_goinkyo(&state).is_some_and(|facts| facts.sent.is_some()),
-        "its sent line is shown while it lives"
+        facts_of_goinkyo(&state).is_some_and(|facts| facts.inbound.is_some()),
+        "its line is kept while it lives"
     );
 
     // The consultation ends: the next gather finds no Goinkyo row.
@@ -10205,7 +10203,7 @@ fn a_goinkyos_glance_lines_do_not_outlive_its_consultation() {
     );
     assert!(
         facts_of_goinkyo(&state).is_none(),
-        "its lines are gone with it: a new Goinkyo under the token starts empty"
+        "its line is gone with it: a new Goinkyo under the token starts empty"
     );
 }
 
@@ -10219,7 +10217,7 @@ fn a_new_goinkyo_hosted_before_it_has_a_session_starts_with_no_facts_even_if_the
     state.member_facts.insert(
         (1, GOINKYO_TOKEN.to_string()),
         MemberFacts {
-            sent: Some(glance_line("old line")),
+            inbound: Some(glance_line("old line")),
             ..Default::default()
         },
     );

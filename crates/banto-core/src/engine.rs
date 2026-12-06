@@ -51,11 +51,11 @@ use crate::progress::{BrigadeReading, ProgressGlance};
 use crate::reading::{ReadingState, ReadingTrigger, reading_max_scroll, reading_text_size};
 
 pub use crate::layout::{
-    Areas, Axis, Boundary, BrigadeLayout, ButtonKind, COLLAPSED_TILE_HEIGHT,
+    Areas, Axis, BENCH_MIN_HEIGHT, Bench, BenchEdge, Boundary, BrigadeLayout, ButtonKind,
     DEFAULT_COLLAPSED_STACK_WIDTH, DEFAULT_MASTER_PERMILLE, Geometry, Handle,
     MIN_HEIGHT_FOR_SUMMARY, MIN_MASTER_WIDTH, MIN_PANE_AREA_WIDTH, MIN_SIDEBAR_WIDTH,
-    MIN_STACK_TILE_HEIGHT, MIN_STACK_WIDTH, SIDEBAR_WIDTH, SUMMARY_HEIGHT, TileButton, layout,
-    master_width, pane_content, stack_heights, stage_tiles,
+    MIN_STACK_TILE_HEIGHT, MIN_STACK_WIDTH, OPEN_TILE_COMFORT_HEIGHT, SIDEBAR_WIDTH,
+    SUMMARY_HEIGHT, TileButton, layout, master_width, pane_content, stack_heights, stage_tiles,
 };
 use crate::layout::{LayoutPrefs, master_permille_for, sort_stack};
 
@@ -168,6 +168,13 @@ impl From<Instant> for Closing {
 pub enum Focus {
     Sidebar,
     Pane,
+    /// The bench of the staged brigade, the list of its collapsed members. Its
+    /// keys are banto's own and act on the bench's selection
+    /// ([`EmporiumState::bench_selected`]); nothing typed here reaches an agent,
+    /// the prefix chord's literal included. Never held without a bench: the end
+    /// of every update moves the focus off it when the bench is gone
+    /// ([`settle_bench_focus`]).
+    Bench,
 }
 
 /// What the right-hand pane region is showing: nothing, a single session, or
@@ -731,12 +738,13 @@ pub struct RelayObservation {
     /// recorded streams.
     #[serde(default)]
     pub agent: Option<AgentKind>,
-    /// The member's newest inbound and sent message, for its collapsed tile.
-    /// `None` means "not read this tick, nothing new to say" — the shell skips
-    /// the reads while the store has no new message — so it keeps whatever
-    /// the core already holds; `Some` replaces it (even with two empty
-    /// halves, which says the member has no mail). Message text, so it ends
-    /// up in a recorded stream (`BANTO_RECORD_EVENTS`).
+    /// The newest message addressed to the member, which the nudge status
+    /// quotes. `None` means "not read this tick, nothing new to say" — the
+    /// shell skips the read while the store has no new message and the member
+    /// has nothing unread — so it keeps whatever the core already holds;
+    /// `Some` replaces it (even with an empty `inbound`, which says the member
+    /// has no mail). Message text, so it ends up in a recorded stream
+    /// (`BANTO_RECORD_EVENTS`).
     #[serde(default)]
     pub glance: Option<MemberGlance>,
     /// What the member's live file says it is doing, as this tick read it:
@@ -775,14 +783,14 @@ pub struct LiveStatus {
 
 /// What banto knows about a live member that is neither on its screen nor in
 /// the session list: the product it runs as (the shell resolves it from the
-/// store's recorded choice, else the member's row) and its newest inbound and
-/// sent message. Kept per `(BrigadeId, MemberToken)` from the relay
-/// observations; a collapsed tile's body is drawn from it.
+/// store's recorded choice, else the member's row) and the newest message
+/// addressed to it. Kept per `(BrigadeId, MemberToken)` from the relay
+/// observations; the product is what a tile's title row falls back to, and the
+/// message is what the nudge status quotes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemberFacts {
     pub agent: Option<AgentKind>,
     pub inbound: Option<MessageGlance>,
-    pub sent: Option<MessageGlance>,
     /// The member's live file as the latest tick read it; see
     /// [`RelayObservation::live`]. The display's fallback after the session-list
     /// row, for a member that has none yet.
@@ -1376,6 +1384,39 @@ struct MoveDrag {
     dragged: bool,
 }
 
+/// Where a brigade's bench window starts: the member it starts at, and the
+/// index that member had when this was last settled.
+///
+/// The member, not the index, is what the window follows: a Worker added or
+/// dismissed above the window, or one a tool created collapsed
+/// ([`collapse_if_stored`]), must not move what the operator is looking at. The
+/// index is only the fallback for when that member has left the bench (opened,
+/// dismissed), so the window stays about where it was; [`settle_bench_scroll`]
+/// re-anchors it at the end of every update, so by the time anything draws, the
+/// anchor is a member of the bench again. Keyed by token because a pane's
+/// `SessionKey` is rewritten by a rekey. Never saved, and dropped with the
+/// brigade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BenchScroll {
+    anchor: MemberToken,
+    first: usize,
+}
+
+/// The bench's selection in one brigade: the member, and the index it had in
+/// the bench when this was last settled.
+///
+/// The member is what is selected (a token, like the scroll position, because a
+/// `SessionKey` is rewritten by a rekey). The index is only for when that member
+/// leaves the bench by being opened, dismissed or soloed: the selection then
+/// goes to whoever now stands at that index, the member that was below it, and to
+/// the last one when it was the bottom row ([`settle_bench_focus`]). Never
+/// saved, and dropped with the brigade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BenchSelection {
+    token: MemberToken,
+    at: usize,
+}
+
 /// What a mouse gesture in progress adds to the finished frame, decided here
 /// and painted by the shell (`drag_overlay`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1726,6 +1767,15 @@ pub struct EmporiumState {
     /// (discovery, a `/clear`) loses nothing. Dropped only when the
     /// brigade is disbanded.
     brigade_layouts: HashMap<BrigadeId, BrigadeLayout>,
+    /// Where each brigade's bench window starts (see [`BenchScroll`]). Kept
+    /// apart from `brigade_layouts` on purpose: it is never saved, so scrolling
+    /// the bench must not look like a layout change to [`persist_preferences`].
+    /// Dropped with the brigade.
+    bench_scrolls: HashMap<BrigadeId, BenchScroll>,
+    /// Who is selected on each brigade's bench (see [`BenchSelection`]). Kept
+    /// whichever side has the focus, so coming back to the bench finds the
+    /// selection where it was; never saved, dropped with the brigade.
+    bench_selections: HashMap<BrigadeId, BenchSelection>,
     /// The boundary drag in progress, if any. While it is `Some` the real
     /// geometry does not change: it holds only the previewed position, and
     /// the layout moves once, when the button is released
@@ -1737,7 +1787,7 @@ pub struct EmporiumState {
     prefix: PrefixKey,
     /// When the prefix was last armed (see [`update_key`]'s prefix handling
     /// and [`PREFIX_ARM_TIMEOUT`]) — `Some` only between the prefix chord
-    /// (from either focus) and the very next key resolving it (or the timeout
+    /// (from any focus) and the very next key resolving it (or the timeout
     /// disarming it on a [`Event::Tick`]). `pub` so the shell
     /// can show the pending-prefix hint while armed (reading state for
     /// drawing is legal; only `update` may write it).
@@ -2118,6 +2168,8 @@ impl EmporiumState {
             size: (0, 0),
             sidebar_width: SIDEBAR_WIDTH,
             brigade_layouts: HashMap::new(),
+            bench_scrolls: HashMap::new(),
+            bench_selections: HashMap::new(),
             drag: None,
             move_drag: None,
             prefix,
@@ -2894,6 +2946,7 @@ impl EmporiumState {
                 }),
                 stack_weights: &stack_weights,
                 stack_collapsed: &stack_collapsed,
+                bench_first: self.bench_first(),
                 master_soloable: matches!(
                     &self.stage,
                     Stage::Brigade { panes, .. }
@@ -2904,17 +2957,205 @@ impl EmporiumState {
         )
     }
 
+    /// [`Self::geometry`] for the whole terminal, as the mouse and the passes at
+    /// the end of an update measure it.
+    fn screen_geometry(&self) -> Geometry {
+        self.geometry(Rect::new(0, 0, self.size.0, self.size.1))
+    }
+
+    /// The staged brigade's bench as far as the operator can use it: one with at
+    /// least a row on screen, and whose members this side can all name. A
+    /// terminal under four rows leaves the layout a bench frame with no room
+    /// inside it (`shown == 0`). The layout lists every collapsed stack tile
+    /// while [`Self::bench_members`] lists only those with a token, and the
+    /// window's indices are the layout's; were the two to differ (no path found:
+    /// a staged pane and its token are added and removed together) the
+    /// selection would land on the wrong row. Focus, selection and the ring
+    /// treat either as no bench, so a key never acts on a member nobody can see
+    /// or on the wrong one.
+    fn usable_bench(&self) -> Option<Bench> {
+        self.screen_geometry()
+            .bench
+            .filter(|bench| bench.shown > 0 && bench.members.len() == self.bench_members().len())
+    }
+
+    /// The bench's members of the staged brigade in stack order, with their
+    /// tokens: the collapsed stack tiles (a member collapsed by solo included),
+    /// as `layout::Bench::members` lists them.
+    fn bench_members(&self) -> Vec<(&SessionKey, &MemberToken)> {
+        let Stage::Brigade { panes, .. } = &self.stage else {
+            return Vec::new();
+        };
+        panes
+            .iter()
+            .skip(1)
+            .zip(self.stack_collapsed())
+            .filter(|(_, collapsed)| *collapsed)
+            .filter_map(|(key, _)| Some((key, self.member_tokens.get(key)?)))
+            .collect()
+    }
+
+    /// The index the staged brigade's bench window is asked to start at, for
+    /// [`LayoutPrefs::bench_first`] (which clamps it): the anchor's place in the
+    /// bench, else where it last was.
+    fn bench_first(&self) -> usize {
+        let Stage::Brigade { id, .. } = &self.stage else {
+            return 0;
+        };
+        let Some(scroll) = self.bench_scrolls.get(id) else {
+            return 0;
+        };
+        self.bench_members()
+            .iter()
+            .position(|(_, token)| **token == scroll.anchor)
+            .unwrap_or(scroll.first)
+    }
+
+    /// Start the staged brigade's bench window at `first` (clamped to what the
+    /// window can show). The one writer of a scroll position, so what is stored
+    /// is always a position the layout can honour.
+    fn set_bench_first(&mut self, first: usize) {
+        let Stage::Brigade { id, .. } = &self.stage else {
+            return;
+        };
+        let id = *id;
+        let Some(bench) = self.screen_geometry().bench else {
+            self.bench_scrolls.remove(&id);
+            return;
+        };
+        let first = first.min(bench.max_first());
+        let anchor = self
+            .bench_members()
+            .get(first)
+            .map(|(_, token)| (*token).clone());
+        match anchor {
+            Some(anchor) if first > 0 => {
+                self.bench_scrolls.insert(id, BenchScroll { anchor, first });
+            }
+            _ => {
+                self.bench_scrolls.remove(&id);
+            }
+        }
+    }
+
+    /// Move the staged brigade's bench window by `rows` (negative is up), the
+    /// wheel's gesture. Does nothing without a bench.
+    fn scroll_bench(&mut self, rows: isize) {
+        let Some(bench) = self.screen_geometry().bench else {
+            return;
+        };
+        self.set_bench_first(bench.first.saturating_add_signed(rows));
+    }
+
+    /// Scroll the bench the least that shows the member `token`, and say
+    /// whether it is in the bench at all. The follow-the-selection step: the
+    /// window moves only when the member is outside it. A member that is open
+    /// (not on the bench) or unknown leaves the window where it is.
+    pub fn reveal_bench_member(&mut self, token: &str) -> bool {
+        let Some(bench) = self.screen_geometry().bench else {
+            return false;
+        };
+        let Some(at) = self
+            .bench_members()
+            .iter()
+            .position(|(_, member)| member.as_str() == token)
+        else {
+            return false;
+        };
+        if at < bench.first {
+            self.set_bench_first(at);
+        } else if at >= bench.first + bench.shown {
+            self.set_bench_first(at + 1 - bench.shown);
+        }
+        true
+    }
+
+    /// The token of the member selected on the staged brigade's bench, while that
+    /// member is still on the bench. What the keys of the bench's focus act on,
+    /// and what the drawing marks while the bench has the focus.
+    pub fn bench_selected(&self) -> Option<&MemberToken> {
+        let Stage::Brigade { id, .. } = &self.stage else {
+            return None;
+        };
+        let selected = &self.bench_selections.get(id)?.token;
+        self.bench_members()
+            .iter()
+            .any(|(_, token)| *token == selected)
+            .then_some(selected)
+    }
+
+    /// The pane key and the place in the bench of the selected member.
+    fn bench_selected_at(&self) -> Option<(SessionKey, usize)> {
+        let selected = self.bench_selected()?;
+        let members = self.bench_members();
+        let at = members.iter().position(|(_, token)| *token == selected)?;
+        Some((members[at].0.clone(), at))
+    }
+
+    /// Select the bench's member at index `at` (the last one for an index past
+    /// the end) and scroll to show it: the one place the selection is chosen, so
+    /// the window follows it however it was moved. Without a bench the selection
+    /// is forgotten.
+    fn select_bench_index(&mut self, at: usize) {
+        let Stage::Brigade { id, .. } = &self.stage else {
+            return;
+        };
+        let id = *id;
+        let members = self.bench_members();
+        let Some(token) = members
+            .get(at.min(members.len().saturating_sub(1)))
+            .map(|(_, token)| (*token).clone())
+        else {
+            self.bench_selections.remove(&id);
+            return;
+        };
+        let at = at.min(members.len() - 1);
+        self.bench_selections.insert(
+            id,
+            BenchSelection {
+                token: token.clone(),
+                at,
+            },
+        );
+        self.reveal_bench_member(&token);
+    }
+
+    /// Select the bench member `token`, if it is on the bench.
+    fn select_bench_member(&mut self, token: &str) {
+        if let Some(at) = self
+            .bench_members()
+            .iter()
+            .position(|(_, member)| member.as_str() == token)
+        {
+            self.select_bench_index(at);
+        }
+    }
+
+    /// Move the selection by `rows` (negative is up), stopping at the ends. With
+    /// no selection yet it starts from the window's first row.
+    fn step_bench_selection(&mut self, rows: isize) {
+        let from = match self.bench_selected_at() {
+            Some((_, at)) => at,
+            None => self.screen_geometry().bench.map_or(0, |bench| bench.first),
+        };
+        self.select_bench_index(from.saturating_add_signed(rows));
+    }
+
     /// The configured prefix chord as the operator names it (`PrefixKey::label`).
     pub fn prefix_label(&self) -> String {
         self.prefix.label()
     }
 
-    /// How many tiles `F3` can step through: the staged brigade's tiles that are
-    /// not collapsed, and 0 when what is staged is not a brigade (`F3` does
+    /// How many places `F3` can step through: the staged brigade's tiles that
+    /// are not collapsed, and the bench when it is on screen, which is one place
+    /// however many it holds. 0 when what is staged is not a brigade (`F3` does
     /// nothing there).
     pub fn focusable_tile_count(&self) -> usize {
         match &self.stage {
-            Stage::Brigade { .. } => self.pane_collapsed().iter().filter(|c| !**c).count(),
+            Stage::Brigade { .. } => {
+                self.pane_collapsed().iter().filter(|c| !**c).count()
+                    + usize::from(self.usable_bench().is_some())
+            }
             _ => 0,
         }
     }
@@ -3037,6 +3278,7 @@ impl EmporiumState {
             let geometry = self.geometry(area);
             let line = geometry
                 .drop_slot(moving.row)
+                .filter(|slot| self.same_side(&moving.key, *slot))
                 .and_then(|slot| geometry.move_line(from, slot))
                 .map(|line| (line, Axis::Horizontal));
             let ghost = moving
@@ -3068,6 +3310,20 @@ impl EmporiumState {
             marked: None,
             ghost: None,
         })
+    }
+
+    /// Whether the stack tile `key` and the tile at slot `slot` (an index into
+    /// `panes`) are on the same side of the stack, both on the bench or both
+    /// open: the only moves there are. A drag over the other side previews
+    /// nothing and drops nothing.
+    fn same_side(&self, key: &SessionKey, slot: usize) -> bool {
+        let Stage::Brigade { panes, .. } = &self.stage else {
+            return false;
+        };
+        let collapsed = self.stack_collapsed();
+        let side = |at: usize| at.checked_sub(1).and_then(|at| collapsed.get(at)).copied();
+        let from = panes.iter().position(|pane| pane == key);
+        matches!((from.and_then(side), side(slot)), (Some(a), Some(b)) if a == b)
     }
 
     /// End whatever mouse gesture is in progress without applying it.
@@ -3230,7 +3486,7 @@ impl EmporiumState {
             .or_else(|| self.member_live(key).map(|live| live.activity))
     }
 
-    /// The word a hosted pane's tile carries, as an [`Activity`] the strip draws:
+    /// The word a hosted pane's tile carries, as an [`Activity`] its title row or bench row draws:
     /// `Waiting`, `Busy`, `Alive` (drawn "idle", see `banto_tui::view::
     /// activity_word`), or `None` when banto has read nothing of the pane yet.
     ///
@@ -3982,12 +4238,12 @@ enum PrefixAction {
     CyclePane,
     /// An arrow key: move by grid geometry — see [`arrow_target`].
     Move(Direction),
-    /// `m`: collapse the focused stack tile to a strip, or open it again.
+    /// `m`: collapse the focused stack tile to a row of the bench, or open it again.
     ToggleMinimize,
     /// `z`: solo the focused tile — master or stack — (every stack tile but it
     /// collapsed), or turn its solo off. Mixer solo, not `Stage::Solo`.
     ToggleSolo,
-    /// `M`: open every collapsed tile and turn the solo off.
+    /// `M`: open every collapsed member and turn the solo off.
     RestoreAll,
     /// `=`: put the staged brigade's tile sizes back to the defaults — see
     /// [`reset_sizes`].
@@ -3996,12 +4252,15 @@ enum PrefixAction {
     /// [`move_focused_tile`]. Plain arrows (and any other modifier
     /// combination) stay [`Self::Move`].
     MoveTile(Direction),
-    /// `1`-`9`, in range: focus the pane at this 0-based index. This
-    /// addresses `Stage`'s pane list directly (`1` is always `panes[0]`,
-    /// the master tile — geometry, not role; see `Stage::Brigade::panes`'s
-    /// own doc) and is deliberately untouched by the focus ring's sidebar
-    /// slot — ring position and pane number are different axes, don't
-    /// conflate them when touching this again.
+    /// `1`-`9`, in range: focus the open pane at this 0-based place among the
+    /// open panes, in `Stage`'s pane order (`1` is always `panes[0]`, the master
+    /// tile — geometry, not role; see `Stage::Brigade::panes`'s own doc — and
+    /// `2` on are the open stack tiles from the top). Collapsed members are not
+    /// counted: a number that moved when someone was collapsed above it would
+    /// not be one to remember, and with eight or more of them on the bench the
+    /// open tiles would be out of reach. The focus ring's sidebar slot is
+    /// deliberately not in the count — ring position and pane number are
+    /// different axes, don't conflate them when touching this again.
     FocusPane(usize),
     /// `1`-`9`, but the staged brigade doesn't have that many panes.
     OutOfRange,
@@ -4023,12 +4282,12 @@ enum PrefixAction {
     Unbound,
 }
 
-/// Resolve one key pressed while the prefix is armed. `pane_count` is the
-/// staged brigade's pane count (1 for `Solo`, the lone pane; 0 for `Empty`,
-/// where digit-focus and pane-cycling are meaningless but still resolved
-/// consistently — a `1` on a solo stage is simply out of range, not a
-/// special case).
-fn resolve_prefix_key(key: &KeyEvent, prefix: &PrefixKey, pane_count: usize) -> PrefixAction {
+/// Resolve one key pressed while the prefix is armed. `open_panes` is how many
+/// panes of the staged brigade are open, which is what a digit counts (1 for
+/// `Solo`, the lone pane; 0 for `Empty`, where digit-focus is meaningless but
+/// still resolved consistently — a `1` on a solo stage is simply out of range,
+/// not a special case). A collapsed member of the bench has no number.
+fn resolve_prefix_key(key: &KeyEvent, prefix: &PrefixKey, open_panes: usize) -> PrefixAction {
     if prefix.matches(key) || (key.code == KeyCode::Char('b') && key.modifiers.is_empty()) {
         return PrefixAction::Literal;
     }
@@ -4045,7 +4304,7 @@ fn resolve_prefix_key(key: &KeyEvent, prefix: &PrefixKey, pane_count: usize) -> 
         KeyCode::Down => PrefixAction::Move(Direction::Down),
         KeyCode::Char(c) if key.modifiers.is_empty() && c.is_ascii_digit() && c != '0' => {
             let n = c.to_digit(10).expect("ascii digit") as usize;
-            if n <= pane_count {
+            if n <= open_panes {
                 PrefixAction::FocusPane(n - 1)
             } else {
                 PrefixAction::OutOfRange
@@ -4070,14 +4329,17 @@ fn resolve_prefix_key(key: &KeyEvent, prefix: &PrefixKey, pane_count: usize) -> 
     }
 }
 
-/// A position in the arrow/cycle focus ring: the sidebar, or a 0-based pane
-/// index into the staged brigade (`0` is the master/solo pane, `1..` are the
-/// stack, in `panes` order — geometry, not role). Distinct from
+/// A position in the arrow/cycle focus ring: the sidebar, the bench, or a
+/// 0-based pane index into the staged brigade (`0` is the master/solo pane,
+/// `1..` are the stack, in `panes` order — geometry, not role). Distinct from
 /// [`PrefixAction::FocusPane`], which addresses panes directly and never
-/// includes the sidebar — see that variant's doc comment.
+/// includes the sidebar or the bench — see that variant's doc comment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusSlot {
     Sidebar,
+    /// The bench, one place whatever its length: the bottom of the stack column,
+    /// under the open tiles.
+    Bench,
     Pane(usize),
 }
 
@@ -4086,6 +4348,7 @@ enum FocusSlot {
 fn current_focus_slot(state: &EmporiumState) -> FocusSlot {
     match state.focus {
         Focus::Sidebar => FocusSlot::Sidebar,
+        Focus::Bench => FocusSlot::Bench,
         Focus::Pane => match &state.stage {
             Stage::Brigade { focused, .. } => FocusSlot::Pane(*focused),
             // `Solo`/`Empty` have no numeric pane index; `Pane(0)` is the
@@ -4098,6 +4361,7 @@ fn current_focus_slot(state: &EmporiumState) -> FocusSlot {
 fn apply_focus_slot(state: &mut EmporiumState, slot: FocusSlot) {
     match slot {
         FocusSlot::Sidebar => state.focus = Focus::Sidebar,
+        FocusSlot::Bench => enter_bench(state),
         FocusSlot::Pane(n) => {
             state.focus = Focus::Pane;
             if let Stage::Brigade { focused, .. } = &mut state.stage {
@@ -4107,43 +4371,90 @@ fn apply_focus_slot(state: &mut EmporiumState, slot: FocusSlot) {
     }
 }
 
-/// `o`/Tab: the next slot forward in the ring `[Sidebar, Pane(0), Pane(1),
-/// ...]` (length `1 + pane_count`), wrapping, skipping collapsed panes
-/// (`collapsed`: one flag per pane, a missing one counts as expanded). A ring
-/// of length 1 (`Empty`, `pane_count == 0`) has nowhere else to go and stays
-/// put.
-fn cycle_forward(from: FocusSlot, pane_count: usize, collapsed: &[bool]) -> FocusSlot {
-    let ring_len = 1 + pane_count;
-    if ring_len <= 1 {
+/// Give the bench the focus, with its selection where it was, or on the window's
+/// first row when nothing is selected yet. The window stays where the operator
+/// left it, the wheel having put it there: a selection it no longer shows is
+/// pulled to its nearest row, the rule [`settle_bench_focus`] applies to a bench
+/// that already has the focus, instead of the window jumping back to it.
+fn enter_bench(state: &mut EmporiumState) {
+    state.focus = Focus::Bench;
+    let window = state
+        .screen_geometry()
+        .bench
+        .map_or((0, 0), |bench| (bench.first, bench.shown));
+    let at = match state.bench_selected_at() {
+        Some((_, at)) => at.clamp(
+            window.0,
+            (window.0 + window.1).saturating_sub(1).max(window.0),
+        ),
+        None => window.0,
+    };
+    state.select_bench_index(at);
+}
+
+/// Whether the staged brigade has a bench on screen, which is what makes the
+/// bench a place in the focus ring.
+fn has_bench(state: &EmporiumState) -> bool {
+    state.usable_bench().is_some()
+}
+
+/// `o`/Tab: the next slot forward in the ring `[Sidebar, Pane(0), Pane(1), ...,
+/// Bench]` (the open tiles only, `collapsed` being one flag per pane with a
+/// missing one counting as expanded; the bench only when `bench`, and last, as
+/// it is the bottom of the stack), wrapping. A ring of length 1 (`Empty`,
+/// `pane_count == 0`) has nowhere else to go and stays put.
+fn cycle_forward(from: FocusSlot, pane_count: usize, collapsed: &[bool], bench: bool) -> FocusSlot {
+    if pane_count == 0 {
         return FocusSlot::Sidebar;
     }
-    let pos = match from {
-        FocusSlot::Sidebar => 0,
-        FocusSlot::Pane(n) => 1 + n,
-    };
-    let mut next = (pos + 1) % ring_len;
-    while next != 0 && collapsed.get(next - 1).copied().unwrap_or(false) {
-        next = (next + 1) % ring_len;
+    let mut ring = vec![FocusSlot::Sidebar, FocusSlot::Pane(0)];
+    ring.extend(
+        (1..pane_count)
+            .filter(|n| !collapsed.get(*n).copied().unwrap_or(false))
+            .map(FocusSlot::Pane),
+    );
+    if bench {
+        ring.push(FocusSlot::Bench);
     }
-    if next == 0 {
-        FocusSlot::Sidebar
-    } else {
-        FocusSlot::Pane(next - 1)
+    let at = ring.iter().position(|slot| *slot == from).unwrap_or(0);
+    ring[(at + 1) % ring.len()]
+}
+
+/// `F3`: the next slot of [`cycle_forward`]'s ring without the list in it — the
+/// open panes and the bench, Director first. It is that ring, not a second one,
+/// so the two cannot come to disagree about the order; the list is the one place
+/// `F3` does not go, since `F2` is the way there.
+fn cycle_staged_forward(
+    from: FocusSlot,
+    pane_count: usize,
+    collapsed: &[bool],
+    bench: bool,
+) -> FocusSlot {
+    match cycle_forward(from, pane_count, collapsed, bench) {
+        FocusSlot::Sidebar => cycle_forward(FocusSlot::Sidebar, pane_count, collapsed, bench),
+        next => next,
     }
 }
 
 /// One armed arrow key's target slot, navigating the three-column grid
 /// (sidebar | master/solo | stack) by geometry rather than ring order.
 /// Left/Right cross columns; Up/Down step within the stack only, clamped
-/// (no wrap). Every edge case (sidebar's Left, a solo/master pane's
-/// Up/Down, a stack pane's Right) is a deliberate no-op, not an omission.
+/// (no wrap). The stack's bottom is the bench, when there is one (`bench`): a
+/// single place, reached from the last open tile by Down and from the master
+/// by Right when no tile is open, leaving to the master by Left and to the
+/// last open tile by Up. The master's Right goes to the first open tile. Every
+/// edge case (sidebar's Left, a solo/master pane's Up/Down, a stack pane's
+/// Right, the first open tile's Up, the bench's Down and Right) is a deliberate
+/// no-op, not an omission.
 fn arrow_target(
     from: FocusSlot,
     direction: Direction,
     pane_count: usize,
     collapsed: &[bool],
+    bench: bool,
 ) -> FocusSlot {
     let expanded = |n: usize| !collapsed.get(n).copied().unwrap_or(false);
+    let first_open = || (1..pane_count).find(|n| expanded(*n));
     match (from, direction) {
         (FocusSlot::Sidebar, Direction::Right) => {
             if pane_count == 0 {
@@ -4154,10 +4465,18 @@ fn arrow_target(
         }
         (FocusSlot::Sidebar, _) => FocusSlot::Sidebar,
 
-        (FocusSlot::Pane(0), Direction::Left) => FocusSlot::Sidebar,
-        (FocusSlot::Pane(0), Direction::Right) => (1..pane_count)
+        (FocusSlot::Bench, Direction::Left) => FocusSlot::Pane(0),
+        (FocusSlot::Bench, Direction::Up) => (1..pane_count)
+            .rev()
             .find(|n| expanded(*n))
-            .map_or(FocusSlot::Pane(0), FocusSlot::Pane),
+            .map_or(FocusSlot::Bench, FocusSlot::Pane),
+        (FocusSlot::Bench, _) => FocusSlot::Bench,
+
+        (FocusSlot::Pane(0), Direction::Left) => FocusSlot::Sidebar,
+        (FocusSlot::Pane(0), Direction::Right) => first_open()
+            .map(FocusSlot::Pane)
+            .or_else(|| bench.then_some(FocusSlot::Bench))
+            .unwrap_or(FocusSlot::Pane(0)),
         (FocusSlot::Pane(0), Direction::Up | Direction::Down) => FocusSlot::Pane(0),
 
         (FocusSlot::Pane(_), Direction::Left) => FocusSlot::Pane(0),
@@ -4168,7 +4487,9 @@ fn arrow_target(
             .map_or(FocusSlot::Pane(n), FocusSlot::Pane),
         (FocusSlot::Pane(n), Direction::Down) => (n + 1..pane_count)
             .find(|m| expanded(*m))
-            .map_or(FocusSlot::Pane(n), FocusSlot::Pane),
+            .map(FocusSlot::Pane)
+            .or_else(|| bench.then_some(FocusSlot::Bench))
+            .unwrap_or(FocusSlot::Pane(n)),
     }
 }
 
@@ -5693,6 +6014,8 @@ pub fn update(
     // put back in the operator's order first.
     state.apply_stack_order();
     refocus_expanded(state, None);
+    settle_bench_scroll(state);
+    settle_bench_focus(state);
     validate_drag(state, app);
     settle_pending_quit(state, app, now);
     settle_closing(state, app, now);
@@ -5931,9 +6254,9 @@ fn answer_request_on_enter(
 
 /// Forget what the relay read about a brigade's Goinkyo. Its token is reused by
 /// every consultation (a Worker's never is within its brigade, a Director's is
-/// one per brigade), so what is kept under it — the last lines it sent and was
-/// sent — would otherwise show on the next consultation's tile until that one is
-/// first observed, which waits for a session id it does not have yet.
+/// one per brigade), so what is kept under it — the last line it was sent —
+/// would otherwise be quoted by a nudge for the next consultation until that one
+/// is first observed, which waits for a session id it does not have yet.
 fn forget_goinkyo_facts(state: &mut EmporiumState, brigade_id: BrigadeId) {
     state
         .member_facts
@@ -6501,7 +6824,7 @@ fn reading_target(state: &EmporiumState, app: &App) -> Option<BrigadeId> {
         Stage::Brigade { id, .. } => Some(*id),
         _ => None,
     };
-    if state.focus == Focus::Pane {
+    if state.focus != Focus::Sidebar {
         return staged;
     }
     let of_row = app.selected_row().and_then(|row| {
@@ -7089,6 +7412,86 @@ fn refresh_waiting_display(state: &mut EmporiumState, app: &App, now: Instant) -
     ring_host_bell(state, app, now, cause)
 }
 
+/// Keep the staged brigade's bench scroll a position the layout can show:
+/// whatever headcount or height now does to the window (people leaving, the
+/// terminal growing) is the layout's clamp, and this writes the result back
+/// as the member the window now starts at. The only places the window moves on
+/// its own, as the plan says: the clamp here and following the selection
+/// ([`EmporiumState::reveal_bench_member`]). Run at the end of every update, so
+/// the anchor is a member of the bench again before anything is drawn. A
+/// brigade that is not staged keeps what it had and is settled when it is.
+fn settle_bench_scroll(state: &mut EmporiumState) {
+    let Stage::Brigade { id, .. } = &state.stage else {
+        return;
+    };
+    if state.bench_scrolls.contains_key(id) {
+        let at = state.bench_first();
+        state.set_bench_first(at);
+    }
+}
+
+/// Keep the bench's selection a member of the bench, and the bench's focus
+/// somewhere it can be used. Run at the end of every update, after the window
+/// has been settled.
+///
+/// A selection whose member left the bench (opened, soloed, dismissed) goes to
+/// whoever stands at its old place now, the member that was below it, or to the
+/// last one when it was the bottom row. The bench having the focus adds three
+/// rules: a selection that has moved in the bench (it was reordered, or members
+/// came and went above it) is scrolled into view; one the window does not show
+/// (the wheel scrolled it away, the terminal shrank) is pulled to the nearest
+/// row the window shows, so that a key never acts on a member the operator
+/// cannot see; and a bench that is gone (the last member opened, `M`, a dismissal,
+/// a solo ending) hands the focus to the staged pane, or to the list when nothing
+/// is staged, so the keys never go to a place that no longer exists.
+fn settle_bench_focus(state: &mut EmporiumState) {
+    if let Stage::Brigade { id, .. } = &state.stage {
+        let id = *id;
+        let tokens: Vec<MemberToken> = state
+            .bench_members()
+            .iter()
+            .map(|(_, token)| (*token).clone())
+            .collect();
+        match state.bench_selections.get(&id).cloned() {
+            _ if tokens.is_empty() => {
+                state.bench_selections.remove(&id);
+            }
+            Some(selection) => {
+                let found = tokens.iter().position(|token| *token == selection.token);
+                let at = found.unwrap_or_else(|| selection.at.min(tokens.len() - 1));
+                state.bench_selections.insert(
+                    id,
+                    BenchSelection {
+                        token: tokens[at].clone(),
+                        at,
+                    },
+                );
+                if state.focus == Focus::Bench && found != Some(selection.at) {
+                    state.reveal_bench_member(&tokens[at]);
+                }
+            }
+            None => {}
+        }
+    }
+    if state.focus != Focus::Bench {
+        return;
+    }
+    let Some(bench) = state.usable_bench() else {
+        state.focus = if state.stage.is_active() {
+            Focus::Pane
+        } else {
+            Focus::Sidebar
+        };
+        return;
+    };
+    let shown = bench.first..bench.first + bench.shown;
+    match state.bench_selected_at() {
+        Some((_, at)) if shown.contains(&at) => {}
+        Some((_, at)) => state.select_bench_index(at.clamp(shown.start, shown.end - 1)),
+        None => state.select_bench_index(bench.first),
+    }
+}
+
 /// Resize every currently-staged tile's `Screen` to match the current
 /// layout, emitting a `Cmd::ResizePty` only for the ones that actually
 /// changed (`Screen::resize` reports whether it did). Called once at the end of
@@ -7099,9 +7502,9 @@ fn resize_staged_tiles(state: &mut EmporiumState) -> Vec<Cmd> {
     let geometry = state.geometry(Rect::new(0, 0, state.size.0, state.size.1));
     let mut cmds = Vec::new();
     for ((key, rect), collapsed) in geometry.tiles.into_iter().zip(geometry.collapsed) {
-        // A collapsed tile's child keeps the size it had: the grid's resize
+        // A collapsed member's child keeps the size it had: the grid's resize
         // truncates rather than reflows, and a child repainting into a
-        // three-row grid would destroy the screen the operator comes back to
+        // grid a few rows high would destroy the screen the operator comes back to
         // (an off-stage pane lives the same way). It is sized by this same
         // pass the moment it expands.
         if collapsed {
@@ -7311,7 +7714,7 @@ fn update_key(
     if state.prefix_armed.is_some() {
         return resolve_armed_prefix(state, app, key, now);
     }
-    // The prefix chord arms instead of dispatching normally — from either
+    // The prefix chord arms instead of dispatching normally — from any
     // focus, not just `Focus::Pane` (tmux's prefix always arms, whichever
     // pane/window has keyboard focus) — a tmux-style pane command follows
     // (see `resolve_armed_prefix`), costing a double-tap for a literal
@@ -7330,7 +7733,7 @@ fn update_key(
         };
         return Vec::new();
     }
-    // Like F2/F3, whatever the modifiers and from either focus, and never
+    // Like F2/F3, whatever the modifiers and from any focus, and never
     // forwarded to a pane's child: one keystroke from anywhere, because the
     // operator reaches for this while looking at something else. A modal, the
     // search box and an armed prefix each take the key first (above), as they
@@ -7347,28 +7750,39 @@ fn update_key(
         );
         return Vec::new();
     }
-    // The same standing as F4: one keystroke from either focus, never forwarded
+    // The same standing as F4: one keystroke from any focus, never forwarded
     // to a pane's child, taken after a modal, the search box and an armed prefix.
     if code == KeyCode::F(5) {
         return open_reading(state, app, now);
     }
     if code == KeyCode::F(3) {
         let collapsed = state.pane_collapsed();
+        let (bench, slot) = (has_bench(state), current_focus_slot(state));
+        let from_list = state.focus == Focus::Sidebar;
         if let Stage::Brigade { panes, focused, .. } = &mut state.stage
             && !panes.is_empty()
         {
-            // The next expanded pane; the master is never collapsed, so the
-            // walk always ends somewhere.
-            let mut next = (*focused + 1) % panes.len();
-            while collapsed.get(next).copied().unwrap_or(false) {
-                next = (next + 1) % panes.len();
+            let pane_count = panes.len();
+            if from_list {
+                // From the list the focus stays there and only the staged pane
+                // changes, as it always did: the next expanded pane. The master
+                // is never collapsed, so the walk always ends somewhere. The
+                // bench is not a staged pane, so it is stepped over.
+                let mut next = (*focused + 1) % pane_count;
+                while collapsed.get(next).copied().unwrap_or(false) {
+                    next = (next + 1) % pane_count;
+                }
+                *focused = next;
+            } else {
+                let next = cycle_staged_forward(slot, pane_count, &collapsed, bench);
+                apply_focus_slot(state, next);
             }
-            *focused = next;
         }
         return Vec::new();
     }
 
     match state.focus {
+        Focus::Bench => update_bench_key(state, app, key),
         Focus::Pane => {
             if let Some(target) = state.stage.focused_key().cloned() {
                 // A Worker's tile whose reopen is held has no process behind it:
@@ -7521,7 +7935,19 @@ fn resolve_armed_prefix(
         Stage::Solo(_) => 1,
         Stage::Empty => 0,
     };
-    match resolve_prefix_key(&key, &state.prefix, pane_count) {
+    let open_panes: Vec<usize> = match &state.stage {
+        Stage::Brigade { .. } => {
+            let collapsed = state.pane_collapsed();
+            (0..pane_count)
+                .filter(|at| !collapsed.get(*at).copied().unwrap_or(false))
+                .collect()
+        }
+        _ => (0..pane_count).collect(),
+    };
+    let in_bench = state.focus == Focus::Bench;
+    match resolve_prefix_key(&key, &state.prefix, open_panes.len()) {
+        // The bench sends nothing to an agent, the chord's own byte included.
+        PrefixAction::Literal if in_bench => Vec::new(),
         PrefixAction::Literal => {
             let Some(target) = state.stage.focused_key().cloned() else {
                 return Vec::new();
@@ -7542,6 +7968,7 @@ fn resolve_armed_prefix(
                 current_focus_slot(state),
                 pane_count,
                 &state.pane_collapsed(),
+                has_bench(state),
             );
             apply_focus_slot(state, next);
             Vec::new()
@@ -7552,12 +7979,16 @@ fn resolve_armed_prefix(
                 direction,
                 pane_count,
                 &state.pane_collapsed(),
+                has_bench(state),
             );
             apply_focus_slot(state, next);
             Vec::new()
         }
+        PrefixAction::MoveTile(direction) if in_bench => bench_move_selected(state, direction),
         PrefixAction::MoveTile(direction) => move_focused_tile(state, direction),
+        PrefixAction::ToggleMinimize if in_bench => bench_open_selected(state, false),
         PrefixAction::ToggleMinimize => collapse_focused_tile(state),
+        PrefixAction::ToggleSolo if in_bench => bench_solo_selected(state),
         PrefixAction::ToggleSolo => solo_focused_tile(state),
         PrefixAction::RestoreAll => {
             if matches!(state.stage, Stage::Brigade { .. }) {
@@ -7571,19 +8002,12 @@ fn resolve_armed_prefix(
             reset_sizes(state, now);
             Vec::new()
         }
-        PrefixAction::FocusPane(index) => {
-            // A collapsed pane is opened first: addressing it by number is
-            // asking to work in it.
-            if let Stage::Brigade { panes, .. } = &state.stage
-                && index > 0
-                && state.pane_collapsed().get(index).copied().unwrap_or(false)
-                && let Some(key) = panes.get(index).cloned()
-            {
-                toggle_minimize(state, &key);
-            }
+        PrefixAction::FocusPane(number) => {
             state.focus = Focus::Pane;
-            if let Stage::Brigade { focused, .. } = &mut state.stage {
-                *focused = index;
+            if let Stage::Brigade { focused, .. } = &mut state.stage
+                && let Some(index) = open_panes.get(number)
+            {
+                *focused = *index;
             }
             Vec::new()
         }
@@ -7597,49 +8021,28 @@ fn resolve_armed_prefix(
         }
         PrefixAction::Cancel => Vec::new(),
         PrefixAction::Kill => {
-            let Some(target) = state.stage.focused_key().cloned() else {
+            let target = if in_bench {
+                state.bench_selected_at().map(|(key, _)| key)
+            } else {
+                state.stage.focused_key().cloned()
+            };
+            let Some(target) = target else {
                 return Vec::new();
             };
-            // A Director's pane is not one to end alone: a brigade with only its
-            // Director gone is broken, so this closes the whole brigade. Who the
-            // Director is comes from the ownership maps, as every other role
-            // question here does, not from `Stage::director`, which is `None` for
-            // a brigade staged around a Director with no known pane and is not
-            // there at all for a Director shown on its own.
-            if let Some(brigade_id) = state.directed_brigade(&target) {
-                return open_close_brigade(state, app, brigade_id);
-            }
-            // A Planner's pane closes its Plan, with its own dialog: the member
-            // leaves with the Plan or not at all, and a dismissal has no way to say
-            // that.
-            if let Stage::Brigade { id, .. } = &state.stage
-                && state.member_tokens.get(&target).map(String::as_str) == Some(PLANNER_TOKEN)
-            {
-                let (brigade_id, name) = (*id, state.brigade_name(app, *id));
-                app.open_confirm_close_planner_modal(brigade_id, name);
-                return Vec::new();
-            }
-            let title = app
-                .row_for_id(target.as_str())
-                .map(SessionRow::sentence_name)
-                .unwrap_or_else(|| target.as_str().to_string());
-            // Who confirming dismisses, if anyone. Role, not position: a pane of
-            // a staged brigade is a member whose token core holds, and anything
-            // but the Director's is a Worker or the Goinkyo — dismissed, named as
-            // the operator knows it. That holds with or without a known Director
-            // pane: a Worker is plainly a Worker either way. Not dismissed (the
-            // confirm only ends the process, as it always did): a single
-            // non-brigade session — including a member opened solo from the
-            // sidebar, which carries no membership in the stage to read.
-            let dismisses = match &state.stage {
-                Stage::Brigade { id, director, .. } if director.as_ref() != Some(&target) => state
-                    .member_tokens
-                    .get(&target)
-                    .filter(|token| token.as_str() != DIRECTOR_TOKEN)
-                    .map(|token| state.member_call(Some(*id), token)),
-                _ => None,
-            };
-            app.open_confirm_kill_modal(target.as_str().to_string(), title, dismisses);
+            open_kill_confirm(state, app, target)
+        }
+        // `j` and `k` move the bench's selection with or without the chord, as
+        // the bench's other letters do; anywhere else they are unbound.
+        PrefixAction::Unbound
+            if in_bench
+                && key.modifiers.is_empty()
+                && matches!(key.code, KeyCode::Char('j' | 'k')) =>
+        {
+            state.step_bench_selection(if key.code == KeyCode::Char('j') {
+                1
+            } else {
+                -1
+            });
             Vec::new()
         }
         PrefixAction::Unbound => {
@@ -7647,6 +8050,107 @@ fn resolve_armed_prefix(
             Vec::new()
         }
     }
+}
+
+/// Keys while the bench has the focus. Banto's own, every one: nothing here is
+/// written to an agent, a key that is bound to nothing is dropped, and `q` and
+/// Esc do nothing (the focus leaves by F2, F3, the prefix chord's moves, or a
+/// click). The letters that act on a member act on the selection, and are the
+/// same keys as with the prefix chord in front ([`resolve_armed_prefix`]). `M`
+/// and `=` act on the whole stack and not on the selection, so they are only the
+/// chord's: pressed bare they do nothing, since they are too far-reaching to
+/// leave to a stray key.
+fn update_bench_key(state: &mut EmporiumState, app: &mut App, key: KeyEvent) -> Vec<Cmd> {
+    state.status = None;
+    let page = state
+        .screen_geometry()
+        .bench
+        .map_or(1, |bench| bench.shown.max(1));
+    let page = isize::try_from(page).unwrap_or(isize::MAX);
+    match (key.code, key.modifiers) {
+        (KeyCode::Up, Modifiers::SHIFT) => bench_move_selected(state, Direction::Up),
+        (KeyCode::Down, Modifiers::SHIFT) => bench_move_selected(state, Direction::Down),
+        (KeyCode::Up, _) | (KeyCode::Char('k'), Modifiers::NONE) => {
+            state.step_bench_selection(-1);
+            Vec::new()
+        }
+        (KeyCode::Down, _) | (KeyCode::Char('j'), Modifiers::NONE) => {
+            state.step_bench_selection(1);
+            Vec::new()
+        }
+        (KeyCode::PageUp, _) => {
+            state.step_bench_selection(-page);
+            Vec::new()
+        }
+        (KeyCode::PageDown, _) => {
+            state.step_bench_selection(page);
+            Vec::new()
+        }
+        (KeyCode::Home, _) => {
+            state.select_bench_index(0);
+            Vec::new()
+        }
+        (KeyCode::End, _) => {
+            state.select_bench_index(usize::MAX);
+            Vec::new()
+        }
+        (KeyCode::Char('m'), Modifiers::NONE) => bench_open_selected(state, false),
+        (KeyCode::Enter, _) => bench_open_selected(state, true),
+        (KeyCode::Char('z'), Modifiers::NONE) => bench_solo_selected(state),
+        (KeyCode::Char('x'), Modifiers::NONE) => match state.bench_selected_at() {
+            Some((target, _)) => open_kill_confirm(state, app, target),
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Ask the operator to confirm ending `target`'s session: dismissing a
+/// brigade member other than the Director, closing a brigade for its Director,
+/// closing a Plan for the Planner, ending the process of anything else. What
+/// `x` does for the focused pane, and for the bench's selection.
+fn open_kill_confirm(state: &mut EmporiumState, app: &mut App, target: SessionKey) -> Vec<Cmd> {
+    // A Director's pane is not one to end alone: a brigade with only its
+    // Director gone is broken, so this closes the whole brigade. Who the
+    // Director is comes from the ownership maps, as every other role
+    // question here does, not from `Stage::director`, which is `None` for
+    // a brigade staged around a Director with no known pane and is not
+    // there at all for a Director shown on its own.
+    if let Some(brigade_id) = state.directed_brigade(&target) {
+        return open_close_brigade(state, app, brigade_id);
+    }
+    // A Planner's pane closes its Plan, with its own dialog: the member
+    // leaves with the Plan or not at all, and a dismissal has no way to say
+    // that.
+    if let Stage::Brigade { id, .. } = &state.stage
+        && state.member_tokens.get(&target).map(String::as_str) == Some(PLANNER_TOKEN)
+    {
+        let (brigade_id, name) = (*id, state.brigade_name(app, *id));
+        app.open_confirm_close_planner_modal(brigade_id, name);
+        return Vec::new();
+    }
+    let title = app
+        .row_for_id(target.as_str())
+        .map(SessionRow::sentence_name)
+        .unwrap_or_else(|| target.as_str().to_string());
+    // Who confirming dismisses, if anyone. Role, not position: a pane of
+    // a staged brigade is a member whose token core holds, and anything
+    // but the Director's is a Worker or the Goinkyo — dismissed, named as
+    // the operator knows it. That holds with or without a known Director
+    // pane: a Worker is plainly a Worker either way. Not dismissed (the
+    // confirm only ends the process, as it always did): a single
+    // non-brigade session — including a member opened solo from the
+    // sidebar, which carries no membership in the stage to read.
+    let dismisses = match &state.stage {
+        Stage::Brigade { id, director, .. } if director.as_ref() != Some(&target) => state
+            .member_tokens
+            .get(&target)
+            .filter(|token| token.as_str() != DIRECTOR_TOKEN)
+            .map(|token| state.member_call(Some(*id), token)),
+        _ => None,
+    };
+    app.open_confirm_kill_modal(target.as_str().to_string(), title, dismisses);
+    Vec::new()
 }
 
 fn update_search_key(app: &mut App, code: KeyCode) {
@@ -9003,7 +9507,7 @@ struct StagingRead {
 
 /// Puts `token` into the brigade's in-memory arrangement as collapsed when the
 /// store holds it as collapsed, before its pane exists, so that it is first drawn
-/// as a strip and takes no room from the pane the operator is reading. The
+/// as a row of the bench and takes no room from the pane the operator is reading. The
 /// in-memory arrangement wins over the store's once a brigade has one
 /// ([`adopt_stored_layout`]), so a Worker created after that has to be put there.
 fn collapse_if_stored(
@@ -9464,6 +9968,36 @@ fn add_worker(state: &mut EmporiumState, app: &mut App, brigade: &BrigadeConfig)
 /// muscle-memorized elsewhere carries over here.
 const SCROLL_NOTCH_LINES: isize = 3;
 
+/// Rows the bench scrolls per wheel notch: one, as the session list does. The
+/// bench is a list of single rows, unlike a pane's lines of prose
+/// ([`SCROLL_NOTCH_LINES`]).
+const BENCH_NOTCH_ROWS: isize = 1;
+
+/// A press on a bench marker: scroll to the next member hidden past that edge
+/// that is waiting, just far enough to show it, or, when nobody hidden that way
+/// is waiting, by one window's worth. "Waiting" is what paints a row in the
+/// waiting colour ([`EmporiumState::attention_panes`], which a bell the pane
+/// latched joins), so the marker's count, the colour the operator sees and the
+/// place a press goes are one set.
+fn scroll_to_hidden_waiting(state: &mut EmporiumState, edge: BenchEdge) {
+    let Some(bench) = state.screen_geometry().bench else {
+        return;
+    };
+    let waiting = |key: &SessionKey| state.attention_panes.contains(key);
+    let end = bench.first + bench.shown;
+    let first = match edge {
+        BenchEdge::Above => bench.members[..bench.first]
+            .iter()
+            .rposition(waiting)
+            .unwrap_or(bench.first.saturating_sub(bench.shown)),
+        BenchEdge::Below => bench.members[end..]
+            .iter()
+            .position(waiting)
+            .map_or(end, |at| at + 1 + end - bench.shown),
+    };
+    state.set_bench_first(first);
+}
+
 /// A mouse event while a modal is open. Nothing reaches the panes or the
 /// sidebar behind it, and only the reading screen answers anything: its wheel
 /// scrolls it the way the keys do, [`SCROLL_NOTCH_LINES`] a notch like a pane's
@@ -9562,6 +10096,32 @@ fn update_mouse(
         return Vec::new();
     }
 
+    // A press on a hidden-members marker of the bench scrolls it, and the
+    // wheel over the bench scrolls it too, whatever has the focus and whether
+    // or not the pointer is over a row: the bench is a list of its own, not a
+    // pane's scrollback. Neither moves the focus nor reaches a child.
+    if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
+        && let Some(edge) = geometry.marker_at(mouse.column, mouse.row)
+    {
+        scroll_to_hidden_waiting(state, edge);
+        return Vec::new();
+    }
+    if let Some(bench) = &geometry.bench
+        && bench.frame.contains(pos)
+    {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                state.scroll_bench(-BENCH_NOTCH_ROWS);
+                return Vec::new();
+            }
+            MouseEventKind::ScrollDown => {
+                state.scroll_bench(BENCH_NOTCH_ROWS);
+                return Vec::new();
+            }
+            _ => {}
+        }
+    }
+
     // A left press on a boundary picks it up — and does nothing else: no
     // focus change, no report to a child, no scrolling.
     if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
@@ -9583,28 +10143,44 @@ fn update_mouse(
     if areas.pane.contains(pos) {
         let tiles = &geometry.tiles;
         let hit = tiles.iter().find(|(_, rect)| rect.contains(pos)).cloned();
-        // The space under a column of strips holds nothing: a press, a wheel
-        // turn or a drag there does nothing at all.
+        // The space outside every tile and row holds nothing: a press, a wheel
+        // turn or a drag there does nothing at all. Inside the bench's frame it
+        // is still the bench's: the title, the border and the empty rows of a
+        // frame that takes the whole column. A press there gives the bench the
+        // focus and leaves its selection where it was; the boundary, the
+        // markers, the buttons and the rows were all taken above or below.
         if hit.is_none() && !tiles.is_empty() {
+            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
+                && state
+                    .usable_bench()
+                    .is_some_and(|bench| bench.frame.contains(pos))
+            {
+                enter_bench(state);
+            }
             return Vec::new();
         }
-        // A collapsed tile is not a place to click: its body and border do
-        // nothing (no focus, no report to the child, no scrolling). Its label
-        // still takes hold of it to move it, without focusing it; its buttons
-        // were handled above.
+        // A row of the bench is not a pane: nothing is reported to its child
+        // and nothing scrolls. A left press on it gives the bench the focus and
+        // selects that member, and on its label also takes hold of it to move
+        // it; its buttons were handled above.
         if let Some((key, _)) = &hit
             && geometry.is_collapsed(key)
         {
-            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
-                && geometry.label_at(mouse.column, mouse.row) == Some(key)
-                && state.member_tokens.contains_key(key)
-            {
-                state.move_drag = Some(MoveDrag {
-                    key: key.clone(),
-                    column: mouse.column,
-                    row: mouse.row,
-                    dragged: false,
-                });
+            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+                if let Some(token) = state.member_tokens.get(key).cloned() {
+                    state.focus = Focus::Bench;
+                    state.select_bench_member(&token);
+                }
+                if geometry.label_at(mouse.column, mouse.row) == Some(key)
+                    && state.member_tokens.contains_key(key)
+                {
+                    state.move_drag = Some(MoveDrag {
+                        key: key.clone(),
+                        column: mouse.column,
+                        row: mouse.row,
+                        dragged: false,
+                    });
+                }
             }
             return Vec::new();
         }
@@ -9724,9 +10300,12 @@ fn update_move_mouse(state: &mut EmporiumState, mouse: MouseEvent) -> Vec<Cmd> {
     let Some(moving) = state.move_drag.clone() else {
         return Vec::new();
     };
-    let slot = state
-        .geometry(Rect::new(0, 0, state.size.0, state.size.1))
-        .drop_slot(mouse.row);
+    let geometry = state.screen_geometry();
+    // `slot` is whether there is a stack to drop into at all (without one the
+    // gesture is over); `target` is where a release would put the tile, which
+    // is nowhere while the pointer is on the other side.
+    let slot = geometry.drop_slot(mouse.row);
+    let target = slot.filter(|slot| state.same_side(&moving.key, *slot));
     match mouse.kind {
         MouseEventKind::Down(_) | MouseEventKind::Moved => state.move_drag = None,
         MouseEventKind::Drag(MouseButton::Left) => match slot {
@@ -9742,7 +10321,7 @@ fn update_move_mouse(state: &mut EmporiumState, mouse: MouseEvent) -> Vec<Cmd> {
         },
         MouseEventKind::Up(MouseButton::Left) => {
             state.move_drag = None;
-            if let Some(target) = slot {
+            if let Some(target) = target {
                 move_tile(state, &moving.key, target);
             }
         }
@@ -9823,14 +10402,21 @@ fn persist_preferences(state: &mut EmporiumState) -> Vec<Cmd> {
     cmds
 }
 
-/// Move the stack tile `key` to slot `to` (an index into `panes`), the tiles
-/// in between shifting by one, by recording the result as the brigade's
-/// preferred order: the staged stack tiles in their new order, then any
-/// earlier-ranked members that are not staged right now, in their old
-/// relative order, so a member that is off-stage keeps its place. The panes
-/// themselves are reordered by `apply_stack_order` at the end of the same
-/// `update`. Row weights are keyed by token, so a tile takes its height
-/// with it and nothing is rewritten here.
+/// Move the stack tile `key` to the place of the tile at slot `to` (an index
+/// into `panes`), the tiles of its side in between shifting by one, and record
+/// the result as the brigade's preferred order.
+///
+/// A side is the bench or the open tiles. The saved order is one list, and a
+/// move changes only the seats its own side holds in it: the members of the
+/// side are rearranged among those seats, and every member of the other side
+/// keeps its place, so reordering the bench never changes how it sits against
+/// the open tiles. A move across sides is refused here, as the drag refuses to
+/// preview one ([`EmporiumState::move_slot`]). The staged tiles are written in
+/// their new order, then any earlier-ranked members that are not staged right
+/// now, in their old relative order, so a member that is off-stage keeps its
+/// place. The panes themselves are reordered by `apply_stack_order` at the end
+/// of the same `update`. Row weights are keyed by token, so a tile takes its
+/// height with it and nothing is rewritten here.
 fn move_tile(state: &mut EmporiumState, key: &SessionKey, to: usize) {
     let Stage::Brigade { id, panes, .. } = &state.stage else {
         return;
@@ -9841,12 +10427,43 @@ fn move_tile(state: &mut EmporiumState, key: &SessionKey, to: usize) {
     if from == 0 || to == 0 || to >= panes.len() || from == to {
         return;
     }
-    let mut stack: Vec<&SessionKey> = panes[1..].iter().collect();
-    let moved = stack.remove(from - 1);
-    stack.insert(to - 1, moved);
+    let collapsed = state.stack_collapsed();
+    if collapsed[from - 1] != collapsed[to - 1] {
+        return;
+    }
+    let side = collapsed[from - 1];
+    // The stack in its current order, tiles without a token left out: they
+    // have no place in a saved order.
+    let stack: Vec<(usize, &MemberToken)> = (1..panes.len())
+        .filter_map(|at| Some((at, state.member_tokens.get(&panes[at])?)))
+        .collect();
+    let mut seated: Vec<&MemberToken> = stack
+        .iter()
+        .filter(|(at, _)| collapsed[at - 1] == side)
+        .map(|(_, token)| *token)
+        .collect();
+    let seat_of = |slot: usize| {
+        stack
+            .iter()
+            .filter(|(at, _)| collapsed[at - 1] == side)
+            .position(|(at, _)| *at == slot)
+    };
+    let (Some(from_seat), Some(to_seat)) = (seat_of(from), seat_of(to)) else {
+        return;
+    };
+    let moved = seated.remove(from_seat);
+    seated.insert(to_seat, moved);
+    let mut seated = seated.into_iter();
     let staged: Vec<MemberToken> = stack
-        .into_iter()
-        .filter_map(|pane| state.member_tokens.get(pane).cloned())
+        .iter()
+        .map(|(at, token)| {
+            if collapsed[at - 1] == side {
+                seated.next().unwrap_or(token)
+            } else {
+                token
+            }
+            .clone()
+        })
         .collect();
     let layout = state.brigade_layouts.entry(*id).or_default();
     let off_stage: Vec<MemberToken> = layout
@@ -9856,6 +10473,25 @@ fn move_tile(state: &mut EmporiumState, key: &SessionKey, to: usize) {
         .cloned()
         .collect();
     layout.stack_order = staged.into_iter().chain(off_stage).collect();
+}
+
+/// The pane index of the nearest stack tile past `from` in `direction` that is
+/// on the same side (bench or open tiles) and has a token to keep an order for:
+/// where one Shift+arrow step of the tile at `from` takes it. Collapsed members
+/// between are skipped, and a bench member that is outside the window counts
+/// like any other. `None` at the end of the side.
+fn same_side_neighbour(state: &EmporiumState, from: usize, direction: Direction) -> Option<usize> {
+    let Stage::Brigade { panes, .. } = &state.stage else {
+        return None;
+    };
+    let collapsed = state.stack_collapsed();
+    let side = *collapsed.get(from.checked_sub(1)?)?;
+    let eligible =
+        |at: &usize| collapsed[at - 1] == side && state.member_tokens.contains_key(&panes[*at]);
+    match direction {
+        Direction::Up => (1..from).rev().find(eligible),
+        _ => (from + 1..panes.len()).find(eligible),
+    }
 }
 
 /// The staged brigade's id and the member token of the stack tile `key`, when
@@ -9870,40 +10506,90 @@ fn stack_tile_member(state: &EmporiumState, key: &SessionKey) -> Option<(Brigade
     Some((*id, state.member_tokens.get(key)?.clone()))
 }
 
-/// Collapse the stack tile `key` to a strip, or open it again.
+/// Whether the stack tile `key` is shown collapsed right now, by its own flag
+/// or by a solo that is not on it.
+fn shown_collapsed(state: &EmporiumState, key: &SessionKey) -> bool {
+    let Stage::Brigade { panes, .. } = &state.stage else {
+        return false;
+    };
+    panes
+        .get(1..)
+        .unwrap_or_default()
+        .iter()
+        .position(|pane| pane == key)
+        .and_then(|at| state.stack_collapsed().get(at).copied())
+        .unwrap_or(false)
+}
+
+/// Collapse the stack tile `key` to a row of the bench, or open it again.
 ///
-/// While a solo is active this ends it first, and the tile ends up as the
-/// click asked: a tile shown collapsed is opened (taken out of `minimized`),
-/// the soloed tile itself is collapsed (put into it); the other tiles fall
-/// back to their own flags. Without a solo it flips the tile's membership.
+/// A tile shown collapsed is opened by [`open_member`]. An open one is
+/// collapsed: its member goes into `minimized`, and if a solo is active that
+/// ends too (the other tiles fall back to their own flags).
 fn toggle_minimize(state: &mut EmporiumState, key: &SessionKey) {
     let Some((brigade_id, token)) = stack_tile_member(state, key) else {
         return;
     };
+    if shown_collapsed(state, key) {
+        open_member(state, key);
+        return;
+    }
     // A gesture held across a change of what is collapsed was measured
     // against a layout that no longer exists.
     state.cancel_gestures();
     let solo_active = state.soloed_key().is_some();
-    let shown_collapsed = match &state.stage {
-        Stage::Brigade { panes, .. } => panes
-            .get(1..)
-            .unwrap_or_default()
-            .iter()
-            .position(|pane| pane == key)
-            .and_then(|at| state.stack_collapsed().get(at).copied())
-            .unwrap_or(false),
-        _ => false,
-    };
     let layout = state.brigade_layouts.entry(brigade_id).or_default();
     if solo_active {
         layout.solo_member = None;
-        if shown_collapsed {
-            layout.minimized.remove(&token);
-        } else {
-            layout.minimized.insert(token);
+    }
+    layout.minimized.insert(token);
+}
+
+/// Open the stack tile `key` if it is shown as a row of the bench; an open tile
+/// is left alone. What `[+]`, and the bench's `m` and Enter, do.
+///
+/// Opening during a solo is the one place the end of a solo does not give back
+/// what was open before it: the solo ends, and exactly two tiles are open, the
+/// one the solo was on and the one just opened. Every other tile of the stack
+/// stays collapsed and is written to `minimized` as collapsed, so the operator
+/// who asked for one more Worker to read does not also get every Worker they
+/// had marked open in front of them. (Soloing the master leaves the master and
+/// the opened one.) Without a solo this just takes the tile out of `minimized`.
+fn open_member(state: &mut EmporiumState, key: &SessionKey) {
+    let Some((brigade_id, token)) = stack_tile_member(state, key) else {
+        return;
+    };
+    if !shown_collapsed(state, key) {
+        return;
+    }
+    state.cancel_gestures();
+    let soloed = state
+        .soloed_key()
+        .and_then(|soloed| state.member_tokens.get(soloed))
+        .cloned();
+    let stack: Vec<MemberToken> = match &state.stage {
+        Stage::Brigade { panes, .. } => panes
+            .iter()
+            .skip(1)
+            .filter_map(|pane| state.member_tokens.get(pane).cloned())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let layout = state.brigade_layouts.entry(brigade_id).or_default();
+    match soloed {
+        Some(soloed) => {
+            layout.solo_member = None;
+            for member in stack {
+                if member == token || member == soloed {
+                    layout.minimized.remove(&member);
+                } else {
+                    layout.minimized.insert(member);
+                }
+            }
         }
-    } else if !layout.minimized.remove(&token) {
-        layout.minimized.insert(token);
+        None => {
+            layout.minimized.remove(&token);
+        }
     }
 }
 
@@ -9936,7 +10622,7 @@ fn toggle_solo(state: &mut EmporiumState, key: &SessionKey) {
     };
 }
 
-/// Open every collapsed tile and turn the solo off.
+/// Open every collapsed member and turn the solo off.
 fn restore_all(state: &mut EmporiumState) {
     let Stage::Brigade { id, .. } = &state.stage else {
         return;
@@ -9985,7 +10671,7 @@ fn reset_sizes(state: &mut EmporiumState, now: Instant) {
     );
 }
 
-/// A collapsed tile is not focusable. If the focused pane is collapsed, move
+/// A collapsed member is not focusable. If the focused pane is collapsed, move
 /// the focus to the tile just acted on if that is expanded, else to the
 /// nearest expanded stack tile (below first, then above), else to the master.
 /// Run after every operation and at the end of every `update`, so nothing
@@ -10011,7 +10697,7 @@ fn refocus_expanded(state: &mut EmporiumState, acted: Option<&SessionKey>) {
 /// Prefix + `m`: collapse the focused tile, or open it again.
 fn collapse_focused_tile(state: &mut EmporiumState) -> Vec<Cmd> {
     let refusal = match (&state.stage, state.focus) {
-        (_, Focus::Sidebar) => Some("prefix: focus a tile to collapse it"),
+        (_, Focus::Sidebar | Focus::Bench) => Some("prefix: focus a tile to collapse it"),
         (Stage::Brigade { focused: 0, .. } | Stage::Solo(_) | Stage::Empty, _) => {
             Some("prefix: the master tile can't be collapsed")
         }
@@ -10037,7 +10723,7 @@ fn collapse_focused_tile(state: &mut EmporiumState) -> Vec<Cmd> {
 /// Prefix + `z`: solo the focused tile — the master included — or turn its
 /// solo off.
 fn solo_focused_tile(state: &mut EmporiumState) -> Vec<Cmd> {
-    if state.focus == Focus::Sidebar {
+    if state.focus != Focus::Pane {
         state.status = Some("prefix: focus a tile to solo it".to_string());
         return Vec::new();
     }
@@ -10061,22 +10747,15 @@ fn solo_focused_tile(state: &mut EmporiumState) -> Vec<Cmd> {
     Vec::new()
 }
 
-/// Prefix + Shift+Up / Shift+Down: move the focused stack tile one slot, the
-/// focus staying on it. Every refusal says why, the way an out-of-range
+/// Prefix + Shift+Up / Shift+Down: move the focused stack tile one place among
+/// the open tiles (the next open tile that way, however many collapsed ones sit
+/// between, which the saved order does not disturb), the focus staying on it. Every refusal says why, the way an out-of-range
 /// pane number does.
 fn move_focused_tile(state: &mut EmporiumState, direction: Direction) -> Vec<Cmd> {
     let refusal = match (&state.stage, state.focus) {
-        (_, Focus::Sidebar) => Some("prefix: focus a tile to move it"),
+        (_, Focus::Sidebar | Focus::Bench) => Some("prefix: focus a tile to move it"),
         (Stage::Brigade { focused: 0, .. } | Stage::Solo(_) | Stage::Empty, _) => {
             Some("prefix: the master tile stays put")
-        }
-        (Stage::Brigade { focused, .. }, _) if direction == Direction::Up && *focused <= 1 => {
-            Some("prefix: already at the top of the stack")
-        }
-        (Stage::Brigade { focused, panes, .. }, _)
-            if direction == Direction::Down && focused + 1 >= panes.len() =>
-        {
-            Some("prefix: already at the bottom of the stack")
         }
         (Stage::Brigade { focused, panes, .. }, _)
             if panes
@@ -10085,21 +10764,86 @@ fn move_focused_tile(state: &mut EmporiumState, direction: Direction) -> Vec<Cmd
         {
             Some("prefix: this tile has no member to keep an order for")
         }
+        (Stage::Brigade { focused, .. }, _)
+            if same_side_neighbour(state, *focused, direction).is_none() =>
+        {
+            Some(if direction == Direction::Up {
+                "prefix: already at the top of the open tiles"
+            } else {
+                "prefix: already at the bottom of the open tiles"
+            })
+        }
         _ => None,
     };
     if let Some(reason) = refusal {
         state.status = Some(reason.to_string());
         return Vec::new();
     }
-    if let Stage::Brigade { focused, panes, .. } = &state.stage {
-        let to = if direction == Direction::Up {
-            *focused - 1
-        } else {
-            *focused + 1
-        };
+    if let Stage::Brigade { focused, panes, .. } = &state.stage
+        && let Some(to) = same_side_neighbour(state, *focused, direction)
+    {
         let key = panes[*focused].clone();
         move_tile(state, &key, to);
     }
+    Vec::new()
+}
+
+/// The bench's `m` (and Prefix + `m` there): open the selected member, the
+/// focus staying on the bench; with `take_focus`, Enter's version, the focus
+/// goes to the opened member's pane. What opening does to a solo is
+/// [`open_member`]'s.
+fn bench_open_selected(state: &mut EmporiumState, take_focus: bool) -> Vec<Cmd> {
+    let Some((key, _)) = state.bench_selected_at() else {
+        return Vec::new();
+    };
+    open_member(state, &key);
+    if take_focus
+        && !shown_collapsed(state, &key)
+        && let Stage::Brigade { panes, focused, .. } = &mut state.stage
+        && let Some(index) = panes.iter().position(|pane| *pane == key)
+    {
+        *focused = index;
+        state.focus = Focus::Pane;
+    }
+    Vec::new()
+}
+
+/// The bench's `z` (and Prefix + `z` there): solo the selected member, which
+/// opens it and collapses every other tile of the stack. The focus stays on the
+/// bench, which is now every other member.
+fn bench_solo_selected(state: &mut EmporiumState) -> Vec<Cmd> {
+    let Some((key, _)) = state.bench_selected_at() else {
+        return Vec::new();
+    };
+    toggle_solo(state, &key);
+    refocus_expanded(state, Some(&key));
+    Vec::new()
+}
+
+/// The bench's Shift+Up/Down (and with the chord): move the selected member one
+/// place within the bench, the selection and the window going with it.
+fn bench_move_selected(state: &mut EmporiumState, direction: Direction) -> Vec<Cmd> {
+    let Some((key, _)) = state.bench_selected_at() else {
+        return Vec::new();
+    };
+    let Stage::Brigade { panes, .. } = &state.stage else {
+        return Vec::new();
+    };
+    let Some(from) = panes.iter().position(|pane| *pane == key) else {
+        return Vec::new();
+    };
+    let Some(to) = same_side_neighbour(state, from, direction) else {
+        state.status = Some(
+            if direction == Direction::Up {
+                "already at the top of the bench"
+            } else {
+                "already at the bottom of the bench"
+            }
+            .to_string(),
+        );
+        return Vec::new();
+    };
+    move_tile(state, &key, to);
     Vec::new()
 }
 
@@ -10173,7 +10917,7 @@ fn commit_drag(state: &mut EmporiumState, boundary: &Boundary, position: u16) {
             let pane = geometry.areas.pane;
             let layout = state.brigade_layouts.entry(*brigade).or_default();
             if geometry.all_collapsed {
-                // The column of strips has a width of its own: where the
+                // A column of only the bench has a width of its own: where the
                 // boundary sits is how much room the stack gets.
                 layout.collapsed_stack_width = pane.x + pane.width - position;
             } else {
@@ -10188,7 +10932,7 @@ fn commit_drag(state: &mut EmporiumState, boundary: &Boundary, position: u16) {
             // Every *expanded* stack member's weight becomes the height it ends
             // up with, so a later window resize scales the whole expanded
             // stack as dragged rather than only the two tiles that moved.
-            // A collapsed member's strip height is not a height it chose, so
+            // A collapsed member's row is not a height it chose, so
             // that is not what it is given; but the weight it has may be on the
             // scale of some earlier size of the terminal, and beside neighbours
             // now counted in rows it would open as a sliver or a slab. It keeps
@@ -10296,7 +11040,7 @@ fn validate_drag(state: &mut EmporiumState, app: &App) {
     };
     let geometry = state.geometry(Rect::new(0, 0, state.size.0, state.size.1));
     // The master/stack boundary is the same boundary whether or not the stack
-    // is all strips, but it means a different preference in each; a pane
+    // is only the bench, but it means a different preference in each; a pane
     // arriving or leaving can flip that under a held button.
     let meaning_changed = matches!(drag.boundary, Boundary::Master { .. })
         && drag.all_collapsed != geometry.all_collapsed;
@@ -11228,8 +11972,9 @@ impl EmporiumState {
     }
 
     /// Show `key`'s pane and give it the keys, when it can be shown: a pane on the
-    /// stage is focused (opened first if its tile is collapsed, as addressing a
-    /// pane by number does); a lone pane takes the stage. A brigade member that is
+    /// stage is focused (opened first if its tile is collapsed, by
+    /// [`open_member`], so under a solo that is the same two-open rule as `[+]`);
+    /// a lone pane takes the stage. A brigade member that is
     /// not on the stage stays where it is: its brigade comes back from its
     /// Director's row, and the wait says which, because showing one tile of a
     /// brigade is not something staging does.
@@ -12446,6 +13191,8 @@ fn update_disbanded(
             drop_leftovers_of_ended_panes(state, brigade_id, &other_keys);
             state.brigade_layouts.remove(&brigade_id);
             state.persisted_layouts.remove(&brigade_id);
+            state.bench_scrolls.remove(&brigade_id);
+            state.bench_selections.remove(&brigade_id);
             state.brigade_names.remove(&brigade_id);
             state.member_order.remove(&brigade_id);
             state.member_names.retain(|(id, _), _| *id != brigade_id);
@@ -12800,7 +13547,6 @@ fn judge_interrupt(
 /// the Director's would have replaced.
 fn interrupt_prompt(state: &EmporiumState, brigade_id: BrigadeId, line: &str) -> String {
     let message = MessageGlance {
-        created_at_ms: 0,
         line: line.to_string(),
         from_token: Some(DIRECTOR_TOKEN.to_string()),
     };
@@ -13032,7 +13778,7 @@ fn update_tick(
         ));
     }
 
-    // What each observed member's collapsed tile shows. A member the shell did
+    // What each observed member's facts say. A member the shell did
     // not re-read (`glance: None`) keeps what it had; an agent the shell
     // could not resolve this tick does not erase one it could before.
     // What the bell may know this tick: exactly what was observed in it.
@@ -13052,9 +13798,8 @@ fn update_tick(
         if observation.agent.is_some() {
             facts.agent = observation.agent;
         }
-        if let Some(MemberGlance { inbound, sent }) = &observation.glance {
+        if let Some(MemberGlance { inbound }) = &observation.glance {
             facts.inbound = inbound.clone();
-            facts.sent = sent.clone();
         }
     }
 
@@ -13974,7 +14719,7 @@ fn worker_creatable(state: &EmporiumState, brigade_id: BrigadeId, token: &str) -
 /// model and effort, and the configured defaults only for what the row does not
 /// record. One that the store holds as collapsed (every Worker a tool makes) is
 /// put into the layout before its pane exists, so that it is first drawn as a
-/// strip and does not take room from the pane the operator is reading.
+/// row of the bench and does not take room from the pane the operator is reading.
 fn update_workers_observed(
     state: &mut EmporiumState,
     brigade: &BrigadeConfig,
@@ -23549,8 +24294,8 @@ mod tests {
         assert_eq!(layout_of(&state).solo_member, None);
 
         // Minimize while a solo is on, on a tile shown collapsed: the solo
-        // ends and the tile is opened (taken out of the set); the others fall
-        // back to their own flags.
+        // ends and exactly two are open, that tile and the soloed one; the
+        // rest are collapsed, w3 as it was.
         set_collapse(&mut state, &["worker-3"], Some("worker-2"));
         toggle_minimize(&mut state, &w1);
         assert_eq!(layout_of(&state).solo_member, None);
@@ -23777,7 +24522,7 @@ mod tests {
         assert_eq!(
             tile_of(&state, "w2").height,
             strip.height,
-            "the strip did not change"
+            "the bench row did not change"
         );
     }
 
@@ -23786,7 +24531,7 @@ mod tests {
         // The stored weights are on the scale of the rows they were dragged at,
         // which the terminal's size has since left behind (4 each here, against
         // tiles some 13 rows high). A drag writes the heights of the tiles on
-        // screen as their weights, so a collapsed tile that kept its old number
+        // screen as their weights, so a collapsed member that kept its old number
         // would come back a sliver beside neighbours now counted in rows.
         let (mut state, mut app, brigade, now) = drag_fixture(3);
         let mut layout = BrigadeLayout::default();
@@ -23839,7 +24584,7 @@ mod tests {
             "master focus stays"
         );
 
-        // [S] on a collapsed tile makes it the solo.
+        // [S] on a collapsed member makes it the solo.
         press_button(&mut state, &mut app, &brigade, "w3", ButtonKind::Solo, now);
         assert_eq!(layout_of(&state).solo_member.as_deref(), Some("worker-3"));
         assert_eq!(collapsed_names(&state), ["w1", "w2"]);
@@ -23870,7 +24615,7 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_a_collapsed_tiles_body_or_border_changes_nothing_and_its_label_moves_it() {
+    fn a_press_on_the_benchs_border_only_focuses_it_a_row_selects_and_its_label_also_moves_it() {
         let (mut state, mut app, brigade, now) = drag_fixture(3);
         for name in ["dir", "w1", "w2", "w3"] {
             state
@@ -23893,19 +24638,17 @@ mod tests {
         let strip = tile_of(&state, "w2");
         let before = (state.focus, focused_name(&state));
 
-        // A collapsed tile is four rows: the title row, two body rows, the bottom
-        // border. The status the title row carries is border cells, which are
-        // as inert on a collapsed tile as they were.
-        assert_eq!(strip.height, COLLAPSED_TILE_HEIGHT);
+        // A collapsed member is one row of the bench, inside its border. The
+        // border around it is the bench's too, but only so far as giving it the
+        // focus: nothing is reported, grabbed or selected.
+        assert_eq!(strip.height, 1);
         let (label_start, label_end) =
-            crate::layout::title_columns(strip, &state.tile_label(&key_of("w2")));
+            crate::layout::row_title_columns(strip, &state.tile_label(&key_of("w2")));
         assert!(label_end > label_start);
         for (column, row) in [
-            (strip.x + 5, strip.y + 1),  // first body row
-            (strip.x + 5, strip.y + 2),  // second body row
-            (strip.x, strip.y + 2),      // left border (a boundary's cell? no: master handle)
-            (strip.x + 20, strip.y + 3), // bottom border
-            (label_end + 2, strip.y),    // the status cells of the title row
+            (strip.x + 20, strip.y - 1), // top border
+            (strip.x + 20, strip.y + 1), // bottom border
+            (strip.x, strip.y + 1),      // a corner-adjacent border cell
         ] {
             let cmds = mouse_event(
                 &mut state,
@@ -23916,18 +24659,14 @@ mod tests {
                 row,
                 now,
             );
-            if column == strip.x {
-                // The master/stack boundary's column: that is a resize, not a click.
-                state.drag = None;
-                continue;
-            }
             assert!(cmds.is_empty(), "{cmds:?}");
             assert_eq!(
                 (state.focus, focused_name(&state)),
-                before,
+                (Focus::Bench, before.1.clone()),
                 "({column},{row})"
             );
             assert!(state.drag.is_none() && state.move_drag.is_none());
+            state.focus = before.0;
         }
         let cmds = mouse_event(
             &mut state,
@@ -23935,12 +24674,34 @@ mod tests {
             &brigade,
             MouseEventKind::ScrollUp,
             strip.x + 5,
-            strip.y + 2,
+            strip.y,
             now,
         );
         assert!(cmds.is_empty());
 
-        // The buttons are where they were, on the title row.
+        // A press on the status cells of the row selects the member and gives the
+        // bench the focus; the pane that was focused stays the stage's.
+        let cmds = mouse_event(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::Down(MouseButton::Left),
+            label_end + 2,
+            strip.y,
+            now,
+        );
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(state.focus, Focus::Bench);
+        assert_eq!(state.bench_selected().map(String::as_str), Some("worker-2"));
+        assert_eq!(
+            focused_name(&state),
+            before.1,
+            "the stage's pane is the same"
+        );
+        assert!(state.drag.is_none() && state.move_drag.is_none());
+        state.focus = before.0;
+
+        // The buttons are on its one row.
         let geometry = state.geometry(Rect::new(0, 0, state.size.0, state.size.1));
         let buttons: Vec<_> = geometry
             .buttons()
@@ -23951,7 +24712,7 @@ mod tests {
         assert!(buttons.iter().all(|button| button.rect.y == strip.y));
         assert_eq!(buttons[1].text, "[+]");
 
-        // Its label starts a move without focusing it.
+        // Its label selects it as well and starts a move; no pane is focused.
         let (column, row) = label_cell(&state, "w2");
         mouse_event(
             &mut state,
@@ -23963,7 +24724,8 @@ mod tests {
             now,
         );
         assert!(state.move_drag.is_some());
-        assert_eq!((state.focus, focused_name(&state)), before, "not focused");
+        assert_eq!(state.focus, Focus::Bench);
+        assert_eq!(focused_name(&state), before.1, "no pane is focused");
     }
 
     #[test]
@@ -23981,10 +24743,10 @@ mod tests {
             now,
         );
 
-        // The ring: master, w1, w3, sidebar, master.
+        // The ring: master, w1, w3, the bench (w2 is on it), sidebar, master.
         focus_stack_slot(&mut state, 0);
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             prefix_key(
                 &mut state,
                 &mut app,
@@ -23993,16 +24755,17 @@ mod tests {
                 Modifiers::NONE,
                 now,
             );
-            seen.push(if state.focus == Focus::Sidebar {
-                "sidebar".to_string()
-            } else {
-                focused_name(&state).unwrap()
+            seen.push(match state.focus {
+                Focus::Sidebar => "sidebar".to_string(),
+                Focus::Bench => "bench".to_string(),
+                Focus::Pane => focused_name(&state).unwrap(),
             });
         }
-        assert_eq!(seen, ["w1", "w3", "sidebar", "dir"]);
+        assert_eq!(seen, ["w1", "w3", "bench", "sidebar", "dir"]);
 
-        // A collapsed last tile: the ring and F3 wrap past it. (Landing on it
-        // and being refocused would send them back to where they were.)
+        // A collapsed last tile: the ring and F3 pass it on the way to the
+        // bench, which is where it went. (Landing on it and being refocused
+        // would send them back to where they were.)
         set_collapse(&mut state, &["worker-3"], None);
         focus_stack_slot(&mut state, 2);
         prefix_key(
@@ -24013,7 +24776,16 @@ mod tests {
             Modifiers::NONE,
             now,
         );
-        assert_eq!(state.focus, Focus::Sidebar, "the ring skips w3");
+        assert_eq!(state.focus, Focus::Bench, "the ring skips w3");
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Char('o'),
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(state.focus, Focus::Sidebar, "and the bench is last");
         focus_stack_slot(&mut state, 2);
         forward_key(
             &mut state,
@@ -24023,10 +24795,23 @@ mod tests {
             Modifiers::NONE,
             now,
         );
-        assert_eq!(focused_name(&state).as_deref(), Some("dir"), "F3 skips w3");
+        assert_eq!(state.focus, Focus::Bench, "F3 skips w3");
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::F(3),
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(
+            (state.focus, focused_name(&state).as_deref()),
+            (Focus::Pane, Some("dir")),
+            "and the bench is last; the list is never a stop"
+        );
         set_collapse(&mut state, &["worker-2"], None);
 
-        // F3 steps through the panes, skipping the collapsed one.
+        // F3 steps through the open panes and then the bench.
         focus_stack_slot(&mut state, 1);
         forward_key(
             &mut state,
@@ -24045,10 +24830,21 @@ mod tests {
             Modifiers::NONE,
             now,
         );
-        assert_eq!(focused_name(&state).as_deref(), Some("dir"));
+        assert_eq!(state.focus, Focus::Bench);
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::F(3),
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(
+            (state.focus, focused_name(&state).as_deref()),
+            (Focus::Pane, Some("dir"))
+        );
 
-        // Arrows: Up/Down jump over it, Right from the master goes to the
-        // first expanded tile.
+        // Arrows: Up/Down jump over it.
         focus_stack_slot(&mut state, 1);
         prefix_key(
             &mut state,
@@ -24068,47 +24864,62 @@ mod tests {
             now,
         );
         assert_eq!(focused_name(&state).as_deref(), Some("w1"));
+        // Right from the master goes to the first open tile (w1 is on the bench),
+        // Down from the last one to the bench, and Up from there back to it.
         focus_stack_slot(&mut state, 0);
         set_collapse(&mut state, &["worker-1"], None);
-        prefix_key(
-            &mut state,
-            &mut app,
-            &brigade,
-            KeyCode::Right,
-            Modifiers::NONE,
-            now,
+        let press = |state: &mut EmporiumState, app: &mut App, code: KeyCode| {
+            prefix_key(state, app, &brigade, code, Modifiers::NONE, now);
+        };
+        press(&mut state, &mut app, KeyCode::Right);
+        assert_eq!(
+            (state.focus, focused_name(&state).as_deref()),
+            (Focus::Pane, Some("w2"))
         );
-        assert_eq!(focused_name(&state).as_deref(), Some("w2"));
+        press(&mut state, &mut app, KeyCode::Up);
+        assert_eq!(focused_name(&state).as_deref(), Some("w2"), "no wrap up");
+        press(&mut state, &mut app, KeyCode::Down);
+        assert_eq!(focused_name(&state).as_deref(), Some("w3"));
+        press(&mut state, &mut app, KeyCode::Down);
+        assert_eq!(state.focus, Focus::Bench);
+        press(&mut state, &mut app, KeyCode::Up);
+        assert_eq!(
+            (state.focus, focused_name(&state).as_deref()),
+            (Focus::Pane, Some("w3"))
+        );
 
-        // With every stack tile collapsed Right from the master does nothing.
+        // With every stack tile collapsed Right from the master reaches the
+        // bench, and Up from there has no open tile to go to.
         focus_stack_slot(&mut state, 0);
         set_collapse(&mut state, &["worker-1", "worker-2", "worker-3"], None);
-        prefix_key(
-            &mut state,
-            &mut app,
-            &brigade,
-            KeyCode::Right,
-            Modifiers::NONE,
-            now,
-        );
+        press(&mut state, &mut app, KeyCode::Right);
+        assert_eq!(state.focus, Focus::Bench);
+        press(&mut state, &mut app, KeyCode::Up);
+        assert_eq!(state.focus, Focus::Bench, "no open tile above the bench");
         assert_eq!(focused_name(&state).as_deref(), Some("dir"));
     }
 
     #[test]
-    fn a_pane_number_opens_a_collapsed_pane_and_focuses_it() {
+    fn a_pane_number_counts_only_the_open_panes() {
         let (mut state, mut app, brigade, now) = drag_fixture(3);
-        set_collapse(&mut state, &["worker-2", "worker-3"], None);
-        update(
+        set_collapse(&mut state, &["worker-1", "worker-3"], None);
+        tick(&mut state, &mut app, &brigade, now);
+        assert_eq!(collapsed_names(&state), ["w1", "w3"]);
+
+        // Open: the Director and w2. w2 is the second pane to the operator
+        // however many sit on the bench above it.
+        prefix_key(
             &mut state,
             &mut app,
             &brigade,
-            Event::Tick {
-                relay: vec![],
-                brigades: Vec::new(),
-            },
+            KeyCode::Char('2'),
+            Modifiers::NONE,
             now,
         );
+        assert_eq!(focused_name(&state).as_deref(), Some("w2"));
+        assert_eq!(state.focus, Focus::Pane);
 
+        // The bench has no numbers: 3 is out of range, and opens nobody.
         prefix_key(
             &mut state,
             &mut app,
@@ -24117,25 +24928,37 @@ mod tests {
             Modifiers::NONE,
             now,
         );
-
-        assert_eq!(layout_of(&state).minimized, token_set(&["worker-3"]));
-        assert_eq!(collapsed_names(&state), ["w3"]);
+        assert_eq!(status(&state), "prefix: no such pane");
         assert_eq!(focused_name(&state).as_deref(), Some("w2"));
-        assert_eq!(state.focus, Focus::Pane);
+        assert_eq!(
+            layout_of(&state).minimized,
+            token_set(&["worker-1", "worker-3"])
+        );
 
-        // With a solo on, the number ends it and opens the pane.
-        set_collapse(&mut state, &["worker-3"], Some("worker-1"));
         prefix_key(
             &mut state,
             &mut app,
             &brigade,
-            KeyCode::Char('4'),
+            KeyCode::Char('1'),
             Modifiers::NONE,
             now,
         );
-        assert_eq!(layout_of(&state).solo_member, None);
-        assert_eq!(collapsed_names(&state), Vec::<String>::new());
-        assert_eq!(focused_name(&state).as_deref(), Some("w3"));
+        assert_eq!(focused_name(&state).as_deref(), Some("dir"));
+
+        // A solo is a stack tile open beside the Director; the rest are on the
+        // bench, so the number is 2 and the solo stays on.
+        set_collapse(&mut state, &[], Some("worker-1"));
+        tick(&mut state, &mut app, &brigade, now);
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Char('2'),
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(layout_of(&state).solo_member.as_deref(), Some("worker-1"));
+        assert_eq!(focused_name(&state).as_deref(), Some("w1"));
     }
 
     #[test]
@@ -24177,7 +25000,7 @@ mod tests {
         assert_eq!(order_of(&state), ["dir", "w2", "w3", "w1"]);
         assert_eq!(w1.width, w3.width);
 
-        // Released in the empty space under the strips: the last slot.
+        // Released in the empty space under the bench: the last slot.
         let (mut state, mut app, brigade, now) = drag_fixture(3);
         set_collapse(&mut state, &["worker-1", "worker-2", "worker-3"], None);
         update(
@@ -24394,14 +25217,24 @@ mod tests {
             state.move_drag.is_some(),
             "a row move means the same in both"
         );
-        let order = release_over(
+        // The arrival is open and w1 is a row of the bench: the held move
+        // lands among the rows, and the open newcomer is not a place for it.
+        // (A bench row is one row high: the pointer goes on its only row.)
+        let w2 = tile_of(&state, "w2");
+        drag_to_cell(&mut state, &mut app, &brigade, w2.x + 3, w2.y, now);
+        mouse_event(
             &mut state,
             &mut app,
             &brigade,
-            "new-worker::1::worker-3",
+            MouseEventKind::Up(MouseButton::Left),
+            w2.x + 3,
+            w2.y,
             now,
         );
-        assert_eq!(order, ["dir", "w2", "new-worker::1::worker-3", "w1"]);
+        assert_eq!(
+            order_of(&state),
+            ["dir", "w2", "w1", "new-worker::1::worker-3"]
+        );
     }
 
     #[test]
@@ -24450,7 +25283,7 @@ mod tests {
         assert!(state.move_drag.is_some());
     }
 
-    // --- every stack tile collapsed: the narrow column of strips ---------------
+    // --- every stack tile collapsed: the narrow bench column ---------------
 
     fn all_collapsed_fixture(workers: usize) -> (EmporiumState, App, BrigadeConfig, Instant) {
         let (mut state, mut app, brigade, now) = drag_fixture(workers);
@@ -24471,6 +25304,37 @@ mod tests {
         (state, app, brigade, now)
     }
 
+    /// What the default collapsed width comes to on the 120-column test terminal:
+    /// the bench is never wider than the ordinary stack, which is half of the
+    /// 84-column pane area there, so the default 44 is not reached. The tests
+    /// that need the bench to be narrower than the ordinary stack, and so the
+    /// master to be wider for it, start from [`NARROW_BENCH`] instead.
+    const DEFAULT_BENCH_AT_120: u16 = 42;
+
+    /// A preference narrower than the ordinary stack at 120 columns, set as if
+    /// the operator had dragged to it long ago.
+    const NARROW_BENCH: u16 = 36;
+
+    fn narrow_the_bench(state: &mut EmporiumState) {
+        state
+            .brigade_layouts
+            .entry(1)
+            .or_default()
+            .collapsed_stack_width = NARROW_BENCH;
+    }
+
+    /// The stack column's width: the bench frame's while every tile is collapsed
+    /// (a collapsed member's own rect is a row inside its border).
+    fn bench_width(state: &EmporiumState) -> u16 {
+        state
+            .geometry(DRAG_AREA)
+            .bench
+            .as_ref()
+            .expect("a bench")
+            .frame
+            .width
+    }
+
     fn master_width(state: &EmporiumState) -> u16 {
         state.geometry(DRAG_AREA).tiles[0].1.width
     }
@@ -24482,18 +25346,22 @@ mod tests {
         let pane = geometry.areas.pane;
         let master = geometry.tiles[0].1;
         assert_eq!(master.height, pane.height, "the master keeps every row");
-        assert_eq!(master.width, pane.width - DEFAULT_COLLAPSED_STACK_WIDTH);
-        for (_, strip) in &geometry.tiles[1..] {
-            assert!(strip.x >= master.x + master.width, "right of the master");
-            assert_eq!(strip.width, DEFAULT_COLLAPSED_STACK_WIDTH);
-            assert_eq!(strip.height, COLLAPSED_TILE_HEIGHT);
+        assert_eq!(master.width, pane.width - DEFAULT_BENCH_AT_120);
+        let bench = geometry.bench.as_ref().expect("a bench");
+        assert_eq!(bench.frame.width, DEFAULT_BENCH_AT_120);
+        assert_eq!(bench.frame.y, pane.y, "from the top");
+        for (_, row) in &geometry.tiles[1..] {
+            assert!(row.x > master.x + master.width, "right of the master");
+            assert_eq!(row.width, DEFAULT_BENCH_AT_120 - 2);
+            assert_eq!(row.height, 1);
         }
-        assert_eq!(geometry.tiles[1].1.y, pane.y, "from the top");
+        assert_eq!(geometry.tiles[1].1.y, pane.y + 1, "inside the frame");
     }
 
     #[test]
     fn the_collapsed_stack_width_follows_the_collapse_state_through_solo_and_restore() {
         let (mut state, mut app, brigade, now) = all_collapsed_fixture(3);
+        narrow_the_bench(&mut state);
         let narrow = master_width(&state);
         let wide = {
             let (open, _, _, _) = drag_fixture(3);
@@ -24501,10 +25369,10 @@ mod tests {
         };
         assert!(
             narrow > wide,
-            "a 36-column stack leaves the master more than half"
+            "a stack narrower than the ordinary one leaves the master more than half"
         );
 
-        // A solo on a collapsed tile opens it: the ordinary share is back.
+        // A solo on a collapsed member opens it: the ordinary share is back.
         press_button(&mut state, &mut app, &brigade, "w2", ButtonKind::Solo, now);
         assert_eq!(master_width(&state), wide);
         // The solo moving to another tile changes nothing about the width.
@@ -24548,6 +25416,7 @@ mod tests {
     #[test]
     fn the_masters_pty_is_resized_once_entering_and_once_leaving_the_all_collapsed_state() {
         let (mut state, mut app, brigade, now) = drag_fixture(3);
+        narrow_the_bench(&mut state);
         set_collapse(&mut state, &["worker-1", "worker-2"], None);
         update(
             &mut state,
@@ -24582,7 +25451,7 @@ mod tests {
             resizes(&cmds)
                 .iter()
                 .all(|(key, _, _)| key.as_str() == "dir"),
-            "strips are never resized: {cmds:?}"
+            "bench rows are never resized: {cmds:?}"
         );
         let content = pane_content(tile_of(&state, "dir"));
         assert_eq!(
@@ -24620,25 +25489,20 @@ mod tests {
     fn dragging_the_master_stack_boundary_sets_the_preference_of_the_state_it_is_in() {
         // All collapsed: the collapsed stack width, and only that.
         let (mut state, mut app, brigade, now) = all_collapsed_fixture(3);
+        narrow_the_bench(&mut state);
         let boundary = Boundary::Master { brigade: 1 };
         let start = handle_of(&state, &boundary).position;
-        // (4 columns wider: the ordinary stack is 42, and the strips never get
-        // more than that.)
+        // (4 columns wider: the ordinary stack is 42, and a bench-only column
+        // never gets more than that.)
         drag_to(&mut state, &mut app, &brigade, &boundary, start - 4, now);
         release_at(&mut state, &mut app, &brigade, &boundary, start - 4, now);
         let layout = layout_of(&state);
-        assert_eq!(
-            layout.collapsed_stack_width,
-            DEFAULT_COLLAPSED_STACK_WIDTH + 4
-        );
+        assert_eq!(layout.collapsed_stack_width, NARROW_BENCH + 4);
         assert_eq!(
             layout.master_permille, DEFAULT_MASTER_PERMILLE,
             "the share is not touched"
         );
-        assert_eq!(
-            tile_of(&state, "w1").width,
-            DEFAULT_COLLAPSED_STACK_WIDTH + 4
-        );
+        assert_eq!(bench_width(&state), NARROW_BENCH + 4);
 
         // Opening a tile: the ordinary share applies, and dragging sets it.
         press_button(
@@ -24661,7 +25525,7 @@ mod tests {
         assert_ne!(layout.master_permille, DEFAULT_MASTER_PERMILLE);
         assert_eq!(
             layout.collapsed_stack_width,
-            DEFAULT_COLLAPSED_STACK_WIDTH + 4,
+            NARROW_BENCH + 4,
             "the collapsed width is not touched"
         );
 
@@ -24674,10 +25538,7 @@ mod tests {
             ButtonKind::Minimize,
             now,
         );
-        assert_eq!(
-            tile_of(&state, "w2").width,
-            DEFAULT_COLLAPSED_STACK_WIDTH + 4
-        );
+        assert_eq!(bench_width(&state), NARROW_BENCH + 4);
     }
 
     #[test]
@@ -24687,7 +25548,7 @@ mod tests {
         // Far to the right: the stack would be narrower than its minimum.
         drag_to(&mut state, &mut app, &brigade, &boundary, 119, now);
         release_at(&mut state, &mut app, &brigade, &boundary, 119, now);
-        assert_eq!(tile_of(&state, "w1").width, MIN_STACK_WIDTH);
+        assert_eq!(bench_width(&state), MIN_STACK_WIDTH);
         // Far to the left: the master would be narrower than the ordinary
         // split's (42 of 84), which is as far as it may go.
         let (mut state, mut app, brigade, now) = all_collapsed_fixture(2);
@@ -24771,7 +25632,7 @@ mod tests {
     }
 
     #[test]
-    fn a_press_in_the_empty_space_under_the_strips_does_nothing() {
+    fn a_press_in_the_empty_space_under_the_strips_only_focuses_the_bench() {
         let (mut state, mut app, brigade, now) = all_collapsed_fixture(2);
         for name in ["dir", "w1", "w2"] {
             state
@@ -24793,8 +25654,9 @@ mod tests {
                 .all(|(_, t)| !t.contains(ratatui_core::layout::Position::new(column, row)))
         );
 
+        // Only a left press is the bench's, and it takes the focus and nothing
+        // else; the rest of what can happen there does nothing at all.
         for kind in [
-            MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
             MouseEventKind::Down(MouseButton::Right),
             MouseEventKind::ScrollUp,
@@ -24808,6 +25670,21 @@ mod tests {
             (state.focus, focused_name(&state)),
             before,
             "no focus change"
+        );
+        let cmds = mouse_event(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            now,
+        );
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(
+            (state.focus, focused_name(&state)),
+            (Focus::Bench, before.1),
+            "the bench has the focus"
         );
         assert!(state.drag.is_none() && state.move_drag.is_none());
     }
@@ -24884,18 +25761,20 @@ mod tests {
     #[test]
     fn soloing_the_master_reaches_the_all_collapsed_column_and_leaving_it_returns() {
         let (mut state, mut app, brigade, now) = drag_fixture(3);
+        narrow_the_bench(&mut state);
         let wide = master_width(&state);
         press_button(&mut state, &mut app, &brigade, "dir", ButtonKind::Solo, now);
         assert_eq!(layout_of(&state).solo_member.as_deref(), Some("director"));
         let geometry = state.geometry(DRAG_AREA);
         assert!(geometry.all_collapsed);
         assert_eq!(
-            geometry.tiles[1].1.width, DEFAULT_COLLAPSED_STACK_WIDTH,
+            bench_width(&state),
+            NARROW_BENCH,
             "the existing rule, nothing new"
         );
         assert!(master_width(&state) > wide);
 
-        // Moving the solo master -> a strip -> the master again.
+        // Moving the solo master -> a collapsed member -> the master again.
         press_button(&mut state, &mut app, &brigade, "w2", ButtonKind::Solo, now);
         assert_eq!(layout_of(&state).solo_member.as_deref(), Some("worker-2"));
         assert_eq!(collapsed_names(&state), ["w1", "w3"]);
@@ -25060,8 +25939,8 @@ mod tests {
             "the master stays focused"
         );
 
-        // Solo a strip from the key: it needs focus, and a strip cannot have
-        // it; the strip's own [S] moves the solo there.
+        // Solo a collapsed member from the key: it needs focus, and a collapsed
+        // member cannot have it; its own [S] moves the solo there.
         press_button(&mut state, &mut app, &brigade, "w1", ButtonKind::Solo, now);
         assert_eq!(layout_of(&state).solo_member.as_deref(), Some("worker-1"));
         focus_stack_slot(&mut state, 0);
@@ -25090,44 +25969,84 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_strip_during_a_master_solo_ends_the_solo_and_leaves_the_rest_on_their_flags() {
-        for open in ["button", "number"] {
-            let (mut state, mut app, brigade, now) = drag_fixture(3);
-            set_collapse(&mut state, &["worker-3"], Some("director"));
-            assert_eq!(collapsed_names(&state), ["w1", "w2", "w3"]);
+    fn opening_a_row_during_a_master_solo_leaves_the_master_and_that_row_open() {
+        let (mut state, mut app, brigade, now) = drag_fixture(3);
+        set_collapse(&mut state, &["worker-3"], Some("director"));
+        assert_eq!(collapsed_names(&state), ["w1", "w2", "w3"]);
 
-            if open == "button" {
-                press_button(
-                    &mut state,
-                    &mut app,
-                    &brigade,
-                    "w2",
-                    ButtonKind::Minimize,
-                    now,
-                );
-            } else {
-                prefix_key(
-                    &mut state,
-                    &mut app,
-                    &brigade,
-                    KeyCode::Char('3'),
-                    Modifiers::NONE,
-                    now,
-                );
-            }
+        press_button(
+            &mut state,
+            &mut app,
+            &brigade,
+            "w2",
+            ButtonKind::Minimize,
+            now,
+        );
 
-            assert_eq!(layout_of(&state).solo_member, None, "{open}");
-            // w2 is open; w1 has no flag of its own, w3 has.
-            assert_eq!(collapsed_names(&state), ["w3"], "{open}");
-            assert_eq!(
-                layout_of(&state).minimized,
-                token_set(&["worker-3"]),
-                "{open}"
-            );
-            if open == "number" {
-                assert_eq!(focused_name(&state).as_deref(), Some("w2"));
-            }
-        }
+        // The solo is over and two are open, the master and w2: w1, which no
+        // flag of its own kept collapsed, is written as collapsed now.
+        assert_eq!(layout_of(&state).solo_member, None);
+        assert_eq!(collapsed_names(&state), ["w1", "w3"]);
+        assert_eq!(
+            layout_of(&state).minimized,
+            token_set(&["worker-1", "worker-3"])
+        );
+    }
+
+    #[test]
+    fn opening_a_row_during_a_solo_of_a_worker_leaves_that_worker_and_the_new_one_open() {
+        let (mut state, mut app, brigade, now) = drag_fixture(4);
+        set_collapse(&mut state, &["worker-4"], Some("worker-2"));
+        assert_eq!(collapsed_names(&state), ["w1", "w3", "w4"]);
+
+        press_button(
+            &mut state,
+            &mut app,
+            &brigade,
+            "w3",
+            ButtonKind::Minimize,
+            now,
+        );
+
+        assert_eq!(layout_of(&state).solo_member, None);
+        assert_eq!(collapsed_names(&state), ["w1", "w4"]);
+        assert_eq!(
+            layout_of(&state).minimized,
+            token_set(&["worker-1", "worker-4"])
+        );
+
+        // Collapsing the soloed tile itself stays what it was: the solo ends
+        // and that tile joins the bench.
+        set_collapse(&mut state, &[], Some("worker-2"));
+        press_button(
+            &mut state,
+            &mut app,
+            &brigade,
+            "w2",
+            ButtonKind::Minimize,
+            now,
+        );
+        assert_eq!(layout_of(&state).solo_member, None);
+        assert_eq!(layout_of(&state).minimized, token_set(&["worker-2"]));
+    }
+
+    #[test]
+    fn opening_a_row_without_a_solo_changes_only_that_row() {
+        let (mut state, mut app, brigade, now) = drag_fixture(3);
+        set_collapse(&mut state, &["worker-1", "worker-2", "worker-3"], None);
+        press_button(
+            &mut state,
+            &mut app,
+            &brigade,
+            "w2",
+            ButtonKind::Minimize,
+            now,
+        );
+        assert_eq!(collapsed_names(&state), ["w1", "w3"]);
+        assert_eq!(
+            layout_of(&state).minimized,
+            token_set(&["worker-1", "worker-3"])
+        );
     }
 
     #[test]
@@ -25343,6 +26262,10 @@ mod tests {
 
         // The same edge while every tile is collapsed: the collapsed width.
         let (mut state, mut app, brigade, now) = all_collapsed_fixture(2);
+        narrow_the_bench(&mut state);
+        // The preference set above is a change the next pass saves; what the
+        // test is about is that nothing is saved after that.
+        tick(&mut state, &mut app, &brigade, now);
         let before = layout_writes(&update(
             &mut state,
             &mut app,
@@ -25359,10 +26282,7 @@ mod tests {
         let cmds = release_at(&mut state, &mut app, &brigade, &master, start - 3, now);
         let writes = layout_writes(&cmds);
         assert_eq!(writes.len(), 1);
-        assert_eq!(
-            writes[0].1.collapsed_stack_width,
-            Some(DEFAULT_COLLAPSED_STACK_WIDTH + 3)
-        );
+        assert_eq!(writes[0].1.collapsed_stack_width, Some(NARROW_BENCH + 3));
         assert_eq!(writes[0].1.master_permille, None);
 
         // A row boundary: the expanded members' weights.
@@ -25808,7 +26728,7 @@ mod tests {
             resizes(&cmds)
                 .iter()
                 .all(|(key, _, _)| key.as_str() != "w1"),
-            "a stored collapsed tile keeps the size it was spawned at: {cmds:?}"
+            "a stored collapsed member keeps the size it was spawned at: {cmds:?}"
         );
 
         let (mut state, mut app, brigade, now) = fresh_state_sized_120x40();
@@ -26493,11 +27413,9 @@ mod tests {
     fn said_by(sender: Option<&str>, line: &str) -> MemberGlance {
         MemberGlance {
             inbound: Some(MessageGlance {
-                created_at_ms: 1,
                 line: line.to_string(),
                 from_token: sender.map(str::to_string),
             }),
-            sent: None,
         }
     }
 
@@ -26598,7 +27516,6 @@ mod tests {
     fn a_message_banto_wrote_itself_is_quoted_as_banto_and_as_nobody_else() {
         let (state, _, _, _, _) = reading_fixture();
         let message = MessageGlance {
-            created_at_ms: 1,
             line: "The operator approved Plan 3, version 2".to_string(),
             from_token: Some(BANTO_SENDER.to_string()),
         };
@@ -26654,11 +27571,9 @@ mod tests {
 
     #[test]
     fn a_glance_recorded_without_a_sender_still_parses() {
-        let old: MessageGlance =
-            serde_json::from_str(r#"{"created_at_ms":5,"line":"hello"}"#).unwrap();
+        let old: MessageGlance = serde_json::from_str(r#"{"line":"hello"}"#).unwrap();
         assert_eq!(old.from_token, None);
         let new = MessageGlance {
-            created_at_ms: 5,
             line: "hi".to_string(),
             from_token: Some("worker-2".to_string()),
         };
@@ -26985,11 +27900,10 @@ mod tests {
         assert_eq!(layout.solo_member.as_deref(), Some("worker-1"));
     }
 
-    // --- what a member was last told and last said ------------------------------
+    // --- what a member was last told ---------------------------------------------
 
-    fn glance(at_ms: i64, line: &str) -> MessageGlance {
+    fn glance(line: &str) -> MessageGlance {
         MessageGlance {
-            created_at_ms: at_ms,
             line: line.to_string(),
             from_token: None,
         }
@@ -27053,8 +27967,7 @@ mod tests {
                 "worker-1",
                 Some(AgentKind::Codex),
                 Some(MemberGlance {
-                    inbound: Some(glance(1_000, "run the tests")),
-                    sent: Some(glance(2_000, "done")),
+                    inbound: Some(glance("run the tests")),
                 }),
             )],
             now,
@@ -27062,8 +27975,7 @@ mod tests {
 
         let facts = state.member_facts(&key_of("w1")).expect("observed");
         assert_eq!(facts.agent, Some(AgentKind::Codex));
-        assert_eq!(facts.inbound, Some(glance(1_000, "run the tests")));
-        assert_eq!(facts.sent, Some(glance(2_000, "done")));
+        assert_eq!(facts.inbound, Some(glance("run the tests")));
         // Another member is not touched.
         assert_eq!(state.member_facts(&key_of("w2")), None);
     }
@@ -27072,8 +27984,7 @@ mod tests {
     fn no_glance_keeps_what_the_core_has_and_an_empty_one_clears_it() {
         let (mut state, mut app, brigade, now) = drag_fixture(1);
         let full = MemberGlance {
-            inbound: Some(glance(1, "in")),
-            sent: Some(glance(2, "out")),
+            inbound: Some(glance("in")),
         };
         tick_with(
             &mut state,
@@ -27099,8 +28010,7 @@ mod tests {
         );
         let facts = state.member_facts(&key_of("w1")).unwrap();
         assert_eq!(facts.agent, Some(AgentKind::ClaudeCode));
-        assert_eq!(facts.inbound, Some(glance(1, "in")));
-        assert_eq!(facts.sent, Some(glance(2, "out")));
+        assert_eq!(facts.inbound, Some(glance("in")));
 
         // A real, empty answer is "this member has no mail".
         tick_with(
@@ -27117,7 +28027,6 @@ mod tests {
         );
         let facts = state.member_facts(&key_of("w1")).unwrap();
         assert_eq!(facts.inbound, None);
-        assert_eq!(facts.sent, None);
     }
 
     #[test]
@@ -27134,8 +28043,7 @@ mod tests {
                         token,
                         Some(AgentKind::ClaudeCode),
                         Some(MemberGlance {
-                            inbound: Some(glance(5, "in")),
-                            sent: None,
+                            inbound: Some(glance("in")),
                         }),
                     )],
                     now,
@@ -27210,14 +28118,28 @@ mod tests {
             "worker-1",
             Some(AgentKind::Codex),
             Some(MemberGlance {
-                inbound: Some(glance(7, "first line")),
-                sent: None,
+                inbound: Some(glance("first line")),
             }),
         );
         let json = serde_json::to_string(&with).unwrap();
         assert_eq!(
             serde_json::from_str::<RelayObservation>(&json).unwrap(),
             with
+        );
+
+        // A stream recorded while a glance also carried the member's sent
+        // message (`sent`) and a send time (`created_at_ms`) still reads: both
+        // are ignored, and what remains is the inbound line.
+        let recorded = r#"{"brigade_id":1,"token":"worker-1","key":"w1","has_unseen":false,"is_idle_this_tick":null,"glance":{"inbound":{"created_at_ms":1000,"line":"first line","from_token":"director"},"sent":{"created_at_ms":2000,"line":"done","from_token":"worker-1"}}}"#;
+        let parsed: RelayObservation = serde_json::from_str(recorded).unwrap();
+        assert_eq!(
+            parsed.glance,
+            Some(MemberGlance {
+                inbound: Some(MessageGlance {
+                    line: "first line".to_string(),
+                    from_token: Some("director".to_string()),
+                }),
+            })
         );
 
         // A stream recorded before the field existed has no `glance`.
@@ -27997,13 +28919,13 @@ mod tests {
                 "top",
                 1,
                 KeyCode::Up,
-                "prefix: already at the top of the stack",
+                "prefix: already at the top of the open tiles",
             ),
             (
                 "bottom",
                 3,
                 KeyCode::Down,
-                "prefix: already at the bottom of the stack",
+                "prefix: already at the bottom of the open tiles",
             ),
             (
                 "master up",
@@ -33592,19 +34514,19 @@ mod tests {
     fn cycle_forward_wraps_through_sidebar_director_and_workers() {
         let pane_count = 3; // director + 2 workers
         assert_eq!(
-            cycle_forward(FocusSlot::Sidebar, pane_count, &[]),
+            cycle_forward(FocusSlot::Sidebar, pane_count, &[], false),
             FocusSlot::Pane(0)
         );
         assert_eq!(
-            cycle_forward(FocusSlot::Pane(0), pane_count, &[]),
+            cycle_forward(FocusSlot::Pane(0), pane_count, &[], false),
             FocusSlot::Pane(1)
         );
         assert_eq!(
-            cycle_forward(FocusSlot::Pane(1), pane_count, &[]),
+            cycle_forward(FocusSlot::Pane(1), pane_count, &[], false),
             FocusSlot::Pane(2)
         );
         assert_eq!(
-            cycle_forward(FocusSlot::Pane(2), pane_count, &[]),
+            cycle_forward(FocusSlot::Pane(2), pane_count, &[], false),
             FocusSlot::Sidebar
         );
     }
@@ -33612,11 +34534,11 @@ mod tests {
     #[test]
     fn cycle_forward_on_a_solo_stage_toggles_between_sidebar_and_the_pane() {
         assert_eq!(
-            cycle_forward(FocusSlot::Sidebar, 1, &[]),
+            cycle_forward(FocusSlot::Sidebar, 1, &[], false),
             FocusSlot::Pane(0)
         );
         assert_eq!(
-            cycle_forward(FocusSlot::Pane(0), 1, &[]),
+            cycle_forward(FocusSlot::Pane(0), 1, &[], false),
             FocusSlot::Sidebar
         );
     }
@@ -33624,7 +34546,7 @@ mod tests {
     #[test]
     fn cycle_forward_on_an_empty_stage_is_a_noop() {
         assert_eq!(
-            cycle_forward(FocusSlot::Sidebar, 0, &[]),
+            cycle_forward(FocusSlot::Sidebar, 0, &[], false),
             FocusSlot::Sidebar
         );
     }
@@ -33721,7 +34643,7 @@ mod tests {
 
         for (from, direction, pane_count, expected) in cases {
             assert_eq!(
-                arrow_target(from, direction, pane_count, &[]),
+                arrow_target(from, direction, pane_count, &[], false),
                 expected,
                 "from {from:?}, {direction:?}, pane_count {pane_count}"
             );
@@ -35029,7 +35951,7 @@ mod tests {
         tick(&mut state, &mut app, &brigade, now);
         drag_to(&mut state, &mut app, &brigade, &Boundary::Sidebar, 48, now);
         release_at(&mut state, &mut app, &brigade, &Boundary::Sidebar, 48, now);
-        focus_stack_slot(&mut state, 3);
+        focus_stack_slot(&mut state, 2);
         prefix_key(
             &mut state,
             &mut app,
@@ -35141,7 +36063,7 @@ mod tests {
         assert!(width_writes(&cmds).is_empty());
 
         // Resized once, and only the tiles whose content size changed.
-        // (A collapsed tile is never resized: it shows a strip, not its child.)
+        // (A collapsed member is never resized: it shows a bench row, not its child.)
         let contents_after = contents(&state);
         let collapsed = collapsed_names(&state);
         let mut expected: Vec<String> = contents_before
@@ -35280,16 +36202,17 @@ mod tests {
         let (mut state, mut app, brigade, now) = all_collapsed_fixture(2);
         let boundary = Boundary::Master { brigade: 1 };
         let start = handle_of(&state, &boundary).position;
-        drag_to(&mut state, &mut app, &brigade, &boundary, start - 6, now);
-        release_at(&mut state, &mut app, &brigade, &boundary, start - 6, now);
-        assert_ne!(
-            tile_of(&state, "w1").width,
-            DEFAULT_COLLAPSED_STACK_WIDTH,
+        // To the right: the stack is already as wide as the ordinary one here.
+        drag_to(&mut state, &mut app, &brigade, &boundary, start + 6, now);
+        release_at(&mut state, &mut app, &brigade, &boundary, start + 6, now);
+        assert_eq!(
+            layout_of(&state).collapsed_stack_width,
+            DEFAULT_BENCH_AT_120 - 6,
             "dragged"
         );
 
         let cmds = press_equals(&mut state, &mut app, &brigade, now);
-        assert_eq!(tile_of(&state, "w1").width, DEFAULT_COLLAPSED_STACK_WIDTH);
+        assert_eq!(bench_width(&state), DEFAULT_BENCH_AT_120);
         assert!(state.geometry(DRAG_AREA).all_collapsed, "still collapsed");
         assert_eq!(layout_writes(&cmds).len(), 1);
         assert_eq!(
@@ -35541,7 +36464,7 @@ mod tests {
     #[test]
     fn the_count_includes_off_stage_and_collapsed_panes_and_follows_panes_that_end() {
         let (mut state, mut app, brigade, now) = list_focused(3);
-        // A kept-alive pane that is not staged, and a collapsed tile.
+        // A kept-alive pane that is not staged, and a collapsed member.
         state
             .screens
             .insert(key_of("off-stage"), Screen::new(24, 80));
@@ -35758,5 +36681,1512 @@ mod tests {
         assert!(state.drag.is_none(), "the drag's Esc won");
         assert_eq!(prompt(&state), None, "no quit armed by it");
         assert!(!app.should_quit());
+    }
+
+    // --- the bench's scroll position, markers and order ----------------------
+
+    /// Forty Workers, all but the last collapsed: a bench of 39 rows too long
+    /// for its window, and one open tile (`worker-40`) beside the Director.
+    fn crowded_bench() -> (EmporiumState, App, BrigadeConfig, Instant) {
+        let (mut state, mut app, brigade, now) = drag_fixture(40);
+        let minimized: Vec<String> = (1..40).map(|i| format!("worker-{i}")).collect();
+        let minimized: Vec<&str> = minimized.iter().map(String::as_str).collect();
+        set_collapse(&mut state, &minimized, None);
+        tick(&mut state, &mut app, &brigade, now);
+        let bench = bench_of_state(&state);
+        assert!(bench.shown < bench.members.len(), "the window is a window");
+        (state, app, brigade, now)
+    }
+
+    fn bench_of_state(state: &EmporiumState) -> Bench {
+        state.geometry(DRAG_AREA).bench.expect("a bench")
+    }
+
+    /// The wheel turned `notches` over a row of the bench, one notch per event.
+    fn wheel_over_bench(
+        state: &mut EmporiumState,
+        app: &mut App,
+        brigade: &BrigadeConfig,
+        kind: MouseEventKind,
+        notches: usize,
+        now: Instant,
+    ) -> Vec<Cmd> {
+        let frame = bench_of_state(state).frame;
+        let mut cmds = Vec::new();
+        for _ in 0..notches {
+            cmds.extend(mouse_event(
+                state,
+                app,
+                brigade,
+                kind,
+                frame.x + 3,
+                frame.y + 2,
+                now,
+            ));
+        }
+        cmds
+    }
+
+    /// A Worker pane `i` joining the staged brigade, as a tool-made one does.
+    fn add_worker_pane(state: &mut EmporiumState, i: usize) {
+        let key = SessionKey::from_id(&format!("w{i}"));
+        state
+            .member_tokens
+            .insert(key.clone(), format!("worker-{i}"));
+        state.screens.insert(key.clone(), Screen::new(24, 80));
+        if let Stage::Brigade { panes, .. } = &mut state.stage {
+            panes.push(key);
+        }
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_bench_whatever_has_the_focus_and_saves_nothing() {
+        for focus in [Focus::Pane, Focus::Sidebar] {
+            let (mut state, mut app, brigade, now) = crowded_bench();
+            state.focus = focus;
+            let max = bench_of_state(&state).max_first();
+            assert_eq!(bench_of_state(&state).first, 0);
+
+            let cmds = wheel_over_bench(
+                &mut state,
+                &mut app,
+                &brigade,
+                MouseEventKind::ScrollDown,
+                3,
+                now,
+            );
+            assert_eq!(bench_of_state(&state).first, 3);
+            assert_eq!(state.focus, focus, "the wheel is not a focus change");
+            assert!(
+                cmds.iter().all(|cmd| !matches!(cmd, Cmd::Store(_))),
+                "a scroll position is not saved: {cmds:?}"
+            );
+
+            wheel_over_bench(
+                &mut state,
+                &mut app,
+                &brigade,
+                MouseEventKind::ScrollUp,
+                1,
+                now,
+            );
+            assert_eq!(bench_of_state(&state).first, 2);
+            wheel_over_bench(
+                &mut state,
+                &mut app,
+                &brigade,
+                MouseEventKind::ScrollDown,
+                100,
+                now,
+            );
+            assert_eq!(bench_of_state(&state).first, max, "stops at the end");
+            wheel_over_bench(
+                &mut state,
+                &mut app,
+                &brigade,
+                MouseEventKind::ScrollUp,
+                100,
+                now,
+            );
+            assert_eq!(bench_of_state(&state).first, 0, "and at the top");
+            assert!(state.bench_scrolls.is_empty(), "the top is no position");
+        }
+    }
+
+    #[test]
+    fn the_scroll_position_belongs_to_its_member_and_dies_with_the_brigade() {
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollDown,
+            5,
+            now,
+        );
+        let top = bench_of_state(&state).visible()[0].clone();
+        assert_eq!(state.bench_scrolls[&1].anchor, "worker-6");
+
+        // A member joins the bench above the window: ranked first in the saved
+        // order, and collapsed.
+        let layout = state.brigade_layouts.entry(1).or_default();
+        layout.stack_order = vec!["worker-41".to_string()];
+        layout.minimized.insert("worker-41".to_string());
+        add_worker_pane(&mut state, 41);
+        tick(&mut state, &mut app, &brigade, now);
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.members.len(), 40);
+        assert_eq!(bench.first, 6, "one more above: the window did not move");
+        assert_eq!(bench.visible()[0], top);
+
+        // One leaves from above: the same.
+        let gone = SessionKey::from_id("w41");
+        if let Stage::Brigade { panes, .. } = &mut state.stage {
+            panes.retain(|pane| *pane != gone);
+        }
+        tick(&mut state, &mut app, &brigade, now);
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.first, 5);
+        assert_eq!(bench.visible()[0], top);
+
+        // Opened, the anchor itself is gone: the window stays about where it
+        // was and anchors again at the member now there.
+        state
+            .brigade_layouts
+            .entry(1)
+            .or_default()
+            .minimized
+            .remove("worker-6");
+        tick(&mut state, &mut app, &brigade, now);
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.first, 5);
+        assert_eq!(state.bench_scrolls[&1].anchor, "worker-7");
+        assert_eq!(state.bench_scrolls[&1].first, 5);
+
+        // The brigade closing takes the position with it.
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Disbanded {
+                brigade_id: 1,
+                result: Ok((HashSet::new(), HashSet::new())),
+            },
+            now,
+        );
+        assert!(state.bench_scrolls.is_empty());
+    }
+
+    #[test]
+    fn a_worker_arriving_collapsed_from_outside_does_not_move_the_window() {
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollDown,
+            4,
+            now,
+        );
+        let before = bench_of_state(&state);
+        let stored = StoredLayout {
+            members: vec![StoredMemberLayout {
+                token: "worker-41".to_string(),
+                stack_rank: None,
+                row_weight: None,
+                minimized: true,
+            }],
+            ..StoredLayout::default()
+        };
+
+        // Joining last: below the window, which keeps its place.
+        collapse_if_stored(&mut state, 1, "worker-41", Some(&stored));
+        add_worker_pane(&mut state, 41);
+        tick(&mut state, &mut app, &brigade, now);
+        let after = bench_of_state(&state);
+        assert_eq!(after.members.len(), before.members.len() + 1);
+        assert_eq!(after.first, before.first);
+        assert_eq!(after.visible(), before.visible());
+        assert_eq!(after.hidden_below(), before.hidden_below() + 1);
+
+        // Ranked first in the saved order: above the window, which keeps what
+        // it shows (and so starts one later).
+        let stored = StoredLayout {
+            members: vec![StoredMemberLayout {
+                token: "worker-42".to_string(),
+                stack_rank: Some(0),
+                row_weight: None,
+                minimized: true,
+            }],
+            ..StoredLayout::default()
+        };
+        collapse_if_stored(&mut state, 1, "worker-42", Some(&stored));
+        state
+            .brigade_layouts
+            .entry(1)
+            .or_default()
+            .stack_order
+            .insert(0, "worker-42".to_string());
+        add_worker_pane(&mut state, 42);
+        tick(&mut state, &mut app, &brigade, now);
+        let after = bench_of_state(&state);
+        assert_eq!(after.first, before.first + 1);
+        assert_eq!(after.visible(), before.visible());
+    }
+
+    #[test]
+    fn the_window_is_pulled_back_when_the_bench_shrinks_or_the_terminal_grows() {
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollDown,
+            100,
+            now,
+        );
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.hidden_below(), 0);
+        let first = bench.first;
+        assert!(first > 3);
+
+        // Three of the bench's last members leave the brigade: the window
+        // cannot start where it did and ends at the new end.
+        if let Stage::Brigade { panes, .. } = &mut state.stage {
+            for i in 37..40 {
+                let gone = SessionKey::from_id(&format!("w{i}"));
+                panes.retain(|pane| *pane != gone);
+                state.member_tokens.remove(&gone);
+            }
+        }
+        tick(&mut state, &mut app, &brigade, now);
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.members.len(), 36);
+        assert_eq!(bench.first, first - 3);
+        assert_eq!(bench.hidden_below(), 0, "still at the end, as it was");
+        assert_eq!(
+            state.bench_scrolls[&1].anchor,
+            format!("worker-{}", bench.first + 1),
+            "what is kept is what the layout shows"
+        );
+
+        // A taller terminal shows more of the bench, so the window that was
+        // at the end starts earlier; one that fits has no position at all.
+        let tall = Rect::new(0, 0, 120, 52);
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Resized {
+                width: 120,
+                height: 52,
+            },
+            now,
+        );
+        let taller = state.geometry(tall).bench.unwrap();
+        assert!(taller.shown > bench.shown);
+        assert_eq!(taller.hidden_below(), 0);
+        assert_eq!(taller.first, 36 - taller.shown);
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Resized {
+                width: 120,
+                height: 200,
+            },
+            now,
+        );
+        assert!(state.bench_scrolls.is_empty());
+        assert_eq!(
+            state
+                .geometry(Rect::new(0, 0, 120, 200))
+                .bench
+                .unwrap()
+                .first,
+            0
+        );
+    }
+
+    #[test]
+    fn revealing_a_member_scrolls_the_least_that_shows_it() {
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        let shown = bench_of_state(&state).shown;
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollDown,
+            10,
+            now,
+        );
+
+        // In the window already: nothing moves.
+        assert!(state.reveal_bench_member("worker-12"));
+        assert_eq!(bench_of_state(&state).first, 10);
+        // Above it: it becomes the first row.
+        assert!(state.reveal_bench_member("worker-3"));
+        assert_eq!(bench_of_state(&state).first, 2);
+        // Below it: it becomes the last row.
+        let below = shown + 3;
+        assert!(state.reveal_bench_member(&format!("worker-{}", below + 1)));
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.first, below + 1 - shown);
+        assert_eq!(
+            bench.visible().last().map(SessionKey::as_str),
+            Some(format!("w{}", below + 1).as_str())
+        );
+        // Not a member of the bench (open, or unknown): the window stays.
+        let first = bench.first;
+        assert!(!state.reveal_bench_member("worker-40"));
+        assert!(!state.reveal_bench_member("worker-99"));
+        assert_eq!(bench_of_state(&state).first, first);
+        tick(&mut state, &mut app, &brigade, now);
+        assert_eq!(bench_of_state(&state).first, first);
+    }
+
+    fn press_marker(
+        state: &mut EmporiumState,
+        app: &mut App,
+        brigade: &BrigadeConfig,
+        edge: BenchEdge,
+        now: Instant,
+    ) -> Vec<Cmd> {
+        let bench = bench_of_state(state);
+        let marker = match edge {
+            BenchEdge::Above => bench.above,
+            BenchEdge::Below => bench.below,
+        }
+        .expect("a marker on that edge");
+        mouse_event(
+            state,
+            app,
+            brigade,
+            MouseEventKind::Down(MouseButton::Left),
+            marker.x + 2,
+            marker.y,
+            now,
+        )
+    }
+
+    fn waiting_app(ids: &[&str]) -> App {
+        app_with(
+            ids.iter()
+                .map(|id| SessionRow {
+                    activity: Activity::Waiting,
+                    ..row(id)
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_marker_press_scrolls_to_the_next_waiting_member_that_way() {
+        let (mut state, _, brigade, now) = crowded_bench();
+        let bench = bench_of_state(&state);
+        let (shown, end) = (bench.shown, bench.first + bench.shown);
+        // Two waiting below the window, side by side.
+        let (near, far) = (end, end + 1);
+        let mut app = waiting_app(&[bench.members[near].as_str(), bench.members[far].as_str()]);
+        // What paints a row waiting is read at the end of an update.
+        tick(&mut state, &mut app, &brigade, now);
+        state.focus = Focus::Sidebar;
+
+        press_marker(&mut state, &mut app, &brigade, BenchEdge::Below, now);
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.first, near + 1 - shown, "the nearest is the last row");
+        assert!(bench.shows(&bench.members[near]));
+        assert_eq!(state.focus, Focus::Sidebar, "no focus change");
+
+        press_marker(&mut state, &mut app, &brigade, BenchEdge::Below, now);
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.first, far + 1 - shown);
+
+        // Nobody waiting beyond: one window's worth, to the end at most.
+        assert!(bench.hidden_below() > 0, "there is more to go");
+        press_marker(&mut state, &mut app, &brigade, BenchEdge::Below, now);
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.first, bench.max_first());
+        assert_eq!(bench.hidden_below(), 0);
+    }
+
+    #[test]
+    fn a_marker_press_with_nobody_waiting_that_way_moves_one_window() {
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        let shown = bench_of_state(&state).shown;
+        press_marker(&mut state, &mut app, &brigade, BenchEdge::Below, now);
+        assert_eq!(
+            bench_of_state(&state).first,
+            shown.min(bench_of_state(&state).max_first())
+        );
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollDown,
+            100,
+            now,
+        );
+        let max = bench_of_state(&state).max_first();
+        press_marker(&mut state, &mut app, &brigade, BenchEdge::Above, now);
+        assert_eq!(bench_of_state(&state).first, max.saturating_sub(shown));
+    }
+
+    #[test]
+    fn a_marker_press_above_finds_the_waiting_member_hidden_above() {
+        let (mut state, _, brigade, now) = crowded_bench();
+        let members = bench_of_state(&state).members;
+        let mut app = waiting_app(&[members[1].as_str(), members[2].as_str()]);
+        tick(&mut state, &mut app, &brigade, now);
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollDown,
+            100,
+            now,
+        );
+        // The nearest is the lower of the two: it becomes the first row.
+        press_marker(&mut state, &mut app, &brigade, BenchEdge::Above, now);
+        assert_eq!(bench_of_state(&state).first, 2);
+        press_marker(&mut state, &mut app, &brigade, BenchEdge::Above, now);
+        assert_eq!(bench_of_state(&state).first, 1);
+    }
+
+    /// Six Workers: the second, fourth and sixth are collapsed. Panes in
+    /// order: dir, w1 (open), w2 (bench), w3 (open), w4 (bench), w5 (open), w6
+    /// (bench).
+    fn alternating() -> (EmporiumState, App, BrigadeConfig, Instant) {
+        let (mut state, mut app, brigade, now) = drag_fixture(6);
+        set_collapse(&mut state, &["worker-2", "worker-4", "worker-6"], None);
+        tick(&mut state, &mut app, &brigade, now);
+        (state, app, brigade, now)
+    }
+
+    #[test]
+    fn moving_a_bench_row_changes_only_the_bench_seats_of_the_saved_order() {
+        let (mut state, mut app, brigade, now) = alternating();
+        let bench_row = |state: &EmporiumState, name: &str| tile_of(state, name).y;
+
+        // w2 dropped on w6's row: the three rows rotate among the seats the
+        // bench holds, and w1, w3, w5 stay where they are.
+        let to = bench_row(&state, "w6");
+        move_with_mouse(&mut state, &mut app, &brigade, "w2", to, now);
+        assert_eq!(
+            order_of(&state),
+            ["dir", "w1", "w4", "w3", "w6", "w5", "w2"]
+        );
+        assert_eq!(
+            layout_of(&state).stack_order,
+            [
+                "worker-1", "worker-4", "worker-3", "worker-6", "worker-5", "worker-2"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drag_between_the_bench_and_the_open_tiles_previews_nothing_and_drops_nothing() {
+        let (mut state, mut app, brigade, now) = alternating();
+        let before = order_of(&state);
+        let w3 = tile_of(&state, "w3");
+
+        // A bench row held over an open tile.
+        press_label(&mut state, &mut app, &brigade, "w2", now);
+        drag_to_cell(&mut state, &mut app, &brigade, w3.x + 3, w3.y + 1, now);
+        assert!(state.move_drag.is_some(), "the gesture is still held");
+        assert_eq!(overlay_line(&state), None, "no line over the other side");
+        mouse_event(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::Up(MouseButton::Left),
+            w3.x + 3,
+            w3.y + 1,
+            now,
+        );
+        assert_eq!(order_of(&state), before);
+        assert_eq!(layout_of(&state).stack_order, Vec::<String>::new());
+
+        // An open tile held over the bench, and below everything.
+        let w4 = tile_of(&state, "w4");
+        press_label(&mut state, &mut app, &brigade, "w3", now);
+        drag_to_cell(&mut state, &mut app, &brigade, w4.x + 3, w4.y, now);
+        assert_eq!(overlay_line(&state), None);
+        drag_to_cell(&mut state, &mut app, &brigade, w3.x + 3, w3.y + 1, now);
+        assert!(overlay_line(&state).is_none(), "its own slot has none");
+        let w5 = tile_of(&state, "w5");
+        drag_to_cell(&mut state, &mut app, &brigade, w5.x + 3, w5.y + 1, now);
+        assert!(
+            overlay_line(&state).is_some(),
+            "among the open tiles it has"
+        );
+        mouse_event(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::Up(MouseButton::Left),
+            w5.x + 3,
+            w5.y + 1,
+            now,
+        );
+        assert_eq!(
+            order_of(&state),
+            ["dir", "w1", "w2", "w5", "w4", "w3", "w6"],
+            "w3 and w5 traded seats; the bench rows stayed in theirs"
+        );
+    }
+
+    #[test]
+    fn shift_arrows_step_over_the_bench_rows_between_open_tiles() {
+        let (mut state, mut app, brigade, now) = alternating();
+        focus_stack_slot(&mut state, 3);
+        assert_eq!(focused_name(&state).as_deref(), Some("w3"));
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Up,
+            Modifiers::SHIFT,
+            now,
+        );
+        // w3 passed w1; w2, the row between them, did not move.
+        assert_eq!(
+            order_of(&state),
+            ["dir", "w3", "w2", "w1", "w4", "w5", "w6"]
+        );
+        assert_eq!(focused_name(&state).as_deref(), Some("w3"));
+
+        // At the top of the open tiles there is nothing to pass, though a
+        // bench row sits above... and says so.
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Up,
+            Modifiers::SHIFT,
+            now,
+        );
+        assert_eq!(
+            status(&state),
+            "prefix: already at the top of the open tiles"
+        );
+        assert_eq!(order_of(&state)[1], "w3");
+
+        focus_stack_slot(&mut state, 5);
+        assert_eq!(focused_name(&state).as_deref(), Some("w5"));
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Down,
+            Modifiers::SHIFT,
+            now,
+        );
+        assert_eq!(
+            status(&state),
+            "prefix: already at the bottom of the open tiles"
+        );
+    }
+
+    // --- the bench's focus ---------------------------------------------------
+
+    fn names_of(state: &EmporiumState, tokens: &[&str]) -> Vec<String> {
+        tokens
+            .iter()
+            .map(|token| {
+                state
+                    .member_tokens
+                    .iter()
+                    .find(|(_, t)| t.as_str() == *token)
+                    .map(|(key, _)| key.as_str().to_string())
+                    .unwrap_or_else(|| format!("?{token}"))
+            })
+            .collect()
+    }
+
+    fn key(
+        state: &mut EmporiumState,
+        app: &mut App,
+        brigade: &BrigadeConfig,
+        code: KeyCode,
+        now: Instant,
+    ) -> Vec<Cmd> {
+        forward_key(state, app, brigade, code, Modifiers::NONE, now)
+    }
+
+    fn selected(state: &EmporiumState) -> Option<String> {
+        state.bench_selected().cloned()
+    }
+
+    /// The `alternating` stage with the bench focused by Prefix + Down from the
+    /// last open tile, as the operator reaches it.
+    fn focused_bench() -> (EmporiumState, App, BrigadeConfig, Instant) {
+        let (mut state, mut app, brigade, now) = alternating();
+        focus_stack_slot(&mut state, 5);
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Down,
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(state.focus, Focus::Bench);
+        (state, app, brigade, now)
+    }
+
+    #[test]
+    fn the_ring_goes_list_director_the_open_tiles_then_the_bench() {
+        let (mut state, mut app, brigade, now) = alternating();
+        state.focus = Focus::Sidebar;
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            prefix_key(
+                &mut state,
+                &mut app,
+                &brigade,
+                KeyCode::Char('o'),
+                Modifiers::NONE,
+                now,
+            );
+            seen.push(match state.focus {
+                Focus::Sidebar => "list".to_string(),
+                Focus::Bench => "bench".to_string(),
+                Focus::Pane => focused_name(&state).unwrap(),
+            });
+        }
+        assert_eq!(seen, ["dir", "w1", "w3", "w5", "bench", "list"]);
+    }
+
+    #[test]
+    fn entering_the_bench_leaves_its_window_where_the_wheel_put_it_and_pulls_the_selection_in() {
+        // The open tile is `worker-40`, the last pane, so Prefix + Down from it
+        // enters the bench.
+        let enter =
+            |state: &mut EmporiumState, app: &mut App, brigade: &BrigadeConfig, now: Instant| {
+                focus_stack_slot(state, 40);
+                prefix_key(state, app, brigade, KeyCode::Down, Modifiers::NONE, now);
+                assert_eq!(state.focus, Focus::Bench);
+            };
+        let window = |state: &EmporiumState| {
+            let bench = bench_of_state(state);
+            (bench.first, bench.first + bench.shown - 1)
+        };
+
+        // A selection above the window: the window stays, the selection is its
+        // first row.
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        state.select_bench_member("worker-1");
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollDown,
+            10,
+            now,
+        );
+        let (first, last) = window(&state);
+        assert_eq!(first, 10, "the wheel moved the window");
+        enter(&mut state, &mut app, &brigade, now);
+        assert_eq!(window(&state), (first, last), "entering does not scroll");
+        assert_eq!(selected(&state), Some(format!("worker-{}", first + 1)));
+
+        // A selection below it: the last row the window shows.
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        state.select_bench_member("worker-39");
+        let (first, last) = window(&state);
+        assert!(first > 0, "following the selection moved the window");
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollUp,
+            10,
+            now,
+        );
+        let (first_now, last_now) = window(&state);
+        assert_eq!((first_now, last_now), (first - 10, last - 10));
+        enter(&mut state, &mut app, &brigade, now);
+        assert_eq!(window(&state), (first_now, last_now));
+        assert_eq!(selected(&state), Some(format!("worker-{}", last_now + 1)));
+
+        // A selection the window shows is left alone.
+        state.select_bench_member("worker-20");
+        let (first, last) = window(&state);
+        assert!((first..=last).contains(&19));
+        enter(&mut state, &mut app, &brigade, now);
+        assert_eq!(window(&state), (first, last));
+        assert_eq!(selected(&state).as_deref(), Some("worker-20"));
+    }
+
+    #[test]
+    fn an_open_tile_a_tiny_column_leaves_no_row_keeps_the_focus_and_its_keys() {
+        // One open Worker and two collapsed ones in a stack of three rows: the
+        // bench's frame takes them all and the tile is a rect of no height.
+        let (mut state, mut app, brigade, now) = drag_fixture(3);
+        set_collapse(&mut state, &["worker-2", "worker-3"], None);
+        focus_stack_slot(&mut state, 1);
+        let height = (1..=40u16)
+            .find(|height| {
+                state
+                    .geometry(Rect::new(0, 0, 120, *height))
+                    .areas
+                    .pane
+                    .height
+                    == 3
+            })
+            .expect("a terminal whose pane area is three rows");
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Resized { width: 120, height },
+            now,
+        );
+        // Resizing a screen to nothing is never asked of the child: it keeps
+        // what it had until the tile has rows again.
+        assert!(
+            cmds.iter()
+                .all(|cmd| !matches!(cmd, Cmd::ResizePty { rows: 0, .. })),
+            "{cmds:?}"
+        );
+        let geometry = state.geometry(Rect::new(0, 0, 120, height));
+        let (open, rect) = &geometry.tiles[1];
+        assert_eq!(open, &SessionKey::from_id("w1"));
+        assert_eq!(rect.height, 0, "the open tile has no row");
+        assert!(geometry.bench.is_some_and(|bench| bench.frame.height == 3));
+        // The focus stays on it, and what is typed still goes to its pane,
+        // which the operator cannot see: the same as for any open tile with no
+        // rows, which more open tiles than rows have always been able to make.
+        assert_eq!(state.focus, Focus::Pane);
+        assert_eq!(state.stage.focused_key(), Some(&SessionKey::from_id("w1")));
+        let cmds = forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Char('x'),
+            Modifiers::NONE,
+            now,
+        );
+        assert!(
+            cmds.iter().any(
+                |cmd| matches!(cmd, Cmd::WritePty { key, .. } if *key == SessionKey::from_id("w1"))
+            ),
+            "{cmds:?}"
+        );
+        // And the tick and the focus keys, with nothing to draw there, break nothing.
+        tick(&mut state, &mut app, &brigade, now);
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::F(3),
+            Modifiers::NONE,
+            now,
+        );
+    }
+
+    #[test]
+    fn a_press_inside_the_benchs_frame_off_its_rows_gives_it_the_focus_and_keeps_the_selection() {
+        // Every tile collapsed: the frame is the whole column, and under the
+        // rows it is empty.
+        let (mut state, mut app, brigade, now) = all_collapsed_fixture(3);
+        focus_stack_slot(&mut state, 0);
+        let bench = bench_of_state(&state);
+        let (frame, rows) = (bench.frame, bench.shown as u16);
+        let press = |state: &mut EmporiumState, app: &mut App, x: u16, y: u16| {
+            mouse_event(
+                state,
+                app,
+                &brigade,
+                MouseEventKind::Down(MouseButton::Left),
+                x,
+                y,
+                now,
+            );
+        };
+        // Under the last row.
+        press(&mut state, &mut app, frame.x + 3, frame.y + 1 + rows + 2);
+        assert_eq!(state.focus, Focus::Bench, "the empty frame");
+        assert!(selected(&state).is_some(), "entering selects something");
+
+        // A row of the bench selects its member and the press is released.
+        let (column, row) = label_cell(&state, "w3");
+        press(&mut state, &mut app, column, row);
+        mouse_event(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::Up(MouseButton::Left),
+            column,
+            row,
+            now,
+        );
+        let chosen = selected(&state);
+        assert_eq!(chosen.as_deref(), Some("worker-3"));
+
+        // The title row, mid-frame: the focus comes back to the bench from a
+        // pane and the selection is the one the row gave.
+        focus_stack_slot(&mut state, 0);
+        press(&mut state, &mut app, frame.x + frame.width / 2, frame.y);
+        assert_eq!(state.focus, Focus::Bench, "the title row");
+        assert_eq!(selected(&state), chosen, "the selection stays");
+
+        // Outside the frame, over the master, nothing changes the focus to the
+        // bench: a press there is a pane's.
+        focus_stack_slot(&mut state, 0);
+        press(&mut state, &mut app, frame.x - 6, frame.y + 2);
+        assert_eq!(state.focus, Focus::Pane);
+    }
+
+    #[test]
+    fn f3_shares_the_rings_order_and_never_stops_on_the_list() {
+        let (mut state, mut app, brigade, now) = alternating();
+        focus_stack_slot(&mut state, 0);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            forward_key(
+                &mut state,
+                &mut app,
+                &brigade,
+                KeyCode::F(3),
+                Modifiers::NONE,
+                now,
+            );
+            seen.push(match state.focus {
+                Focus::Sidebar => "list".to_string(),
+                Focus::Bench => "bench".to_string(),
+                Focus::Pane => focused_name(&state).unwrap(),
+            });
+        }
+        assert_eq!(seen, ["w1", "w3", "w5", "bench", "dir"]);
+    }
+
+    #[test]
+    fn f3_from_the_list_steps_the_staged_pane_and_leaves_the_focus_and_the_bench_alone() {
+        let (mut state, mut app, brigade, now) = alternating();
+        state.focus = Focus::Sidebar;
+        let mut staged = Vec::new();
+        for _ in 0..5 {
+            forward_key(
+                &mut state,
+                &mut app,
+                &brigade,
+                KeyCode::F(3),
+                Modifiers::NONE,
+                now,
+            );
+            assert_eq!(state.focus, Focus::Sidebar);
+            staged.push(focused_name(&state).unwrap());
+        }
+        assert_eq!(staged, ["w1", "w3", "w5", "dir", "w1"]);
+    }
+
+    #[test]
+    fn a_director_with_only_a_bench_beside_it_still_has_f3_between_the_two() {
+        let (mut state, mut app, brigade, now) = drag_fixture(2);
+        set_collapse(&mut state, &["worker-1", "worker-2"], None);
+        tick(&mut state, &mut app, &brigade, now);
+        assert_eq!(
+            state.focusable_tile_count(),
+            2,
+            "the Director and the bench"
+        );
+
+        focus_stack_slot(&mut state, 0);
+        for expected in [Focus::Bench, Focus::Pane, Focus::Bench] {
+            forward_key(
+                &mut state,
+                &mut app,
+                &brigade,
+                KeyCode::F(3),
+                Modifiers::NONE,
+                now,
+            );
+            assert_eq!(state.focus, expected);
+        }
+
+        // Nothing collapsed: the Director and two open tiles, and no bench to
+        // count.
+        let (mut state, mut app, brigade, now) = drag_fixture(2);
+        tick(&mut state, &mut app, &brigade, now);
+        assert_eq!(state.focusable_tile_count(), 3);
+    }
+
+    #[test]
+    fn prefix_arrows_walk_the_open_tiles_down_to_the_bench_and_stop_at_both_ends() {
+        let (mut state, mut app, brigade, now) = alternating();
+        let mut press = |state: &mut EmporiumState, code: KeyCode| {
+            prefix_key(state, &mut app, &brigade, code, Modifiers::NONE, now);
+            (state.focus, focused_name(state))
+        };
+        focus_stack_slot(&mut state, 0);
+        let mut at = Vec::new();
+        for code in [
+            KeyCode::Right, // the Director to the first open tile
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Down, // the last open tile to the bench
+            KeyCode::Down, // nothing below it
+            KeyCode::Up,   // the last open tile again
+            KeyCode::Up,
+            KeyCode::Up,
+            KeyCode::Up, // nothing above the first open tile
+        ] {
+            let (focus, name) = press(&mut state, code);
+            at.push(match focus {
+                Focus::Bench => "bench".to_string(),
+                _ => name.unwrap(),
+            });
+        }
+        assert_eq!(
+            at,
+            ["w1", "w3", "w5", "bench", "bench", "w5", "w3", "w1", "w1"]
+        );
+    }
+
+    #[test]
+    fn entering_the_bench_selects_its_first_row_and_prefix_arrows_leave_it() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        assert_eq!(selected(&state).as_deref(), Some("worker-2"));
+
+        // Left is the Director, Up the last open tile; Down and Right stop.
+        for code in [KeyCode::Down, KeyCode::Right] {
+            prefix_key(&mut state, &mut app, &brigade, code, Modifiers::NONE, now);
+            assert_eq!(state.focus, Focus::Bench, "{code:?}");
+        }
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Up,
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(
+            (state.focus, focused_name(&state).as_deref()),
+            (Focus::Pane, Some("w5"))
+        );
+
+        let (mut state, mut app, brigade, now) = focused_bench();
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Left,
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(
+            (state.focus, focused_name(&state).as_deref()),
+            (Focus::Pane, Some("dir"))
+        );
+    }
+
+    #[test]
+    fn the_selection_keys_move_it_and_the_window_follows() {
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        focus_stack_slot(&mut state, 40);
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Down,
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(state.focus, Focus::Bench);
+        let bench = bench_of_state(&state);
+        let shown = bench.shown;
+        assert_eq!(selected(&state).as_deref(), Some("worker-1"));
+
+        key(&mut state, &mut app, &brigade, KeyCode::Char('k'), now);
+        assert_eq!(
+            selected(&state).as_deref(),
+            Some("worker-1"),
+            "stops at the top"
+        );
+        key(&mut state, &mut app, &brigade, KeyCode::Char('j'), now);
+        key(&mut state, &mut app, &brigade, KeyCode::Down, now);
+        assert_eq!(selected(&state).as_deref(), Some("worker-3"));
+
+        key(&mut state, &mut app, &brigade, KeyCode::PageDown, now);
+        assert_eq!(
+            selected(&state).as_deref(),
+            Some(format!("worker-{}", 3 + shown).as_str())
+        );
+        let bench = bench_of_state(&state);
+        assert!(bench.shows(&bench.members[2 + shown]), "the window follows");
+
+        key(&mut state, &mut app, &brigade, KeyCode::End, now);
+        assert_eq!(selected(&state).as_deref(), Some("worker-39"));
+        assert_eq!(bench_of_state(&state).hidden_below(), 0);
+        key(&mut state, &mut app, &brigade, KeyCode::Down, now);
+        assert_eq!(
+            selected(&state).as_deref(),
+            Some("worker-39"),
+            "stops at the end"
+        );
+
+        key(&mut state, &mut app, &brigade, KeyCode::PageUp, now);
+        key(&mut state, &mut app, &brigade, KeyCode::Home, now);
+        assert_eq!(selected(&state).as_deref(), Some("worker-1"));
+        assert_eq!(bench_of_state(&state).first, 0);
+    }
+
+    #[test]
+    fn the_wheel_moves_the_window_not_the_selection_and_a_key_never_acts_on_an_unseen_row() {
+        let (mut state, mut app, brigade, now) = crowded_bench();
+        focus_stack_slot(&mut state, 40);
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Down,
+            Modifiers::NONE,
+            now,
+        );
+        wheel_over_bench(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollDown,
+            100,
+            now,
+        );
+        let bench = bench_of_state(&state);
+        let at = state.bench_selected_at().expect("selected").1;
+        assert!(
+            bench.shows(&bench.members[at]),
+            "pulled to the first shown row"
+        );
+        assert_eq!(at, bench.first);
+        assert_eq!(state.focus, Focus::Bench);
+    }
+
+    #[test]
+    fn m_opens_the_selection_keeps_the_bench_and_moves_the_selection_to_the_row_below() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        let cmds = key(&mut state, &mut app, &brigade, KeyCode::Char('m'), now);
+        assert!(
+            !cmds.iter().any(|cmd| matches!(cmd, Cmd::WritePty { .. })),
+            "{cmds:?}"
+        );
+        assert_eq!(state.focus, Focus::Bench);
+        assert_eq!(collapsed_names(&state), ["w4", "w6"]);
+        assert_eq!(selected(&state).as_deref(), Some("worker-4"));
+
+        // The bottom row: the one above takes over.
+        key(&mut state, &mut app, &brigade, KeyCode::End, now);
+        key(&mut state, &mut app, &brigade, KeyCode::Char('m'), now);
+        assert_eq!(collapsed_names(&state), ["w4"]);
+        assert_eq!(selected(&state).as_deref(), Some("worker-4"));
+
+        // The last one: the bench is gone and the focus goes to the pane that
+        // was focused, the last open tile it was entered from.
+        key(&mut state, &mut app, &brigade, KeyCode::Char('m'), now);
+        assert!(collapsed_names(&state).is_empty());
+        assert_eq!(state.focus, Focus::Pane);
+        assert_eq!(focused_name(&state).as_deref(), Some("w5"));
+    }
+
+    #[test]
+    fn enter_opens_the_selection_and_focuses_its_pane() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        key(&mut state, &mut app, &brigade, KeyCode::Char('j'), now);
+        key(&mut state, &mut app, &brigade, KeyCode::Enter, now);
+        assert_eq!(
+            (state.focus, focused_name(&state).as_deref()),
+            (Focus::Pane, Some("w4"))
+        );
+        assert_eq!(collapsed_names(&state), ["w2", "w6"]);
+    }
+
+    #[test]
+    fn z_solos_the_selection_and_the_bench_stays_with_everyone_else() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        key(&mut state, &mut app, &brigade, KeyCode::Char('z'), now);
+        assert_eq!(layout_of(&state).solo_member.as_deref(), Some("worker-2"));
+        assert_eq!(state.focus, Focus::Bench);
+        let bench = bench_of_state(&state);
+        assert_eq!(bench.members.len(), 5, "the others are all on the bench");
+        assert_ne!(selected(&state).as_deref(), Some("worker-2"));
+    }
+
+    #[test]
+    fn x_asks_to_end_the_selection_and_nothing_else() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        key(&mut state, &mut app, &brigade, KeyCode::Char('j'), now);
+        let cmds = key(&mut state, &mut app, &brigade, KeyCode::Char('x'), now);
+        assert!(cmds.is_empty());
+        match app.modal() {
+            Some(Modal::ConfirmKill { key, .. }) => assert_eq!(key, "w4"),
+            _ => panic!("expected the confirm for w4"),
+        }
+    }
+
+    #[test]
+    fn capital_m_with_the_prefix_restores_everyone_and_the_focus_leaves_the_vanished_bench() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        // Bare, it does nothing: it acts on the whole stack, not the selection.
+        for code in [KeyCode::Char('M'), KeyCode::Char('=')] {
+            let cmds = key(&mut state, &mut app, &brigade, code, now);
+            assert!(cmds.is_empty(), "{code:?}");
+            assert_eq!(collapsed_names(&state), ["w2", "w4", "w6"], "{code:?}");
+            assert_eq!(state.focus, Focus::Bench, "{code:?}");
+        }
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Char('M'),
+            Modifiers::NONE,
+            now,
+        );
+        assert!(collapsed_names(&state).is_empty());
+        assert!(layout_of(&state).minimized.is_empty());
+        assert_eq!(state.focus, Focus::Pane);
+    }
+
+    #[test]
+    fn shift_arrows_reorder_the_selection_inside_the_bench_and_report_its_edges() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        let before_open = ["w1", "w3", "w5"];
+        let positions = |state: &EmporiumState| {
+            order_of(state)
+                .into_iter()
+                .filter(|name| before_open.contains(&name.as_str()))
+                .collect::<Vec<_>>()
+        };
+
+        // At the top: nothing to pass.
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Up,
+            Modifiers::SHIFT,
+            now,
+        );
+        assert_eq!(status(&state), "already at the top of the bench");
+        assert_eq!(
+            order_of(&state),
+            ["dir", "w1", "w2", "w3", "w4", "w5", "w6"]
+        );
+
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Down,
+            Modifiers::SHIFT,
+            now,
+        );
+        // w2 passed w4; the open tiles kept their seats.
+        assert_eq!(
+            order_of(&state),
+            ["dir", "w1", "w4", "w3", "w2", "w5", "w6"]
+        );
+        assert_eq!(positions(&state), ["w1", "w3", "w5"]);
+        assert_eq!(
+            selected(&state).as_deref(),
+            Some("worker-2"),
+            "the selection goes with it"
+        );
+        assert_eq!(state.focus, Focus::Bench);
+
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Down,
+            Modifiers::SHIFT,
+            now,
+        );
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Down,
+            Modifiers::SHIFT,
+            now,
+        );
+        assert_eq!(status(&state), "already at the bottom of the bench");
+        assert_eq!(
+            order_of(&state),
+            ["dir", "w1", "w4", "w3", "w6", "w5", "w2"]
+        );
+    }
+
+    #[test]
+    fn the_letters_with_the_prefix_act_on_the_selection_in_the_bench() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        key(&mut state, &mut app, &brigade, KeyCode::Char('j'), now);
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Char('m'),
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(collapsed_names(&state), ["w2", "w6"]);
+        assert_eq!(state.focus, Focus::Bench);
+
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Char('z'),
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(layout_of(&state).solo_member.as_deref(), Some("worker-6"));
+
+        let (mut state, mut app, brigade, now) = focused_bench();
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Char('x'),
+            Modifiers::NONE,
+            now,
+        );
+        match app.modal() {
+            Some(Modal::ConfirmKill { key, .. }) => assert_eq!(key, "w2"),
+            _ => panic!("expected the confirm for w2"),
+        }
+
+        let (mut state, mut app, brigade, now) = focused_bench();
+        prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Down,
+            Modifiers::SHIFT,
+            now,
+        );
+        assert_eq!(
+            order_of(&state),
+            ["dir", "w1", "w4", "w3", "w2", "w5", "w6"]
+        );
+    }
+
+    #[test]
+    fn nothing_typed_in_the_bench_reaches_an_agent() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        let mut sent = Vec::new();
+        for (code, modifiers) in [
+            (KeyCode::Char('a'), Modifiers::NONE),
+            (KeyCode::Char('q'), Modifiers::NONE),
+            (KeyCode::Esc, Modifiers::NONE),
+            (KeyCode::Tab, Modifiers::NONE),
+            (KeyCode::Char('c'), Modifiers::CONTROL),
+        ] {
+            sent.extend(forward_key(
+                &mut state, &mut app, &brigade, code, modifiers, now,
+            ));
+        }
+        // The prefix twice (a literal prefix elsewhere), and the prefix and b.
+        for code in [KeyCode::Char('b'), KeyCode::Char('b')] {
+            sent.extend(prefix_key(
+                &mut state,
+                &mut app,
+                &brigade,
+                code,
+                Modifiers::CONTROL,
+                now,
+            ));
+        }
+        sent.extend(prefix_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::Char('b'),
+            Modifiers::NONE,
+            now,
+        ));
+        assert!(
+            !sent.iter().any(|cmd| matches!(cmd, Cmd::WritePty { .. })),
+            "{sent:?}"
+        );
+        assert_eq!(state.focus, Focus::Bench, "q and Esc do nothing");
+    }
+
+    #[test]
+    fn f2_goes_to_the_list_and_f5_reads_the_staged_brigade() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::F(2),
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(state.focus, Focus::Sidebar);
+
+        // F3 leaves the bench for the Director, the next place of the ring
+        // once the list is taken out of it.
+        let (mut state, mut app, brigade, now) = focused_bench();
+        forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::F(3),
+            Modifiers::NONE,
+            now,
+        );
+        assert_eq!(
+            (state.focus, focused_name(&state).as_deref()),
+            (Focus::Pane, Some("dir"))
+        );
+
+        let (mut state, mut app, brigade, now) = focused_bench();
+        let cmds = forward_key(
+            &mut state,
+            &mut app,
+            &brigade,
+            KeyCode::F(5),
+            Modifiers::NONE,
+            now,
+        );
+        assert!(!cmds.iter().any(|cmd| matches!(cmd, Cmd::WritePty { .. })));
+        assert_eq!(
+            reading_target(&state, &app),
+            Some(1),
+            "the staged Brigade is read"
+        );
+    }
+
+    #[test]
+    fn a_dismissed_selection_and_a_vanished_bench_are_settled_at_the_end_of_an_update() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        // w2 (the selection) leaves the bench by being opened from outside.
+        open_member(&mut state, &SessionKey::from_id("w2"));
+        tick(&mut state, &mut app, &brigade, now);
+        assert_eq!(
+            selected(&state).as_deref(),
+            Some("worker-4"),
+            "the row below"
+        );
+        assert_eq!(state.focus, Focus::Bench);
+
+        // Everyone leaves: the focus goes to the staged pane.
+        restore_all(&mut state);
+        tick(&mut state, &mut app, &brigade, now);
+        assert_eq!(state.focus, Focus::Pane);
+        assert_eq!(selected(&state), None);
+
+        // With no stage to go to the list gets it.
+        let (mut state, mut app, brigade, now) = focused_bench();
+        state.stage = Stage::Empty;
+        tick(&mut state, &mut app, &brigade, now);
+        assert_eq!(state.focus, Focus::Sidebar);
+    }
+
+    #[test]
+    fn a_press_on_a_bench_row_enters_the_bench_and_selects_that_member() {
+        let (mut state, mut app, brigade, now) = alternating();
+        focus_stack_slot(&mut state, 1);
+        let row = tile_of(&state, "w4");
+        mouse_event(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::Down(MouseButton::Left),
+            row.x + 1,
+            row.y,
+            now,
+        );
+        assert_eq!(state.focus, Focus::Bench);
+        assert_eq!(selected(&state).as_deref(), Some("worker-4"));
+    }
+
+    #[test]
+    fn the_wheel_over_an_open_tile_with_the_bench_focused_is_the_lists_case() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        let tile = tile_of(&state, "w1");
+        let cmds = mouse_event(
+            &mut state,
+            &mut app,
+            &brigade,
+            MouseEventKind::ScrollUp,
+            tile.x + 5,
+            tile.y + 2,
+            now,
+        );
+        // Nothing is forwarded to the pane under the pointer, and the bench
+        // keeps the focus; the same wheel with the list focused.
+        let with_list = {
+            let (mut other, mut other_app, other_brigade, other_now) = alternating();
+            other.focus = Focus::Sidebar;
+            mouse_event(
+                &mut other,
+                &mut other_app,
+                &other_brigade,
+                MouseEventKind::ScrollUp,
+                tile.x + 5,
+                tile.y + 2,
+                other_now,
+            )
+        };
+        assert_eq!(format!("{cmds:?}"), format!("{with_list:?}"));
+        assert_eq!(state.focus, Focus::Bench);
+    }
+
+    #[test]
+    fn names_resolve_for_the_fixture() {
+        let (state, ..) = alternating();
+        assert_eq!(names_of(&state, &["worker-2", "worker-4"]), ["w2", "w4"]);
+    }
+
+    #[test]
+    fn a_paste_in_the_bench_is_dropped_and_changes_nothing() {
+        let (mut state, mut app, brigade, now) = focused_bench();
+        let before = (selected(&state), order_of(&state), collapsed_names(&state));
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Input(InputEvent::Paste("m\nz".to_string())),
+            now,
+        );
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(
+            (selected(&state), order_of(&state), collapsed_names(&state)),
+            before
+        );
+        assert_eq!(state.focus, Focus::Bench);
+    }
+
+    #[test]
+    fn a_terminal_too_short_for_any_bench_row_takes_the_focus_off_the_bench() {
+        // Under four rows the layout keeps a bench frame with no row inside it.
+        // The focus used to stay, and settling clamped into an empty window
+        // (a subtraction below zero).
+        for height in 1..=5 {
+            let (mut state, mut app, brigade, now) = focused_bench();
+            update(
+                &mut state,
+                &mut app,
+                &brigade,
+                Event::Resized { width: 120, height },
+                now,
+            );
+            let drawn = state
+                .geometry(Rect::new(0, 0, 120, height))
+                .bench
+                .is_some_and(|bench| bench.shown > 0);
+            assert_eq!(
+                state.focus == Focus::Bench,
+                drawn,
+                "height {height}: the focus is on the bench exactly while a row is drawn"
+            );
+        }
+        // And the ring does not offer a bench nobody can see.
+        let (mut state, mut app, brigade, now) = alternating();
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Resized {
+                width: 120,
+                height: 3,
+            },
+            now,
+        );
+        state.focus = Focus::Sidebar;
+        for _ in 0..6 {
+            prefix_key(
+                &mut state,
+                &mut app,
+                &brigade,
+                KeyCode::Char('o'),
+                Modifiers::NONE,
+                now,
+            );
+            assert_ne!(state.focus, Focus::Bench);
+        }
     }
 }

@@ -1,5 +1,7 @@
 # Decision (2026-11-14): an off-stage brigade speaks through its Director's row
 
+*Status (2026-12-06): item 5’s collapsed-tile message rows are superseded by [the bench decision](decision-2026-12-06-a-crowded-stack-becomes-a-bench.md).*
+
 Five decisions about how a brigade that is not on stage reaches the operator, and
 about the message rows of a tile. What each one does is written in "The emporium:
 hosted panes" (**Attention**, **The quiet brigade's bell**); this entry keeps what

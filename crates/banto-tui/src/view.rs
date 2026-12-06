@@ -454,7 +454,7 @@ fn summary_meta(row: &SessionRow, pinned: bool, director: bool, now: SystemTime)
 }
 
 /// The colour of an activity, shared with every other surface that names one
-/// (the emporium's collapsed tiles) so none can drift from the sidebar dot.
+/// (the emporium's title rows and bench rows) so none can drift from the sidebar dot.
 pub fn activity_color(activity: Activity) -> Color {
     match activity {
         Activity::Busy => Color::Green,
