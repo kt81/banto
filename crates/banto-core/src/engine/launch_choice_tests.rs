@@ -249,6 +249,7 @@ fn form(
             members: None,
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );
@@ -291,6 +292,7 @@ fn restaging_a_brigade_resumes_every_member_with_no_model_and_no_effort() {
             members: Some(roster),
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );
@@ -381,6 +383,7 @@ fn opening_a_solo_session_and_reopening_a_director_pass_no_model_and_no_effort()
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now(),
         );
@@ -674,6 +677,7 @@ fn a_worker_that_died_before_its_session_existed_is_created_again_from_the_defau
                 ]),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now(),
         );
@@ -745,6 +749,7 @@ fn a_fresh_goinkyo_is_created_with_its_model_and_effort_and_a_resumed_one_with_n
             ]),
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );
@@ -778,6 +783,7 @@ fn what_the_picker_confirms_is_what_the_workers_are_created_with() {
             members: None,
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );
@@ -874,6 +880,7 @@ fn the_picker_opens_on_the_agent_chosen_last_time_with_that_agents_defaults() {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now(),
         );
@@ -962,6 +969,7 @@ fn confirming_stores_the_agent_once_and_a_value_loaded_at_start_is_never_written
             members: None,
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );
@@ -996,6 +1004,7 @@ fn confirming_stores_the_agent_once_and_a_value_loaded_at_start_is_never_written
             members: None,
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );
@@ -1064,6 +1073,7 @@ fn other_worker_agent_settings_never_show_the_picker_and_use_the_resolved_agents
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now(),
         );
@@ -1246,6 +1256,7 @@ fn formation_awaiting_catalog(workers: usize) -> (EmporiumState, App, BrigadeCon
             members: None,
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );
@@ -1842,6 +1853,7 @@ fn restage_with_worker_resumed(state: &mut EmporiumState, app: &mut App, brigade
             ]),
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );
@@ -2267,6 +2279,7 @@ fn restage_with_roster_tail(
             members: Some(roster),
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     )
@@ -2762,6 +2775,7 @@ fn a_resumed_codex_goinkyo_gets_neither_model_nor_effort_and_asks_for_no_catalog
             ]),
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );

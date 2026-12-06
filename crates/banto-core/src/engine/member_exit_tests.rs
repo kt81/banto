@@ -180,6 +180,7 @@ fn prefix_x_on_a_worker_with_a_real_key_dismisses_it_after_one_confirmation() {
             members: None,
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         t,
     );
@@ -407,6 +408,7 @@ fn an_answer_that_is_no_member_to_dismiss_says_so_instead_of_doing_nothing() {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             t,
         );
@@ -1011,35 +1013,38 @@ fn a_disband_that_failed_reloads_nothing() {
 }
 
 #[test]
-fn an_exited_worker_answer_reloads_only_when_it_released_a_hidden_id() {
+fn an_exited_worker_answer_reloads_when_it_removed_a_row_or_released_a_hidden_id() {
     // The row released here is the stand-in for a Goinkyo the Director ended
     // from its own process: nothing in this process asked for the reload.
     let (mut state, mut app) = brigade(&["g1", "w1"]);
     app.set_hidden_member_ids(hidden(&["g1", "w1"]));
-    let released = without_resizes(send(
-        &mut state,
-        &mut app,
-        Event::ExitedWorkerDismissed {
-            brigade_id: 1,
-            token: "worker-1".to_string(),
-            repeated: false,
-            result: Ok((true, hidden(&["w1"]), HashSet::new())),
-        },
-        now(),
-    ));
+    let answer = |state: &mut EmporiumState,
+                  app: &mut App,
+                  token: &str,
+                  removed: bool,
+                  hidden_ids: &[&str]| {
+        without_resizes(send(
+            state,
+            app,
+            Event::ExitedWorkerDismissed {
+                brigade_id: 1,
+                token: token.to_string(),
+                repeated: false,
+                result: Ok((removed, hidden(hidden_ids), HashSet::new())),
+            },
+            now(),
+        ))
+    };
+    let released = answer(&mut state, &mut app, "worker-1", false, &["w1"]);
     assert_eq!(released, vec![Cmd::Reload]);
 
-    let unchanged = without_resizes(send(
-        &mut state,
-        &mut app,
-        Event::ExitedWorkerDismissed {
-            brigade_id: 1,
-            token: "worker-2".to_string(),
-            repeated: false,
-            result: Ok((true, hidden(&["w1"]), HashSet::new())),
-        },
-        now(),
-    ));
+    // The store archived the removed Worker's session in the same write, and the
+    // list marks it only at a reload, which nothing else would ask for.
+    let removed = answer(&mut state, &mut app, "worker-2", true, &["w1"]);
+    assert_eq!(removed, vec![Cmd::Reload]);
+
+    // A row that was already gone changed nothing.
+    let unchanged = answer(&mut state, &mut app, "worker-3", false, &["w1"]);
     assert!(unchanged.is_empty(), "{unchanged:?}");
 }
 

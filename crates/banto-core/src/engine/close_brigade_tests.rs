@@ -161,6 +161,7 @@ fn resolved(session_id: &str, membership: Option<(BrigadeId, &str, BrigadeRole)>
         members,
         layout: None,
         names: Vec::new(),
+        worker_rows: Vec::new(),
     }
 }
 
@@ -969,7 +970,14 @@ fn a_closing_brigade_cannot_be_staged_and_can_once_the_last_pane_has_gone() {
 
     // While any pane is still ending: refused, with a line, opening nothing.
     exits(&mut state, &mut app, &key("w2"), t);
-    let refused = stage_brigade(&mut state, &app, 1, &members, &BrigadeConfig::default());
+    let refused = stage_brigade(
+        &mut state,
+        &app,
+        1,
+        &members,
+        &StagingRead::default(),
+        &BrigadeConfig::default(),
+    );
     assert!(refused.is_empty(), "{refused:?}");
     assert!(
         status(&state).contains("still closing"),
@@ -990,6 +998,7 @@ fn a_closing_brigade_cannot_be_staged_and_can_once_the_last_pane_has_gone() {
             members: Some(members.clone()),
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         t,
     );
@@ -1004,7 +1013,14 @@ fn a_closing_brigade_cannot_be_staged_and_can_once_the_last_pane_has_gone() {
     assert!(!state.closing.contains_key(&1));
 
     // Closed: Enter on the Director's row opens everyone, each exactly once.
-    let opened = stage_brigade(&mut state, &app, 1, &members, &BrigadeConfig::default());
+    let opened = stage_brigade(
+        &mut state,
+        &app,
+        1,
+        &members,
+        &StagingRead::default(),
+        &BrigadeConfig::default(),
+    );
     let mut targets: Vec<String> = opened
         .iter()
         .filter_map(|cmd| match cmd {
@@ -1207,7 +1223,14 @@ fn a_goinkyo_is_not_spawned_for_a_closing_brigade_and_stays_a_member() {
         ),
         (GOINKYO_TOKEN.to_string(), BrigadeRole::Goinkyo, None),
     ];
-    stage_brigade(&mut state, &app, 1, &members, &BrigadeConfig::default());
+    stage_brigade(
+        &mut state,
+        &app,
+        1,
+        &members,
+        &StagingRead::default(),
+        &BrigadeConfig::default(),
+    );
     assert!(!state.goinkyo_pane.contains_key(&1));
     let cmds = send(&mut state, &mut app, awaiting(), t);
     assert!(

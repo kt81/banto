@@ -452,6 +452,21 @@ pub(super) const MIGRATIONS: &[&str] = &[
         approved_at_ms INTEGER,
         PRIMARY KEY (brigade_id, plan_number, version)
     );",
+    // v26: what a Worker a Director asked for is made with. `add_workers` runs in
+    // the Director's `_mcp`, which cannot open a pane, so it writes the member rows
+    // and the UI starts their panes from what the rows say: the product is the
+    // existing `agent` column, and these three are the rest. `profile` is the name
+    // of the `[brigade.worker_profiles.*]` entry the request used, kept beside the
+    // values it resolved to because the config may change before the pane is
+    // opened (or reopened), and the row must still say what was asked for.
+    // NULL in all three is "no choice recorded": every row from before this
+    // version and every row the operator's own `b` or formation makes, and the
+    // UI builds those from the configured defaults, as it always has. Nothing
+    // here has a default for the same reason: a stored default would read as a
+    // request.
+    "ALTER TABLE brigade_members ADD COLUMN model TEXT;
+    ALTER TABLE brigade_members ADD COLUMN effort TEXT;
+    ALTER TABLE brigade_members ADD COLUMN profile TEXT;",
 ];
 
 /// The schema version this build migrates to and knows how to read.
@@ -710,6 +725,96 @@ mod tests {
         assert_eq!(version, 24);
         assert!(before.prepare("SELECT role FROM consultations").is_err());
         assert!(before.prepare("SELECT number FROM plans").is_err());
+    }
+
+    #[test]
+    fn v25_to_v26_upgrade_adds_the_choice_columns_as_null_and_keeps_the_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("banto.db");
+
+        // A database as v25 code left it: a Director, a Worker the operator made
+        // (collapsed by hand) and a Goinkyo.
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            for script in &MIGRATIONS[..25] {
+                conn.execute_batch(script).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO brigades (id, name, created_at_ms, worker_seq) VALUES (1, 'cell', 3000, 1);
+                 INSERT INTO brigade_members (brigade_id, member_token, role, session_id, agent)
+                 VALUES (1, 'director', 'director', 'dir-1', 'claude'),
+                        (1, 'goinkyo', 'goinkyo', 'g-1', 'claude');
+                 INSERT INTO brigade_members (brigade_id, member_token, role, agent, minimized)
+                 VALUES (1, 'worker-1', 'worker', 'codex', 1);",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 25).unwrap();
+        }
+
+        let mut store = Store::open(&db).unwrap();
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        assert_eq!(version, 26);
+
+        let members = store.brigade_members(1).unwrap();
+        assert_eq!(members.len(), 3);
+        for member in &members {
+            assert_eq!(
+                (&member.model, &member.effort, &member.profile),
+                (&None, &None, &None),
+                "{}: no choice recorded before this version",
+                member.token
+            );
+        }
+        let worker = store.brigade_member(1, "worker-1").unwrap().unwrap();
+        assert_eq!(worker.agent, Some(banto_core::model::AgentKind::Codex));
+        assert!(
+            store
+                .brigade_layout(1)
+                .unwrap()
+                .members
+                .iter()
+                .any(|m| m.token == "worker-1" && m.minimized),
+            "the arrangement the operator made is untouched"
+        );
+
+        // The new surface works on the upgraded file, numbering on from the old counter.
+        let tokens = store
+            .add_workers(
+                1,
+                &[crate::store::WorkerSpec {
+                    agent: banto_core::model::AgentKind::ClaudeCode,
+                    model: Some("m".to_string()),
+                    effort: Some("high".to_string()),
+                    profile: Some("p".to_string()),
+                }],
+                16,
+            )
+            .unwrap();
+        assert_eq!(tokens, ["worker-2"]);
+        let added = store.brigade_member(1, "worker-2").unwrap().unwrap();
+        assert_eq!(added.profile.as_deref(), Some("p"));
+
+        // The copy kept before the upgrade is a v25 database without the columns.
+        let before = rusqlite::Connection::open(dir.path().join("banto.db.before-v26")).unwrap();
+        let version: i64 = before
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 25);
+        assert!(before.prepare("SELECT model FROM brigade_members").is_err());
+        assert!(
+            before
+                .prepare("SELECT effort FROM brigade_members")
+                .is_err()
+        );
+        assert!(
+            before
+                .prepare("SELECT profile FROM brigade_members")
+                .is_err()
+        );
     }
 
     /// Proves the bundled rusqlite build ships the FTS5 module.

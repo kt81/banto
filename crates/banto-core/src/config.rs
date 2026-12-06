@@ -12,7 +12,7 @@
 //! the `dirs` crate for the default path, both forbidden here
 //! (`docs/DISCIPLINE.md` §2).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -256,21 +256,20 @@ pub fn resolve_goinkyo_agent(setting: GoinkyoAgentSetting, director: AgentKind) 
     }
 }
 
-/// Why a Goinkyo of a given product cannot be started, as
-/// [`goinkyo_refusal`] reports it. Each variant is a condition the operator can
-/// change; none is a judgement about the consultation itself.
+/// Why a member of a given product cannot be started, as [`member_refusal`]
+/// reports it. Each condition can be changed by the operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GoinkyoRefusal {
+pub enum MemberRefusal {
     /// The `agents` setting leaves the product out, so banto neither lists nor
     /// opens its sessions.
     NotEnabled(AgentKind),
     /// The product's home directory did not resolve, so there is nothing to
     /// launch it against.
     HomeUnresolved(AgentKind),
-    /// A Codex Goinkyo would start unbriefed: banto's own path has a space in it,
+    /// A Codex member would start unbriefed: banto's own path has a space in it,
     /// so the hook command cannot carry it and Codex is never given the hook.
     CodexHookNotLaunchable,
-    /// A Codex Goinkyo would start unbriefed: Codex has not been asked to trust
+    /// A Codex member would start unbriefed: Codex has not been asked to trust
     /// banto's `SessionStart` hook, and an untrusted hook fails silently.
     CodexHookNotPrimed,
 }
@@ -286,7 +285,7 @@ pub struct CodexHookFacts {
     pub primed: bool,
 }
 
-/// The first condition that stops a Goinkyo of `product` from working, in the
+/// The first condition that stops a member of `product` from working, in the
 /// order an operator would fix them: the product enabled, its home known, then
 /// (Codex only) the hook launchable and the hook trusted. A hook that cannot be
 /// launched outranks the trust question, as it does where a brigade is formed
@@ -296,25 +295,25 @@ pub struct CodexHookFacts {
 /// Directory trust is not among them: Codex writes no trust record for a
 /// directory outside a git repository, so an absent one does not mean it will
 /// ask (`banto_io::directory_trust`'s module doc).
-pub fn goinkyo_refusal(
+pub fn member_refusal(
     product: AgentKind,
     enabled: &BTreeSet<AgentKind>,
     home_resolved: bool,
     codex_hook: CodexHookFacts,
-) -> Option<GoinkyoRefusal> {
+) -> Option<MemberRefusal> {
     if !enabled.contains(&product) {
-        return Some(GoinkyoRefusal::NotEnabled(product));
+        return Some(MemberRefusal::NotEnabled(product));
     }
     if !home_resolved {
-        return Some(GoinkyoRefusal::HomeUnresolved(product));
+        return Some(MemberRefusal::HomeUnresolved(product));
     }
     if product != AgentKind::Codex {
         return None;
     }
     if !codex_hook.launchable {
-        return Some(GoinkyoRefusal::CodexHookNotLaunchable);
+        return Some(MemberRefusal::CodexHookNotLaunchable);
     }
-    (!codex_hook.primed).then_some(GoinkyoRefusal::CodexHookNotPrimed)
+    (!codex_hook.primed).then_some(MemberRefusal::CodexHookNotPrimed)
 }
 
 impl<'de> Deserialize<'de> for GoinkyoAgentSetting {
@@ -572,6 +571,99 @@ pub struct CodexBrigadeConfig {
     pub planner_effort: Option<String>,
 }
 
+/// A named Worker configuration. Model and effort are passed as written.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerProfile {
+    /// The product to start.
+    #[serde(deserialize_with = "profile_agent")]
+    pub agent: AgentKind,
+    /// An omitted value uses the product's Worker default; an empty value passes no flag.
+    pub model: Option<String>,
+    /// An omitted value uses the product's Worker default; an empty value passes no flag.
+    pub effort: Option<String>,
+}
+
+fn profile_agent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<AgentKind, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    match raw.as_str() {
+        "claude" => Ok(AgentKind::ClaudeCode),
+        "codex" => Ok(AgentKind::Codex),
+        _ => Err(not_accepted("agent", &raw, "\"claude\" or \"codex\"")),
+    }
+}
+
+/// Profile names work both in config and in a tool request.
+pub fn valid_worker_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 24
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn worker_profiles<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, WorkerProfile>, D::Error> {
+    let profiles = BTreeMap::<String, WorkerProfile>::deserialize(deserializer)?;
+    for name in profiles.keys() {
+        if !valid_worker_profile_name(name) {
+            return Err(not_accepted(
+                "worker_profiles name",
+                name,
+                "1..=24 ASCII letters, digits, '-' or '_'",
+            ));
+        }
+    }
+    Ok(profiles)
+}
+
+/// The settings recorded for a new Worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedWorker {
+    pub agent: AgentKind,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub profile: Option<String>,
+}
+
+/// Why a Worker profile could not be resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerProfileError {
+    InvalidName(String),
+    UnknownProfile {
+        name: String,
+        available: Vec<String>,
+    },
+    NotEnabled(AgentKind),
+}
+
+impl std::fmt::Display for WorkerProfileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidName(name) => write!(
+                f,
+                "invalid worker profile name {name:?}; use 1..=24 ASCII letters, digits, '-' or '_'"
+            ),
+            Self::UnknownProfile { name, available } => write!(
+                f,
+                "unknown worker profile {name:?}; available profiles: {}",
+                if available.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    available.join(", ")
+                }
+            ),
+            Self::NotEnabled(agent) => write!(
+                f,
+                "worker product {} is disabled by `agents`; add it to `agents` in the config",
+                agent.as_token()
+            ),
+        }
+    }
+}
+impl std::error::Error for WorkerProfileError {}
+
 /// Brigade formation settings.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -580,6 +672,11 @@ pub struct BrigadeConfig {
     /// Clamped to 1..=8 wherever it's consumed — a raw, unclamped value here
     /// lets a config round-trip losslessly even if it's out of range.
     pub workers: u32,
+    /// Maximum Workers added by the Director tool.
+    pub max_workers: u32,
+    /// Named Worker configurations.
+    #[serde(deserialize_with = "worker_profiles")]
+    pub worker_profiles: BTreeMap<String, WorkerProfile>,
     /// Legacy spelling of `[brigade.claude] worker_model`, still read; the table's
     /// value wins when both are set. Holds the built-in when the file sets
     /// neither, which is why it is not an `Option`. What the value means is on
@@ -827,9 +924,8 @@ running (for a Claude Worker, interrupt_worker has banto refuse its next \
 tool calls until it reads such a correction or stop, instead of leaving it \
 for the end of the turn). Thanks, a stand-down and a closing note go to no Worker whose errand \
 is finished and reported, not even when the operator ends the day. Call check_messages when banto nudges you, and \
-at natural checkpoints while waiting on a Worker. The Workers named above were \
-the roster when you started, and it does not change afterwards — one \
-added later will not appear in it. `brigade_status` has the live one. \
+at natural checkpoints while waiting on a Worker. The roster above is from \
+startup; `brigade_status` has the live one. \
 When you give a Worker a standing role, name_member gives it a display \
 name, so that you, your Workers and the operator can tell them apart; \
 its token stays its address.
@@ -846,9 +942,9 @@ asking when something changed, that is a Worker's errand.
 A Worker's report is not final either. Ask for the check that would \
 settle it, or put the same neutral question to two Workers and compare \
 what comes back. Where nothing settled it, write that it is unverified. \
-If comparing two answers means nothing else can proceed, say so — the \
-size of the roster is the operator's to change, not a constraint to \
-work around silently.
+If comparison blocks progress, say so. Use add_workers or remove_workers \
+only at the operator's request or with prior permission. banto creates no \
+worktrees; ask Workers to create their own when needed.
 
 If you have consulted the Goinkyo, send_to_peer(to: \"goinkyo\") reaches \
 it again while the consultation stays open — you are not limited to \
@@ -981,6 +1077,8 @@ impl Default for BrigadeConfig {
     fn default() -> Self {
         Self {
             workers: 1,
+            max_workers: 16,
+            worker_profiles: BTreeMap::new(),
             worker_model: "sonnet".to_string(),
             worker_effort: "high".to_string(),
             worker_autocompact: "250000".to_string(),
@@ -1216,6 +1314,53 @@ fn autocompact_reading(raw: &str) -> AutocompactReading {
 }
 
 impl BrigadeConfig {
+    /// Resolve a named profile or the default settings for a Director's new Worker.
+    pub fn resolve_worker(
+        &self,
+        profile: Option<&str>,
+        director: AgentKind,
+        enabled: &BTreeSet<AgentKind>,
+    ) -> Result<ResolvedWorker, WorkerProfileError> {
+        let named = match profile {
+            Some(name) if !valid_worker_profile_name(name) => {
+                return Err(WorkerProfileError::InvalidName(name.to_owned()));
+            }
+            Some(name) => Some(self.worker_profiles.get(name).ok_or_else(|| {
+                WorkerProfileError::UnknownProfile {
+                    name: name.to_owned(),
+                    available: self.worker_profiles.keys().cloned().collect(),
+                }
+            })?),
+            None => None,
+        };
+        let agent = named.map_or_else(
+            || match self.worker_agent {
+                WorkerAgentSetting::Inherit | WorkerAgentSetting::Select => director,
+                WorkerAgentSetting::Claude => AgentKind::ClaudeCode,
+                WorkerAgentSetting::Codex => AgentKind::Codex,
+            },
+            |profile| profile.agent,
+        );
+        if !enabled.contains(&agent) {
+            return Err(WorkerProfileError::NotEnabled(agent));
+        }
+        let value = |raw: Option<&str>, fallback: Option<&str>| {
+            Some(raw.or(fallback).unwrap_or("").to_owned())
+        };
+        Ok(ResolvedWorker {
+            agent,
+            model: value(
+                named.and_then(|p| p.model.as_deref()),
+                self.worker_model_for(agent),
+            ),
+            effort: value(
+                named.and_then(|p| p.effort.as_deref()),
+                self.worker_effort_for(agent),
+            ),
+            profile: profile.map(str::to_owned),
+        })
+    }
+
     /// [`Self::workers`] clamped to a sane 1..=8 range for actual use.
     pub fn worker_count(&self) -> usize {
         self.workers.clamp(1, 8) as usize
@@ -1547,7 +1692,9 @@ fn table_then_legacy<'a>(table: &'a Option<String>, legacy: &'a str) -> &'a str 
 /// `the_key_lists_name_every_field_their_struct_has` fails to compile when a
 /// field is added to [`BrigadeConfig`] and passes only when this list, the two
 /// below and [`LEGACY_BRIGADE_KEYS`] still cover it.
-const PLAIN_BRIGADE_KEYS: [&str; 14] = [
+const PLAIN_BRIGADE_KEYS: [&str; 16] = [
+    "max_workers",
+    "worker_profiles",
     "workers",
     "worker_agent",
     "worker_autocompact",
@@ -2452,44 +2599,44 @@ goinkyo_agent = 5
         // Nothing wrong: a Claude Goinkyo never asks about Codex's hook, and a
         // Codex one needs it launchable and primed.
         assert_eq!(
-            goinkyo_refusal(ClaudeCode, &both, true, hook(false, false)),
+            member_refusal(ClaudeCode, &both, true, hook(false, false)),
             None
         );
-        assert_eq!(goinkyo_refusal(Codex, &both, true, hook(true, true)), None);
+        assert_eq!(member_refusal(Codex, &both, true, hook(true, true)), None);
         assert_eq!(
-            goinkyo_refusal(Codex, &both, true, hook(true, false)),
-            Some(GoinkyoRefusal::CodexHookNotPrimed)
+            member_refusal(Codex, &both, true, hook(true, false)),
+            Some(MemberRefusal::CodexHookNotPrimed)
         );
         // A path the hook cannot carry outranks the trust record: trusted or
         // not, the hook never runs.
         for primed in [false, true] {
             assert_eq!(
-                goinkyo_refusal(Codex, &both, true, hook(false, primed)),
-                Some(GoinkyoRefusal::CodexHookNotLaunchable)
+                member_refusal(Codex, &both, true, hook(false, primed)),
+                Some(MemberRefusal::CodexHookNotLaunchable)
             );
         }
         // Left out of `agents`.
         assert_eq!(
-            goinkyo_refusal(Codex, &only(ClaudeCode), true, hook(true, true)),
-            Some(GoinkyoRefusal::NotEnabled(Codex))
+            member_refusal(Codex, &only(ClaudeCode), true, hook(true, true)),
+            Some(MemberRefusal::NotEnabled(Codex))
         );
         assert_eq!(
-            goinkyo_refusal(ClaudeCode, &only(Codex), true, hook(true, true)),
-            Some(GoinkyoRefusal::NotEnabled(ClaudeCode))
+            member_refusal(ClaudeCode, &only(Codex), true, hook(true, true)),
+            Some(MemberRefusal::NotEnabled(ClaudeCode))
         );
         // A home that did not resolve outranks the hook, which lives in it.
         assert_eq!(
-            goinkyo_refusal(Codex, &both, false, hook(false, false)),
-            Some(GoinkyoRefusal::HomeUnresolved(Codex))
+            member_refusal(Codex, &both, false, hook(false, false)),
+            Some(MemberRefusal::HomeUnresolved(Codex))
         );
         assert_eq!(
-            goinkyo_refusal(ClaudeCode, &both, false, hook(false, false)),
-            Some(GoinkyoRefusal::HomeUnresolved(ClaudeCode))
+            member_refusal(ClaudeCode, &both, false, hook(false, false)),
+            Some(MemberRefusal::HomeUnresolved(ClaudeCode))
         );
         // Not enabled outranks everything after it.
         assert_eq!(
-            goinkyo_refusal(Codex, &only(ClaudeCode), false, hook(false, false)),
-            Some(GoinkyoRefusal::NotEnabled(Codex))
+            member_refusal(Codex, &only(ClaudeCode), false, hook(false, false)),
+            Some(MemberRefusal::NotEnabled(Codex))
         );
     }
 
@@ -3799,6 +3946,90 @@ data_dir = \"C:/synthetic/banto-data\"
     }
 
     #[test]
+    fn worker_profiles_reject_invalid_names_agents_and_keys() {
+        for name in ["", "bad.name", "a b", "é", "abcdefghijklmnopqrstuvwxy"] {
+            let text = format!("[brigade.worker_profiles.\"{name}\"]\nagent = \"claude\"\n");
+            assert!(toml::from_str::<Config>(&text).is_err(), "{name:?}");
+            assert!(!valid_worker_profile_name(name));
+        }
+        for text in [
+            "[brigade.worker_profiles.good]\nmodel = \"opus\"\n",
+            "[brigade.worker_profiles.good]\nagent = \"typo\"\n",
+            "[brigade.worker_profiles.good]\nagent = \"claude\"\nunknown = 1\n",
+            "[brigade]\nmax_workers = -1\n",
+        ] {
+            assert!(toml::from_str::<Config>(text).is_err(), "{text}");
+        }
+        assert!(valid_worker_profile_name("a_Z-01234567890123456789"));
+        assert_eq!(parse("[brigade]\nmax_workers = 0\n").brigade.max_workers, 0);
+    }
+
+    #[test]
+    fn worker_profile_resolution_obeys_defaults_overrides_and_refusals() {
+        let cfg = parse("[brigade]\nworker_agent = \"select\"\n[brigade.worker_profiles.senior-coder]\nagent = \"codex\"\nmodel = \"\"\neffort = \" bespoke \"\n").brigade;
+        let enabled = BTreeSet::from([AgentKind::ClaudeCode, AgentKind::Codex]);
+        let default = cfg
+            .resolve_worker(None, AgentKind::ClaudeCode, &enabled)
+            .unwrap();
+        assert_eq!(default.agent, AgentKind::ClaudeCode);
+        assert_eq!(
+            default.model.as_deref(),
+            cfg.worker_model_for(AgentKind::ClaudeCode)
+        );
+        let named = cfg
+            .resolve_worker(Some("senior-coder"), AgentKind::ClaudeCode, &enabled)
+            .unwrap();
+        assert_eq!(named.agent, AgentKind::Codex);
+        assert_eq!(named.model.as_deref(), Some(""));
+        assert_eq!(named.effort.as_deref(), Some(" bespoke "));
+        assert_eq!(named.profile.as_deref(), Some("senior-coder"));
+        let fallback = parse("[brigade.worker_profiles.codex]\nagent = \"codex\"\n").brigade;
+        let named = fallback
+            .resolve_worker(Some("codex"), AgentKind::ClaudeCode, &enabled)
+            .unwrap();
+        assert_eq!(
+            named.model.as_deref(),
+            fallback.worker_model_for(AgentKind::Codex)
+        );
+        assert_eq!(
+            named.effort.as_deref(),
+            fallback.worker_effort_for(AgentKind::Codex)
+        );
+        assert!(matches!(
+            cfg.resolve_worker(Some("bad name"), AgentKind::ClaudeCode, &enabled),
+            Err(WorkerProfileError::InvalidName(_))
+        ));
+        assert!(
+            matches!(cfg.resolve_worker(Some("missing"), AgentKind::ClaudeCode, &enabled), Err(WorkerProfileError::UnknownProfile { available, .. }) if available == ["senior-coder"])
+        );
+        assert!(matches!(
+            cfg.resolve_worker(
+                Some("senior-coder"),
+                AgentKind::ClaudeCode,
+                &BTreeSet::from([AgentKind::ClaudeCode])
+            ),
+            Err(WorkerProfileError::NotEnabled(AgentKind::Codex))
+        ));
+        for (setting, expected) in [
+            (WorkerAgentSetting::Inherit, AgentKind::Codex),
+            (WorkerAgentSetting::Select, AgentKind::Codex),
+            (WorkerAgentSetting::Claude, AgentKind::ClaudeCode),
+            (WorkerAgentSetting::Codex, AgentKind::Codex),
+        ] {
+            let b = BrigadeConfig {
+                worker_agent: setting,
+                ..BrigadeConfig::default()
+            };
+            assert_eq!(
+                b.resolve_worker(None, AgentKind::Codex, &enabled)
+                    .unwrap()
+                    .agent,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn the_key_lists_name_every_field_their_struct_has() {
         // A field added to a struct breaks the destructuring below, which is the
         // place to add it to the list: a misplaced key not on the list is not
@@ -3869,6 +4100,8 @@ data_dir = \"C:/synthetic/banto-data\"
         let built_in = BrigadeConfig::default();
         for (key, value) in [
             ("workers", "7"),
+            ("max_workers", "17"),
+            ("worker_profiles", "{ test = { agent = \"claude\" } }"),
             ("worker_agent", "\"codex\""),
             ("worker_autocompact", "\"auto\""),
             ("relay", "\"manual\""),
@@ -3889,6 +4122,8 @@ data_dir = \"C:/synthetic/banto-data\"
         }
         let BrigadeConfig {
             workers: _,
+            max_workers: _,
+            worker_profiles: _,
             claude: _,
             codex: _,
             worker_agent: _,
@@ -3915,11 +4150,11 @@ data_dir = \"C:/synthetic/banto-data\"
             worker_effort_codex: _,
             legacy_keys: _,
         } = built_in;
-        // 26 fields: the 14 plain keys, the two tables, the 9 legacy keys and
+        // 28 fields: the 16 plain keys, the two tables, the 9 legacy keys and
         // `legacy_keys`.
         assert_eq!(
             PLAIN_BRIGADE_KEYS.len() + 2 + LEGACY_BRIGADE_KEYS.len() + 1,
-            26
+            28
         );
     }
 

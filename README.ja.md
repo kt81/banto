@@ -200,7 +200,7 @@ banto を終了し、同じインストール行を実行して、banto をま�
 | `F2` / `F3` / `F4` | フォーカスを一覧とペインの間で移動する / stage 済みの Brigade の次のペインを現在のペインにする / 静まったペイン（Director か、単独のセッション）にフォーカスがあってもベルを鳴らす（切り替え） |
 | `F5` | Brigade の未回答の判断、Progress、Plan を、読み取り専用の画面で読む（`A` で画面に出ている Plan の下書きを承認する）。一覧からは選択行の Brigade（なければ stage 済みのもの）、ペインからは stage 済みのものを読む。矢印、`j`/`k`、`PgUp`/`PgDn`、`Home`/`End` でスクロールし、`Esc` で閉じる。判断が開いているときは `Enter` で閉じて Director のペインへ移る。画面を開くだけでは何も起動も再開もしない |
 | `Ctrl+B` … | tmux 風のプレフィックス（設定可能）。一覧からでもペインからでも使える。フォーカス、タイルの順序、折りたたみ、Solo、ペイン N への移動ができる。有効なあいだは、ステータスバーが全キーバインド表を表示する |
-| … `x` | フォーカス中の Worker/Goinkyo（ご隠居）を Brigade から外す（dismiss。確認あり。二度と Brigade には戻らず、セッションは残る）。Director や単独のセッションでは、一覧の `x` と同じ |
+| … `x` | フォーカス中の Worker/Goinkyo（ご隠居）を Brigade から外す（dismiss。確認あり。二度と Brigade には戻らず、セッションはアーカイブされる。削除はされない）。Director や単独のセッションでは、一覧の `x` と同じ |
 
 ペインでは、どのターミナルでも改行になるのは `Ctrl+J` です。`Shift+Enter` は、ターミナルが Shift を報告する環境で使えます。Shift を付けても素の CR しか送らないターミナルでは使えません。macOS と Linux では、banto がどのターミナルにも Shift を報告するよう頼みます（xterm の modifyOtherKeys レベル 1）。iTerm2 で使えるのはこのためです。`Alt+Enter`（macOS では `Option+Enter`）も、ターミナルが Alt 付きで送る環境では改行になります。
 
@@ -229,6 +229,7 @@ week_days = 7
 
 [brigade]           # Director/Worker の Brigade
 workers = 1         # Brigade ごとに自動起動する Worker の数（1..=8）
+max_workers = 16    # Brigade の Worker がこの数になると add_workers は追加を止める
 worker_agent = "inherit"   # "inherit"（Director と同じプロダクト）| "claude" | "codex" | "select"（選択画面: エージェント、モデル、effort）
 # Worker の自動圧縮ウィンドウ。起動のたびに渡します: "auto"、
 # 100000..=1000000 の整数、または ""（フラグなし）。Codex はトークン数だけを受け付けます。Director と Goinkyo には渡しません。
@@ -270,6 +271,12 @@ request_attention = true
 # キーとして読まれ、banto 自身のキーがそこにあると起動を拒否します。モデル、effort、パーミッション
 # モードは新しい Worker や Goinkyo に、作成時にだけ渡します。"" ならフラグを渡しません。
 # [brigade] 直下の古い書き方も引き続き読まれ、両方あるときはテーブルが優先されます。
+# プロファイルの例（使うにはテーブル全体のコメントを外します）:
+# [brigade.worker_profiles.senior-coder]
+# agent = "claude"
+# model = "opus"
+# effort = "xhigh"
+
 [brigade.claude]
 worker_model = "sonnet"          # --model
 worker_effort = "high"           # --effort (low | medium | high | xhigh | max)

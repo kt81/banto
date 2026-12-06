@@ -1190,6 +1190,25 @@ mod tests {
         assert_eq!(store.open_plan_view(br).unwrap(), None);
     }
 
+    #[test]
+    fn closing_a_plan_buries_the_planners_session_and_no_workers() {
+        // Closing reaches `archive_ended_sessions` with the Planner's token, and
+        // burying a Worker's session belongs to dismissing it.
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        store.add_worker(br, None).unwrap();
+        let worker = SessionId("worker-session".to_string());
+        store.set_member_session(br, "worker-1", &worker).unwrap();
+        let planner = SessionId("planner-session".to_string());
+        store
+            .set_member_session(br, PLANNER_TOKEN, &planner)
+            .unwrap();
+
+        store.close_plan(br, &PlanClosing::Operator).unwrap();
+
+        assert_eq!(store.archived_ids().unwrap(), [planner]);
+    }
+
     /// Archiving and titling are by session id, whatever product's session it is: a
     /// Codex Planner's thread id is archived in banto's own table (`~/.codex` is
     /// never written) and titled the same way.

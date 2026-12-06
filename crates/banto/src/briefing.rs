@@ -27,7 +27,9 @@ const CODEX_MEMBER_TOOLS: [&str; 4] = [
 /// three above, and the four Director tools added after it never reached it, so a
 /// Codex Director had no name to call them by; a test in `crate::mcp` now checks
 /// every advertised tool against these lists and [`CODEX_PLANNER_TOOLS`].
-const CODEX_DIRECTOR_TOOLS: [&str; 8] = [
+const CODEX_DIRECTOR_TOOLS: [&str; 10] = [
+    "mcp__banto__add_workers",
+    "mcp__banto__remove_workers",
     "mcp__banto__request_decision",
     "mcp__banto__name_member",
     "mcp__banto__consult_goinkyo",
@@ -574,7 +576,9 @@ mod tests {
         "mcp__banto__read_plan",
     ];
 
-    const DIRECTOR_TOOLS: [&str; 8] = [
+    const DIRECTOR_TOOLS: [&str; 10] = [
+        "mcp__banto__add_workers",
+        "mcp__banto__remove_workers",
         "mcp__banto__request_decision",
         "mcp__banto__name_member",
         "mcp__banto__consult_goinkyo",

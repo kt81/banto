@@ -93,7 +93,10 @@ is what every Director sees.
 
 *Known gap:* a Claude Worker that has not answered yet reads `no turn yet`, though it
 was created with a model and an effort. Recording the value it was created with would
-need a column in the store and a migration, and was left out.
+need a column in the store and a migration, and was left out. *Update (2026-12-06):*
+the store now holds the model and effort of a Worker made by `add_workers`, but the
+bracket still reads only the agent's own record, so the gap in it stands. See
+"Decision (2026-12-06): a Director adds and dismisses Workers".
 
 *Not measured:* the live file's `startedAt` after a session changes inside one process
 (`/resume`, `/clear`); the bracket on macOS and Linux (the unit of `startedAt` was

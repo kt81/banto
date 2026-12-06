@@ -144,8 +144,9 @@ and the Workers, Goinkyo and Planner it calls in. A Worker does an errand the Di
 it, the Goinkyo is an advisor session the Director consults, and the Planner drafts a Plan
 for the operator to approve. A session that is, right now, a Worker, Goinkyo or Planner of a
 brigade is not listed. A Director is listed, with role "director". The session of a Goinkyo
-or Planner that has ended is listed as an archived row, and a dismissed Worker's as an
-ordinary one. A Codex thread that Codex itself archived (`codex archive`) is not listed here,
+or Planner that has ended, or of a Worker that was dismissed or whose brigade was disbanded,
+is listed as an archived row.
+A Codex thread that Codex itself archived (`codex archive`) is not listed here,
 and plain `banto list` shows it.
 
 `banto list --json` prints one line:

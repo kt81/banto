@@ -67,8 +67,8 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 use banto_core::config::{
-    CodexHookFacts, GoinkyoAgentSetting, GoinkyoRefusal, PlannerAgentSetting, goinkyo_refusal,
-    resolve_goinkyo_agent, resolve_planner_agent,
+    CodexHookFacts, GoinkyoAgentSetting, MemberRefusal, PlannerAgentSetting, WorkerAgentSetting,
+    member_refusal, resolve_agents, resolve_goinkyo_agent, resolve_planner_agent,
 };
 use banto_core::consultation::check_title;
 use banto_core::display_text::display_name;
@@ -97,7 +97,7 @@ use banto_io::status::{
 };
 use banto_io::store::{
     InterruptState, MemberNaming, Notice, OpenedPlanner, PlanClosed, PlanClosing, PlanReleased,
-    PlanWritten, Store, StoreError, UnreadInterrupt,
+    PlanWritten, Store, StoreError, UnreadInterrupt, WorkerSpec,
 };
 
 /// Who banto launched this server for — passed in via the `_mcp` args at
@@ -151,6 +151,7 @@ struct ServerContext {
     planner_dir: Option<PathBuf>,
     plans_dir: Option<PathBuf>,
     goinkyo_policy: GoinkyoPolicy,
+    config_file: Option<PathBuf>,
     message_log: Option<MessageLog>,
     gate: GateState,
 }
@@ -251,6 +252,8 @@ pub struct MemberDirs {
     pub planner: Option<PathBuf>,
     /// Where a Plan's export is written when it closes.
     pub plans: Option<PathBuf>,
+    /// Config path the UI resolved, or none when it had no config.
+    pub config_file: Option<PathBuf>,
 }
 
 /// Run the MCP server on stdio until the client closes the connection (EOF on
@@ -273,6 +276,7 @@ pub fn run_stdio_server(
         planner_dir: dirs.planner,
         plans_dir: dirs.plans,
         goinkyo_policy,
+        config_file: dirs.config_file,
         message_log: message_log.map(|log| MessageLog { log, warned: false }),
         gate: GateState::default(),
     };
@@ -524,6 +528,21 @@ fn tools_list_result() -> Value {
                                 Answering at all also proves the banto channel is up. Call it \
                                 when you want to know whether there is anyone to delegate to.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            },
+            {
+                "name": "add_workers",
+                "description": "Director only. Add Workers only at the operator's request or with prior permission. One profile per call; new Workers appear collapsed.",
+                "inputSchema": { "type": "object", "properties": {
+                    "count": { "type": "integer", "minimum": 1 },
+                    "profile": { "type": "string" }
+                }, "required": ["count"], "additionalProperties": false }
+            },
+            {
+                "name": "remove_workers",
+                "description": "Director only. Remove Workers only at the operator's request or with prior permission. A removed Worker's current turn is lost. All names must be Workers.",
+                "inputSchema": { "type": "object", "properties": {
+                    "members": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+                }, "required": ["members"], "additionalProperties": false }
             },
             {
                 "name": "consult_goinkyo",
@@ -958,6 +977,8 @@ fn tools_call_result(ctx: &mut ServerContext, msg: &Value) -> Value {
         "send_to_peer" => tool_send_to_peer(ctx, msg),
         "check_messages" => tool_check_messages(ctx),
         "brigade_status" => tool_brigade_status(ctx),
+        "add_workers" => tool_add_workers(ctx, msg),
+        "remove_workers" => tool_remove_workers(ctx, msg),
         "consult_goinkyo" => tool_consult_goinkyo(ctx, msg),
         "dismiss_goinkyo" => tool_dismiss_goinkyo(ctx),
         "open_planner" => tool_open_planner(ctx, msg),
@@ -971,6 +992,214 @@ fn tools_call_result(ctx: &mut ServerContext, msg: &Value) -> Value {
         "interrupt_worker" => interrupt_worker(ctx, msg, INTERRUPT_WAIT),
         GATE_TOOL => tool_interrupt_gate(ctx, msg),
         other => tool_error(&format!("unknown tool: {other}")),
+    }
+}
+
+fn director_brigade(ctx: &ServerContext, tool: &str) -> Result<BrigadeId, Value> {
+    match live_membership(ctx) {
+        Ok(Some((brigade, _, BrigadeRole::Director))) => Ok(brigade),
+        Ok(Some(_)) => Err(tool_error(&format!(
+            "{tool} may only be called by a Director."
+        ))),
+        Ok(None) => Err(not_in_brigade()),
+        Err(err) => Err(tool_error(&format!(
+            "failed to resolve brigade membership: {err}"
+        ))),
+    }
+}
+
+fn tool_add_workers(ctx: &mut ServerContext, msg: &Value) -> Value {
+    let brigade = match director_brigade(ctx, "add_workers") {
+        Ok(id) => id,
+        Err(err) => return err,
+    };
+    let args = &msg["params"]["arguments"];
+    let count = match args["count"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0)
+    {
+        Some(n) => n,
+        None => return tool_error("`count` must be a positive integer."),
+    };
+    let profile = match args.get("profile") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.as_str()),
+        _ => return tool_error("`profile` must be a string."),
+    };
+    // The server retains its startup settings, but profiles and limits may be edited while it runs.
+    let config = match &ctx.config_file {
+        Some(path) => match banto_io::config::load_explicit(path) {
+            Ok(config) => config,
+            Err(banto_io::config::ConfigError::Missing { .. }) if profile.is_some() => {
+                return tool_error(&format!(
+                    "No config file at {}; define worker profiles there under [brigade.worker_profiles.<name>].",
+                    path.display()
+                ));
+            }
+            Err(banto_io::config::ConfigError::Missing { .. }) => {
+                banto_core::config::Config::default()
+            }
+            Err(err) => {
+                return tool_error(&format!(
+                    "failed to reload config {}: {err}. Restore or fix the config file and try again.",
+                    path.display(),
+                    err = err.reason()
+                ));
+            }
+        },
+        None if profile.is_some() => {
+            return tool_error(
+                "Profiles cannot be used when banto started without a config file. Create a config file and restart banto.",
+            );
+        }
+        None => banto_core::config::Config::default(),
+    };
+    let members = match ctx.store.brigade_members(brigade) {
+        Ok(members) => members,
+        Err(err) => return tool_error(&format!("failed to read brigade roster: {err}")),
+    };
+    let director = match members
+        .iter()
+        .find(|m| m.role == BrigadeRole::Director)
+        .and_then(|m| m.agent)
+    {
+        Some(agent) => agent,
+        None if profile.is_some()
+            || matches!(
+                config.brigade.worker_agent,
+                WorkerAgentSetting::Claude | WorkerAgentSetting::Codex
+            ) =>
+        {
+            AgentKind::ClaudeCode
+        }
+        None => {
+            return tool_error(
+                "The Director's product is not recorded; reopen the Director pane and try again.",
+            );
+        }
+    };
+    let enabled = resolve_agents(&config.agents).enabled;
+    let worker = match config.brigade.resolve_worker(profile, director, &enabled) {
+        Ok(worker) => worker,
+        Err(banto_core::config::WorkerProfileError::UnknownProfile { name, available }) => {
+            let available = if available.is_empty() {
+                "(none)".to_string()
+            } else {
+                available.join(", ")
+            };
+            return tool_error(&format!(
+                "Unknown worker profile {name:?}; available profiles: {available}. Add it under [brigade.worker_profiles] in the config."
+            ));
+        }
+        Err(err) => return tool_error(&err.to_string()),
+    };
+    // Trust can be approved after this server starts, so read it for each call.
+    let hook_primed = worker.agent == AgentKind::Codex
+        && ctx
+            .codex_home
+            .as_ref()
+            .is_some_and(|home| hook_trust_state(home) == HookTrustState::Primed);
+    if let Some(reason) = member_refusal(
+        worker.agent,
+        &enabled,
+        worker.agent != AgentKind::Codex || ctx.codex_home.is_some(),
+        CodexHookFacts {
+            launchable: ctx.goinkyo_policy.hook_launchable,
+            primed: hook_primed,
+        },
+    ) {
+        let why = match reason {
+            MemberRefusal::NotEnabled(_) => {
+                "the product is disabled by `agents`; add it to `agents` in the config"
+            }
+            MemberRefusal::HomeUnresolved(_) => {
+                "the product's home could not be resolved; set CODEX_HOME and restart banto"
+            }
+            MemberRefusal::CodexHookNotLaunchable => {
+                "banto's executable cannot be used in a Codex hook; move it to a path without spaces and restart banto"
+            }
+            MemberRefusal::CodexHookNotPrimed => {
+                "the Codex SessionStart hook is not trusted; approve it in banto's Codex trust pane"
+            }
+        };
+        return tool_error(&format!("Cannot start Worker: {why}."));
+    }
+    let max = config.brigade.max_workers as usize;
+    // This check gives an immediate message without allocating; the store checks
+    // the limit again in its transaction against concurrent changes.
+    let current = members
+        .iter()
+        .filter(|m| m.role == BrigadeRole::Worker)
+        .count();
+    if count > max.saturating_sub(current) {
+        return tool_error(&format!(
+            "[brigade] max_workers: {current} Workers, limit {max}, requested {count}. Increase [brigade] max_workers or request fewer."
+        ));
+    }
+    let spec = WorkerSpec {
+        agent: worker.agent,
+        model: worker.model,
+        effort: worker.effort,
+        profile: worker.profile,
+    };
+    match ctx
+        .store
+        .add_workers(brigade, &vec![spec.clone(); count], max)
+    {
+        Ok(tokens) => tool_text(
+            format!(
+                "Added {}: product {}, model {}, effort {}, profile {}.",
+                tokens.join(", "),
+                spec.agent.as_token(),
+                spec.model
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(no flag)"),
+                spec.effort
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(no flag)"),
+                spec.profile.as_deref().unwrap_or("(none)")
+            ),
+            false,
+        ),
+        Err(StoreError::WorkerLimit {
+            current,
+            requested,
+            max,
+        }) => tool_error(&format!(
+            "[brigade] max_workers: {current} Workers, limit {max}, requested {requested}. Increase [brigade] max_workers or request fewer."
+        )),
+        Err(err) => tool_error(&format!("add_workers failed: {err}")),
+    }
+}
+
+fn tool_remove_workers(ctx: &mut ServerContext, msg: &Value) -> Value {
+    let brigade = match director_brigade(ctx, "remove_workers") {
+        Ok(id) => id,
+        Err(err) => return err,
+    };
+    let members = match msg
+        .pointer("/params/arguments/members")
+        .and_then(Value::as_array)
+    {
+        Some(items)
+            if !items.is_empty()
+                && items
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| !s.is_empty())) =>
+        {
+            items
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+        _ => return tool_error("`members` must be a nonempty array of Worker tokens."),
+    };
+    match ctx.store.dismiss_workers(brigade, &members) {
+        Ok(tokens) => tool_text(format!("Removed {}.", tokens.join(", ")), false),
+        Err(err) => tool_error(&format!("remove_workers failed: {err}")),
     }
 }
 
@@ -1066,7 +1295,14 @@ fn tool_brigade_status(ctx: &mut ServerContext) -> Value {
             // product it runs: additions to the line that was there before.
             out.push_str(&format!(
                 "  {}{} — {activity}{model}{}{}{}{}\n",
-                labelled(&peer.token, peer.display_name.as_deref()),
+                format_args!(
+                    "{}{}",
+                    labelled(&peer.token, peer.display_name.as_deref()),
+                    peer.profile
+                        .as_ref()
+                        .map(|p| format!(" [profile: {p}]"))
+                        .unwrap_or_default()
+                ),
                 peer.agent
                     .map(|agent| format!(" ({})", agent.label()))
                     .unwrap_or_default(),
@@ -2113,7 +2349,7 @@ fn goinkyo_product(setting: GoinkyoAgentSetting, director: Option<AgentKind>) ->
 /// the one fact that can change under a running process, Codex's hook trust, fresh
 /// and only for a Codex Goinkyo, since the operator may have approved it since
 /// this process started.
-fn goinkyo_launch_refusal(ctx: &ServerContext, product: AgentKind) -> Option<GoinkyoRefusal> {
+fn goinkyo_launch_refusal(ctx: &ServerContext, product: AgentKind) -> Option<MemberRefusal> {
     // This process only exists with a Claude home: startup fails without one,
     // so there is no unresolved Claude home to refuse on.
     let home_resolved = match product {
@@ -2125,7 +2361,7 @@ fn goinkyo_launch_refusal(ctx: &ServerContext, product: AgentKind) -> Option<Goi
             .codex_home
             .as_ref()
             .is_some_and(|home| hook_trust_state(home) == HookTrustState::Primed);
-    goinkyo_refusal(
+    member_refusal(
         product,
         &ctx.goinkyo_policy.enabled,
         home_resolved,
@@ -2140,7 +2376,7 @@ fn goinkyo_launch_refusal(ctx: &ServerContext, product: AgentKind) -> Option<Goi
 /// product was the one, and what the operator can change. Written for a Director
 /// agent that can do none of it itself and must pass it on.
 fn goinkyo_refusal_message(
-    refusal: GoinkyoRefusal,
+    refusal: MemberRefusal,
     setting: GoinkyoAgentSetting,
     product: AgentKind,
 ) -> String {
@@ -2153,13 +2389,13 @@ fn goinkyo_refusal_message(
         GoinkyoAgentSetting::Codex => "`[brigade] goinkyo_agent` is \"codex\"".to_string(),
     };
     let (failed, remedy) = match refusal {
-        GoinkyoRefusal::NotEnabled(_) => (
+        MemberRefusal::NotEnabled(_) => (
             format!("the `agents` setting does not enable {name}"),
             "The operator can add it to `agents` in banto's config.toml, or set \
              `[brigade] goinkyo_agent` to a product `agents` does enable."
                 .to_string(),
         ),
-        GoinkyoRefusal::HomeUnresolved(_) => {
+        MemberRefusal::HomeUnresolved(_) => {
             let flag = product.as_token();
             (
                 format!("banto found no {name} home directory"),
@@ -2170,7 +2406,7 @@ fn goinkyo_refusal_message(
                 ),
             )
         }
-        GoinkyoRefusal::CodexHookNotLaunchable => (
+        MemberRefusal::CodexHookNotLaunchable => (
             "banto's own path contains a space, which Codex cannot launch a hook from, so a \
              Codex Goinkyo would start without its briefing and without saying so"
                 .to_string(),
@@ -2178,7 +2414,7 @@ fn goinkyo_refusal_message(
              `[brigade] goinkyo_agent = \"claude\"`."
                 .to_string(),
         ),
-        GoinkyoRefusal::CodexHookNotPrimed => (
+        MemberRefusal::CodexHookNotPrimed => (
             "Codex has not been asked to trust banto's SessionStart hook, so a Codex Goinkyo \
              would start without its briefing and without saying so"
                 .to_string(),
@@ -3247,7 +3483,7 @@ fn parse_progress_args(msg: &Value) -> Result<Progress, String> {
 /// [`goinkyo_refusal_message`], with `planner_agent` where that says
 /// `goinkyo_agent`.
 fn planner_refusal_message(
-    refusal: GoinkyoRefusal,
+    refusal: MemberRefusal,
     setting: PlannerAgentSetting,
     product: AgentKind,
 ) -> String {
@@ -3260,13 +3496,13 @@ fn planner_refusal_message(
         PlannerAgentSetting::Codex => "`[brigade] planner_agent` is \"codex\"".to_string(),
     };
     let (failed, remedy) = match refusal {
-        GoinkyoRefusal::NotEnabled(_) => (
+        MemberRefusal::NotEnabled(_) => (
             format!("the `agents` setting does not enable {name}"),
             "The operator can add it to `agents` in banto's config.toml, or set \
              `[brigade] planner_agent` to a product `agents` does enable."
                 .to_string(),
         ),
-        GoinkyoRefusal::HomeUnresolved(_) => {
+        MemberRefusal::HomeUnresolved(_) => {
             let flag = product.as_token();
             (
                 format!("banto found no {name} home directory"),
@@ -3277,7 +3513,7 @@ fn planner_refusal_message(
                 ),
             )
         }
-        GoinkyoRefusal::CodexHookNotLaunchable => (
+        MemberRefusal::CodexHookNotLaunchable => (
             "banto's own path contains a space, which Codex cannot launch a hook from, so a \
              Codex Planner would start without its instructions and without saying so"
                 .to_string(),
@@ -3285,7 +3521,7 @@ fn planner_refusal_message(
              `[brigade] planner_agent = \"claude\"`."
                 .to_string(),
         ),
-        GoinkyoRefusal::CodexHookNotPrimed => (
+        MemberRefusal::CodexHookNotPrimed => (
             "Codex has not been asked to trust banto's SessionStart hook, so a Codex Planner \
              would start without its instructions and without saying so"
                 .to_string(),
@@ -3715,6 +3951,9 @@ mod tests {
             briefed_at: None,
             briefed_session_id: None,
             display_name: None,
+            model: None,
+            effort: None,
+            profile: None,
         }
     }
 
@@ -3970,6 +4209,7 @@ mod tests {
             planner_dir: None,
             plans_dir: None,
             goinkyo_policy: GoinkyoPolicy::default(),
+            config_file: None,
             message_log: None,
             gate: GateState::default(),
         }
@@ -6418,6 +6658,7 @@ mod tests {
             planner_dir: None,
             plans_dir: None,
             goinkyo_policy: GoinkyoPolicy::default(),
+            config_file: None,
             message_log: None,
             gate: GateState::default(),
         };
@@ -10037,6 +10278,258 @@ enabled = true
     fn run_tool(ctx: &mut ServerContext, name: &str, arguments: Value) -> (bool, String) {
         let response = call(ctx, &tool_call(name, arguments));
         (is_error(&response), result_text(&response))
+    }
+
+    fn worker_tool_ctx() -> ServerContext {
+        let mut context = ctx(
+            "director-session",
+            Some(1),
+            Some("director"),
+            Some(BrigadeRole::Director),
+        );
+        assert_eq!(context.store.create_brigade("test").unwrap(), 1);
+        context
+            .store
+            .set_member_agent(1, "director", AgentKind::ClaudeCode)
+            .unwrap();
+        context
+    }
+
+    #[test]
+    fn worker_tools_reload_profiles_enforce_limits_and_remove_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut context = worker_tool_ctx();
+        context.config_file = Some(path.clone());
+        std::fs::write(&path, "[brigade]\nmax_workers = 2\n[brigade.worker_profiles.coder]\nagent = \"claude\"\nmodel = \"\"\neffort = \"xhigh\"\n").unwrap();
+        let (error, message) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":2,"profile":"coder"}),
+        );
+        assert!(!error, "{message}");
+        assert!(
+            message.contains("product claude, model (no flag), effort xhigh, profile coder"),
+            "{message}"
+        );
+        assert!(!message.contains("Some("), "{message}");
+        assert!(
+            message.contains("worker-1") && message.contains("worker-2"),
+            "{message}"
+        );
+        let rows = context.store.brigade_members(1).unwrap();
+        let worker = rows.iter().find(|m| m.token == "worker-1").unwrap();
+        assert_eq!(worker.profile.as_deref(), Some("coder"));
+        assert_eq!(worker.model.as_deref(), Some(""));
+        assert_eq!(worker.effort.as_deref(), Some("xhigh"));
+        assert!(
+            run_tool(&mut context, "brigade_status", json!({}))
+                .1
+                .contains("[profile: coder]")
+        );
+        let (error, text) = run_tool(&mut context, "add_workers", json!({"count":1}));
+        assert!(
+            error && text.contains("max_workers") && text.contains('2'),
+            "{text}"
+        );
+        let (error, text) = run_tool(
+            &mut context,
+            "remove_workers",
+            json!({"members":["worker-1", "director"]}),
+        );
+        assert!(error && text.contains("director"), "{text}");
+        assert_eq!(
+            context
+                .store
+                .brigade_members(1)
+                .unwrap()
+                .iter()
+                .filter(|m| m.role == BrigadeRole::Worker)
+                .count(),
+            2
+        );
+        assert!(
+            !run_tool(
+                &mut context,
+                "remove_workers",
+                json!({"members":["worker-1", "worker-2"]})
+            )
+            .0
+        );
+        std::fs::write(&path, "[brigade]\nmax_workers = 0\n").unwrap();
+        assert!(run_tool(&mut context, "add_workers", json!({"count":1})).0);
+    }
+
+    #[test]
+    fn fixed_or_profile_product_needs_no_director_product() {
+        let mut context = ctx(
+            "director-session",
+            Some(1),
+            Some("director"),
+            Some(BrigadeRole::Director),
+        );
+        assert_eq!(context.store.create_brigade("test").unwrap(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        context.config_file = Some(path.clone());
+        std::fs::write(&path, "[brigade]\nworker_agent = \"claude\"\n[brigade.worker_profiles.p]\nagent = \"claude\"\n").unwrap();
+        let (error, text) = run_tool(&mut context, "add_workers", json!({"count":1}));
+        assert!(!error, "{text}");
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"p"}),
+        );
+        assert!(!error, "{text}");
+        std::fs::write(&path, "[brigade]\nworker_agent = \"inherit\"\n").unwrap();
+        assert!(run_tool(&mut context, "add_workers", json!({"count":1})).0);
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"missing"}),
+        );
+        assert!(
+            error && text.contains("Unknown worker profile") && text.contains("Add it"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn add_workers_reports_the_disappeared_config_file() {
+        let mut context = worker_tool_ctx();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.toml");
+        std::fs::write(&path, "").unwrap();
+        context.config_file = Some(path.clone());
+        std::fs::remove_file(&path).unwrap();
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"coder"}),
+        );
+        assert!(
+            error
+                && text.contains("gone.toml")
+                && text.contains("No config file")
+                && text.contains("worker_profiles"),
+            "{text}"
+        );
+        assert_eq!(context.store.brigade_members(1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_workers_with_a_missing_config_and_no_profile_uses_defaults() {
+        let mut context = worker_tool_ctx();
+        let dir = tempfile::tempdir().unwrap();
+        context.config_file = Some(dir.path().join("missing.toml"));
+        let (error, text) = run_tool(&mut context, "add_workers", json!({"count":1}));
+        assert!(!error, "{text}");
+        let members = context.store.brigade_members(1).unwrap();
+        let worker = members.iter().find(|m| m.token == "worker-1").unwrap();
+        assert_eq!(worker.model.as_deref(), Some("sonnet"));
+    }
+
+    #[test]
+    fn add_workers_without_a_config_uses_built_in_defaults() {
+        let mut context = worker_tool_ctx();
+        let (error, text) = run_tool(&mut context, "add_workers", json!({"count":1}));
+        assert!(!error, "{text}");
+        let rows = context.store.brigade_members(1).unwrap();
+        let worker = rows.iter().find(|m| m.token == "worker-1").unwrap();
+        assert_eq!(worker.agent, Some(AgentKind::ClaudeCode));
+        assert_eq!(worker.model.as_deref(), Some("sonnet"));
+        assert_eq!(worker.effort.as_deref(), Some("high"));
+        assert_eq!(worker.profile, None);
+    }
+
+    #[test]
+    fn worker_tools_refuse_invalid_calls_settings_and_caller() {
+        let mut context = worker_tool_ctx();
+        for args in [
+            json!({"count":0}),
+            json!({"count":-1}),
+            json!({"count":1,"profile":"x"}),
+        ] {
+            assert!(run_tool(&mut context, "add_workers", args).0);
+        }
+        for args in [json!({"members":[]}), json!({"members":[5]})] {
+            assert!(run_tool(&mut context, "remove_workers", args).0);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        context.config_file = Some(path.clone());
+        std::fs::write(&path, "[brigade\n").unwrap();
+        assert!(run_tool(&mut context, "add_workers", json!({"count":1})).0);
+        std::fs::write(
+            &path,
+            "[brigade.worker_profiles.coder]\nagent = \"claude\"\n",
+        )
+        .unwrap();
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"missing"}),
+        );
+        assert!(error && text.contains("coder"), "{text}");
+        std::fs::write(&path, "agents = \"codex\"\n").unwrap();
+        assert!(run_tool(&mut context, "add_workers", json!({"count":1})).0);
+        std::fs::write(&path, "[brigade.worker_profiles.cx]\nagent = \"codex\"\n").unwrap();
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"cx"}),
+        );
+        assert!(
+            error && text.contains("home could not be resolved"),
+            "{text}"
+        );
+        let codex = tempfile::tempdir().unwrap();
+        context.codex_home = Some(CodexHome::new(codex.path().to_path_buf()));
+        context.goinkyo_policy.hook_launchable = false;
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"cx"}),
+        );
+        assert!(error && text.contains("cannot be used"), "{text}");
+        context.goinkyo_policy.hook_launchable = true;
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"cx"}),
+        );
+        assert!(error && text.contains("not trusted"), "{text}");
+        std::fs::write(codex.path().join("config.toml"), PRIMED_CODEX_CONFIG).unwrap();
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"cx"}),
+        );
+        assert!(!error, "{text}");
+        assert!(
+            !run_tool(
+                &mut context,
+                "remove_workers",
+                json!({"members":["worker-1"]})
+            )
+            .0
+        );
+        assert_eq!(context.store.brigade_members(1).unwrap().len(), 1);
+        context.identity.member = Some("worker-9".into());
+        context.identity.session = None;
+        context
+            .store
+            .add_brigade_member(1, "worker-9", BrigadeRole::Worker, None)
+            .unwrap();
+        assert!(run_tool(&mut context, "add_workers", json!({"count":1})).0);
+        assert!(
+            run_tool(
+                &mut context,
+                "remove_workers",
+                json!({"members":["worker-9"]})
+            )
+            .0
+        );
     }
 
     fn open_args() -> Value {

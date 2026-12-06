@@ -89,6 +89,7 @@ fn input(state: &mut EmporiumState, app: &mut App, event: Event, at: Instant) ->
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             at,
         ));
@@ -1085,6 +1086,7 @@ fn staging_a_brigade_with_a_paneless_codex_member_is_the_same_refusal() {
             ]),
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         at,
     );

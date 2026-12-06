@@ -42,8 +42,9 @@ agent-run sessions, archived sessions and Directors are all in it, each marked b
 key. Not in it:
 
 - a session that is, right now, a brigade's Worker, Goinkyo or Planner (it belongs to
-  its brigade; a Worker dismissed from its brigade is an ordinary row again, and the
-  session of a Goinkyo or Planner that has ended is an archived row);
+  its brigade; the session of a Worker or Goinkyo that was dismissed, or of a Planner
+  whose Plan closed, is an archived row, and so is any Worker's, Goinkyo's or
+  Planner's when its brigade is disbanded; a Director's is an ordinary row);
 - a Codex thread that Codex itself archived (`codex archive`): banto only reads that
   flag and never writes it, so it has no archive mark of banto's to set or clear;
 - a session of a product the `agents` setting leaves out.

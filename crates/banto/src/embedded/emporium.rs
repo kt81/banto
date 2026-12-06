@@ -57,6 +57,7 @@ use banto_core::engine::{
 };
 #[cfg(test)]
 use banto_core::engine::{GoinkyoObservation, GoinkyoSpawnCandidate};
+use banto_core::engine::{WorkerRowFact, WorkersDue, WorkersObservation};
 use banto_core::input::InputEvent;
 use banto_core::layout::title_text;
 use banto_core::model::{
@@ -2208,6 +2209,14 @@ fn execute_store_intent_with(
                 .flatten()
                 .filter_map(|member| Some((member.token.clone(), member.display_name.clone()?)))
                 .collect();
+            // The Workers' rows, so staging creates one that no tick has read
+            // yet with the values its row records.
+            let worker_rows: Vec<WorkerRowFact> = roster
+                .iter()
+                .flatten()
+                .filter(|member| member.role == BrigadeRole::Worker)
+                .map(worker_row_fact)
+                .collect();
             let members = membership.as_ref().and(roster).map(|roster| {
                 roster
                     .into_iter()
@@ -2226,6 +2235,7 @@ fn execute_store_intent_with(
                 members,
                 layout,
                 names,
+                worker_rows,
             }]
         }
         // Preferences are written the way a pin is: nobody waits on the write,
@@ -2566,6 +2576,16 @@ fn add_worker_store(
 /// Reload the session list from disk. A read failure is tolerated (yields no
 /// event, keeping the previous rows) rather than erroring the whole loop out
 /// over a transient filesystem hiccup.
+fn worker_row_fact(member: &banto_core::model::BrigadeMember) -> WorkerRowFact {
+    WorkerRowFact {
+        token: member.token.clone(),
+        has_session: member.session_id.is_some(),
+        agent: member.agent,
+        model: member.model.clone(),
+        effort: member.effort.clone(),
+    }
+}
+
 fn gather_reload(deps: &Deps) -> Vec<Event> {
     let Ok(mut metas) = session::discover_all(
         deps.claude_home,
@@ -2578,15 +2598,16 @@ fn gather_reload(deps: &Deps) -> Vec<Event> {
     let store = deps.store.borrow();
     // Names are applied to the metas, which still know whether a title was the
     // operator's own (`SessionMeta::title_is_custom`); a row no longer does. This
-    // read is before the hidden ids and the archive marks below, so a Goinkyo
-    // dismissed in between is archived and not yet named for this load, never
+    // read is before the hidden ids and the archive marks below, so a Goinkyo or
+    // a Worker dismissed in between is archived and not yet named for this load, never
     // named and not archived; the next reload has both.
     session::apply_consultation_titles(&mut metas, &store);
     let rows = session::rows_from_metas(metas, deps.claude_home, deps.codex_home, deps.thresholds);
     // The hidden member ids come BEFORE the archive marks, and an innocent
     // reorder would reintroduce a race. The Director's `_mcp` process ends a
-    // Goinkyo with one transaction that deletes its member row and archives its
-    // session (`Store::dismiss_worker`), so a reader sees both or neither, but
+    // Goinkyo (`dismiss_goinkyo`) or a Worker (`remove_workers`) with one
+    // transaction that deletes its member row and archives its session
+    // (`Store::dismiss_worker`, `Store::dismiss_workers`), so a reader sees both or neither, but
     // these are two separate reads on a store in rollback-journal mode, each
     // seeing whatever is committed when it runs. Hidden first: a dismissal that
     // lands between them leaves the id hidden *and* archived (stale, mended by
@@ -3294,13 +3315,23 @@ fn role_events(
             events.push(Event::PlannerObserved { observation });
         }
     }
+    events.extend(
+        looks
+            .workers
+            .into_iter()
+            .map(|observation| Event::WorkersObserved { observation }),
+    );
     events
 }
 
-/// One tick's reading of every brigade's Goinkyo and Planner rows.
+/// One tick's reading of every brigade's Goinkyo, Planner and Worker rows. The
+/// Workers' is already the observation to send: the core decides from what it
+/// holds ([`EmporiumState::workers_due`]) whether a reading is worth one, which
+/// is not a fact of the row alone.
 struct RoleLooks {
     goinkyo: Vec<GoinkyoLook>,
     planner: Vec<PlannerLook>,
+    workers: Vec<WorkersObservation>,
 }
 
 /// What each live brigade's Goinkyo row looks like this tick, as a value:
@@ -3347,6 +3378,7 @@ fn gather_role_looks(
     }
     let mut looks = Vec::new();
     let mut planner_looks = Vec::new();
+    let mut worker_observations = Vec::new();
     for brigade_id in ids {
         let guard = state.goinkyo_guard_facts(brigade_id);
         let planner_guard = state.planner_guard_facts(brigade_id);
@@ -3475,10 +3507,50 @@ fn gather_role_looks(
             roster: planner_roster,
             agent: planner_agent,
         });
+        // The Workers' rows, from the same roster. A brigade whose roster could
+        // not be read said nothing above, and says nothing here: the core keeps
+        // the reading it has, and a row is never taken for gone on a failed read.
+        let rows: Vec<WorkerRowFact> = members
+            .iter()
+            .filter(|member| member.role == BrigadeRole::Worker)
+            .map(worker_row_fact)
+            .collect();
+        let due = state.workers_due(brigade_id, director_hosted, &rows);
+        if due == WorkersDue::Nothing {
+            continue;
+        }
+        // The stored arrangement is what says a tool made the Worker (it is stored
+        // as collapsed), and only a creation uses it. A failed read is no
+        // arrangement: the observation still goes, because dropping it would stop
+        // the creations and the removals of a brigade whose layout stays unreadable
+        // for as long as it does. The Worker is then created open, as one the
+        // operator made is; its stored flag is still there for the next staging.
+        let layout = if due == WorkersDue::Creation {
+            store.borrow().brigade_layout(brigade_id).ok()
+        } else {
+            None
+        };
+        // The Director's working directory and product, resolved as `add_worker`
+        // reads them from its row.
+        let director_row = director_session.and_then(|session| app.row_for_id(&session.0));
+        worker_observations.push(WorkersObservation {
+            brigade_id,
+            director_hosted,
+            cwd: director_row
+                .and_then(|row| row.cwd.clone())
+                .unwrap_or_else(|| PathBuf::from(".")),
+            director_agent: director_member
+                .and_then(|member| member.agent)
+                .or_else(|| director_row.map(|row| row.agent)),
+            rows,
+            roster: members.iter().map(|member| member.token.clone()).collect(),
+            layout,
+        });
     }
     RoleLooks {
         goinkyo: looks,
         planner: planner_looks,
+        workers: worker_observations,
     }
 }
 
@@ -7298,6 +7370,156 @@ mod tests {
         (text_at(buffer, rect.x, rect.y, rect.width), rect)
     }
 
+    /// The brigade of Workers a Director's `add_workers` made, drawn on a
+    /// terminal `height` rows tall: sixteen of them, every row written collapsed,
+    /// created by the tick from their rows and landed. The text of each screen row.
+    fn screen_of_tool_made_workers(height: u16) -> Vec<String> {
+        const WORKERS: usize = 16;
+        let key_id = |n: usize| format!("new-worker::1::worker-{n}");
+        // Busy, waiting, and a live process that is idle. A row says what the live
+        // file says; the quiescence sample below is what the tick would have read.
+        let activities = [Activity::Busy, Activity::Waiting, Activity::Alive];
+        let rows = (1..=WORKERS)
+            .map(|n| SessionRow {
+                activity: activities[n % 3],
+                ..test_row(&key_id(n), AgentKind::ClaudeCode)
+            })
+            .collect();
+        let (mut state, mut app, brigade) = staged_brigade_of_workers_with_rows(0, rows);
+        let now = Instant::now();
+        engine::update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Resized { width: 120, height },
+            now,
+        );
+        let tokens: Vec<String> = (1..=WORKERS).map(|n| format!("worker-{n}")).collect();
+        let mut roster = vec!["director".to_string()];
+        roster.extend(tokens.iter().cloned());
+        let layout = banto_core::model::StoredLayout {
+            master_permille: None,
+            collapsed_stack_width: None,
+            solo_member: None,
+            members: tokens
+                .iter()
+                .map(|token| banto_core::model::StoredMemberLayout {
+                    token: token.clone(),
+                    stack_rank: None,
+                    row_weight: None,
+                    minimized: true,
+                })
+                .collect(),
+        };
+        let cmds = engine::update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::WorkersObserved {
+                observation: WorkersObservation {
+                    brigade_id: 1,
+                    director_hosted: true,
+                    cwd: PathBuf::from("/work"),
+                    director_agent: Some(AgentKind::ClaudeCode),
+                    rows: tokens
+                        .iter()
+                        .map(|token| WorkerRowFact {
+                            token: token.clone(),
+                            has_session: false,
+                            agent: Some(AgentKind::ClaudeCode),
+                            model: None,
+                            effort: None,
+                        })
+                        .collect(),
+                    roster,
+                    layout: Some(layout),
+                },
+            },
+            now,
+        );
+        let keys: Vec<SessionKey> = cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::OpenEmbedded { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys.len(), WORKERS, "{cmds:?}");
+        for key in keys {
+            engine::update(
+                &mut state,
+                &mut app,
+                &brigade,
+                Event::Spawned { key, agent: None },
+                now,
+            );
+        }
+        let samples = (1..=WORKERS)
+            .map(|n| {
+                let reading = match activities[n % 3] {
+                    Activity::Busy | Activity::Waiting => Quiescence::NotIdle,
+                    _ => Quiescence::Idle,
+                };
+                (SessionKey::from_id(&key_id(n)), reading)
+            })
+            .collect();
+        engine::update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::QuiescenceSampled { samples },
+            now,
+        );
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, height)).unwrap();
+        let mut cache = HashMap::new();
+        terminal
+            .draw(|frame| {
+                let _ = draw(frame, &app, &state, SystemTime::now(), now, &mut cache);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| text_at(buffer, 0, y, buffer.area.width))
+            .collect()
+    }
+
+    /// The first column of the stack at 120 columns: the list takes 36, the master 46.
+    const STACK_COLUMN: usize = 82;
+
+    /// Whether `row` carries `token` whole (`worker-1` is not `worker-12`).
+    fn row_names(row: &str, token: &str) -> bool {
+        row.match_indices(token).any(|(at, _)| {
+            !row[at + token.len()..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_digit())
+        })
+    }
+
+    #[test]
+    fn sixteen_collapsed_workers_on_a_24_row_terminal_each_show_a_name_and_a_status_word() {
+        let screen = screen_of_tool_made_workers(24);
+        let words = ["busy", "waiting", "idle"];
+        let mut missing = Vec::new();
+        for n in 1..=16 {
+            let token = format!("worker-{n}");
+            let want = words[n % 3];
+            // The status word is on the tile's own row, beside its name, in the
+            // stack column: the list on the left says "waiting" too.
+            if !screen.iter().any(|row| {
+                let stack: String = row.chars().skip(STACK_COLUMN).collect();
+                row_names(&stack, &token) && stack.contains(want)
+            }) {
+                missing.push(format!("{token} ({want})"));
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "not shown: {missing:?}\n{}",
+            screen.join("\n")
+        );
+    }
+
     const REPORT_WORKING: &[u8] = b"\x1b]7501;state=working:app=codex\x1b\\";
     const REPORT_BLOCKED: &[u8] = b"\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\";
     const REPORT_DONE: &[u8] = b"\x1b]7501;state=done:app=codex\x1b\\";
@@ -10897,6 +11119,9 @@ mod tests {
             briefed_at,
             briefed_session_id: None,
             display_name: None,
+            model: None,
+            effort: None,
+            profile: None,
         }
     }
 
@@ -16471,6 +16696,239 @@ mod tests {
         (store, state, app)
     }
 
+    /// The Workers' observations `gather_role_looks` made for the staged brigade.
+    fn gather_worker_observations(
+        state: &EmporiumState,
+        store: &RefCell<Store>,
+        app: &App,
+    ) -> Vec<WorkersObservation> {
+        gather_role_looks(state, store, app, None).workers
+    }
+
+    /// A brigade whose Director is hosted, with the Workers a Director's
+    /// `add_workers` would write: one Claude Worker with its values, one that
+    /// records nothing. Both are collapsed and have no session.
+    fn staged_with_tool_made_workers() -> (RefCell<Store>, EmporiumState, App) {
+        let (store, state, app) = staged_goinkyo(None);
+        store
+            .borrow_mut()
+            .remove_brigade_member(1, "goinkyo")
+            .unwrap();
+        let tokens = store
+            .borrow_mut()
+            .add_workers(
+                1,
+                &[
+                    banto_io::store::WorkerSpec {
+                        agent: AgentKind::ClaudeCode,
+                        model: Some("sonnet".to_string()),
+                        effort: Some("high".to_string()),
+                        profile: None,
+                    },
+                    banto_io::store::WorkerSpec {
+                        agent: AgentKind::Codex,
+                        model: None,
+                        effort: None,
+                        profile: None,
+                    },
+                ],
+                16,
+            )
+            .unwrap();
+        assert_eq!(tokens, ["worker-1", "worker-2"]);
+        (store, state, app)
+    }
+
+    #[test]
+    fn rows_a_tool_wrote_are_read_with_their_values_the_collapsed_layout_and_the_roster() {
+        let (store, state, app) = staged_with_tool_made_workers();
+        let observations = gather_worker_observations(&state, &store, &app);
+        let [observation] = &observations[..] else {
+            panic!("{observations:?}");
+        };
+        assert_eq!(observation.brigade_id, 1);
+        assert!(observation.director_hosted);
+        assert_eq!(observation.cwd, PathBuf::from("/work/alpha"));
+        assert_eq!(observation.roster, ["director", "worker-1", "worker-2"]);
+        assert_eq!(
+            observation.rows,
+            [
+                WorkerRowFact {
+                    token: "worker-1".to_string(),
+                    has_session: false,
+                    agent: Some(AgentKind::ClaudeCode),
+                    model: Some("sonnet".to_string()),
+                    effort: Some("high".to_string()),
+                },
+                WorkerRowFact {
+                    token: "worker-2".to_string(),
+                    has_session: false,
+                    agent: Some(AgentKind::Codex),
+                    model: None,
+                    effort: None,
+                },
+            ]
+        );
+        let layout = observation.layout.as_ref().expect("a creation reads it");
+        assert!(
+            ["worker-1", "worker-2"].iter().all(|token| layout
+                .members
+                .iter()
+                .any(|member| member.token == *token && member.minimized)),
+            "{layout:?}"
+        );
+    }
+
+    #[test]
+    fn a_reading_the_core_already_has_is_not_sent_again_and_a_change_is() {
+        let (store, mut state, mut app) = staged_with_tool_made_workers();
+        let first = gather_worker_observations(&state, &store, &app);
+        let [observation] = &first[..] else {
+            panic!("{first:?}");
+        };
+        // Both rows still wait to be created, so the shell goes on asking until
+        // the core launches them.
+        assert_eq!(gather_worker_observations(&state, &store, &app).len(), 1);
+
+        // Once the core has launched them and holds the reading, nothing is sent.
+        let cmds = engine::update(
+            &mut state,
+            &mut app,
+            &BrigadeConfig::default(),
+            Event::WorkersObserved {
+                observation: observation.clone(),
+            },
+            Instant::now(),
+        );
+        // The Codex Worker's default model is a family word, so its launch waits
+        // for the catalog; it counts as launched all the same.
+        assert_eq!(
+            cmds.iter()
+                .filter(|cmd| matches!(cmd, Cmd::OpenEmbedded { .. }))
+                .count(),
+            1,
+            "{cmds:?}"
+        );
+        assert!(
+            cmds.iter()
+                .any(|cmd| matches!(cmd, Cmd::ReadCodexCatalog { .. })),
+            "{cmds:?}"
+        );
+        assert!(gather_worker_observations(&state, &store, &app).is_empty());
+
+        // A removal changes the reading, and it carries no layout: nothing waits
+        // to be created, so none is read.
+        store
+            .borrow_mut()
+            .dismiss_workers(1, &["worker-2".to_string()])
+            .unwrap();
+        let after = gather_worker_observations(&state, &store, &app);
+        let [removal] = &after[..] else {
+            panic!("{after:?}");
+        };
+        assert_eq!(removal.rows.len(), 1);
+        assert_eq!(removal.rows[0].token, "worker-1");
+        assert_eq!(removal.layout, None);
+    }
+
+    #[test]
+    fn a_brigade_whose_director_is_not_hosted_is_read_but_never_offered_a_layout() {
+        let (store, mut state, app) = staged_with_tool_made_workers();
+        state.screens.clear();
+        let observations = gather_worker_observations(&state, &store, &app);
+        let [observation] = &observations[..] else {
+            panic!("{observations:?}");
+        };
+        assert!(!observation.director_hosted);
+        assert_eq!(observation.layout, None);
+    }
+
+    #[test]
+    fn a_failed_roster_read_says_nothing_about_the_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let mut file_store = Store::open(&path).unwrap();
+        let brigade_id = file_store.create_brigade("cell").unwrap();
+        file_store
+            .add_brigade_member(
+                brigade_id,
+                "director",
+                BrigadeRole::Director,
+                Some(&SessionId("dir".to_string())),
+            )
+            .unwrap();
+        file_store
+            .add_workers(
+                brigade_id,
+                &[banto_io::store::WorkerSpec {
+                    agent: AgentKind::ClaudeCode,
+                    model: None,
+                    effort: None,
+                    profile: None,
+                }],
+                16,
+            )
+            .unwrap();
+        let store = RefCell::new(file_store);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE brigade_members SET role = 'wizard'", [])
+            .unwrap();
+        let (_, state, app) = staged_goinkyo(None);
+        assert!(gather_worker_observations(&state, &store, &app).is_empty());
+    }
+
+    #[test]
+    fn a_layout_that_cannot_be_read_does_not_hide_the_workers_from_the_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let mut file_store = Store::open(&path).unwrap();
+        let brigade_id = file_store.create_brigade("cell").unwrap();
+        assert_eq!(brigade_id, 1);
+        file_store
+            .add_brigade_member(
+                brigade_id,
+                "director",
+                BrigadeRole::Director,
+                Some(&SessionId("dir".to_string())),
+            )
+            .unwrap();
+        file_store
+            .add_workers(
+                brigade_id,
+                &[banto_io::store::WorkerSpec {
+                    agent: AgentKind::ClaudeCode,
+                    model: None,
+                    effort: None,
+                    profile: None,
+                }],
+                16,
+            )
+            .unwrap();
+        let store = RefCell::new(file_store);
+        let (_, state, app) = staged_goinkyo(None);
+        assert_eq!(gather_worker_observations(&state, &store, &app).len(), 1);
+
+        // The layout read decodes `minimized` as a number; the roster read does not
+        // touch it.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE brigade_members SET minimized = 'x'", [])
+            .unwrap();
+        // Every tick says the same, with no arrangement. Dropping the observation
+        // instead would stop the creations and the removals of the brigade for as
+        // long as the read fails.
+        for _ in 0..2 {
+            let observations = gather_worker_observations(&state, &store, &app);
+            let [observation] = &observations[..] else {
+                panic!("{observations:?}");
+            };
+            assert_eq!(observation.layout, None);
+            assert_eq!(observation.rows.len(), 1);
+            assert!(!observation.rows[0].has_session);
+        }
+    }
+
     #[test]
     fn a_planner_row_with_no_session_under_a_hosted_director_is_awaiting_a_spawn() {
         let (store, state, app) = staged_planner(None);
@@ -18461,6 +18919,7 @@ mod tests {
                     members: None,
                     layout: None,
                     names: Vec::new(),
+                    worker_rows: Vec::new(),
                 },
                 Instant::now(),
             )

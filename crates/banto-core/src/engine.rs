@@ -852,9 +852,11 @@ pub enum GoinkyoObservation {
     /// that session decides to make it — including while the operator is
     /// looking at a different brigade, or at no brigade at all. Tied to the
     /// stage, this would never be reported for those, and the pane would go
-    /// on running with no row left to justify it. A Worker's dismissal
-    /// cannot reach that state: it is a key the operator presses while
-    /// looking at the brigade it belongs to.
+    /// on running with no row left to justify it. The operator's dismissal of
+    /// a Worker cannot reach that state: it is a key pressed while looking at
+    /// the brigade it belongs to, and the core ends the pane itself. A Worker the
+    /// Director removes with `remove_workers` can, and is read from the Worker
+    /// rows instead ([`WorkersObservation`]).
     NoGoinkyo { brigade_id: BrigadeId },
     /// A member row exists with no session id yet, and the brigade's
     /// Director is hosted.
@@ -1012,6 +1014,63 @@ pub fn decide_planner(look: &PlannerLook) -> Option<PlannerObservation> {
         }),
         GoinkyoRow::Session(_) => None,
     }
+}
+
+/// One Worker row of a brigade's roster as the shell read it: what the core
+/// needs to tell a Worker a Director's tool created from one it already runs,
+/// and what to launch it with. `model` and `effort` are the values the tool
+/// resolved when it wrote the row (`None` for a row the operator made, which
+/// is opened with the configured defaults), so nothing here is looked up again
+/// from a profile name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerRowFact {
+    pub token: MemberToken,
+    /// The row records a session id: it has been identified, and staging resumes
+    /// it. Only a row without one is ever created from.
+    pub has_session: bool,
+    pub agent: Option<AgentKind>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// What the shell observed about one brigade's Worker rows —
+/// [`Event::WorkersObserved`]'s payload. The rows are written by the Director's
+/// own `_mcp` process (`add_workers`, `remove_workers`), which cannot open or
+/// end a pane, so the core finds them in the store and does that part.
+///
+/// Sent when the reading differs from the last one the core was told of
+/// ([`EmporiumState::workers_due`]), or when a row is waiting to be created:
+/// the core compares successive readings, which is how it knows a row vanished.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkersObservation {
+    pub brigade_id: BrigadeId,
+    /// The brigade's Director has a hosted pane, on stage or not. Nothing is
+    /// created for a brigade nobody has opened: staging does that.
+    pub director_hosted: bool,
+    /// The Director's working directory, which a Worker created here runs in
+    /// (as for `add_worker`); `"."` when the Director's row is not resolved.
+    pub cwd: PathBuf,
+    /// The Director's product, for a row that records none.
+    pub director_agent: Option<AgentKind>,
+    pub rows: Vec<WorkerRowFact>,
+    /// Every member's token in the order they joined, which decides where a new
+    /// tile goes.
+    pub roster: Vec<MemberToken>,
+    /// The brigade's stored arrangement, read only when a row is waiting to be
+    /// created: a Worker made by a tool is stored as collapsed, and the core
+    /// holds the arrangement of a brigade it has staged in memory.
+    pub layout: Option<StoredLayout>,
+}
+
+/// What a tick's reading of one brigade's Worker rows calls for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkersDue {
+    /// The core already has this reading and no row waits to be created.
+    Nothing,
+    /// The reading changed: a row was added or removed, or its values did.
+    Reading,
+    /// A row waits to be created, which also needs the stored layout.
+    Creation,
 }
 
 /// Shows a status message again and again for as long as a condition holds,
@@ -1637,6 +1696,24 @@ pub struct EmporiumState {
     /// ([`Event::ExitedWorkerDismissed`]) carries the token, so it needs no
     /// slot shared with the operator's own dismissal.
     removing_exited: HashSet<(BrigadeId, MemberToken)>,
+    /// Each brigade's Worker rows as the shell last read them
+    /// ([`Event::WorkersObserved`]). The next reading is compared with it: a row
+    /// in this one and not in the next is a Worker a Director's `remove_workers`
+    /// deleted, which is the only way to know it, since the core's own
+    /// dismissals forget their member before they are read again. Staging does
+    /// not read it: it launches a Worker with the rows of its own roster read
+    /// ([`StagingRead`]), since a row can be staged before any tick has seen it.
+    worker_reads: HashMap<BrigadeId, Vec<WorkerRowFact>>,
+    /// Workers a launch was attempted for in this run, set by [`open_worker`]
+    /// whoever asked for it. The tick creates a Worker from a row with no session
+    /// id, and a launch that failed leaves the same trace as one never made, so
+    /// without this mark the tick would try again every second. A Worker's token
+    /// is never reused in its brigade, so the pair names one launch for good.
+    launched_workers: HashSet<(BrigadeId, MemberToken)>,
+    /// Workers whose row a Director's tool removed while the core still held
+    /// something of them. An open in flight lands after the row is gone, and
+    /// `update_spawned` ends the pane it makes for one of these.
+    removed_workers: HashSet<(BrigadeId, MemberToken)>,
     pub size: (u16, u16),
     /// The sidebar's width in columns, as the operator last dragged it
     /// (default [`SIDEBAR_WIDTH`]). A preference: clamped wherever it is
@@ -2035,6 +2112,9 @@ impl EmporiumState {
             disbanding: HashSet::new(),
             closing: HashMap::new(),
             removing_exited: HashSet::new(),
+            worker_reads: HashMap::new(),
+            launched_workers: HashSet::new(),
+            removed_workers: HashSet::new(),
             size: (0, 0),
             sidebar_width: SIDEBAR_WIDTH,
             brigade_layouts: HashMap::new(),
@@ -4867,6 +4947,12 @@ pub enum Event {
         /// capture recorded before names existed.
         #[serde(default)]
         names: Vec<(MemberToken, String)>,
+        /// The Worker rows of the same roster read, which is where a Worker
+        /// with no session yet gets the model and effort its row records when
+        /// staging creates it. Empty for a capture recorded before this field
+        /// existed.
+        #[serde(default)]
+        worker_rows: Vec<WorkerRowFact>,
     },
     /// The sidebar width the store held at startup, if it held one. Fed once,
     /// ahead of the first resize, as an `Event` rather than constructor
@@ -5102,6 +5188,14 @@ pub enum Event {
     PlannerObserved {
         observation: PlannerObservation,
     },
+    /// What the shell read of one brigade's Worker rows, when it differs from what
+    /// the core was last told or a row waits to be created: the Workers a
+    /// Director's `add_workers` and `remove_workers` wrote. Read at the same
+    /// moment as [`Event::GoinkyoAwaitingSpawn`], for the same reason
+    /// (`next_event`). See [`WorkersObservation`].
+    WorkersObserved {
+        observation: WorkersObservation,
+    },
     /// The answer to [`StoreIntent::ClosePlanner`], and, after a disband that closed
     /// an open Plan, the report of that Plan's export. `Ok(None)`: there was no open
     /// Plan (it was closed by someone else a moment ago).
@@ -5325,6 +5419,7 @@ pub fn update(
             members,
             layout,
             names,
+            worker_rows,
         } => {
             // The roster's names are the truth about the brigade as of this
             // read, whatever the resolution is for; they replace what is held.
@@ -5337,7 +5432,18 @@ pub fn update(
                 );
                 state.replace_member_names(*brigade_id, names);
             }
-            update_membership_resolved(state, app, brigade, session_id, membership, members, layout)
+            update_membership_resolved(
+                state,
+                app,
+                brigade,
+                session_id,
+                membership,
+                members,
+                StagingRead {
+                    worker_rows,
+                    layout,
+                },
+            )
         }
         Event::BellWhenFocusedLoaded { on } => {
             // The store's own value: not written back.
@@ -5509,6 +5615,9 @@ pub fn update(
         }
         Event::PlannerObserved { observation } => {
             update_planner_observed(state, brigade, observation)
+        }
+        Event::WorkersObserved { observation } => {
+            update_workers_observed(state, brigade, observation, now)
         }
         Event::PlannerClosed { brigade_id, result } => {
             update_planner_closed(state, brigade_id, result, now)
@@ -8216,7 +8325,7 @@ fn update_membership_resolved(
     session_id: String,
     membership: Option<(BrigadeId, MemberToken, BrigadeRole)>,
     members: Option<Vec<(MemberToken, BrigadeRole, Option<String>)>>,
-    layout: Option<StoredLayout>,
+    read: StagingRead,
 ) -> Vec<Cmd> {
     // One slot, and an answer belongs to the session that was asked about: Enter
     // on one row and `x` on another before the first answer comes back would
@@ -8301,12 +8410,13 @@ fn update_membership_resolved(
     match purpose {
         PendingMembership::Activate => match membership {
             Some((brigade_id, _, BrigadeRole::Director)) => {
-                adopt_stored_layout(state, brigade_id, layout.as_ref());
+                adopt_stored_layout(state, brigade_id, read.layout.as_ref());
                 stage_brigade(
                     state,
                     app,
                     brigade_id,
                     &members.unwrap_or_default(),
+                    &read,
                     brigade,
                 )
             }
@@ -8881,6 +8991,43 @@ fn director_is_unreachable(
         && app.row_for_id(session_id).is_none()
 }
 
+/// What the shell read beside a brigade's roster when it staged: the rows of its
+/// Workers, and the arrangement the store holds. A Worker a Director's tool made
+/// can be staged before any tick has read its row, so staging takes the values
+/// from the read it was handed and not from [`EmporiumState::worker_reads`].
+#[derive(Clone, Default)]
+struct StagingRead {
+    worker_rows: Vec<WorkerRowFact>,
+    layout: Option<StoredLayout>,
+}
+
+/// Puts `token` into the brigade's in-memory arrangement as collapsed when the
+/// store holds it as collapsed, before its pane exists, so that it is first drawn
+/// as a strip and takes no room from the pane the operator is reading. The
+/// in-memory arrangement wins over the store's once a brigade has one
+/// ([`adopt_stored_layout`]), so a Worker created after that has to be put there.
+fn collapse_if_stored(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    token: &str,
+    stored: Option<&StoredLayout>,
+) {
+    let collapsed = stored.is_some_and(|stored| {
+        stored
+            .members
+            .iter()
+            .any(|member| member.token == token && member.minimized)
+    });
+    if collapsed {
+        state
+            .brigade_layouts
+            .entry(brigade_id)
+            .or_default()
+            .minimized
+            .insert(token.to_string());
+    }
+}
+
 /// Stage brigade `brigade_id`: `members` is its full roster (token, role,
 /// session id if known), already fetched by the shell alongside the
 /// membership resolution that led here. A member whose row is already
@@ -8896,6 +9043,7 @@ fn stage_brigade(
     app: &App,
     brigade_id: BrigadeId,
     members: &[(MemberToken, BrigadeRole, Option<String>)],
+    read: &StagingRead,
     brigade: &BrigadeConfig,
 ) -> Vec<Cmd> {
     if refuse_while_closing(state, app, brigade_id) {
@@ -9084,21 +9232,34 @@ fn stage_brigade(
                     panes.push(key);
                 } else {
                     // A Worker whose process died before its session was ever
-                    // discovered has nothing to resume, so this creates one: it
-                    // gets the configured defaults. What a picker said when the
-                    // Worker was first added is not kept anywhere, so it cannot
-                    // be reapplied here.
+                    // discovered has nothing to resume, so this creates one. It
+                    // gets what its row records, which is what a Director's
+                    // `add_workers` asked for, and the configured defaults for
+                    // the rest. What a picker said when the operator added it
+                    // with `b` is not kept anywhere, so that Worker gets the
+                    // defaults.
+                    let row = read.worker_rows.iter().find(|row| row.token == *token);
+                    let agent = row.and_then(|row| row.agent).unwrap_or(fresh_worker_agent);
+                    let model = row
+                        .and_then(|row| row.model.clone())
+                        .or_else(|| brigade.worker_model_for(agent).map(str::to_string))
+                        .unwrap_or_default();
+                    let effort = row
+                        .and_then(|row| row.effort.clone())
+                        .or_else(|| brigade.worker_effort_for(agent).map(str::to_string))
+                        .unwrap_or_default();
+                    collapse_if_stored(state, brigade_id, token, read.layout.as_ref());
                     cmds.extend(open_worker(
                         state,
                         brigade_id,
                         token,
                         &cwd,
                         WorkerChoice {
-                            agent: fresh_worker_agent,
-                            model: brigade.worker_model_for(fresh_worker_agent).unwrap_or(""),
-                            effort: brigade.worker_effort_for(fresh_worker_agent).unwrap_or(""),
+                            agent,
+                            model: &model,
+                            effort: &effort,
                         },
-                        RoleLaunch::of(BrigadeRole::Worker, fresh_worker_agent, brigade),
+                        RoleLaunch::of(BrigadeRole::Worker, agent, brigade),
                     ));
                 }
             }
@@ -10295,6 +10456,8 @@ fn update_spawned(
         // another pane: its consultation or its Plan ended while the open was in
         // flight. That release hung up a key with no handle yet (a no-op), and
         // the entry it removed was the last thing that knew whose this pane is.
+        // A Worker's is the same case with `removed_workers` as the record: the
+        // Director's `remove_workers` took its row off while the open was out.
         let ended_role = matches!(pending, PendingOpen::BrigadeMember { .. })
             && state
                 .member_tokens
@@ -10302,7 +10465,11 @@ fn update_spawned(
                 .is_some_and(|token| match token.as_str() {
                     GOINKYO_TOKEN => state.goinkyo_pane.get(brigade_id) != Some(&key),
                     PLANNER_TOKEN => state.planner_pane.get(brigade_id) != Some(&key),
-                    _ => false,
+                    // A Worker whose row a Director's tool removed while this open
+                    // was in flight: nothing is left to own the pane.
+                    worker => state
+                        .removed_workers
+                        .contains(&(*brigade_id, worker.to_string())),
                 });
         if closing || disbanded_worker || ended_role {
             if closing && matches!(pending, PendingOpen::BrigadeDirector { .. }) {
@@ -10473,6 +10640,9 @@ fn open_worker(
     if member_open_or_opening(state, brigade_id, token, None) {
         return Vec::new();
     }
+    state
+        .launched_workers
+        .insert((brigade_id, token.to_string()));
     // The ownership maps are written for the placeholder key before its screen
     // is looked at, which is safe because no other member's pane can sit under
     // it: the key is built from the brigade id and the token, a brigade id is
@@ -12209,8 +12379,8 @@ fn update_worker_added(
 /// [`EmporiumState::goinkyo_pane`]).
 ///
 /// Every success also asks for a reload, whoever was staged: the members'
-/// sessions come out of hiding here, and a Goinkyo's was archived in the same
-/// write, which only a reload marks on its row.
+/// sessions come out of hiding here, and a Goinkyo's and each Worker's were
+/// archived in the same write, which only a reload marks on their rows.
 fn update_disbanded(
     state: &mut EmporiumState,
     app: &mut App,
@@ -12220,9 +12390,10 @@ fn update_disbanded(
 ) -> Vec<Cmd> {
     match result {
         Ok((hidden, directors)) => {
-            // The brigade's Goinkyo, if it had one, was archived in the write
-            // that disbanded it, and its row is un-hidden here: the reload that
-            // follows is what marks it, so it is never listed unmarked.
+            // The brigade's Goinkyo, if it had one, and its Workers were archived
+            // in the write that disbanded it, and a Goinkyo's row is un-hidden
+            // here: the reload that follows is what marks them, so none is listed
+            // unmarked.
             let _ = app.set_hidden_member_ids(hidden);
             app.set_directors(directors);
             let staged = matches!(&state.stage, Stage::Brigade { id, .. } if *id == brigade_id);
@@ -12290,6 +12461,7 @@ fn update_disbanded(
             state.request_seen.remove(&brigade_id);
             state.request_answered.remove(&brigade_id);
             state.request_spent.remove(&brigade_id);
+            state.worker_reads.remove(&brigade_id);
             state.set_status("brigade disbanded".to_string(), now);
             let mut cmds: Vec<Cmd> = other_keys
                 .into_iter()
@@ -12357,9 +12529,9 @@ fn update_exited_worker_dismissed(
     state.removing_exited.remove(&(brigade_id, token.clone()));
     // Said as the operator knows the member, before its name is forgotten.
     let call = state.member_call(Some(brigade_id), &token);
-    // Only for a Worker, which the store never archives, so this does not mark
-    // anything itself; but the set it refreshes can release a Goinkyo that
-    // `dismiss_goinkyo` ended from the other process (see
+    // The store archived the Worker's session in the write that removed its row,
+    // and the list marks it only at a reload; the set refreshed below can also
+    // release a Goinkyo that `dismiss_goinkyo` ended from the other process (see
     // `Event::MemberSessionRecorded`).
     let mut reload = false;
     match result {
@@ -12367,7 +12539,7 @@ fn update_exited_worker_dismissed(
             let released = app.set_hidden_member_ids(hidden);
             app.set_directors(directors);
             forget_dismissed_member(state, brigade_id, &token);
-            reload = released;
+            reload = released || removed;
             let failure = state.relaunch_failures.remove(&(brigade_id, token.clone()));
             if removed {
                 if let Some(error) = failure {
@@ -12407,8 +12579,8 @@ fn update_exited_worker_dismissed(
 /// removal does. The kill only fires if the pane was actually found staged
 /// for this brigade — same "already gone, nothing to kill" tolerance as
 /// [`update_disbanded`]. Every success also asks for a reload, staged or not,
-/// for the reason [`update_disbanded`] gives: a dismissed Goinkyo's session was
-/// archived by the write, and its row comes out of hiding here.
+/// for the reason [`update_disbanded`] gives: a dismissed Goinkyo's or Worker's
+/// session was archived by the write, and a Goinkyo's row comes out of hiding here.
 fn update_worker_dismissed(
     state: &mut EmporiumState,
     app: &mut App,
@@ -12440,11 +12612,10 @@ fn update_worker_dismissed(
     };
     match result {
         Ok((hidden, directors)) => {
-            // A dismissed Goinkyo's session was archived in the write that
-            // removed its row, and the row is un-hidden here: the reload this
-            // returns is what marks it, so it is never listed unmarked. A
-            // Worker's session is not archived, and the same reload is how the
-            // list picks it up as the ordinary row it now is.
+            // A dismissed Goinkyo's or Worker's session was archived in the
+            // write that removed its row, and a Goinkyo's row is un-hidden
+            // here: the reload this returns is what marks it, so it is never
+            // listed unmarked.
             let _ = app.set_hidden_member_ids(hidden);
             app.set_directors(directors);
             // Forget everything kept under the dismissed member's token: its
@@ -13706,6 +13877,262 @@ fn update_planner_observed(
     vec![open]
 }
 
+impl EmporiumState {
+    /// What this tick's reading of `brigade_id`'s Worker rows calls for, so that
+    /// the shell sends [`Event::WorkersObserved`] for a change or a creation and
+    /// not once a second for every brigade. A row waits to be created when it has
+    /// no session id and nothing stands in the way of creating it
+    /// ([`worker_creatable`]); a brigade closing or no longer hosting its Director
+    /// has none, so a closing brigade is not read at every tick for rows it will
+    /// not open.
+    pub fn workers_due(
+        &self,
+        brigade_id: BrigadeId,
+        director_hosted: bool,
+        rows: &[WorkerRowFact],
+    ) -> WorkersDue {
+        if director_hosted
+            && rows
+                .iter()
+                .any(|row| !row.has_session && worker_creatable(self, brigade_id, &row.token))
+        {
+            return WorkersDue::Creation;
+        }
+        if self.worker_reads.get(&brigade_id).map(Vec::as_slice) == Some(rows) {
+            WorkersDue::Nothing
+        } else {
+            WorkersDue::Reading
+        }
+    }
+}
+
+/// Whether the operator's own dismissal of the member `token` is in flight: its
+/// store write is out, or it waits on the membership round trip that precedes
+/// it (`pending_dismiss` holds the pane before `pending_dismiss_member` holds the
+/// token). Its answer forgets the member, so nothing else may end it.
+fn dismissal_of_member_in_flight(
+    state: &EmporiumState,
+    brigade_id: BrigadeId,
+    token: &str,
+) -> bool {
+    state
+        .pending_dismiss_member
+        .as_ref()
+        .is_some_and(|(brigade, member)| *brigade == brigade_id && member == token)
+        || state
+            .pending_dismiss
+            .as_ref()
+            .is_some_and(|key| live_panes_of(state, brigade_id, token).contains(key))
+}
+
+/// Whether the pane under `key` has been asked to end and has not exited yet.
+/// A Worker the operator dismissed is in this state between the answer to its
+/// dismissal, which forgets the member, and the pane's exit: the next reading
+/// no longer lists its row, and that is not the Director taking it away.
+fn pane_is_ending(state: &EmporiumState, key: &SessionKey) -> bool {
+    state.expected_exits.contains_key(key) || state.hangups.contains_key(key)
+}
+
+/// Whether the tick may create the Worker `token` from its row: nothing of it is
+/// open, opening or held, no launch was attempted for it in this run
+/// ([`EmporiumState::launched_workers`]), it is not on its way out by the
+/// operator's hand or its own exit, and the brigade is neither closing nor being
+/// disbanded.
+fn worker_creatable(state: &EmporiumState, brigade_id: BrigadeId, token: &str) -> bool {
+    let member = (brigade_id, token.to_string());
+    !state.closing.contains_key(&brigade_id)
+        && !state.disbanding.contains(&brigade_id)
+        && !state.launched_workers.contains(&member)
+        && !state.removed_workers.contains(&member)
+        && !state.removing_exited.contains(&member)
+        && !dismissal_of_member_in_flight(state, brigade_id, token)
+        && !state
+            .held_relaunches
+            .iter()
+            .any(|held| held.brigade_id == brigade_id && held.token == token)
+        && !member_open_or_opening(state, brigade_id, token, None)
+}
+
+/// Answers `Event::WorkersObserved`: end the Workers a Director's
+/// `remove_workers` took off the roster, and create the ones its `add_workers`
+/// put there.
+///
+/// A Worker is gone when the last reading of its brigade listed its row and this
+/// one does not. The core's own record of its members (`member_order`) cannot say
+/// that: it lists a Worker the operator added a moment ago whose row is not
+/// written yet, and one whose dismissal the core itself has in flight. Those two
+/// are left alone, as is everything of a brigade being closed or disbanded, whose
+/// panes are already ending. Each pane is ended through [`kill_pane`], which asks
+/// it to hang up first; a young Claude killed outright broke drag selection in
+/// every pane of the machine (`docs/requirements/brigade-director-worker-cells.md`,
+/// the fullscreen boot canary). A
+/// Worker the core holds nothing of any more (dismissed through its own path in
+/// the meantime) is skipped without a word.
+///
+/// A row is created from when it has no session id, the brigade's Director is
+/// hosted, and [`worker_creatable`] holds. The launch uses the row's own product,
+/// model and effort, and the configured defaults only for what the row does not
+/// record. One that the store holds as collapsed (every Worker a tool makes) is
+/// put into the layout before its pane exists, so that it is first drawn as a
+/// strip and does not take room from the pane the operator is reading.
+fn update_workers_observed(
+    state: &mut EmporiumState,
+    brigade: &BrigadeConfig,
+    observation: WorkersObservation,
+    now: Instant,
+) -> Vec<Cmd> {
+    let WorkersObservation {
+        brigade_id,
+        director_hosted,
+        cwd,
+        director_agent,
+        rows,
+        roster,
+        layout,
+    } = observation;
+    let previous = state.worker_reads.insert(brigade_id, rows.clone());
+    let mut cmds = Vec::new();
+    if state.closing.contains_key(&brigade_id) || state.disbanding.contains(&brigade_id) {
+        return cmds;
+    }
+
+    let gone: Vec<MemberToken> = previous
+        .into_iter()
+        .flatten()
+        .map(|row| row.token)
+        .filter(|token| !rows.iter().any(|row| row.token == *token))
+        .filter(|token| !dismissal_of_member_in_flight(state, brigade_id, token))
+        .filter(|token| !state.removing_exited.contains(&(brigade_id, token.clone())))
+        .filter(|token| {
+            state
+                .member_order
+                .get(&brigade_id)
+                .is_some_and(|joined| joined.contains(token))
+                || live_panes_of(state, brigade_id, token)
+                    .iter()
+                    .any(|key| !pane_is_ending(state, key))
+                || state
+                    .pending_opens
+                    .keys()
+                    .any(|key| opening_member(state, key) == Some((brigade_id, token.as_str())))
+        })
+        .collect();
+    let mut removed = Vec::new();
+    for token in gone {
+        // A creation held for the catalog is dropped with its bookkeeping. One
+        // already issued is left to land: `update_spawned` ends its pane.
+        drop_held_creation_of_member(state, brigade_id, &token);
+        for key in live_panes_of(state, brigade_id, &token) {
+            if pane_is_ending(state, &key) {
+                continue;
+            }
+            let staged = matches!(
+                &state.stage,
+                Stage::Brigade { id, panes, .. } if *id == brigade_id && panes.contains(&key)
+            );
+            cmds.extend(kill_pane(state, key.clone()));
+            if staged {
+                state.unstage(&key);
+            }
+        }
+        state.removed_workers.insert((brigade_id, token.clone()));
+        removed.push(state.member_call(Some(brigade_id), &token));
+        forget_dismissed_member(state, brigade_id, &token);
+    }
+    // The tool's write archived each removed session; the list marks it at a reload.
+    if !removed.is_empty() {
+        cmds.push(Cmd::Reload);
+    }
+
+    let mut added = Vec::new();
+    if director_hosted {
+        let fresh: Vec<&WorkerRowFact> = rows
+            .iter()
+            .filter(|row| !row.has_session && worker_creatable(state, brigade_id, &row.token))
+            .collect();
+        if !fresh.is_empty() {
+            // The store's roster is the truth about where each member joined: it
+            // replaces what this run learned, as staging does.
+            if !roster.is_empty() {
+                state.member_order.insert(brigade_id, roster);
+            }
+            // The brigade's stored arrangement first, if this run holds none for
+            // it, so that putting a token into the layout below does not stand in
+            // for the rest.
+            adopt_stored_layout(state, brigade_id, layout.as_ref());
+            let fallback_agent = resolve_worker_agent(
+                brigade.worker_agent,
+                director_agent.unwrap_or(AgentKind::ClaudeCode),
+            );
+            for row in fresh {
+                let agent = row.agent.unwrap_or(fallback_agent);
+                // A row's `Some("")` is "pass no flag", which a tool writes on
+                // purpose; only `None` is "not recorded" and takes the default.
+                let model = row
+                    .model
+                    .clone()
+                    .or_else(|| brigade.worker_model_for(agent).map(str::to_string))
+                    .unwrap_or_default();
+                let effort = row
+                    .effort
+                    .clone()
+                    .or_else(|| brigade.worker_effort_for(agent).map(str::to_string))
+                    .unwrap_or_default();
+                collapse_if_stored(state, brigade_id, &row.token, layout.as_ref());
+                let open = open_worker(
+                    state,
+                    brigade_id,
+                    &row.token,
+                    &cwd,
+                    WorkerChoice {
+                        agent,
+                        model: &model,
+                        effort: &effort,
+                    },
+                    RoleLaunch::of(BrigadeRole::Worker, agent, brigade),
+                );
+                // A creation held for the catalog is no command yet but is launched.
+                if state
+                    .launched_workers
+                    .contains(&(brigade_id, row.token.clone()))
+                {
+                    added.push(state.member_call(Some(brigade_id), &row.token));
+                }
+                cmds.extend(open);
+            }
+        }
+    }
+    // One line for both, since the status line keeps only the last thing said.
+    if let Some(line) = what_the_director_did(&added, &removed) {
+        state.set_status(line, now);
+    }
+    cmds
+}
+
+/// The status line for a reading that added and removed Workers. Names are listed
+/// up to a few and counted past that, so that a Director making sixteen Workers
+/// does not write a line wider than the screen.
+fn what_the_director_did(added: &[String], removed: &[String]) -> Option<String> {
+    const LISTED: usize = 3;
+    let said = |names: &[String]| {
+        if names.len() <= LISTED {
+            names.join(", ")
+        } else {
+            format!("{} Workers", names.len())
+        }
+    };
+    match (added.is_empty(), removed.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("the Director added {}", said(added))),
+        (true, false) => Some(format!("the Director removed {}", said(removed))),
+        (false, false) => Some(format!(
+            "the Director added {}; removed {}",
+            said(added),
+            said(removed)
+        )),
+    }
+}
+
 /// Answers `Event::GoinkyoAwaitingSpawn`: spawn the Goinkyo `observation`
 /// names, at most once per consultation, for a brigade on stage or not; once
 /// a consultation is observed to have ended, release the guard and close
@@ -14028,6 +14455,9 @@ mod reading_tests;
 mod planner_tests;
 
 #[cfg(test)]
+mod worker_rows_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
@@ -14241,6 +14671,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -14892,6 +15323,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -15133,6 +15565,7 @@ mod tests {
                     members: Some(roster.clone()),
                     layout: None,
                     names: Vec::new(),
+                    worker_rows: Vec::new(),
                 },
                 now,
             )
@@ -15452,6 +15885,7 @@ mod tests {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         )
@@ -15555,6 +15989,7 @@ mod tests {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -15622,7 +16057,14 @@ mod tests {
             state.planner_pane.insert(1, planner_key.clone());
             let members = roster_around_a_director(director_session);
 
-            let cmds = stage_brigade(&mut state, &app, 1, &members, &brigade_config());
+            let cmds = stage_brigade(
+                &mut state,
+                &app,
+                1,
+                &members,
+                &StagingRead::default(),
+                &brigade_config(),
+            );
 
             assert!(
                 cmds.is_empty(),
@@ -15659,7 +16101,14 @@ mod tests {
         state.member_brigades.insert(director.clone(), 1);
         let members = roster_around_a_director(Some("dir-gone"));
 
-        stage_brigade(&mut state, &app, 1, &members, &brigade_config());
+        stage_brigade(
+            &mut state,
+            &app,
+            1,
+            &members,
+            &StagingRead::default(),
+            &brigade_config(),
+        );
 
         match &state.stage {
             Stage::Brigade { id: 1, panes, .. } => assert!(panes.contains(&director), "{panes:?}"),
@@ -15716,6 +16165,7 @@ mod tests {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -15811,6 +16261,7 @@ mod tests {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -15888,6 +16339,7 @@ mod tests {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -15927,6 +16379,7 @@ mod tests {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -16541,6 +16994,7 @@ mod tests {
                 ]),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -16600,6 +17054,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -16637,6 +17092,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -16760,6 +17216,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -16821,6 +17278,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -16854,6 +17312,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         )
@@ -16946,6 +17405,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -25210,6 +25670,7 @@ mod tests {
                 ]),
                 layout: stored,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         )
@@ -26308,6 +26769,7 @@ mod tests {
             members: Some(vec![]),
             layout: Some(stored_arrangement()),
             names: Vec::new(),
+            worker_rows: Vec::new(),
         };
         let json = serde_json::to_string(&resolved).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), resolved);
@@ -29172,7 +29634,14 @@ mod tests {
             ),
             (GOINKYO_TOKEN.to_string(), BrigadeRole::Goinkyo, None),
         ];
-        stage_brigade(&mut state, &app, 7, &members, &brigade_config());
+        stage_brigade(
+            &mut state,
+            &app,
+            7,
+            &members,
+            &StagingRead::default(),
+            &brigade_config(),
+        );
         assert!(!state.goinkyo_pane.contains_key(&7));
         assert_eq!(opens_over_ticks(&mut state, &mut app_with(vec![]), 3), 1);
     }
@@ -29904,6 +30373,7 @@ mod tests {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -29976,6 +30446,7 @@ mod tests {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );
@@ -31502,6 +31973,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -31593,6 +32065,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -31713,6 +32186,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -31885,6 +32359,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -31931,6 +32406,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -31968,6 +32444,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             now,
         );
@@ -32360,7 +32837,14 @@ mod tests {
                 Some(worker_id.to_string()),
             ),
         ];
-        let cmds = stage_brigade(state, app, brigade_id, &members, &brigade_config());
+        let cmds = stage_brigade(
+            state,
+            app,
+            brigade_id,
+            &members,
+            &StagingRead::default(),
+            &brigade_config(),
+        );
         assert!(
             cmds.is_empty(),
             "staging live panes opens nothing: {cmds:?}"
@@ -32889,6 +33373,7 @@ mod tests {
                 members: None,
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             test_instant(),
         );

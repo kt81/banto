@@ -467,7 +467,7 @@ highlighted group; on the Create and Leave rows they do nothing.
 | … `1`-`9` | jump to pane N |
 | … `s` | back to the sidebar |
 | … `Esc` | cancel the prefix: nothing else happens — focus stays, nothing reaches the child |
-| … `x` | dismiss the focused Worker or Goinkyo from its brigade (one confirmation: it leaves for good — membership, read cursor and the mail addressed to it — and its session is not deleted; a Goinkyo's session is archived, see "Ending a consultation"); on a Director's tile, close the whole brigade (confirm; "Closing a brigade"); on the Planner's tile, close the brigade's open Plan (confirm; **The Planner.**, *Ending*, in "Brigade"); on a single session, end its process (confirm) |
+| … `x` | dismiss the focused Worker or Goinkyo from its brigade (one confirmation: it leaves for good — membership, read cursor and the mail addressed to it — and its session is archived, not deleted, as a Goinkyo's is, see "Ending a consultation"); on a Director's tile, close the whole brigade (confirm; "Closing a brigade"); on the Planner's tile, close the brigade's open Plan (confirm; **The Planner.**, *Ending*, in "Brigade"); on a single session, end its process (confirm) |
 | … `b`/`Ctrl+B` | send a literal prefix chord through to the child |
 
 The prefix chord is matched by the physical key, not by how a platform spells

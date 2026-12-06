@@ -2070,6 +2070,7 @@ impl OffStage {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             t,
         )
@@ -3368,6 +3369,7 @@ fn stage_brigade_two(state: &mut EmporiumState, app: &mut App, at: Instant) {
             members: Some(roster),
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         at,
     );
@@ -4495,6 +4497,7 @@ impl Resumed {
                 members: Some(roster),
                 layout: None,
                 names: Vec::new(),
+                worker_rows: Vec::new(),
             },
             start,
         );
@@ -9951,6 +9954,7 @@ fn open_a_plain_session_solo(off_stage: &mut OffStage, at: Instant, waiting: &st
             members: None,
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         at,
     );

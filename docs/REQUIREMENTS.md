@@ -90,6 +90,7 @@ What it does not hold
 
 - [Decision (2026-12-05): a Director is shown what its team runs with](requirements/decision-2026-12-05-a-director-is-shown-what-its-team-runs-with.md): Why `brigade_status` shows a Director each member's model and effort from the agent's own record, dated, and what was rejected.
 - [Decision (2026-12-05): explicit locations reach hosted panes](requirements/decision-2026-12-05-explicit-locations-reach-hosted-panes.md): Why the UI passes explicit data and config locations to panes, and the alternatives rejected.
+- [Decision (2026-12-06): a Director adds and dismisses Workers](requirements/decision-2026-12-06-a-director-adds-and-dismisses-workers.md): Why a Director can add and dismiss Workers with `add_workers` and `remove_workers`, what limits and profiles bound it, that a dismissed Worker's session is archived, and what was rejected.
 
 ### What was measured outside banto
 

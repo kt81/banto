@@ -233,6 +233,7 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::QuiescenceSampled { .. } => "QuiescenceSampled",
         Event::GoinkyoAwaitingSpawn { .. } => "GoinkyoAwaitingSpawn",
         Event::PlannerObserved { .. } => "PlannerObserved",
+        Event::WorkersObserved { .. } => "WorkersObserved",
         Event::PlannerClosed { .. } => "PlannerClosed",
         Event::PlanApprovalAnswered { .. } => "PlanApprovalAnswered",
         Event::WindowFocusChanged { .. } => "WindowFocusChanged",
@@ -285,6 +286,7 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::QuiescenceSampled { .. }
         | Event::GoinkyoAwaitingSpawn { .. }
         | Event::PlannerObserved { .. }
+        | Event::WorkersObserved { .. }
         | Event::PlannerClosed { .. }
         | Event::PlanApprovalAnswered { .. }
         | Event::WindowFocusChanged { .. } => None,
@@ -467,6 +469,7 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::QuiescenceSampled { .. }
         | Event::GoinkyoAwaitingSpawn { .. }
         | Event::PlannerObserved { .. }
+        | Event::WorkersObserved { .. }
         | Event::PlannerClosed { .. }
         | Event::PlanApprovalAnswered { .. }
         | Event::WindowFocusChanged { .. } => Vec::new(),

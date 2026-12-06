@@ -44,6 +44,7 @@ fn membership(
         members,
         layout: None,
         names: Vec::new(),
+        worker_rows: Vec::new(),
     }
 }
 

@@ -401,7 +401,7 @@ process. Each session is then closed in turn and given up to 5 seconds to finish
 | `F2` / `F3` / `F4` | Move focus between the list and the panes / make the next pane of the staged brigade the current one / ring the bell even while the pane that went quiet is focused, a Director's or a lone session's (toggle) |
 | `F5` | Read a brigade's open decision, Progress and Plan on a read-only screen (`A` approves the Plan's draft on screen), from the list (the selected row's brigade, else the staged one) or from a pane (the staged one). Arrows, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `Esc` closes it; with a decision open, `Enter` closes it and goes to the Director's pane. Opening the screen starts and resumes nothing |
 | `Ctrl+B` … | tmux-style prefix (configurable), from the list or a pane: focus, tile order, collapse, solo, jump to pane N. While it is armed, the status bar shows the full binding table |
-| … `x` | dismiss the focused Worker/Goinkyo from its brigade (confirm; it leaves for good, its session is kept); on a Director or a single session, the same as `x` on the list |
+| … `x` | dismiss the focused Worker/Goinkyo from its brigade (confirm; it leaves for good, and its session is archived, not deleted); on a Director or a single session, the same as `x` on the list |
 
 In a pane, `Ctrl+J` is the newline that works in every terminal. `Shift+Enter` works where the terminal reports the Shift, and not where it sends a bare CR for it; on macOS and Linux banto asks every terminal to report it (xterm's modifyOtherKeys level 1), which is what makes it work in iTerm2. `Alt+Enter` (`Option+Enter` on macOS) is a newline too, where the terminal sends it with the Alt.
 
@@ -443,6 +443,7 @@ week_days = 7
 
 [brigade]           # Director/Worker brigades
 workers = 1         # Workers auto-spawned per brigade (1..=8)
+max_workers = 16    # add_workers stops at this many Workers in a brigade
 worker_agent = "inherit"   # "inherit" (the Director's product) | "claude" | "codex" | "select" (a picker: agent, model, effort)
 # A Worker's auto-compact window, passed on every launch: "auto", an integer
 # 100000..=1000000, or "" (no flag). Codex takes only a token count. Directors and Goinkyo never get it.
@@ -486,6 +487,12 @@ request_attention = true
 # start on one of its own keys written there. Model, effort and permission mode go to a
 # NEW Worker or Goinkyo, only at creation; "" passes no flag. The old flat spellings under
 # [brigade] still work, and the table wins when both are set.
+# Example profile (uncomment the whole table to use it):
+# [brigade.worker_profiles.senior-coder]
+# agent = "claude"
+# model = "opus"
+# effort = "xhigh"
+
 [brigade.claude]
 worker_model = "sonnet"          # --model
 worker_effort = "high"           # --effort (low | medium | high | xhigh | max)

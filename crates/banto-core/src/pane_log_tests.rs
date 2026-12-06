@@ -92,6 +92,7 @@ fn every_text_carrying_variant_leaves_its_marker_out() {
             )]),
             layout: None,
             names: vec![(MARKER.to_string(), MARKER.to_string())],
+            worker_rows: Vec::new(),
         },
         Event::BrigadeFormed {
             director_row_id: MARKER.to_string(),
@@ -354,6 +355,7 @@ fn a_membership_resolution_is_one_line_per_roster_entry() {
         ]),
         layout: None,
         names: Vec::new(),
+        worker_rows: Vec::new(),
     };
     let lines = event_lines(&ev, &PaneFacts::default());
     let bodies: Vec<String> = lines.iter().map(Line::body).collect();

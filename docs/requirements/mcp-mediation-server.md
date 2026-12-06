@@ -465,9 +465,21 @@ is Claude Code's, and Codex reads the same `tools/list`:
   batch on every tick and so counts as it did then: the attempts run out over the whole
   inbox. An interrupt behind more than a page of older
   unread mail is not delivered ahead of it, and can be overtaken (see the gate below).
-- `brigade_status()` — this member's own identity plus a roster of its addressable
-  peers, each with what it's doing right now and whether it's holding unread mail from
-  this member. Replaces an earlier bare ping-style health check, added once dogfooding
+- `add_workers(count, profile?)` — Director only; adds one or more Workers using
+  one named profile or the defaults. The operator must request this or have given
+  permission in advance. New Workers appear collapsed. Config and Codex hook trust
+  are read again for each call; a bad config, unavailable profile or product, or
+  `[brigade] max_workers` limit refuses the whole request. Zero allows no additions;
+  an over-limit reply names the current count, requested count and limit. Codex also
+  requires the product enabled, a resolved home, a launchable banto hook and a trusted
+  hook. A profile requires the UI to have started with a config path. The `b` key uses
+  the startup settings.
+- `remove_workers(members)` — Director only; removes all named Workers or none if
+  any name is not a Worker. The operator must request this or have given permission
+  in advance. Removing a Worker loses its current turn's work.
+- `brigade_status()` — reports this member's identity and a roster of its addressable
+  peers, each with its profile name when used, what it is doing right now and whether
+  it is holding unread mail from this member. Replaces an earlier bare ping-style health check, added once dogfooding
   showed a Director launched with only the two message tools and no roster information
   mostly never used them. A Claude peer's state is its live file's own word (`busy`,
   `waiting`, `idle`), except that `shell` prints as `idle (background command

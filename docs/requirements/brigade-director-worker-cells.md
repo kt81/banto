@@ -182,12 +182,12 @@ deleted nothing hides the session any more, and it would come back to the list a
 ordinary row titled with banto's own first prompt ("[banto] This pane just started as your
 brigade's Goinkyo."), and every one of them would have to be buried by hand with `d`. So
 `Store::dismiss_worker` and `Store::delete_brigade`
-(a disband takes an open consultation with it) insert the id into the `archived`
+(a disband takes every member but the Director with it) insert the id into the `archived`
 table in the same transaction that deletes the row, with the statement
 `archive_session` uses, so an id already archived keeps its first archive time.
 The role and the id are read from the row inside that transaction, never from the
 token the caller passed: the exited-Worker path comes through `dismiss_worker`
-too, and a Worker's session is never archived. The row is then listed only at the
+too, and a Worker's session is archived like a Goinkyo's. The row is then listed only at the
 archive level (`a`), marked as any archived row is, and `D` restores one session.
 Because the archive is part of the removal, the core asks for a reload with every
 answer that un-hides the row (the prefix-`x` answer and the disband answer
@@ -596,19 +596,24 @@ dialog and its turn runs once the dialog is answered (measured,
 tile asks once and *dismisses* it (on the Planner's tile it closes the Plan, **The
 Planner.**): it leaves the brigade for good — membership,
 read cursor, and any mail addressed specifically to it, all gone — and its pane
-ends; its session itself is not deleted (it can still be resumed on its own).
-There is no "close the pane but keep the member": one with no pane has no tile to
-act on, and too many tiles is what collapse and solo are for. A Director's tile
+ends; its session is archived in the same write, as a Goinkyo's is ("Ending a
+consultation"), so it does not return to the list as an ordinary row. It is not
+deleted: `D` restores it and it can then be resumed on its own. This is the same
+whether the operator or the Director dismissed it, and for a Worker that ended on
+its own and could not be relaunched. There is no "close the pane but keep the
+member": one with no pane has no tile to act on, and too many tiles is what
+collapse and solo are for. A Director's tile
 never ends alone from the keyboard: prefix-`x` on it closes the whole brigade,
 which keeps everyone ("Closing a brigade"). A Director leaves only by disbanding
 the brigade (`B`), which removes the whole cell: every Worker,
-the Goinkyo and the Planner end with it (the Plan is closed first, **The Planner.**), wherever their panes are hosted, on stage or not
-(each is picked by its own role, so even when staging could not find the
+the Goinkyo and the Planner end with it (the Plan is closed first, **The
+Planner.**), wherever their panes are hosted, on stage or not (each is picked by its own role, so even when staging could not find the
 Director's session, the Workers still end; a pane whose open was in flight ends
 when it appears), and the Director's pane, if it is open, stays open on its own as a solo
 session (reached with Enter on its row, which shows the pane already running, never
-a second resume). Disbanding a brigade that is not on stage leaves whatever is
-showing. A **restart**
+a second resume). A disbanding archives the Goinkyo's, the Planner's and every
+Worker's session, as a dismissal does; the Director's is not, and stays an ordinary
+row. Disbanding a brigade that is not on stage leaves whatever is showing. A **restart**
 keeps everyone: staging reopens every member there is (resuming its session, or a
 fresh spawn for a Worker with nothing to resume).
 
@@ -827,11 +832,50 @@ confirms a live exit. If wait keeps failing after output loss, the process and
 resume guard remain tracked until a later confirmed exit. A historical
 `PtyExited` event with `Unknown` still follows the existing exit fold on replay.
 
+**Workers made and ended by a Director's tools.** `add_workers` and `remove_workers`
+run in a separate process that cannot open or end a pane, so the UI's tick finds
+their rows. A row with no session id under a hosted Director is created: with the
+agent, model and effort it records, and the configured Worker defaults for what it
+does not; in the Director's working directory; at the bottom of the stack; collapsed,
+since its stored layout says so and the core puts that into the layout before the
+pane exists, whether or not the brigade already has an arrangement in memory. A
+stored layout that cannot be read is no layout: the Worker is created open, as one the
+operator adds with `b` is, and its stored flag still collapses it the next time it is
+staged. Staging a brigade creates a row no tick has read yet the same way, from the
+rows of its own roster read. A row's model or effort of `""` passes no flag; only a
+missing one takes the configured default. Each row
+is tried once per UI run, so a launch that failed is not retried every second. A Worker is
+*gone* when the last successful reading of its brigade listed its row and the current
+one does not. A reading that failed says nothing, and the first reading of a brigade
+has nothing to compare with. A Worker the operator has just added, whose row is not
+written yet, is not gone, and neither is one the UI is already dismissing or whose
+exit it is removing; one whose every pane is already hanging up, and which the core
+no longer lists, is not either. A brigade being closed or disbanded is left to that. A gone
+Worker's pane is asked to hang up, and killed only when it has not left after the
+grace period, as every other end is; a young Claude killed outright breaks drag
+selection in every pane of the machine (the *Why (2026-11-21)* above). A launch still
+in flight when the row goes is ended when it lands. One line on the status bar says
+which Workers the Director added and which it removed, naming up to three of each and
+counting past that. The list is reloaded after a removal,
+since the store archived the session in the same write.
+
+A Director's Worker-addition tool uses `[brigade] max_workers` (a nonnegative
+integer, default 16) as its limit; the operator's `b` key is not limited by it.
+`[brigade.worker_profiles.<name>]` names a product with required `agent = "claude"`
+or `"codex"`, and optional `model` and `effort`. Omitted values use that product's
+Worker defaults; empty strings pass no flag. Names use 1–24 ASCII letters, digits,
+`-` or `_`. Unknown profile keys and invalid names or products are refused when
+config is loaded. A missing profile and a product disabled by `agents` are refused
+when a profile is selected. The Director's add tool reloads the config for each
+call; the operator's `b` key keeps the settings read at UI startup.
+
 **Config** (`crates/banto-core/src/config.rs`, `[brigade]` in config.toml):
 
 ```rust
 pub struct BrigadeConfig {
     pub workers: u32,               // auto-spawned per cell, clamped 1..=8, default 1
+    pub max_workers: u32,           // Director tool limit, default 16
+    pub worker_profiles: BTreeMap<String, WorkerProfile>, // named configurations
     pub claude: ClaudeBrigadeConfig, // [brigade.claude]: the Claude-only settings, each an Option (None = not set) — see below
     pub codex: CodexBrigadeConfig,   // [brigade.codex]: the Codex-only settings, each an Option — see below
     pub worker_agent: WorkerAgentSetting, // Inherit (default) | Select | Claude | Codex — see below

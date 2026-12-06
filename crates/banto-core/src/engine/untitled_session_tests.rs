@@ -59,6 +59,7 @@ fn press_b_on(director: SessionRow, brigade: &BrigadeConfig) -> (EmporiumState, 
             members: None,
             layout: None,
             names: Vec::new(),
+            worker_rows: Vec::new(),
         },
         now(),
     );

@@ -615,6 +615,18 @@ pub struct BrigadeMember {
     /// it, repeats another member's, or is a token arrives here as `None`. The
     /// token stays the identifier; this is a label.
     pub display_name: Option<String>,
+    /// The model and effort this member was asked for when a Director created it
+    /// with `add_workers`, already resolved (a profile's values, or the request's
+    /// own). `None` means no value was recorded and the pane uses the configured
+    /// defaults; an empty string is recorded and passes no flag. Tool-created
+    /// Workers always have a value, including the empty string. Passed through as
+    /// written; banto does not know which values a product accepts.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The `[brigade.worker_profiles.*]` name the request used, when it used one.
+    /// A record of the request, not an input to the launch: [`Self::model`] and
+    /// [`Self::effort`] hold what the profile resolved to at the time.
+    pub profile: Option<String>,
 }
 
 /// A queued message from one brigade member to the peer role, or to one

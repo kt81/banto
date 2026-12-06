@@ -124,13 +124,15 @@ pub enum InterruptState {
     Decided(InterruptOutcome),
 }
 
-/// Archives the session of every Goinkyo and Planner row about to be deleted from
-/// `brigade_id` — only the one named by `token` when given, every one when not —
+/// Archives the session of every Goinkyo, Planner and Worker row about to be
+/// deleted from `brigade_id` — only the one named by `token` when given, every one when not —
 /// inside the transaction that deletes it. A dismissed consultation's session
 /// would otherwise return to the list as an ordinary row titled with banto's own
 /// first prompt, and the operator's standing instruction (2026-11-20) is that
 /// banto buries those itself; `D` restores any one of them. A Planner's session is
-/// the same kind of thing and is buried the same way.
+/// the same kind of thing and is buried the same way, and so is a dismissed
+/// Worker's: a Director that dismisses Workers by the handful leaves a handful of
+/// finished errands, and none of them is a conversation the operator started.
 ///
 /// The role and the id are read from the row, here, in the transaction: the
 /// caller's `token` is not a reason to archive (a Worker's dismissal comes
@@ -143,10 +145,12 @@ pub enum InterruptState {
 /// no session to bury — and only the id the row holds *now* is covered, not one
 /// it held before a session move.
 ///
-/// The same rows also leave the consultation's title behind
-/// ([`record_on`]), because the row that holds it is about to go: only a row that
+/// The Goinkyo's and the Planner's rows also leave the consultation's title
+/// behind ([`record_on`]), because the row that holds it is about to go: only a row that
 /// has a title, which every consultation filed since v20 does, so a Goinkyo from
-/// before titles is archived and records nothing. The two writes are one
+/// before titles is archived and records nothing. A Worker's row never does: a
+/// Worker has no title, and `consultations` is the list's record of advisory
+/// sessions. The two writes are one
 /// transaction with the delete, so no reader sees a session archived and not yet
 /// titled, or the reverse.
 pub(super) fn archive_ended_sessions(
@@ -156,7 +160,8 @@ pub(super) fn archive_ended_sessions(
 ) -> Result<(), StoreError> {
     let mut stmt = tx.prepare(
         "SELECT session_id, consult_title, role FROM brigade_members
-         WHERE brigade_id = ?1 AND role IN (?2, ?3) AND session_id IS NOT NULL
+         WHERE brigade_id = ?1 AND session_id IS NOT NULL
+           AND role IN (?2, ?3, ?5)
            AND (?4 IS NULL OR member_token = ?4)",
     )?;
     let rows = stmt
@@ -165,7 +170,8 @@ pub(super) fn archive_ended_sessions(
                 brigade_id,
                 BrigadeRole::Goinkyo.as_token(),
                 BrigadeRole::Planner.as_token(),
-                token
+                token,
+                BrigadeRole::Worker.as_token(),
             ],
             |row| {
                 Ok((
@@ -179,7 +185,9 @@ pub(super) fn archive_ended_sessions(
     drop(stmt);
     for (id, title, role) in &rows {
         archive_on(tx, id)?;
-        if let (Some(title), Some(role)) = (title, BrigadeRole::from_token(role)) {
+        let advisory = BrigadeRole::from_token(role)
+            .filter(|role| matches!(role, BrigadeRole::Goinkyo | BrigadeRole::Planner));
+        if let (Some(title), Some(role)) = (title, advisory) {
             record_on(tx, id, role, title)?;
         }
     }
@@ -314,7 +322,9 @@ impl Store {
     /// is a separate concern, left for later: this only clears a brigade that
     /// is gone entirely.) A consultation still open in it is over with the
     /// brigade, so its Goinkyo's session is archived in the same transaction
-    /// ([`archive_ended_sessions`]).
+    /// ([`archive_ended_sessions`]), and so is each Worker's, as when one is
+    /// dismissed ([`Self::dismiss_worker`]). The Director's is not: it is the
+    /// operator's own session and stays an ordinary row.
     ///
     /// A Plan still open is closed first, in that same transaction, as `abandoned`
     /// by the operator, and its Planner's session is archived and titled with it:
@@ -547,33 +557,9 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // CAST so that whatever a hand-edited column holds (text, a real, a huge
-        // value) reads as an integer instead of failing; then clamped to the range
-        // numbers are issued in. A counter above the bound is as good as the bound
-        // (every number is issued: exhausted), and a negative one is as good as 0
-        // (the members decide); either way nothing below overflows.
-        let issued: i64 = tx
-            .query_row(
-                "SELECT CAST(worker_seq AS INTEGER) FROM brigades WHERE id = ?1",
-                [brigade_id],
-                |row| row.get::<_, i64>(0),
-            )?
-            .clamp(0, MAX_WORKER_NUMBER);
-        let highest_member = {
-            let mut stmt =
-                tx.prepare("SELECT member_token FROM brigade_members WHERE brigade_id = ?1")?;
-            let tokens = stmt.query_map([brigade_id], |row| row.get::<_, String>(0))?;
-            let mut highest = 0;
-            for token in tokens {
-                if let Some(n) = worker_number(&token?) {
-                    highest = highest.max(n);
-                }
-            }
-            highest
-        };
-        // Both are at most the bound, so this cannot overflow; past the bound there
-        // is no number the parser would still recognise, so none is issued.
-        let next = issued.max(highest_member) + 1;
+        // The counter is at most the bound, so this cannot overflow; past the bound
+        // there is no number the parser would still recognise, so none is issued.
+        let next = worker_counter_on(&tx, brigade_id)? + 1;
         if next > MAX_WORKER_NUMBER {
             return Err(StoreError::WorkerNumbersExhausted);
         }
@@ -585,6 +571,83 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(token)
+    }
+
+    /// Adds a Worker row for each of `workers`, all or none, and returns the
+    /// tokens in the order given. One `BEGIN IMMEDIATE` transaction, so the count
+    /// that is checked is the count the rows are added to: a Director's `_mcp` and
+    /// the operator's own add cannot each see room for the last place. Numbered as [`Self::add_worker`] numbers, so a token is
+    /// never reused.
+    ///
+    /// Fails with [`StoreError::WorkerLimit`] when the Workers the brigade has now
+    /// plus `workers.len()` would pass `max_workers`, and with
+    /// [`StoreError::WorkerNumbersExhausted`] when the numbers would run out;
+    /// nothing is created either way. Only Workers count against the limit. The
+    /// limit is the caller's to pass because the store does not read the config. An
+    /// empty `workers` is a no-op and is not checked against anything, so lowering
+    /// the limit below the brigade's size does not make an empty request an error.
+    ///
+    /// The rows are written with `minimized = 1`: a Worker made this way appears
+    /// as a collapsed strip and not as a tile that takes space from the pane the
+    /// operator is reading. Nothing reads it back here; the UI reads it from the
+    /// layout the first time it makes the pane (`Self::brigade_layout`). A Worker
+    /// the operator adds is not written this way.
+    pub fn add_workers(
+        &mut self,
+        brigade_id: BrigadeId,
+        workers: &[WorkerSpec],
+        max_workers: usize,
+    ) -> Result<Vec<MemberToken>, StoreError> {
+        if workers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Read first so that a brigade that does not exist fails here, as in
+        // `add_worker`, and not as a limit error about a count of zero.
+        let counter = worker_counter_on(&tx, brigade_id)?;
+        let current: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM brigade_members WHERE brigade_id = ?1 AND role = ?2",
+            params![brigade_id, BrigadeRole::Worker.as_token()],
+            |row| row.get(0),
+        )?;
+        let current = usize::try_from(current).unwrap_or(usize::MAX);
+        if current.saturating_add(workers.len()) > max_workers {
+            return Err(StoreError::WorkerLimit {
+                current,
+                requested: workers.len(),
+                max: max_workers,
+            });
+        }
+        let last = counter.saturating_add(i64::try_from(workers.len()).unwrap_or(i64::MAX));
+        if last > MAX_WORKER_NUMBER {
+            return Err(StoreError::WorkerNumbersExhausted);
+        }
+        let mut tokens = Vec::with_capacity(workers.len());
+        for (spec, number) in workers.iter().zip(counter + 1..) {
+            let token = format!("worker-{number}");
+            insert_member(
+                &tx,
+                brigade_id,
+                &token,
+                BrigadeRole::Worker,
+                None,
+                Some(spec.agent),
+            )?;
+            tx.execute(
+                "UPDATE brigade_members SET model = ?3, effort = ?4, profile = ?5, minimized = 1
+                 WHERE brigade_id = ?1 AND member_token = ?2",
+                params![brigade_id, token, spec.model, spec.effort, spec.profile],
+            )?;
+            tokens.push(token);
+        }
+        tx.execute(
+            "UPDATE brigades SET worker_seq = ?2 WHERE id = ?1",
+            params![brigade_id, last],
+        )?;
+        tx.commit()?;
+        Ok(tokens)
     }
 
     /// Records the session id a member's agent product assigned to a member
@@ -665,7 +728,7 @@ impl Store {
 
     /// Removes a member from a brigade together with its cursor, and nothing
     /// else: no mail, no solo, and — unlike [`Self::dismiss_worker`] — no archive
-    /// of a Goinkyo's session. Removing a non-member is a no-op, and so is removing
+    /// of the member's session. Removing a non-member is a no-op, and so is removing
     /// a Planner, which goes only with its Plan ([`Self::close_plan`]). Nothing in the
     /// product calls this; it is the bare row removal the store tests build their
     /// rosters with, and a caller that ends a member for the operator wants
@@ -711,11 +774,13 @@ impl Store {
     /// them. Dismissing a non-member is a no-op. Returns whether a member row
     /// was there to remove (`false`: it was already gone).
     ///
-    /// A *Goinkyo's* session is archived in the same transaction, decided by the
-    /// role the row itself holds and never by `token` (the exited-Worker path
-    /// comes through here too): once the row is gone its session would come back
-    /// to the list as an ordinary row, and the operator has said those are to be
-    /// buried ([`archive_ended_sessions`]).
+    /// A *Goinkyo's* or a *Worker's* session is archived in the same transaction,
+    /// decided by the role the row itself holds and never by `token`: once the row
+    /// is gone its session would come back to the list as an ordinary row, and the
+    /// operator has said those are to be buried ([`archive_ended_sessions`]). A
+    /// Worker that ended on its own and could not be relaunched comes through
+    /// here too, and is buried like one a Director dismissed. Disbanding the
+    /// brigade buries them as well ([`Self::delete_brigade`]).
     ///
     /// A *Planner* is never removed here, by whatever token the caller names: its
     /// row lives exactly as long as its Plan is open and is removed only in the
@@ -739,10 +804,60 @@ impl Store {
         if is_planner {
             return Ok(false);
         }
-        archive_ended_sessions(&tx, brigade_id, Some(token))?;
-        let removed = remove_member_on(&tx, brigade_id, token)?;
+        let removed = end_member_on(&tx, brigade_id, token)?;
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// Dismisses each of the Workers named, all or none, and returns the tokens
+    /// dismissed in the order named (a token named twice once). Each gets exactly
+    /// what [`Self::dismiss_worker`] does, in one transaction.
+    ///
+    /// Fails with [`StoreError::NotWorkers`] when any name is not a Worker of this
+    /// brigade now, listing every such name, and dismisses nobody: a Director that
+    /// misnamed one Worker has not thereby ended the others. A Director, a Goinkyo
+    /// and a Planner are not Workers here, whatever `dismiss_worker` would do with
+    /// their token. Whether a Worker is mid-turn is not looked at: that is the
+    /// caller's to weigh, and the store has nothing to weigh it with.
+    pub fn dismiss_workers(
+        &mut self,
+        brigade_id: BrigadeId,
+        tokens: &[MemberToken],
+    ) -> Result<Vec<MemberToken>, StoreError> {
+        let mut named: Vec<MemberToken> = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            if !named.contains(token) {
+                named.push(token.clone());
+            }
+        }
+        if named.is_empty() {
+            return Ok(named);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut not_workers = Vec::new();
+        for token in &named {
+            let is_worker: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM brigade_members
+                 WHERE brigade_id = ?1 AND member_token = ?2 AND role = ?3)",
+                params![brigade_id, token, BrigadeRole::Worker.as_token()],
+                |row| row.get(0),
+            )?;
+            if !is_worker {
+                not_workers.push(token.clone());
+            }
+        }
+        if !not_workers.is_empty() {
+            return Err(StoreError::NotWorkers {
+                tokens: not_workers,
+            });
+        }
+        for token in &named {
+            end_member_on(&tx, brigade_id, token)?;
+        }
+        tx.commit()?;
+        Ok(named)
     }
 
     /// Every member row of every brigade as the bare pair `(brigade, token)`, in
@@ -1781,6 +1896,61 @@ fn worker_number(token: &str) -> Option<i64> {
     digits.parse().ok()
 }
 
+/// The highest Worker number the brigade has issued or holds: `max(its counter,
+/// the highest `worker-<n>` among its current members)`, clamped to the range
+/// numbers are issued in. The next Worker is the one after it. Fails if the
+/// brigade does not exist.
+fn worker_counter_on(
+    tx: &rusqlite::Transaction<'_>,
+    brigade_id: BrigadeId,
+) -> Result<i64, StoreError> {
+    // CAST so that whatever a hand-edited column holds (text, a real, a huge
+    // value) reads as an integer instead of failing; then clamped to the range
+    // numbers are issued in. A counter above the bound is as good as the bound
+    // (every number is issued: exhausted), and a negative one is as good as 0
+    // (the members decide); either way nothing below overflows.
+    let issued: i64 = tx
+        .query_row(
+            "SELECT CAST(worker_seq AS INTEGER) FROM brigades WHERE id = ?1",
+            [brigade_id],
+            |row| row.get::<_, i64>(0),
+        )?
+        .clamp(0, MAX_WORKER_NUMBER);
+    let mut stmt = tx.prepare("SELECT member_token FROM brigade_members WHERE brigade_id = ?1")?;
+    let tokens = stmt.query_map([brigade_id], |row| row.get::<_, String>(0))?;
+    let mut highest = 0;
+    for token in tokens {
+        if let Some(n) = worker_number(&token?) {
+            highest = highest.max(n);
+        }
+    }
+    Ok(issued.max(highest))
+}
+
+/// What ending a member does, in the caller's transaction: its session is
+/// archived where the row says one is owed ([`archive_ended_sessions`]) and the
+/// row goes ([`remove_member_on`]). The one place the single and the bulk
+/// dismissal agree on what "the same" is.
+fn end_member_on(
+    tx: &rusqlite::Transaction<'_>,
+    brigade_id: BrigadeId,
+    token: &str,
+) -> Result<bool, StoreError> {
+    archive_ended_sessions(tx, brigade_id, Some(token))?;
+    remove_member_on(tx, brigade_id, token)
+}
+
+/// What a Director asked one new Worker to be made with, already resolved:
+/// `model` and `effort` are the values the pane will be opened with (a profile's,
+/// or the request's own) and `profile` names the profile when one was used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerSpec {
+    pub agent: AgentKind,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub profile: Option<String>,
+}
+
 /// The two inserts that make a member: its row and its read cursor, both seeded
 /// to "now" so it sees only mail enqueued after it joined. The row keeps that
 /// value (`joined_after_id`) because the cursor moves on as the member reads,
@@ -1842,7 +2012,7 @@ fn read_roster(
 ) -> Result<Vec<BrigadeMember>, StoreError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT member_token, role, session_id, agent, briefed_at_ms, briefed_session_id,
-                display_name, rowid
+                display_name, model, effort, profile, rowid
          FROM brigade_members
          WHERE brigade_id = ?1
          ORDER BY {order_by}"
@@ -1852,7 +2022,7 @@ fn read_roster(
 }
 
 /// Shared row mapping for the roster `SELECT` ([`read_roster`]): the six member
-/// columns, then the display name.
+/// columns, then the display name and the three a Director's request writes.
 fn brigade_member_from_row(row: &rusqlite::Row) -> rusqlite::Result<BrigadeMember> {
     let display_name: Option<String> = row.get(6)?;
     let token: String = row.get(0)?;
@@ -1861,6 +2031,9 @@ fn brigade_member_from_row(row: &rusqlite::Row) -> rusqlite::Result<BrigadeMembe
     let agent: Option<String> = row.get(3)?;
     let briefed_at_ms: Option<i64> = row.get(4)?;
     let briefed_session_id: Option<String> = row.get(5)?;
+    let model: Option<String> = row.get(7)?;
+    let effort: Option<String> = row.get(8)?;
+    let profile: Option<String> = row.get(9)?;
     let role = BrigadeRole::from_token(&role_token)
         .ok_or_else(|| unrecognized_role_error(1, &role_token))?;
     Ok(BrigadeMember {
@@ -1871,13 +2044,16 @@ fn brigade_member_from_row(row: &rusqlite::Row) -> rusqlite::Result<BrigadeMembe
         briefed_at: briefed_at_ms.map(unix_ms_to_system_time),
         briefed_session_id: briefed_session_id.map(SessionId),
         display_name,
+        model,
+        effort,
+        profile,
     })
 }
 
-/// [`brigade_member_from_row`] plus the row's `rowid` (column 7), which orders a
+/// [`brigade_member_from_row`] plus the row's `rowid` (column 10), which orders a
 /// roster by when its members joined.
 fn brigade_member_with_rowid(row: &rusqlite::Row) -> rusqlite::Result<(i64, BrigadeMember)> {
-    Ok((row.get(7)?, brigade_member_from_row(row)?))
+    Ok((row.get(10)?, brigade_member_from_row(row)?))
 }
 
 /// A roster as readers may show it: each stored display name goes through the
@@ -2793,6 +2969,9 @@ mod tests {
                     briefed_at: None,
                     briefed_session_id: None,
                     display_name: None,
+                    model: None,
+                    effort: None,
+                    profile: None,
                 },
                 BrigadeMember {
                     token: "worker-1".to_string(),
@@ -2802,6 +2981,9 @@ mod tests {
                     briefed_at: None,
                     briefed_session_id: None,
                     display_name: None,
+                    model: None,
+                    effort: None,
+                    profile: None,
                 },
                 BrigadeMember {
                     token: "worker-2".to_string(),
@@ -2811,6 +2993,9 @@ mod tests {
                     briefed_at: None,
                     briefed_session_id: None,
                     display_name: None,
+                    model: None,
+                    effort: None,
+                    profile: None,
                 },
             ]
         );
@@ -2832,6 +3017,427 @@ mod tests {
             .unwrap();
         let member = store.brigade_member(br, "worker-1").unwrap().unwrap();
         assert_eq!(member.session_id, Some(sid("w1")));
+    }
+
+    fn spec(agent: AgentKind, model: Option<&str>, profile: Option<&str>) -> WorkerSpec {
+        WorkerSpec {
+            agent,
+            model: model.map(str::to_string),
+            effort: model.map(|_| "high".to_string()),
+            profile: profile.map(str::to_string),
+        }
+    }
+
+    fn plain() -> WorkerSpec {
+        spec(AgentKind::ClaudeCode, None, None)
+    }
+
+    fn worker_count(store: &Store, br: BrigadeId) -> usize {
+        store
+            .brigade_members(br)
+            .unwrap()
+            .iter()
+            .filter(|m| m.role == BrigadeRole::Worker)
+            .count()
+    }
+
+    fn collapsed(store: &Store, br: BrigadeId, token: &str) -> bool {
+        store
+            .brigade_layout(br)
+            .unwrap()
+            .members
+            .iter()
+            .any(|m| m.token == token && m.minimized)
+    }
+
+    #[test]
+    fn add_workers_stores_what_was_resolved_numbers_the_rows_and_collapses_them() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "director", BrigadeRole::Director, Some(&sid("dir")))
+            .unwrap();
+
+        let tokens = store
+            .add_workers(
+                br,
+                &[
+                    spec(AgentKind::Codex, Some("m-1"), Some("reviewer")),
+                    spec(AgentKind::ClaudeCode, Some("m-2"), None),
+                    plain(),
+                ],
+                16,
+            )
+            .unwrap();
+        assert_eq!(tokens, ["worker-1", "worker-2", "worker-3"]);
+
+        let first = store.brigade_member(br, "worker-1").unwrap().unwrap();
+        assert_eq!(first.role, BrigadeRole::Worker);
+        assert_eq!(first.agent, Some(AgentKind::Codex));
+        assert_eq!(first.model.as_deref(), Some("m-1"));
+        assert_eq!(first.effort.as_deref(), Some("high"));
+        assert_eq!(first.profile.as_deref(), Some("reviewer"));
+        assert_eq!(first.session_id, None);
+        let second = store.brigade_member(br, "worker-2").unwrap().unwrap();
+        assert_eq!(
+            second.profile, None,
+            "a request with no profile records none"
+        );
+        assert_eq!(second.model.as_deref(), Some("m-2"));
+        let third = store.brigade_member(br, "worker-3").unwrap().unwrap();
+        assert_eq!(third.agent, Some(AgentKind::ClaudeCode));
+        assert_eq!(
+            (third.model, third.effort, third.profile),
+            (None, None, None),
+            "values left out stay NULL, as for a Worker the operator adds"
+        );
+
+        for token in &tokens {
+            assert!(collapsed(&store, br, token), "{token} comes in collapsed");
+        }
+        // Each has a cursor of its own, as every member made through `insert_member`.
+        let cursors: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM brigade_cursors WHERE brigade_id = ?1 AND member_token LIKE 'worker-%'",
+                [br],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cursors, 3);
+    }
+
+    #[test]
+    fn a_worker_the_operator_adds_has_no_choice_recorded_and_is_not_collapsed() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        let token = store.add_worker(br, Some(AgentKind::Codex)).unwrap();
+
+        let member = store.brigade_member(br, &token).unwrap().unwrap();
+        assert_eq!(
+            (member.model, member.effort, member.profile),
+            (None, None, None)
+        );
+        assert!(!collapsed(&store, br, &token));
+    }
+
+    #[test]
+    fn add_workers_to_exactly_the_limit_is_allowed_and_one_more_adds_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store.add_worker(br, None).unwrap();
+
+        let tokens = store.add_workers(br, &[plain(), plain()], 3).unwrap();
+        assert_eq!(
+            tokens,
+            ["worker-2", "worker-3"],
+            "3 Workers under a limit of 3"
+        );
+
+        let refused = store.add_workers(br, &[plain()], 3).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                StoreError::WorkerLimit {
+                    current: 3,
+                    requested: 1,
+                    max: 3
+                }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(worker_count(&store, br), 3);
+
+        // A request that would overshoot by one adds none of its rows, not the ones that fit.
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store.add_worker(br, None).unwrap();
+        let refused = store
+            .add_workers(br, &[plain(), plain(), plain()], 3)
+            .unwrap_err();
+        assert!(matches!(
+            refused,
+            StoreError::WorkerLimit {
+                current: 1,
+                requested: 3,
+                max: 3
+            }
+        ));
+        assert_eq!(worker_count(&store, br), 1);
+        assert!(
+            refused.to_string().contains("1 Workers") && refused.to_string().contains("limit is 3"),
+            "the text names the count and the limit: {refused}"
+        );
+        // The refusal took no number: the next Worker is the one after the last made.
+        assert_eq!(store.add_worker(br, None).unwrap(), "worker-2");
+    }
+
+    #[test]
+    fn only_workers_count_against_the_limit() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "director", BrigadeRole::Director, Some(&sid("dir")))
+            .unwrap();
+        store
+            .add_brigade_member(br, "goinkyo", BrigadeRole::Goinkyo, None)
+            .unwrap();
+        store
+            .add_brigade_member(br, "planner", BrigadeRole::Planner, None)
+            .unwrap();
+
+        let tokens = store.add_workers(br, &[plain(), plain()], 2).unwrap();
+        assert_eq!(tokens.len(), 2, "three other members do not take a place");
+        assert!(store.add_workers(br, &[plain()], 2).is_err());
+    }
+
+    #[test]
+    fn an_empty_request_adds_nothing_and_is_not_checked_against_the_limit() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store.add_workers(br, &[plain(), plain()], 16).unwrap();
+
+        assert_eq!(store.add_workers(br, &[], 1).unwrap(), Vec::<String>::new());
+        assert_eq!(worker_count(&store, br), 2);
+    }
+
+    #[test]
+    fn add_workers_to_a_brigade_that_is_not_there_fails_as_add_worker_does() {
+        let mut store = Store::open_in_memory().unwrap();
+        let err = store.add_workers(404, &[plain()], 16).unwrap_err();
+        assert!(matches!(err, StoreError::Sqlite(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_number_is_not_reused_after_a_dismissal_by_either_door() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store.add_workers(br, &[plain(), plain()], 16).unwrap();
+        store
+            .dismiss_workers(br, &["worker-2".to_string()])
+            .unwrap();
+
+        assert_eq!(store.add_workers(br, &[plain()], 16).unwrap(), ["worker-3"]);
+        assert_eq!(store.add_worker(br, None).unwrap(), "worker-4");
+    }
+
+    #[test]
+    fn add_workers_that_would_run_out_of_numbers_adds_none() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE brigades SET worker_seq = ?2 WHERE id = ?1",
+                params![br, MAX_WORKER_NUMBER - 1],
+            )
+            .unwrap();
+
+        let err = store.add_workers(br, &[plain(), plain()], 16).unwrap_err();
+        assert!(matches!(err, StoreError::WorkerNumbersExhausted), "{err:?}");
+        assert_eq!(worker_count(&store, br), 0);
+        assert_eq!(
+            store.add_workers(br, &[plain()], 16).unwrap(),
+            [format!("worker-{MAX_WORKER_NUMBER}")]
+        );
+    }
+
+    #[test]
+    fn a_hand_added_row_with_no_new_columns_reads_as_none() {
+        // The columns a Director's request writes are NULL on every row made any
+        // other way, and the roster reads that as "no choice recorded".
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "worker-1", BrigadeRole::Worker, Some(&sid("w1")))
+            .unwrap();
+        let member = store.brigade_member(br, "worker-1").unwrap().unwrap();
+        assert_eq!(
+            (member.model, member.effort, member.profile),
+            (None, None, None)
+        );
+    }
+
+    /// A Director, a Goinkyo and three Workers. The session ids carry the brigade's
+    /// number because one session belongs to one member in the whole store.
+    fn crew(store: &mut Store) -> BrigadeId {
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(
+                br,
+                "director",
+                BrigadeRole::Director,
+                Some(&sid(&format!("dir-{br}"))),
+            )
+            .unwrap();
+        store
+            .add_brigade_member(
+                br,
+                "goinkyo",
+                BrigadeRole::Goinkyo,
+                Some(&sid(&format!("g-{br}"))),
+            )
+            .unwrap();
+        store
+            .add_workers(br, &[plain(), plain(), plain()], 16)
+            .unwrap();
+        br
+    }
+
+    fn roster_tokens(store: &Store, br: BrigadeId) -> Vec<String> {
+        let mut tokens: Vec<String> = store
+            .brigade_members(br)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.token)
+            .collect();
+        tokens.sort();
+        tokens
+    }
+
+    #[test]
+    fn dismiss_workers_takes_every_one_named_with_what_dismiss_worker_takes() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = crew(&mut store);
+        store
+            .enqueue_brigade_message(
+                br,
+                "director",
+                BrigadeRole::Worker,
+                Some("worker-1"),
+                "for 1",
+            )
+            .unwrap();
+        store
+            .enqueue_brigade_message(br, "director", BrigadeRole::Worker, None, "for all")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE brigades SET solo_member = 'worker-2' WHERE id = ?1",
+                [br],
+            )
+            .unwrap();
+
+        let done = store
+            .dismiss_workers(
+                br,
+                &[
+                    "worker-2".to_string(),
+                    "worker-1".to_string(),
+                    "worker-2".to_string(),
+                ],
+            )
+            .unwrap();
+
+        assert_eq!(
+            done,
+            ["worker-2", "worker-1"],
+            "in the order named, once each"
+        );
+        assert_eq!(
+            roster_tokens(&store, br),
+            ["director", "goinkyo", "worker-3"]
+        );
+        let mail: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM brigade_messages WHERE to_member = 'worker-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(mail, 0, "mail addressed to a dismissed Worker goes with it");
+        let broadcast: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM brigade_messages WHERE to_member IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(broadcast, 1);
+        let cursors: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM brigade_cursors WHERE member_token IN ('worker-1','worker-2')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cursors, 0);
+        // The column itself: `brigade_layout` hides a solo whose member is gone, which
+        // would make this pass whether or not the row was cleared.
+        let solo: Option<String> = store
+            .conn
+            .query_row(
+                "SELECT solo_member FROM brigades WHERE id = ?1",
+                [br],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(solo, None);
+    }
+
+    #[test]
+    fn dismiss_workers_with_one_name_that_is_not_a_worker_dismisses_nobody() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = crew(&mut store);
+        let other = crew(&mut store);
+        let before = roster_tokens(&store, br);
+
+        let err = store
+            .dismiss_workers(
+                br,
+                &[
+                    "worker-1".to_string(),
+                    "goinkyo".to_string(),
+                    "worker-9".to_string(),
+                    "director".to_string(),
+                    "worker-2".to_string(),
+                ],
+            )
+            .unwrap_err();
+
+        match err {
+            StoreError::NotWorkers { tokens } => {
+                assert_eq!(tokens, ["goinkyo", "worker-9", "director"]);
+            }
+            other => panic!("expected NotWorkers, got {other:?}"),
+        }
+        assert_eq!(
+            roster_tokens(&store, br),
+            before,
+            "the Workers named rightly stay"
+        );
+        assert!(store.archived_ids().unwrap().is_empty());
+        assert_eq!(
+            roster_tokens(&store, other),
+            before,
+            "nor does anyone else's"
+        );
+
+        // Another brigade's Worker is not this brigade's, though the token exists.
+        store.add_workers(other, &[plain()], 16).unwrap();
+        let err = store
+            .dismiss_workers(br, &["worker-4".to_string()])
+            .unwrap_err();
+        assert!(
+            matches!(&err, StoreError::NotWorkers { tokens } if tokens == &["worker-4".to_string()]),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string().contains("worker-4"),
+            "the text says which one: {err}"
+        );
+    }
+
+    #[test]
+    fn dismiss_workers_with_nothing_named_does_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = crew(&mut store);
+        assert!(store.dismiss_workers(br, &[]).unwrap().is_empty());
+        assert_eq!(worker_count(&store, br), 3);
     }
 
     #[test]
@@ -3118,31 +3724,87 @@ mod tests {
     }
 
     #[test]
-    fn ending_a_brigade_member_other_than_the_goinkyo_archives_nothing() {
-        // A Worker's token is the one `dismiss_worker` is given on the exited
-        // path too, so the role has to come from the row. The Director is no
-        // Goinkyo either: disbanding the brigade deletes its row, and its
-        // session is the operator's own.
-        for how in BOTH {
-            let mut store = Store::open_in_memory().unwrap();
-            let br = store.create_brigade("cell").unwrap();
-            store
-                .add_brigade_member(br, "director", BrigadeRole::Director, Some(&sid("dir")))
-                .unwrap();
-            store
-                .add_brigade_member(br, "worker-1", BrigadeRole::Worker, Some(&sid("w1")))
-                .unwrap();
-            match how {
-                EndedBy::Dismissal => {
-                    store.dismiss_worker(br, "worker-1").unwrap();
-                }
-                EndedBy::Disband => {
-                    store.delete_brigade(br).unwrap();
-                }
-            }
+    fn dismissing_a_worker_archives_the_session_its_row_held_and_not_the_directors() {
+        // The role is read from the row, not from the token the caller names: the
+        // exited-Worker path and `dismiss_workers` come through the same door.
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "director", BrigadeRole::Director, Some(&sid("dir")))
+            .unwrap();
+        store
+            .add_brigade_member(br, "worker-1", BrigadeRole::Worker, Some(&sid("w1")))
+            .unwrap();
+        store
+            .add_brigade_member(br, "worker-2", BrigadeRole::Worker, Some(&sid("w2")))
+            .unwrap();
+        store
+            .add_brigade_member(br, "worker-3", BrigadeRole::Worker, None)
+            .unwrap();
 
-            assert!(store.archived_ids().unwrap().is_empty(), "{how:?}");
+        store.dismiss_worker(br, "worker-1").unwrap();
+        assert_eq!(store.archived_ids().unwrap(), [sid("w1")]);
+
+        // A Worker that never got a session id has nothing to bury, and the
+        // Worker still on the roster keeps its session out of the archive.
+        store.dismiss_worker(br, "worker-3").unwrap();
+        assert_eq!(store.archived_ids().unwrap(), [sid("w1")]);
+        assert_eq!(store.brigade_hidden_session_ids().unwrap(), [sid("w2")]);
+    }
+
+    #[test]
+    fn dismissing_workers_in_bulk_archives_each_ones_session_in_the_same_write() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "director", BrigadeRole::Director, Some(&sid("dir")))
+            .unwrap();
+        for (token, id) in [("worker-1", "w1"), ("worker-2", "w2"), ("worker-3", "w3")] {
+            store
+                .add_brigade_member(br, token, BrigadeRole::Worker, Some(&sid(id)))
+                .unwrap();
         }
+
+        store
+            .dismiss_workers(br, &["worker-1".to_string(), "worker-3".to_string()])
+            .unwrap();
+        let mut archived = store.archived_ids().unwrap();
+        archived.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(archived, [sid("w1"), sid("w3")]);
+
+        // Refused as a whole, nothing is buried either: the archive is part of the
+        // all-or-none.
+        let err = store
+            .dismiss_workers(br, &["worker-2".to_string(), "director".to_string()])
+            .unwrap_err();
+        assert!(matches!(err, StoreError::NotWorkers { .. }));
+        assert_eq!(store.archived_ids().unwrap().len(), 2);
+        assert_eq!(store.brigade_hidden_session_ids().unwrap(), [sid("w2")]);
+    }
+
+    #[test]
+    fn disbanding_a_brigade_archives_a_workers_session_and_not_the_directors() {
+        // A dismissal and a disbanding both end through `archive_ended_sessions`.
+        // The Director's session is the operator's own and stays an ordinary row.
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "director", BrigadeRole::Director, Some(&sid("dir")))
+            .unwrap();
+        store
+            .add_brigade_member(br, "worker-1", BrigadeRole::Worker, Some(&sid("w1")))
+            .unwrap();
+        store
+            .add_brigade_member(br, "goinkyo", BrigadeRole::Goinkyo, Some(&sid("g1")))
+            .unwrap();
+
+        store.delete_brigade(br).unwrap();
+
+        assert_eq!(
+            store.archived_ids().unwrap(),
+            [sid("g1"), sid("w1")],
+            "the Goinkyo's and the Worker's are buried; the Director's is not"
+        );
     }
 
     #[test]
@@ -3158,7 +3820,11 @@ mod tests {
 
         store.dismiss_worker(br, "worker-1").unwrap();
 
-        assert!(store.archived_ids().unwrap().is_empty());
+        assert_eq!(
+            store.archived_ids().unwrap(),
+            [sid("w1")],
+            "the Worker's session, and only that"
+        );
         assert_eq!(store.brigade_hidden_session_ids().unwrap(), [sid("g1")]);
     }
 
@@ -3282,7 +3948,9 @@ mod tests {
     #[test]
     fn ending_a_worker_records_no_title() {
         // Not by the token it is dismissed by, and not for a Worker whose row
-        // somehow carries a title: the role is read from the row.
+        // somehow carries a title: the role is read from the row. Both ways bury
+        // the Worker's session, which is what reaches the title step, so this is
+        // the case that stops a stray title being copied into `consultations`.
         for how in BOTH {
             let mut store = Store::open_in_memory().unwrap();
             let br = store.create_brigade("cell").unwrap();
@@ -3309,6 +3977,8 @@ mod tests {
             }
 
             assert!(store.consultation_titles().unwrap().is_empty(), "{how:?}");
+            assert!(store.planner_titles().unwrap().is_empty(), "{how:?}");
+            assert_eq!(store.archived_ids().unwrap(), [sid("w1")], "{how:?}");
         }
     }
 
@@ -3634,6 +4304,9 @@ mod tests {
                 briefed_at: None,
                 briefed_session_id: None,
                 display_name: None,
+                model: None,
+                effort: None,
+                profile: None,
             }]
         );
         // See remove_brigade_member's doc: a non-member is a no-op.

@@ -32,7 +32,8 @@ pub use banto_core::model::{
     Brigade, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole, MemberToken,
 };
 pub use brigades::{
-    InterruptState, MAX_WORKER_NUMBER, MemberNaming, RequestDetail, UnreadInterrupt, glance_line,
+    InterruptState, MAX_WORKER_NUMBER, MemberNaming, RequestDetail, UnreadInterrupt, WorkerSpec,
+    glance_line,
 };
 pub use groups::{Group, GroupId};
 pub use ledger::LedgerRead;
@@ -100,6 +101,21 @@ pub enum StoreError {
     /// (nine digits); nothing was created.
     #[error("this brigade has run out of Worker numbers")]
     WorkerNumbersExhausted,
+    /// `add_workers` would take the brigade past its Worker limit; nothing was
+    /// created. Only Workers count: the Director, a Goinkyo and a Planner do not.
+    #[error(
+        "this brigade has {current} Workers and the limit is {max}: {requested} more would pass it"
+    )]
+    WorkerLimit {
+        current: usize,
+        requested: usize,
+        max: usize,
+    },
+    /// `dismiss_workers` named members that are not Workers of this brigade now
+    /// (another role, another brigade's, already gone, never there); nothing was
+    /// dismissed. `tokens` are the ones named that are not, in the order named.
+    #[error("not Workers of this brigade: {}", tokens.join(", "))]
+    NotWorkers { tokens: Vec<MemberToken> },
 }
 
 /// Handle to banto's own sqlite database.

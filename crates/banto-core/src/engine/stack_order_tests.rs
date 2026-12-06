@@ -249,6 +249,17 @@ impl Scene {
         dir_session: &str,
         arrival: Arrival,
     ) -> Vec<Cmd> {
+        self.stage_with_rows(brigade_id, dir_session, arrival, Vec::new())
+    }
+
+    /// [`Self::stage`], with the Worker rows the shell read beside the roster.
+    pub(super) fn stage_with_rows(
+        &mut self,
+        brigade_id: BrigadeId,
+        dir_session: &str,
+        arrival: Arrival,
+        worker_rows: Vec<WorkerRowFact>,
+    ) -> Vec<Cmd> {
         self.state.pending_membership =
             Some((PendingMembership::Activate, dir_session.to_string()));
         let cmds = self.feed(Event::MembershipResolved {
@@ -261,6 +272,7 @@ impl Scene {
             members: Some(self.roster(brigade_id)),
             layout: self.saved.get(&brigade_id).cloned(),
             names: self.names_of(brigade_id),
+            worker_rows,
         });
         self.settle(cmds.clone(), arrival);
         cmds

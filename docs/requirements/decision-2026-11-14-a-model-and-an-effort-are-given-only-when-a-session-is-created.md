@@ -93,4 +93,7 @@ It was turned down because it overwrites what the operator changed in the sessio
 
 *Not done:* banto keeps no record of what a member was created with, so there is
 nothing for a recreated Worker to be recreated from but the configuration; and the
-Director has no model or effort setting.
+Director has no model or effort setting. *Update (2026-12-06):* a Worker made by a
+Director's `add_workers` now has its model, effort and profile name stored with its
+member row; every other member still has no record. See "Decision (2026-12-06): a
+Director adds and dismisses Workers".
