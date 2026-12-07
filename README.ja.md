@@ -260,7 +260,7 @@ worker_prompt = "..."
 # 次のセッション開始時に読み直します。動いている Director は変更を知りません。ペインで伝えてください。
 goinkyo_consult = "design"
 # Goinkyo が動くプロダクト: "inherit"（Director と同じ）| "claude" | "codex"。
-# モデルと effort は [brigade.codex] の goinkyo_model と goinkyo_effort です。
+# モデルと effort は各プロダクトのテーブルの goinkyo_model と goinkyo_effort です。
 goinkyo_agent = "inherit"
 # Director が Planner を開くとき: "auto"（作業が複数の用事にまたがり、かつ範囲や
 # 完了条件があなたの言葉で決まっていないとき）| "off"（頼まれたときだけ）。goinkyo_consult と同じく
@@ -305,10 +305,10 @@ planner_tools = "Read,Grep,Glob"   # --tools: banto 自身のツールのほか�
 [brigade.codex]
 worker_model = "terra"           # slug、または最新の slug に解決されるファミリー名
 worker_effort = "high"           # -c model_reasoning_effort
-goinkyo_model = ""               # Codex の Goinkyo のモデル。"" は Codex の既定
-goinkyo_effort = ""              # Codex の Goinkyo の -c model_reasoning_effort。"" は渡さない
-planner_model = ""               # Codex の Planner のモデル。"" は Codex の既定
-planner_effort = ""              # Codex の Planner の -c model_reasoning_effort。"" は渡さない
+goinkyo_model = "sol"            # Codex の Goinkyo のモデル。"" は Codex の既定
+goinkyo_effort = "xhigh"         # Codex の Goinkyo の -c model_reasoning_effort。"" は渡さない
+planner_model = "sol"            # Codex の Planner のモデル。"" は Codex の既定
+planner_effort = "xhigh"         # Codex の Planner の -c model_reasoning_effort。"" は渡さない
 
 [keys]
 prefix = "C-b"      # ペインのプレフィックスのキー。バックスラッシュは TOML では 'C-\' か "C-\\" と書く

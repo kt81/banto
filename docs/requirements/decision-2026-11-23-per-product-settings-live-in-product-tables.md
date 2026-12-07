@@ -31,3 +31,4 @@ the domain files each item points at.
    flat spelling,** and their built-in is empty: a Codex Goinkyo runs the operator's
    own Codex default unless a key says otherwise. A flat `goinkyo_model` stays the
    Claude Goinkyo's. Behaviour: "Goinkyo's product: `goinkyo_agent` (2026-11-23)".
+   *Status (2026-12-06): the empty built-in is superseded by [the Codex defaults decision](decision-2026-12-06-codex-goinkyo-and-planner-defaults.md); the absence of flat spellings remains.*

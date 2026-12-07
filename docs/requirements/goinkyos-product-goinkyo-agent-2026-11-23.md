@@ -66,8 +66,8 @@ What a Codex Goinkyo is:
   workspace-write control succeeded); a Goinkyo that was asked to write declined in
   both runs that asked, so a refused write from a running Goinkyo was not observed.
 - Its model and effort are its own keys, `[brigade.codex] goinkyo_model` and
-  `goinkyo_effort`, built-in empty (no `-m`, no effort: the operator's Codex
-  default), never the Claude Goinkyo's and never on a resume. The model may be a
+  `goinkyo_effort`, built-in `sol` / `xhigh`, never the Claude Goinkyo's and never
+  on a resume. An empty value passes no flag. The model may be a
   slug or a family word and is held for the catalog like a Codex Worker's (see "A
   Codex model as a family word"). Values are not validated.
 - Its briefing comes from the `SessionStart` hook like any Codex member's. The hook

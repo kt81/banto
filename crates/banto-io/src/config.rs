@@ -419,10 +419,11 @@ worker_model_codex = \"terra\"
             brigade.goinkyo_agent,
             banto_core::config::GoinkyoAgentSetting::Inherit
         );
-        // A Codex Goinkyo's two keys are written as "", the same as the built-in:
-        // no flag, so it runs the operator's own Codex default.
-        assert_eq!(brigade.codex.goinkyo_model.as_deref(), Some(""));
-        assert_eq!(brigade.codex.goinkyo_effort.as_deref(), Some(""));
+        // A Codex Goinkyo's and Planner's keys are written as the built-in words.
+        assert_eq!(brigade.codex.goinkyo_model.as_deref(), Some("sol"));
+        assert_eq!(brigade.codex.goinkyo_effort.as_deref(), Some("xhigh"));
+        assert_eq!(brigade.codex.planner_model.as_deref(), Some("sol"));
+        assert_eq!(brigade.codex.planner_effort.as_deref(), Some("xhigh"));
         for agent in [ClaudeCode, Codex] {
             assert_eq!(
                 brigade.goinkyo_model_for(agent),
@@ -433,7 +434,17 @@ worker_model_codex = \"terra\"
                 built_in.goinkyo_effort_for(agent)
             );
         }
-        assert_eq!(brigade.goinkyo_model_for(Codex), None);
+        assert_eq!(brigade.goinkyo_model_for(Codex), Some("sol"));
+        for agent in [ClaudeCode, Codex] {
+            assert_eq!(
+                brigade.planner_model_for(agent),
+                built_in.planner_model_for(agent)
+            );
+            assert_eq!(
+                brigade.planner_effort_for(agent),
+                built_in.planner_effort_for(agent)
+            );
+        }
         assert_eq!(
             brigade.worker_permission_mode(),
             built_in.worker_permission_mode()

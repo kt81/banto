@@ -2678,12 +2678,13 @@ fn a_codex_goinkyo_with_a_family_word_waits_for_the_catalog_and_opens_on_the_res
 }
 
 #[test]
-fn a_codex_goinkyo_with_no_model_opens_at_once_and_never_reads_the_catalog() {
-    // The built-in is nothing: the operator's own Codex default. An effort alone
-    // has no word to resolve, so it does not wait either.
+fn a_codex_goinkyo_told_to_pass_no_model_opens_at_once_and_never_reads_the_catalog() {
+    // `""` is "nothing specified", the escape from the built-in: the operator's
+    // own Codex default. An effort alone has no word to resolve, so it does not
+    // wait either, and an unset effort is the built-in `xhigh`.
     for (model, effort, want_effort) in [
-        (None, None, None),
-        (None, Some("xhigh"), s("xhigh")),
+        (Some(""), None, s("xhigh")),
+        (Some(""), Some("xhigh"), s("xhigh")),
         (Some(""), Some(""), None),
         (Some("  "), Some(" low "), s("low")),
     ] {
@@ -2749,8 +2750,157 @@ fn each_goinkyo_reads_only_its_own_products_model_and_effort() {
         ..configured()
     };
     let (got, asks) = spawn(&codex);
-    assert_eq!((got[0].model.clone(), got[0].effort.clone()), (None, None));
-    assert!(asks.is_empty());
+    assert!(got.is_empty(), "held for the catalog: {got:?}");
+    assert_eq!(asks, [1]);
+    // Its own built-in, and not `fable` / `max`: the Claude words are no Codex's.
+    let mut state = EmporiumState::new(PrefixKey::default());
+    let mut app = App::new(vec![]);
+    let cmds = update_goinkyo_awaiting_spawn(&mut state, &codex, consultation());
+    let released = update(&mut state, &mut app, &codex, catalog_answer(1), now());
+    assert_eq!(cmds, vec![Cmd::ReadCodexCatalog { round: 1 }]);
+    let got = launches(&released);
+    assert_eq!(
+        (got[0].model.clone(), got[0].effort.clone()),
+        (s("gpt-6.1-sol"), s("xhigh"))
+    );
+}
+
+#[test]
+fn a_codex_goinkyo_with_no_settings_is_created_on_sol_and_xhigh_resolved_by_the_catalog() {
+    let brigade = BrigadeConfig {
+        goinkyo_agent: GoinkyoAgentSetting::Codex,
+        ..BrigadeConfig::default()
+    };
+    let mut state = EmporiumState::new(PrefixKey::default());
+    let mut app = App::new(vec![]);
+    let cmds = update_goinkyo_awaiting_spawn(&mut state, &brigade, consultation());
+    assert_eq!(asks_for_the_catalog(&cmds), [1], "{cmds:?}");
+    assert!(
+        launches(&cmds).is_empty(),
+        "held until the answer: {cmds:?}"
+    );
+    let released = update(&mut state, &mut app, &brigade, catalog_answer(1), now());
+    let got = launches(&released);
+    assert_eq!(got.len(), 1, "{released:?}");
+    assert_eq!(got[0].agent, AgentKind::Codex);
+    assert_eq!(got[0].role, Some(BrigadeRole::Goinkyo));
+    assert_eq!(got[0].model, s("gpt-6.1-sol"));
+    assert_eq!(got[0].effort, s("xhigh"));
+    assert_eq!(
+        state.status.as_deref(),
+        Some("codex goinkyo: sol → gpt-6.1-sol")
+    );
+}
+
+/// A catalog this binary could read that has no `sol`, `terra` or any family the
+/// built-ins name.
+fn a_catalog_without_the_built_in_words() -> Result<String, String> {
+    Ok(r#"{"models":[
+        {"slug":"gpt-6.1-luna","visibility":"list","priority":1},
+        {"slug":"gpt-5.6-astra","visibility":"list","priority":2}
+    ]}"#
+    .to_string())
+}
+
+#[test]
+fn a_built_in_goinkyo_model_the_catalog_lacks_is_not_passed_and_the_status_says_so() {
+    let brigade = BrigadeConfig {
+        goinkyo_agent: GoinkyoAgentSetting::Codex,
+        ..BrigadeConfig::default()
+    };
+    let mut state = EmporiumState::new(PrefixKey::default());
+    let mut app = App::new(vec![]);
+    let cmds = update_goinkyo_awaiting_spawn(&mut state, &brigade, consultation());
+    let released = update(
+        &mut state,
+        &mut app,
+        &brigade,
+        Event::CodexCatalogRead {
+            round: asks_for_the_catalog(&cmds)[0],
+            result: a_catalog_without_the_built_in_words(),
+        },
+        now(),
+    );
+    let got = launches(&released);
+    // It still launches, on Codex's own default, and keeps its effort.
+    assert_eq!(got.len(), 1, "{released:?}");
+    assert_eq!(got[0].model, None);
+    assert_eq!(got[0].effort, s("xhigh"));
+    let status = state.status.as_deref().unwrap();
+    assert_eq!(
+        status,
+        "codex goinkyo: built-in \"sol\" is not in Codex's model list — \
+         no -m: Codex uses its own default model"
+    );
+}
+
+#[test]
+fn a_goinkyo_model_the_operator_wrote_and_the_catalog_lacks_is_passed_as_written() {
+    // The family word `sol` itself, written: the file's say-so is what counts,
+    // not the spelling.
+    for word in ["sol", "luna-2", "gpt-9-mystery"] {
+        let brigade = codex_goinkyo(Some(word), None);
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = App::new(vec![]);
+        let cmds = update_goinkyo_awaiting_spawn(&mut state, &brigade, consultation());
+        let released = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::CodexCatalogRead {
+                round: asks_for_the_catalog(&cmds)[0],
+                result: a_catalog_without_the_built_in_words(),
+            },
+            now(),
+        );
+        assert_eq!(launches(&released)[0].model, s(word), "{word}");
+        let status = state.status.as_deref().unwrap();
+        assert!(status.contains("passed as given"), "{status}");
+    }
+}
+
+#[test]
+fn a_built_in_codex_worker_model_the_catalog_lacks_is_not_passed_either() {
+    let brigade = BrigadeConfig {
+        worker_agent: WorkerAgentSetting::Codex,
+        ..BrigadeConfig::default()
+    };
+    let (state, _, out) = form(
+        &brigade,
+        AgentKind::ClaudeCode,
+        &a_catalog_without_the_built_in_words(),
+    );
+    let worker = launches(&out.opens)
+        .into_iter()
+        .find(|launch| launch.role == Some(BrigadeRole::Worker))
+        .unwrap();
+    assert_eq!(worker.model, None);
+    assert_eq!(worker.effort, s("high"));
+    let status = state.status.as_deref().unwrap();
+    assert!(
+        status.contains("built-in \"terra\" is not in Codex's"),
+        "{status}"
+    );
+
+    // The same word written in the file is the operator's, and is passed.
+    let written = BrigadeConfig {
+        worker_agent: WorkerAgentSetting::Codex,
+        codex: CodexBrigadeConfig {
+            worker_model: s("terra"),
+            ..CodexBrigadeConfig::default()
+        },
+        ..BrigadeConfig::default()
+    };
+    let (_, _, out) = form(
+        &written,
+        AgentKind::ClaudeCode,
+        &a_catalog_without_the_built_in_words(),
+    );
+    let worker = launches(&out.opens)
+        .into_iter()
+        .find(|launch| launch.role == Some(BrigadeRole::Worker))
+        .unwrap();
+    assert_eq!(worker.model, s("terra"));
 }
 
 #[test]
@@ -2900,10 +3050,10 @@ fn two_held_creations_of_one_goinkyo_open_it_once_and_the_later_one_wins() {
         first_prompt: None,
     };
     assert_eq!(
-        hold_for_catalog(&mut state, open("/old")),
+        hold_for_catalog(&mut state, open("/old"), false),
         vec![Cmd::ReadCodexCatalog { round: 1 }]
     );
-    assert!(hold_for_catalog(&mut state, open("/new")).is_empty());
+    assert!(hold_for_catalog(&mut state, open("/new"), false).is_empty());
     let released = update(
         &mut state,
         &mut app,

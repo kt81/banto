@@ -310,10 +310,13 @@ fn a_planner_row_naming_codex_is_created_on_codex_with_codexs_keys_and_no_claude
 }
 
 #[test]
-fn a_codex_planner_with_no_model_set_opens_at_once_on_the_operators_own_default() {
+fn a_codex_planner_told_to_pass_no_model_opens_at_once_on_the_operators_own_default() {
     let mut scene = Scene::two_brigades(true);
     scene.stage_one();
     scene.join(1, PLANNER_NEW);
+    // `""` is the escape from the built-in `sol` / `xhigh`.
+    scene.brigade.codex.planner_model = Some(String::new());
+    scene.brigade.codex.planner_effort = Some(String::new());
     let cmds = awaiting_as(&mut scene, 1, Some(AgentKind::Codex));
     let Some(Cmd::OpenEmbedded {
         target,
@@ -328,6 +331,67 @@ fn a_codex_planner_with_no_model_set_opens_at_once_on_the_operators_own_default(
     assert_eq!(target.agent, AgentKind::Codex);
     // Claude's built-ins (`opus`, `xhigh`, `auto`) are not Codex words.
     assert_eq!((model, effort, permission_mode), (&None, &None, &None));
+}
+
+#[test]
+fn a_codex_planner_with_no_settings_waits_for_the_catalog_and_is_created_on_sol_and_xhigh() {
+    let mut scene = Scene::two_brigades(true);
+    scene.stage_one();
+    scene.join(1, PLANNER_NEW);
+    let cmds = awaiting_as(&mut scene, 1, Some(AgentKind::Codex));
+    assert!(opens(&cmds).is_empty(), "{cmds:?}");
+    let [Cmd::ReadCodexCatalog { round }] = cmds.as_slice() else {
+        panic!("{cmds:?}")
+    };
+    assert!(scene.state.codex_opens_awaiting_catalog[0].built_in);
+    let released = scene.feed(Event::CodexCatalogRead {
+        round: *round,
+        result: super::launch_choice_tests::catalog(),
+    });
+    let Some(Cmd::OpenEmbedded {
+        model,
+        effort,
+        brigade,
+        ..
+    }) = opens(&released).first().copied()
+    else {
+        panic!("{released:?}")
+    };
+    assert_eq!(model.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(effort.as_deref(), Some("xhigh"));
+    assert_eq!(
+        brigade,
+        &Some((1, PLANNER_TOKEN.to_string(), BrigadeRole::Planner))
+    );
+}
+
+#[test]
+fn a_built_in_planner_model_the_catalog_lacks_is_not_passed_but_one_the_operator_wrote_is() {
+    let lacking = || -> Result<String, String> {
+        Ok(r#"{"models":[{"slug":"gpt-6.1-luna","visibility":"list","priority":1}]}"#.to_string())
+    };
+    for (written, want_model) in [(None, None), (Some("sol"), Some("sol"))] {
+        let mut scene = Scene::two_brigades(true);
+        scene.stage_one();
+        scene.join(1, PLANNER_NEW);
+        scene.brigade.codex.planner_model = written.map(str::to_string);
+        let cmds = awaiting_as(&mut scene, 1, Some(AgentKind::Codex));
+        let [Cmd::ReadCodexCatalog { round }] = cmds.as_slice() else {
+            panic!("{cmds:?}")
+        };
+        let released = scene.feed(Event::CodexCatalogRead {
+            round: *round,
+            result: lacking(),
+        });
+        let Some(Cmd::OpenEmbedded { model, effort, .. }) = opens(&released).first().copied()
+        else {
+            panic!("{released:?}")
+        };
+        assert_eq!(model.as_deref(), want_model, "{written:?}");
+        assert_eq!(effort.as_deref(), Some("xhigh"));
+        let status = scene.state.status.as_deref().unwrap();
+        assert!(status.starts_with("codex planner: "), "{status}");
+    }
 }
 
 #[test]

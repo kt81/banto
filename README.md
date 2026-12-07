@@ -481,7 +481,7 @@ worker_prompt = "..."
 # it at its next session start. A running Director never sees a change: tell it in its pane.
 goinkyo_consult = "design"
 # Which product a Goinkyo runs as: "inherit" (its Director's own) | "claude" | "codex".
-# Its model and effort are goinkyo_model and goinkyo_effort under [brigade.codex].
+# Its model and effort are goinkyo_model and goinkyo_effort under its product's table.
 goinkyo_agent = "inherit"
 # When a Director opens a Planner: "auto" (when work spans several errands and its scope
 # or completion is not settled in your words) | "off" (only when you ask). Like
@@ -528,10 +528,10 @@ planner_tools = "Read,Grep,Glob"   # --tools: the built-in tools it gets, beside
 [brigade.codex]
 worker_model = "terra"           # a slug, or a family word resolved to its newest slug
 worker_effort = "high"           # -c model_reasoning_effort
-goinkyo_model = ""               # a Codex Goinkyo's model; "" = Codex's own default
-goinkyo_effort = ""              # a Codex Goinkyo's -c model_reasoning_effort; "" = none
-planner_model = ""               # a Codex Planner's model; "" = Codex's own default
-planner_effort = ""              # a Codex Planner's -c model_reasoning_effort; "" = none
+goinkyo_model = "sol"            # a Codex Goinkyo's model; "" = Codex's own default
+goinkyo_effort = "xhigh"         # a Codex Goinkyo's -c model_reasoning_effort; "" = none
+planner_model = "sol"            # a Codex Planner's model; "" = Codex's own default
+planner_effort = "xhigh"         # a Codex Planner's -c model_reasoning_effort; "" = none
 
 [keys]
 prefix = "C-b"      # pane prefix chord; a backslash is written 'C-\' or "C-\\" in TOML

@@ -178,11 +178,21 @@ fn role_label(role: BrigadeRole) -> &'static str {
 /// 3. Visible slugs with the request as a whole `-`-separated token, ignoring
 ///    case: the newest of them. A hidden model never wins a family match.
 /// 4. Nothing matches: as given, since the operator may know a slug this
-///    binary's catalog lacks — and said so.
+///    binary's catalog lacks — and said so. Unless `built_in`: the word is
+///    banto's own, not something anyone typed, so nobody is vouching for a slug
+///    this catalog lacks. It is not passed (no `-m`, Codex's own default) and the
+///    notice says so, because an unknown slug goes straight to the API and fails
+///    the first turn of a session, and a Goinkyo's or a Planner's pane is one
+///    nobody watches. A built-in must not break a launch that works without it.
 /// 5. The catalog could not be read: a request holding a digit is taken for a
 ///    slug and passed as it is; a bare family word is not passed at all, and
 ///    the notice says Codex will then use its own default.
-pub fn resolve(requested: &str, catalog: &Result<String, String>, role: BrigadeRole) -> Resolved {
+pub fn resolve(
+    requested: &str,
+    catalog: &Result<String, String>,
+    role: BrigadeRole,
+    built_in: bool,
+) -> Resolved {
     let who = role_label(role);
     let requested = requested.trim();
     if requested.is_empty() {
@@ -233,6 +243,13 @@ pub fn resolve(requested: &str, catalog: &Result<String, String>, role: BrigadeR
             model: Some(model.slug.clone()),
             notice: Some(format!("codex {who}: {requested} → {}", model.slug)),
         },
+        None if built_in => Resolved {
+            model: None,
+            notice: Some(format!(
+                "codex {who}: built-in \"{requested}\" is not in Codex's model list — \
+                 no -m: Codex uses its own default model"
+            )),
+        },
         None => Resolved {
             model: Some(requested.to_string()),
             notice: Some(format!(
@@ -248,7 +265,7 @@ mod tests {
 
     /// A Worker's resolution, which is what nearly every case here is about.
     fn resolve(requested: &str, catalog: &Result<String, String>) -> Resolved {
-        super::resolve(requested, catalog, BrigadeRole::Worker)
+        super::resolve(requested, catalog, BrigadeRole::Worker, false)
     }
 
     /// A synthetic catalog: the fields this module reads plus ones it must
@@ -320,7 +337,7 @@ mod tests {
             (BrigadeRole::Goinkyo, "codex goinkyo: "),
         ] {
             for (word, result) in &cases {
-                let notice = super::resolve(word, result, role).notice.unwrap();
+                let notice = super::resolve(word, result, role, false).notice.unwrap();
                 assert!(notice.starts_with(who), "{role:?} {word}: {notice}");
             }
         }
@@ -429,6 +446,72 @@ mod tests {
                 .notice
                 .unwrap()
                 .contains("not in Codex's model list")
+        );
+    }
+
+    /// The resolution of a word banto itself chose, which nobody typed.
+    fn built_in(requested: &str, catalog: &Result<String, String>, role: BrigadeRole) -> Resolved {
+        super::resolve(requested, catalog, role, true)
+    }
+
+    #[test]
+    fn a_built_in_word_the_catalog_lacks_passes_no_model_and_says_so() {
+        // `catalog()` lists terra, sol and astra, not luna.
+        for role in [
+            BrigadeRole::Worker,
+            BrigadeRole::Goinkyo,
+            BrigadeRole::Planner,
+        ] {
+            let resolved = built_in("luna", &catalog(), role);
+            assert_eq!(resolved.model, None, "{role:?}");
+            let notice = resolved.notice.unwrap();
+            assert!(
+                notice.starts_with(&format!("codex {}: ", role_label(role))),
+                "{notice}"
+            );
+            assert!(
+                notice.contains("built-in \"luna\" is not in Codex's model list"),
+                "{notice}"
+            );
+            assert_eq!(
+                notice,
+                format!(
+                    "codex {}: built-in \"luna\" is not in Codex's model list — \
+                     no -m: Codex uses its own default model",
+                    role_label(role)
+                )
+            );
+        }
+        // An empty catalog is a readable one that matches nothing, the same.
+        let empty = Ok(r#"{"models":[]}"#.to_string());
+        assert_eq!(built_in("sol", &empty, BrigadeRole::Goinkyo).model, None);
+    }
+
+    #[test]
+    fn a_built_in_word_the_catalog_has_resolves_like_any_other() {
+        let resolved = built_in("sol", &catalog(), BrigadeRole::Goinkyo);
+        assert_eq!(model(&resolved), Some("gpt-6.1-sol"));
+        assert_eq!(
+            resolved.notice.as_deref(),
+            Some("codex goinkyo: sol → gpt-6.1-sol")
+        );
+    }
+
+    #[test]
+    fn a_built_in_changes_nothing_when_the_catalog_could_not_be_read() {
+        // The unreadable-catalog rules are the same for a word nobody typed: a
+        // digit passes as given, a bare family word passes nothing.
+        let gone = Err("codex was not found".to_string());
+        assert_eq!(built_in("sol", &gone, BrigadeRole::Goinkyo).model, None);
+        assert_eq!(
+            built_in("sol", &gone, BrigadeRole::Goinkyo).notice,
+            resolve("sol", &gone)
+                .notice
+                .map(|n| n.replace("worker", "goinkyo"))
+        );
+        assert_eq!(
+            model(&built_in("gpt-6.1-sol", &gone, BrigadeRole::Planner)),
+            Some("gpt-6.1-sol")
         );
     }
 

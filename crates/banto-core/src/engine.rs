@@ -1330,14 +1330,20 @@ struct PendingDirectorWiring {
     worker_effort: String,
 }
 
-/// A Codex Worker's creation held back until the read of the installed Codex's
-/// model catalog it waits for has been answered.
+/// A Codex member's creation (a Worker's, a Goinkyo's or a Planner's) held back
+/// until the read of the installed Codex's model catalog it waits for has been
+/// answered.
 struct HeldCreation {
     /// The `Cmd::ReadCodexCatalog` round this waits for; only that round's
     /// answer releases it.
     round: u64,
     /// The `Cmd::OpenEmbedded`, its model still the word the operator wrote.
     open: Cmd,
+    /// Whether that word is banto's own built-in rather than one the operator
+    /// wrote ([`BrigadeConfig::built_in_codex_model`]). Only the resolution reads
+    /// it: a built-in the catalog lacks passes no `-m`, where an operator's word
+    /// is passed as written.
+    built_in: bool,
 }
 
 /// A boundary drag in progress: which boundary, where the pointer took hold
@@ -9333,6 +9339,13 @@ struct RoleLaunch {
     permission_mode: Option<String>,
     disallowed_tools: Option<String>,
     autocompact: Option<String>,
+    /// The Codex model word banto itself would give this role
+    /// ([`BrigadeConfig::built_in_codex_model`]). A creation whose model equals it
+    /// is launched as a built-in, which the catalog resolution treats differently
+    /// when the word is missing from the catalog. A word that travelled through the
+    /// store or a picker before arriving is compared, not tracked, so a role's row
+    /// need not carry a flag.
+    built_in_model: Option<String>,
 }
 
 impl RoleLaunch {
@@ -9350,6 +9363,10 @@ impl RoleLaunch {
             .map(str::to_string),
             disallowed_tools: (role == BrigadeRole::Goinkyo)
                 .then(|| brigade.goinkyo_disallowed_tools())
+                .flatten()
+                .map(str::to_string),
+            built_in_model: (agent == AgentKind::Codex)
+                .then(|| brigade.built_in_codex_model(role))
                 .flatten()
                 .map(str::to_string),
         }
@@ -11425,17 +11442,19 @@ fn open_worker(
         first_prompt: (agent == AgentKind::Codex).then(|| CODEX_WORKER_FIRST_PROMPT.to_string()),
     };
     if agent == AgentKind::Codex && !model.is_empty() {
-        return hold_for_catalog(state, open);
+        let built_in = launch.built_in_model.as_deref() == Some(model);
+        return hold_for_catalog(state, open, built_in);
     }
     vec![open]
 }
 
 /// Hold back a Codex creation whose model may be a family word until the
-/// catalog read answers, and ask for that read unless one is already out. Shared
+/// catalog read answers, and ask for that read unless one is already out.
+/// `built_in` says the word is banto's own ([`HeldCreation::built_in`]). Shared
 /// by every launch that creates a Codex member with a model: a Worker's
 /// ([`open_worker`]), a Goinkyo's ([`update_goinkyo_awaiting_spawn`]) and a
 /// Planner's ([`update_planner_observed`]).
-fn hold_for_catalog(state: &mut EmporiumState, open: Cmd) -> Vec<Cmd> {
+fn hold_for_catalog(state: &mut EmporiumState, open: Cmd, built_in: bool) -> Vec<Cmd> {
     // Joins the round already waiting, if there is one: its one read serves
     // every creation requested meanwhile, and a round that has creations
     // held is one that will be answered or given up. Otherwise a new round.
@@ -11451,9 +11470,11 @@ fn hold_for_catalog(state: &mut EmporiumState, open: Cmd) -> Vec<Cmd> {
         // whatever an earlier round left.
         state.codex_catalog_waiting_since = None;
     }
-    state
-        .codex_opens_awaiting_catalog
-        .push(HeldCreation { round, open });
+    state.codex_opens_awaiting_catalog.push(HeldCreation {
+        round,
+        open,
+        built_in,
+    });
     if waiting.is_none() {
         vec![Cmd::ReadCodexCatalog { round }]
     } else {
@@ -11564,8 +11585,8 @@ fn forget_unopened_worker(state: &mut EmporiumState, brigade_id: BrigadeId, toke
 }
 
 /// The role a held creation's session is opened for, which the notice about its
-/// model names. A Worker's, or a Goinkyo's; an open with no brigade is read as a
-/// Worker's.
+/// model names. A Worker's, a Goinkyo's or a Planner's; an open with no brigade is
+/// read as a Worker's.
 fn held_creation_role(held: &HeldCreation) -> BrigadeRole {
     match &held.open {
         Cmd::OpenEmbedded {
@@ -11671,9 +11692,10 @@ fn update_codex_catalog_read(
     if state.codex_opens_awaiting_catalog.is_empty() {
         state.codex_catalog_waiting_since = None;
     }
-    // Per word and per role: the notice names the role, so a Worker and a Goinkyo
-    // asking for the same word are two answers and two lines.
-    let mut resolved: Vec<((String, BrigadeRole), crate::codex_model::Resolved)> = Vec::new();
+    // Per word, role and origin: the notice names the role, so a Worker and a
+    // Goinkyo asking for the same word are two answers and two lines, and a word
+    // the operator wrote is not the same question as banto's own of that spelling.
+    let mut resolved: Vec<((String, BrigadeRole, bool), crate::codex_model::Resolved)> = Vec::new();
     let mut opens = Vec::with_capacity(waiting.len());
     // One creation per member. [`creation_still_wanted`] does not count the
     // creation's own placeholder key, so two held creations of one member (a
@@ -11699,11 +11721,11 @@ fn update_codex_catalog_read(
         if let Cmd::OpenEmbedded { model, .. } = &mut open
             && let Some(requested) = model.take()
         {
-            let asked = (requested, held_creation_role(&creation));
+            let asked = (requested, held_creation_role(&creation), creation.built_in);
             let at = match resolved.iter().position(|(asked_of, _)| *asked_of == asked) {
                 Some(at) => at,
                 None => {
-                    let answer = crate::codex_model::resolve(&asked.0, &result, asked.1);
+                    let answer = crate::codex_model::resolve(&asked.0, &result, asked.1, asked.2);
                     resolved.push((asked, answer));
                     resolved.len() - 1
                 }
@@ -14591,6 +14613,7 @@ fn update_planner_observed(
     // launch flags instead. The model and the effort are each product's own words.
     let model = brigade.planner_model_for(agent).map(str::to_string);
     let held = agent == AgentKind::Codex && model.is_some();
+    let built_in = brigade.built_in_codex_model(BrigadeRole::Planner) == model.as_deref();
     let open = Cmd::OpenEmbedded {
         key,
         target: SessionToOpen {
@@ -14617,7 +14640,7 @@ fn update_planner_observed(
     // A Codex model may be a family word, which has to meet the catalog before it
     // can be passed, as a Goinkyo's does ([`update_goinkyo_awaiting_spawn`]).
     if held {
-        return hold_for_catalog(state, open);
+        return hold_for_catalog(state, open, built_in);
     }
     vec![open]
 }
@@ -15116,6 +15139,7 @@ fn update_goinkyo_awaiting_spawn(
     };
     let model = brigade.goinkyo_model_for(agent).map(str::to_string);
     let held = agent == AgentKind::Codex && model.is_some();
+    let built_in = brigade.built_in_codex_model(BrigadeRole::Goinkyo) == model.as_deref();
     let open = Cmd::OpenEmbedded {
         key,
         target: SessionToOpen {
@@ -15141,7 +15165,7 @@ fn update_goinkyo_awaiting_spawn(
     // the same round, the same answer. The one-shot guard and the placeholder
     // key's maps were written above, so nothing opens a second one meanwhile.
     if held {
-        return hold_for_catalog(state, open);
+        return hold_for_catalog(state, open, built_in);
     }
     vec![open]
 }
@@ -30054,11 +30078,18 @@ mod tests {
     fn a_codex_goinkyo_opens_as_codex_with_the_first_prompt_and_none_of_the_claude_settings() {
         let mut state = EmporiumState::new(PrefixKey::default());
         let mut app = app_with(vec![]);
-        // Every Claude setting at a value a Codex launch must not receive.
+        // Every Claude setting at a value a Codex launch must not receive. The
+        // Codex keys are `""`, "nothing specified", so that the open is not held
+        // for the catalog (its built-in is `sol` / `xhigh`).
         let brigade = BrigadeConfig {
             goinkyo_agent: GoinkyoAgentSetting::Codex,
             goinkyo_model: "opus".to_string(),
             goinkyo_effort: "xhigh".to_string(),
+            codex: crate::config::CodexBrigadeConfig {
+                goinkyo_model: Some(String::new()),
+                goinkyo_effort: Some(String::new()),
+                ..Default::default()
+            },
             ..BrigadeConfig::default()
         };
         assert!(brigade.goinkyo_permission_mode().is_some());
@@ -30168,8 +30199,13 @@ mod tests {
     fn goinkyo_spawn_under(setting: GoinkyoAgentSetting, event: Event) -> AgentKind {
         let mut state = EmporiumState::new(PrefixKey::default());
         let mut app = app_with(vec![]);
+        // `""` for Codex's keys: the open is not held for the catalog.
         let brigade = BrigadeConfig {
             goinkyo_agent: setting,
+            codex: crate::config::CodexBrigadeConfig {
+                goinkyo_model: Some(String::new()),
+                ..Default::default()
+            },
             ..BrigadeConfig::default()
         };
         let cmds = update(&mut state, &mut app, &brigade, event, test_instant());

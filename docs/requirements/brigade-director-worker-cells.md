@@ -916,8 +916,8 @@ pub struct ClaudeBrigadeConfig {    // [brigade.claude]; every field Option<Stri
 pub struct CodexBrigadeConfig {     // [brigade.codex]; every field Option<String>
     pub worker_model: Option<String>,       // -m for a NEW Codex Worker only, a slug or a family word; "" = no flag; built-in "terra"
     pub worker_effort: Option<String>,      // -c model_reasoning_effort for a NEW Codex Worker only; "" = no flag; built-in "high"
-    pub goinkyo_model: Option<String>,      // -m for a NEW Codex Goinkyo only, a slug or a family word; "" = no flag; built-in "" (no legacy key)
-    pub goinkyo_effort: Option<String>,     // -c model_reasoning_effort for a NEW Codex Goinkyo only; "" = no flag; built-in "" (no legacy key)
+    pub goinkyo_model: Option<String>,      // -m for a NEW Codex Goinkyo only, a slug or a family word; "" = no flag; built-in "sol" (no legacy key)
+    pub goinkyo_effort: Option<String>,     // -c model_reasoning_effort for a NEW Codex Goinkyo only; "" = no flag; built-in "xhigh" (no legacy key)
 }
 ```
 
@@ -975,11 +975,13 @@ and effort settings come in pairs per product, `worker_model`/`worker_effort` un
 two products don't share a model namespace or an effort vocabulary: one shared field
 could never default sensibly for both at once. A key absent from
 the file is banto's built-in for that key alone (the built-ins name no version:
-`sonnet`/`high`, `terra`/`high`, and the Goinkyo's `opus`/`xhigh`); every model and
+Claude Worker `sonnet`/`high`, Codex Worker `terra`/`high`, Claude Goinkyo and
+Planner `opus`/`xhigh`, and Codex Goinkyo and Planner `sol`/`xhigh`); every model and
 effort value is trimmed (`config::flag_value`, the one rule for the file, the
 built-ins, the picker, either product's Worker and the Goinkyo alike): empty or only
 spaces passes no flag, so a new member starts on the operator's own default for that
-product, and anything else is passed as the trimmed text, unvalidated.
+product. Other values are trimmed and unvalidated; Codex model family words meet
+the catalog before launch (**A Codex model as a family word.**).
 
 `worker_permission_mode` defaults to `"auto"`, same flag and same rationale
 as `goinkyo_permission_mode` above — a Worker's own operator is no more
@@ -1130,9 +1132,12 @@ what happened:
    catalog `priority`, then the slug itself; a model the catalog hides never wins a
    family match, though it can still be asked for by its exact slug. The status says
    `codex worker: terra → gpt-6.1-terra`.
-4. Nothing matches: passed as given, since the operator may know a slug this binary's catalog
-   lacks, and the API then decides. The status says `codex worker: "X" is not in
-   Codex's model list — passed as given`.
+4. Nothing matches: an operator-supplied value is passed as given, since the operator may
+   know a slug this binary's catalog lacks, and the API then decides. A built-in family
+   word is not passed, so Codex uses its own default model. For a Worker, if the product's
+   `worker_model` key is absent, a picker or profile value spelled like the built-in is
+   treated as built-in too. The status says `codex <role>: built-in "<word>" is not in
+   Codex's model list — no -m: Codex uses its own default model`.
 5. The catalog could not be read (no Codex found, a non-zero exit, a timeout, output
    that is not a catalog, or no answer within 15 s). A request holding a digit is
    taken for a slug and passed as it is (`codex worker: could not read Codex's model
@@ -1517,9 +1522,10 @@ product (store and title tests with a Codex row; not checked on a live Codex Pla
   effort go to a new Planner only (**Model and effort: only when a session is created.**);
   permission mode and tools are on the command line of every launch, a resume included, so
   an edit reaches an existing Planner at its next launch.
-- `[brigade.codex] planner_model` and `planner_effort` default to empty, which is Codex's
-  own, and go to a new Planner only; a model slug or family word meets the installed
-  Codex's catalog as a Worker's does (**A Codex model as a family word.**). Codex has no
+- `[brigade.codex] planner_model` and `planner_effort` default to `sol` and `xhigh`;
+  an empty value passes no flag. They go to a new Planner only; a model slug or family
+  word meets the installed Codex's catalog as a Worker's does (**A Codex model as a family
+  word.**). Codex has no
   tool-list key: its Planner keeps its shell, web search and apps. The Planner has no flat
   spelling of any key (**Product tables.**).
 - `[brigade] planner_agent = "inherit" | "claude" | "codex"` (default `inherit`: the

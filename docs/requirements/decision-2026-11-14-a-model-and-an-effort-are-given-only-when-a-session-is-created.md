@@ -23,6 +23,7 @@ cited from elsewhere; they stay.
    setting for it. *Why:* a version written into the built-ins goes stale, as a
    pinned Codex slug did when the next release of its family came out. Behaviour:
    the same "Brigade" paragraph as item 1.
+   *Update (2026-12-06):* Codex Goinkyo and Planner built-ins are `sol` / `xhigh`; see [the Codex defaults decision](decision-2026-12-06-codex-goinkyo-and-planner-defaults.md).
 4. **A Codex model may be given as a family word,** and banto resolves it to the
    newest slug of that family when the member is created. *Why:* Codex has no alias
    or "latest" for `-m`, so without this a family could only be named by a version.

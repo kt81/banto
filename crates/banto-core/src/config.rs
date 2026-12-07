@@ -527,7 +527,9 @@ pub struct ClaudeBrigadeConfig {
 
 /// `[brigade.codex]`: the settings that only mean something to Codex. Resolved
 /// like [`ClaudeBrigadeConfig`]'s, except that its Goinkyo and Planner keys have
-/// no legacy flat spelling, so their built-in is the empty string.
+/// no legacy flat spelling, so their built-in is a constant
+/// ([`CODEX_BUILT_IN_MODEL`], [`CODEX_BUILT_IN_EFFORT`]) read where the key is
+/// unset.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct CodexBrigadeConfig {
@@ -550,24 +552,31 @@ pub struct CodexBrigadeConfig {
     /// Codex's source at tag `rust-v0.168.0`, not measured by running it).
     pub worker_effort: Option<String>,
     /// The model a Codex Goinkyo launches with when its session is first
-    /// created. Built-in empty: no `-m`, so it starts on the operator's own Codex
-    /// default, which is what a Goinkyo asked for in Codex has run on since
-    /// `goinkyo_agent` existed. A slug or a family word, like
-    /// [`Self::worker_model`], and held back for the catalog the same way
-    /// (`crate::codex_model`). Creation only, never on a resume, for the reason
+    /// created. Built-in `sol`: the operator's own Codex default is one line in
+    /// `~/.codex/config.toml` that `/model` in any Codex pane rewrites (read in
+    /// Codex's source at tag `rust-v0.168.0`, not measured), so a
+    /// Goinkyo left on it ran on whatever the last pane picked. A slug or a family
+    /// word, like [`Self::worker_model`], and held back for the catalog the same
+    /// way (`crate::codex_model`); a catalog that was read and lacks the built-in
+    /// word launches with no `-m` instead of passing it. An empty string passes no
+    /// `-m` at all. Creation only, never on a resume, for the reason
     /// [`Self::worker_effort`] gives. Not validated.
     pub goinkyo_model: Option<String>,
     /// `-c model_reasoning_effort="<level>"` a Codex Goinkyo launches with when
-    /// its session is first created. Built-in empty: nothing is passed. Creation
-    /// only, for the reason [`Self::worker_effort`] gives. Not validated.
+    /// its session is first created. Built-in `xhigh`, above Codex's own default
+    /// and below its highest, as a Claude Goinkyo's is; an empty string passes
+    /// nothing. Creation only, for the reason [`Self::worker_effort`] gives. Not
+    /// validated.
     pub goinkyo_effort: Option<String>,
     /// The model a Codex Planner launches with when its session is first
-    /// created. Built-in empty, as the Goinkyo's is: no `-m`, so it starts on the
-    /// operator's own Codex default. A slug or a family word, held back for the
-    /// catalog like [`Self::goinkyo_model`]. Creation only. Not validated.
+    /// created. Built-in `sol`, as the Goinkyo's is and for its reason, held back
+    /// for the catalog and dropped the same way when the catalog lacks it
+    /// ([`Self::goinkyo_model`]). An empty string passes no `-m`. Creation only.
+    /// Not validated.
     pub planner_model: Option<String>,
     /// `-c model_reasoning_effort="<level>"` a Codex Planner launches with when
-    /// its session is first created. Built-in empty. Creation only. Not validated.
+    /// its session is first created. Built-in `xhigh`; an empty string passes
+    /// nothing. Creation only. Not validated.
     pub planner_effort: Option<String>,
 }
 
@@ -1073,6 +1082,20 @@ what a Worker could not learn by reading the code. Leave out the steps a Worker 
 can work out. If it will not fit, say so to the operator before you write: you \
 hold one Plan, and a second is opened after this one closes.";
 
+/// The family word a Codex Worker's model is when the operator wrote none. A
+/// family, never a slug with a version, so that it follows the installed Codex's
+/// own catalog (`crate::codex_model`).
+pub const CODEX_BUILT_IN_WORKER_MODEL: &str = "terra";
+
+/// What a Codex Goinkyo and a Codex Planner are created with when the operator
+/// wrote none: the family listed first in `codex debug models --bundled` on the
+/// day it was chosen (2026-12-06), and an effort above that family's default
+/// (`low`) and below the highest it offers, as `opus` / `xhigh` is for Claude.
+/// A family word, never a slug with a version. `""` in `[brigade.codex]` takes
+/// either back to "pass nothing".
+pub const CODEX_BUILT_IN_MODEL: &str = "sol";
+pub const CODEX_BUILT_IN_EFFORT: &str = "xhigh";
+
 impl Default for BrigadeConfig {
     fn default() -> Self {
         Self {
@@ -1082,7 +1105,7 @@ impl Default for BrigadeConfig {
             worker_model: "sonnet".to_string(),
             worker_effort: "high".to_string(),
             worker_autocompact: "250000".to_string(),
-            worker_model_codex: "terra".to_string(),
+            worker_model_codex: CODEX_BUILT_IN_WORKER_MODEL.to_string(),
             worker_effort_codex: "high".to_string(),
             worker_agent: WorkerAgentSetting::default(),
             worker_permission_mode: "auto".to_string(),
@@ -1473,14 +1496,18 @@ impl BrigadeConfig {
     /// The model a Goinkyo running `agent` is created with, or `None` for "pass
     /// no model flag". Claude's is `[brigade.claude] goinkyo_model`, else its
     /// legacy flat key, else `opus`; Codex's is `[brigade.codex] goinkyo_model`,
-    /// else nothing (a Codex Goinkyo has no legacy key and no built-in). Never
+    /// else [`CODEX_BUILT_IN_MODEL`] (a Codex Goinkyo has no legacy key). Never
     /// the other product's: a model word means nothing to the other binary.
     pub fn goinkyo_model_for(&self, agent: AgentKind) -> Option<&str> {
         let raw = match agent {
             AgentKind::ClaudeCode => {
                 table_then_legacy(&self.claude.goinkyo_model, &self.goinkyo_model)
             }
-            AgentKind::Codex => self.codex.goinkyo_model.as_deref().unwrap_or(""),
+            AgentKind::Codex => self
+                .codex
+                .goinkyo_model
+                .as_deref()
+                .unwrap_or(CODEX_BUILT_IN_MODEL),
         };
         flag_value(raw)
     }
@@ -1492,7 +1519,11 @@ impl BrigadeConfig {
             AgentKind::ClaudeCode => {
                 table_then_legacy(&self.claude.goinkyo_effort, &self.goinkyo_effort)
             }
-            AgentKind::Codex => self.codex.goinkyo_effort.as_deref().unwrap_or(""),
+            AgentKind::Codex => self
+                .codex
+                .goinkyo_effort
+                .as_deref()
+                .unwrap_or(CODEX_BUILT_IN_EFFORT),
         };
         flag_value(raw)
     }
@@ -1519,25 +1550,64 @@ impl BrigadeConfig {
 
     /// The model a Planner running `agent` is created with. Claude's is
     /// `[brigade.claude] planner_model`, else `opus`; Codex's is `[brigade.codex]
-    /// planner_model`, else nothing (no `-m`, the operator's own default), as a
-    /// Codex Goinkyo's is. `None` for the empty-string escape hatch. A new key has
-    /// no legacy spelling to fall back on, so the built-in lives here. Never the
-    /// other product's: a model word means nothing to the other binary.
+    /// planner_model`, else [`CODEX_BUILT_IN_MODEL`], as a Codex Goinkyo's is.
+    /// `None` for the empty-string escape hatch. A new key has no legacy spelling
+    /// to fall back on, so the built-in lives here. Never the other product's: a
+    /// model word means nothing to the other binary.
     pub fn planner_model_for(&self, agent: AgentKind) -> Option<&str> {
         flag_value(match agent {
             AgentKind::ClaudeCode => self.claude.planner_model.as_deref().unwrap_or("opus"),
-            AgentKind::Codex => self.codex.planner_model.as_deref().unwrap_or(""),
+            AgentKind::Codex => self
+                .codex
+                .planner_model
+                .as_deref()
+                .unwrap_or(CODEX_BUILT_IN_MODEL),
         })
     }
 
     /// The effort a Planner running `agent` is created with, read like
     /// [`Self::planner_model_for`]: Claude's `[brigade.claude] planner_effort`, else
-    /// `xhigh`; Codex's `[brigade.codex] planner_effort`, else nothing.
+    /// `xhigh`; Codex's `[brigade.codex] planner_effort`, else
+    /// [`CODEX_BUILT_IN_EFFORT`].
     pub fn planner_effort_for(&self, agent: AgentKind) -> Option<&str> {
         flag_value(match agent {
             AgentKind::ClaudeCode => self.claude.planner_effort.as_deref().unwrap_or("xhigh"),
-            AgentKind::Codex => self.codex.planner_effort.as_deref().unwrap_or(""),
+            AgentKind::Codex => self
+                .codex
+                .planner_effort
+                .as_deref()
+                .unwrap_or(CODEX_BUILT_IN_EFFORT),
         })
+    }
+
+    /// The family word banto itself would give `role`'s Codex model, when the
+    /// operator wrote none; `None` when they did (an empty string included), or
+    /// for a role with no such word. Asked of the word a creation is about to
+    /// pass: one that equals it is banto's own, and a catalog that lacks it must
+    /// not turn it into a launch that fails ([`crate::codex_model::resolve`]).
+    ///
+    /// Compared by value, not tracked from the config to the launch: a Worker's
+    /// model travels through the store, a profile and a picker before it reaches
+    /// the launch, and a word the operator typed that happens to be the built-in
+    /// one reads as banto's. The cost is that such a word, absent from the
+    /// catalog, passes no `-m` where the operator's would have passed it.
+    pub fn built_in_codex_model(&self, role: BrigadeRole) -> Option<&'static str> {
+        match role {
+            BrigadeRole::Worker => (self.codex.worker_model.is_none()
+                && !self.legacy_keys.contains(&"worker_model_codex"))
+            .then_some(CODEX_BUILT_IN_WORKER_MODEL),
+            BrigadeRole::Goinkyo => self
+                .codex
+                .goinkyo_model
+                .is_none()
+                .then_some(CODEX_BUILT_IN_MODEL),
+            BrigadeRole::Planner => self
+                .codex
+                .planner_model
+                .is_none()
+                .then_some(CODEX_BUILT_IN_MODEL),
+            BrigadeRole::Director => None,
+        }
     }
 
     /// The permission mode a Planner launches with: `[brigade.claude]
@@ -3526,15 +3596,18 @@ data_dir = \"C:/synthetic/banto-data\"
         let c = parse("[brigade.claude]\nplanner_model = \"haiku\"\n").brigade;
         assert_eq!(c.goinkyo_model(), Some("opus"));
         let c = parse("[brigade.codex]\nplanner_model = \"terra\"\n").brigade;
-        assert_eq!(c.goinkyo_model_for(AgentKind::Codex), None);
+        assert_eq!(
+            c.goinkyo_model_for(AgentKind::Codex),
+            Some(CODEX_BUILT_IN_MODEL)
+        );
     }
 
     #[test]
-    fn a_codex_planner_reads_its_own_keys_and_has_no_built_in_model_or_effort() {
+    fn a_codex_planner_reads_its_own_keys_and_has_the_goinkyos_built_in() {
         use AgentKind::{ClaudeCode as Claude, Codex};
         let built_in = BrigadeConfig::default();
-        assert_eq!(built_in.planner_model_for(Codex), None);
-        assert_eq!(built_in.planner_effort_for(Codex), None);
+        assert_eq!(built_in.planner_model_for(Codex), Some("sol"));
+        assert_eq!(built_in.planner_effort_for(Codex), Some("xhigh"));
 
         let both = parse(
             "[brigade.claude]\nplanner_model = \"haiku\"\nplanner_effort = \"low\"\n\
@@ -3547,6 +3620,7 @@ data_dir = \"C:/synthetic/banto-data\"
         assert_eq!(both.planner_model_for(Claude), Some("haiku"));
         assert_eq!(both.planner_effort_for(Claude), Some("low"));
 
+        // `""` is still "nothing specified": Codex's own default, not the built-in.
         let empty = parse("[brigade.codex]\nplanner_model = \"\"\nplanner_effort = \"\"\n").brigade;
         assert_eq!(empty.planner_model_for(Codex), None);
         assert_eq!(empty.planner_effort_for(Codex), None);
@@ -3763,11 +3837,11 @@ data_dir = \"C:/synthetic/banto-data\"
     }
 
     #[test]
-    fn a_codex_goinkyo_has_its_own_model_and_effort_and_no_built_in() {
+    fn a_codex_goinkyo_has_its_own_model_and_effort_and_its_own_built_in() {
         use AgentKind::{ClaudeCode, Codex};
         let built_in = BrigadeConfig::default();
-        assert_eq!(built_in.goinkyo_model_for(Codex), None);
-        assert_eq!(built_in.goinkyo_effort_for(Codex), None);
+        assert_eq!(built_in.goinkyo_model_for(Codex), Some("sol"));
+        assert_eq!(built_in.goinkyo_effort_for(Codex), Some("xhigh"));
         // The Claude Goinkyo's built-ins are what they were.
         assert_eq!(built_in.goinkyo_model_for(ClaudeCode), Some("opus"));
         assert_eq!(built_in.goinkyo_effort_for(ClaudeCode), Some("xhigh"));
@@ -3801,9 +3875,45 @@ data_dir = \"C:/synthetic/banto-data\"
         let brigade = &config.brigade;
         assert_eq!(brigade.goinkyo_model_for(ClaudeCode), Some("l-gm"));
         assert_eq!(brigade.goinkyo_effort_for(ClaudeCode), Some("low"));
-        assert_eq!(brigade.goinkyo_model_for(Codex), None);
-        assert_eq!(brigade.goinkyo_effort_for(Codex), None);
+        // No legacy spelling reaches Codex's: the built-in stands.
+        assert_eq!(brigade.goinkyo_model_for(Codex), Some("sol"));
+        assert_eq!(brigade.goinkyo_effort_for(Codex), Some("xhigh"));
         assert!(brigade.codex.goinkyo_model.is_none() && brigade.codex.goinkyo_effort.is_none());
+    }
+
+    #[test]
+    fn the_codex_built_in_is_bantos_own_only_where_the_operator_wrote_nothing() {
+        use BrigadeRole::{Director, Goinkyo, Planner, Worker};
+        let built_in = BrigadeConfig::default();
+        assert_eq!(built_in.built_in_codex_model(Worker), Some("terra"));
+        assert_eq!(built_in.built_in_codex_model(Goinkyo), Some("sol"));
+        assert_eq!(built_in.built_in_codex_model(Planner), Some("sol"));
+        assert_eq!(built_in.built_in_codex_model(Director), None);
+
+        // A key the operator wrote is theirs, whatever its value, an empty
+        // string and the built-in's own spelling included.
+        let written = parse(
+            "[brigade.codex]\nworker_model = \"terra\"\ngoinkyo_model = \"sol\"\n\
+             planner_model = \"\"\n",
+        )
+        .brigade;
+        for role in [Worker, Goinkyo, Planner] {
+            assert_eq!(written.built_in_codex_model(role), None, "{role:?}");
+        }
+        // Each role on its own.
+        let partly = parse("[brigade.codex]\ngoinkyo_model = \"luna\"\n").brigade;
+        assert_eq!(partly.built_in_codex_model(Goinkyo), None);
+        assert_eq!(partly.built_in_codex_model(Planner), Some("sol"));
+        assert_eq!(partly.built_in_codex_model(Worker), Some("terra"));
+    }
+
+    #[test]
+    fn a_legacy_codex_worker_model_the_operator_wrote_is_not_the_built_in() {
+        // The flat key's value is `terra` either way; only the keys the file
+        // wrote (`legacy_keys`, filled by the loader) say that this one was written.
+        let mut brigade = BrigadeConfig::default();
+        brigade.legacy_keys.push("worker_model_codex");
+        assert_eq!(brigade.built_in_codex_model(BrigadeRole::Worker), None);
     }
 
     #[test]
