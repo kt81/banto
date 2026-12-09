@@ -431,6 +431,20 @@ be typed in either spelling there.
   single match) is one pure function, `path_completion::tab_completion`, so a
   shell-style cycling can replace it without touching the state or the edge.
 
+- **Which product starts.** The dialog's agent key cycles through the products the
+  `agents` setting enables and whose sessions this machine can list: Claude Code,
+  Codex, then agy, in that order, so `agents = "codex"` offers Codex alone and agy
+  appears on Windows only. A product the operator turned off, or one whose sessions
+  could never be listed afterwards (a tile the operator could not find again), is not
+  offered. The dialog starts on the first of them. This narrows Claude Code and Codex
+  too; before it they were always offered. When nothing is left (`agents = "agy"`
+  where agy cannot be listed) Claude Code and Codex are offered ("The `agents` setting").
+- **agy.** A new agy session starts as the bare `agy` in the directory chosen, with the
+  same environment as a resumed one, and does not start when that directory is gone. agy
+  makes no conversation until its first prompt and does not report its id, so the pane
+  stays a "new session" tile until banto finds the conversation ("The `agents` setting",
+  "agy").
+
 The box is at most 20 rows by 80 columns, and the list scrolls to keep the
 highlighted row visible.
 

@@ -750,6 +750,7 @@ mod tests {
             db_path,
             claude_home: None,
             codex_home: None,
+            gemini_home: None,
             data_dir: None,
         }
     }
@@ -769,6 +770,17 @@ mod tests {
         resolved.db_path = Some(dir.path().join("banto.db"));
         drop(Store::open(resolved.db_path.as_ref().unwrap()).unwrap());
         assert!(open_store_leniently(&resolved).is_some());
+    }
+
+    #[test]
+    fn a_database_path_inside_agys_home_means_no_store_either() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".gemini");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut resolved = resolved_with_db(Some(home.join("banto.db")));
+        resolved.gemini_home = Some(home.clone());
+        assert!(open_store_leniently(&resolved).is_none());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
     }
 
     #[test]

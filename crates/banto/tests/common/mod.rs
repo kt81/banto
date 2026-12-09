@@ -1,6 +1,6 @@
 //! What the binary tests of the ledger commands (`list --json`, `archive`,
-//! `unarchive`) share: a synthetic world of homes, config and data directory, and
-//! the banto binary run against it. Synthetic data only.
+//! `unarchive`) share: a synthetic world of homes and data directory, and the
+//! banto binary run against it. Synthetic data only.
 
 // Each test crate that includes this module uses some of it.
 #![allow(dead_code)]
@@ -29,8 +29,11 @@ pub struct World {
     _dir: tempfile::TempDir,
     pub claude: PathBuf,
     pub codex: PathBuf,
+    /// agy's home (`~/.gemini`). It has no variable, and the home directory the
+    /// binary would derive it from is not something a test can move on every
+    /// OS, so it is handed over like the other two.
+    pub gemini: PathBuf,
     pub data: PathBuf,
-    pub config: PathBuf,
 }
 
 impl World {
@@ -40,14 +43,13 @@ impl World {
         let world = World {
             claude: root.join("claude"),
             codex: root.join("codex"),
+            gemini: root.join("gemini"),
             data: root.join("data"),
-            config: root.join("config.toml"),
             _dir: dir,
         };
         std::fs::create_dir_all(world.claude.join("projects").join("proj")).unwrap();
         std::fs::create_dir_all(&world.codex).unwrap();
         std::fs::create_dir_all(&world.data).unwrap();
-        std::fs::write(&world.config, "").unwrap();
         world
     }
 
@@ -64,13 +66,45 @@ impl World {
         std::fs::write(path, records).unwrap();
     }
 
-    /// banto with this world's config and homes, and no data directory yet.
+    /// agy's index with one listable conversation, `id`.
+    pub fn agy_conversation(&self, id: &str) {
+        let dir = self.gemini.join("antigravity-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = rusqlite::Connection::open(dir.join("conversation_summaries.db")).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, \
+             preview TEXT, step_count INTEGER, last_modified_time TEXT, workspace_uris TEXT, \
+             parent_conversation_id TEXT, nesting_depth INTEGER);
+             INSERT INTO conversation_summaries VALUES \
+             ('{id}', 'Agy title', 'hi', 3, '2026-12-08 01:02:03.1234567+00:00', '[]', NULL, 0);"
+        ))
+        .unwrap();
+    }
+
+    /// agy's index as a file that is not a database: the product cannot be read.
+    pub fn agy_index_unreadable(&self) {
+        let dir = self.gemini.join("antigravity-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("conversation_summaries.db"),
+            "this is not a database",
+        )
+        .unwrap();
+    }
+
+    /// banto with this world's homes, no config file and no data directory yet.
+    /// The homes are the hand-off flags a parent banto passes its children: a
+    /// process that finds its own would read the operator's real ones, agy's
+    /// included.
     pub fn command(&self) -> Command {
         let mut cmd = isolated_command();
-        cmd.arg("--config")
-            .arg(&self.config)
-            .env("CLAUDE_CONFIG_DIR", &self.claude)
-            .env("CODEX_HOME", &self.codex);
+        cmd.arg("--parent-no-config")
+            .arg("--claude-home")
+            .arg(&self.claude)
+            .arg("--codex-home")
+            .arg(&self.codex)
+            .arg("--gemini-home")
+            .arg(&self.gemini);
         cmd
     }
 

@@ -203,7 +203,10 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::Spawned { .. } => "Spawned",
         Event::SpawnFailed { .. } => "SpawnFailed",
         Event::RowsLoaded { .. } => "RowsLoaded",
+        Event::ProductsUnreadable { .. } => "ProductsUnreadable",
         Event::DiscoveryResult { .. } => "DiscoveryResult",
+        Event::AgyIndexRead { .. } => "AgyIndexRead",
+        Event::AgyIndexUnreadable { .. } => "AgyIndexUnreadable",
         Event::ClaudeWorkerDirectoryUntrusted { .. } => "ClaudeWorkerDirectoryUntrusted",
         Event::ArchiveDone { .. } => "ArchiveDone",
         Event::UnarchiveDone { .. } => "UnarchiveDone",
@@ -256,7 +259,10 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::NewSessionCwdChecked { .. }
         | Event::NewSessionDirsListed { .. }
         | Event::RowsLoaded { .. }
+        | Event::ProductsUnreadable { .. }
         | Event::DiscoveryResult { .. }
+        | Event::AgyIndexRead { .. }
+        | Event::AgyIndexUnreadable { .. }
         | Event::ClaudeWorkerDirectoryUntrusted { .. }
         | Event::ArchiveDone { .. }
         | Event::UnarchiveDone { .. }
@@ -335,6 +341,17 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
                 .word("refusal", refusal.as_word())
                 .os_error(*os_error),
         ],
+        // Counts only. What the rows held is what the pane's folder was.
+        Event::AgyIndexRead { panes, rows, ids } => vec![
+            Line::new("AgyIndexRead")
+                .num("panes", panes.len())
+                .num("rows", rows.len())
+                .num("ids", ids.len())
+                .num("open", rows.iter().filter(|row| row.open).count()),
+        ],
+        Event::AgyIndexUnreadable { panes } => {
+            vec![Line::new("AgyIndexUnreadable").num("panes", panes.len())]
+        }
         Event::DiscoveryResult {
             key,
             session_id,
@@ -448,6 +465,7 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::NewSessionCwdChecked { .. }
         | Event::NewSessionDirsListed { .. }
         | Event::RowsLoaded { .. }
+        | Event::ProductsUnreadable { .. }
         | Event::ClaudeWorkerDirectoryUntrusted { .. }
         | Event::ArchiveDone { .. }
         | Event::UnarchiveDone { .. }

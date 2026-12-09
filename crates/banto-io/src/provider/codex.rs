@@ -173,6 +173,53 @@ fn record_session_name(line: &[u8], names: &mut HashMap<String, String>) {
     }
 }
 
+/// Whether `threads` is on disk, from the answer of a stat: `Ok(false)` only for
+/// "not found", which is a Codex that has never run. Any other failure is the
+/// database being there and out of reach, and is returned so the caller can say
+/// so instead of listing nothing as if it were empty.
+fn threads_db_is_present(stat: std::io::Result<fs::Metadata>) -> std::io::Result<bool> {
+    match stat {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a row's failure is about that row's own cells: a value that is not of
+/// the type the query reads it as. Such a row is skipped (`AGENTS.md`, invariant
+/// 3). Everything else, a failed step above all (corruption, an I/O error, the
+/// database locked mid-scan), says the scan itself did not finish, and a list cut
+/// short by it must not pass for the whole one.
+///
+/// `InvalidColumnIndex`, `InvalidColumnName` and the like are left on the failing
+/// side: the query is fixed, so they could only mean a schema that is not the one
+/// it was written for, which fails every row alike and is not a row to skip.
+fn is_a_bad_cell(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+            | rusqlite::Error::Utf8Error(..)
+            | rusqlite::Error::InvalidColumnType(..)
+    )
+}
+
+/// The rows a scan gave, without the ones whose own cells were unreadable; the
+/// first failure of any other kind ends the scan as an error.
+fn kept_rows<T>(
+    rows: impl Iterator<Item = rusqlite::Result<T>>,
+) -> Result<Vec<T>, rusqlite::Error> {
+    let mut kept = Vec::new();
+    for row in rows {
+        match row {
+            Ok(row) => kept.push(row),
+            Err(error) if is_a_bad_cell(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(kept)
+}
+
 impl SessionProvider for CodexProvider {
     fn name(&self) -> AgentKind {
         AgentKind::Codex
@@ -180,7 +227,9 @@ impl SessionProvider for CodexProvider {
 
     fn discover(&self) -> Result<Vec<SessionMeta>, ProviderError> {
         let db_path = self.codex_home.threads_db_path();
-        if !db_path.exists() {
+        // Only "no such file" is Codex never having run. A database that cannot
+        // be stat-ed (no permission on the directory, say) is there and unread.
+        if !threads_db_is_present(fs::metadata(&db_path))? {
             return Ok(Vec::new());
         }
         let conn = open_read_only(&db_path)?;
@@ -209,10 +258,8 @@ impl SessionProvider for CodexProvider {
         })?;
 
         let names = session_names(&self.codex_home);
-        let sessions = rows
-            // A row whose column types don't match the query (corrupt or
-            // unexpectedly-shaped) is skipped, not fatal to the whole scan.
-            .flatten()
+        let sessions = kept_rows(rows)?
+            .into_iter()
             .filter_map(
                 |(
                     id,
@@ -508,6 +555,52 @@ mod tests {
         } else {
             std::mem::forget(conn);
         }
+    }
+
+    #[test]
+    fn only_a_missing_file_is_a_codex_that_never_ran() {
+        use std::io::{Error, ErrorKind};
+        assert!(!threads_db_is_present(Err(Error::from(ErrorKind::NotFound))).unwrap());
+        let denied = threads_db_is_present(Err(Error::from(ErrorKind::PermissionDenied)));
+        assert_eq!(denied.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_failed_step_ends_the_scan_but_a_bad_cell_only_skips_its_row() {
+        use rusqlite::types::Type;
+        use rusqlite::{Error, ffi};
+        let bad_cell = || Error::InvalidColumnType(5, "updated_at_ms".into(), Type::Text);
+        let failed_step =
+            || Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_IOERR), Some("disk I/O".into()));
+        assert!(is_a_bad_cell(&bad_cell()));
+        assert!(!is_a_bad_cell(&failed_step()));
+        assert!(!is_a_bad_cell(&Error::InvalidColumnIndex(11)));
+
+        let skipped = kept_rows(vec![Ok(1), Err(bad_cell()), Ok(3)].into_iter());
+        assert_eq!(skipped.unwrap(), vec![1, 3]);
+        let cut_short = kept_rows(vec![Ok(1), Err(failed_step()), Ok(3)].into_iter());
+        assert!(matches!(cut_short, Err(Error::SqliteFailure(..))));
+    }
+
+    #[test]
+    fn discover_skips_a_row_whose_cell_has_the_wrong_type_and_lists_the_rest() {
+        let dir = TempDir::new().unwrap();
+        let home = codex_home(&dir);
+        let rollout = dir.path().join("rollout.jsonl");
+        fs::write(&rollout, "x").unwrap();
+        write_thread(&home, ThreadRow::new("good", &rollout), true);
+        let conn = Connection::open(home.threads_db_path()).unwrap();
+        // A text value in an integer cell the query reads as a number.
+        conn.execute(
+            "INSERT INTO threads (id, rollout_path, updated_at_ms) VALUES ('odd', 'r', 'soon')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let sessions = provider(&dir).discover().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, SessionId("good".to_string()));
     }
 
     #[test]

@@ -290,9 +290,10 @@ fn agent_label(row: &SessionRow) -> String {
 
 /// Each product's own accent, absolute rather than themed — see the module
 /// doc's "Colour" section for why identity is the one thing here that does
-/// not follow the reader's palette. Claude's orange and Codex's teal are
-/// each that product's own; they also happen to sit on opposite sides of
-/// the wheel, which is what keeps them apart at a glance in a mixed list.
+/// not follow the reader's palette. Claude's orange, Codex's teal and agy's
+/// blue are each that product's own; they also happen to sit on different
+/// sides of the wheel, which is what keeps them apart at a glance in a mixed
+/// list.
 ///
 /// Both stay off the activity dot's hues so the two coloured things in one
 /// row don't read as related.
@@ -300,6 +301,7 @@ pub fn agent_label_color(agent: AgentKind) -> Color {
     match agent {
         AgentKind::ClaudeCode => Color::Rgb(217, 119, 87),
         AgentKind::Codex => Color::Rgb(16, 163, 127),
+        AgentKind::Agy => Color::Rgb(66, 133, 244),
     }
 }
 
@@ -432,12 +434,15 @@ pub fn render_summary(frame: &mut Frame, app: &App, area: Rect, now: SystemTime)
 /// Build the summary panel's meta line: relative age, size, short id, and any
 /// markers (pinned/director/agent) that apply. Textual, not
 /// iconic, by design (the title line above carries the icons).
+///
+/// agy's rows have no size: they are rows of one shared index, not a file of
+/// their own, so the 0 they carry would read as an empty session.
 fn summary_meta(row: &SessionRow, pinned: bool, director: bool, now: SystemTime) -> String {
-    let mut parts = vec![
-        model::humanize_age(row.mtime, now),
-        model::humanize_size(row.size),
-        model::short_id(&row.id),
-    ];
+    let mut parts = vec![model::humanize_age(row.mtime, now)];
+    if row.agent != AgentKind::Agy {
+        parts.push(model::humanize_size(row.size));
+    }
+    parts.push(model::short_id(&row.id));
     if row.activity == Activity::Waiting {
         parts.push("waiting".to_string());
     }
@@ -1467,9 +1472,10 @@ mod tests {
     fn agent_label_color_differs_by_product_and_avoids_the_activity_dot() {
         let claude = agent_label_color(AgentKind::ClaudeCode);
         let codex = agent_label_color(AgentKind::Codex);
-        assert_ne!(
-            claude, codex,
-            "the two products should be visually distinguishable"
+        let agy = agent_label_color(AgentKind::Agy);
+        assert!(
+            claude != codex && claude != agy && codex != agy,
+            "the products should be visually distinguishable"
         );
 
         // The doc above claims these stay clear of the activity dot's own
@@ -1486,6 +1492,25 @@ mod tests {
         ] {
             assert_ne!(claude, dot, "agent label collides with an activity dot");
             assert_ne!(codex, dot, "agent label collides with an activity dot");
+            assert_ne!(agy, dot, "agent label collides with an activity dot");
         }
+    }
+
+    #[test]
+    fn the_summary_line_has_no_size_for_an_agy_row_and_keeps_it_for_the_others() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let claude = row("abcdef12-0000", "t", "/w", now);
+        let agy = SessionRow {
+            agent: AgentKind::Agy,
+            ..row("abcdef12-0000", "t", "/w", now)
+        };
+        let with = summary_meta(&claude, false, false, now);
+        let without = summary_meta(&agy, false, false, now);
+        assert!(with.contains(&model::humanize_size(claude.size)), "{with}");
+        assert!(
+            !without.contains(&model::humanize_size(agy.size)),
+            "{without}"
+        );
+        assert!(without.contains(&model::short_id(&agy.id)), "{without}");
     }
 }

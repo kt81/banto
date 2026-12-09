@@ -7427,6 +7427,24 @@ fn codex_row(id: &str) -> SessionRow {
     }
 }
 
+/// What agy sends (`docs/requirements/agy-data-sources-observed-2026-12-08.md`,
+/// "What a pane reports"): the same protocol under another `app`. `error` and
+/// `blocked` were not seen from agy; they are here because the core reads the
+/// protocol, not the product.
+const AGY_WORKING: &[u8] = b"\x1b]7501;state=working:app=antigravity\x07";
+const AGY_IDLE: &[u8] = b"\x1b]7501;state=idle:app=antigravity\x07";
+const AGY_DONE: &[u8] = b"\x1b]7501;state=done:app=antigravity\x07";
+const AGY_BLOCKED: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=permission\x07";
+const AGY_QUERY: &[u8] = b"\x1b]7501;?\x07";
+
+fn agy_row(id: &str) -> SessionRow {
+    SessionRow {
+        agent: crate::model::AgentKind::Agy,
+        cwd: Some(std::path::PathBuf::from("/work/agy")),
+        ..row_for(id)
+    }
+}
+
 fn said(
     state: &mut EmporiumState,
     app: &mut App,
@@ -7537,6 +7555,85 @@ fn where_the_report_and_the_rollout_disagree_the_report_wins() {
         Idle,
         "before the next sample"
     );
+}
+
+#[test]
+fn an_agy_pane_that_has_reported_decides_its_own_quiescence_whatever_the_sample_says() {
+    // agy has no live file and no rollout: the shell's sample of it is Unknown,
+    // and before this the relay and the quit question could not tell it from a
+    // pane nobody had read.
+    for (bytes, expected) in [
+        (AGY_IDLE, Idle),
+        (AGY_DONE, Idle),
+        (AGY_WORKING, NotIdle),
+        (AGY_BLOCKED, NotIdle),
+    ] {
+        for sampled in [Idle, NotIdle, Unknown] {
+            let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
+            said(&mut state, &mut app, &pane, bytes, at + SECOND);
+            sample(&mut state, &mut app, &[(&pane, sampled)], at + 2 * SECOND);
+            assert_eq!(
+                state.quiescence_of(&app, &pane),
+                expected,
+                "{} with a sample of {sampled:?}",
+                String::from_utf8_lossy(bytes).escape_debug()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_agy_pane_that_has_said_nothing_is_not_read_as_idle() {
+    let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
+    sample(&mut state, &mut app, &[(&pane, Unknown)], at + SECOND);
+    assert_eq!(state.quiescence_of(&app, &pane), Unknown);
+    assert_eq!(state.pane_word(&app, &pane), None, "nothing read, no word");
+    // agy asks what the terminal supports; banto does not answer, and the query
+    // is no report.
+    said(&mut state, &mut app, &pane, AGY_QUERY, at + 2 * SECOND);
+    assert_eq!(state.screens[&pane].reported_state(), None);
+    assert_eq!(state.quiescence_of(&app, &pane), Unknown);
+}
+
+#[test]
+fn an_agy_panes_tile_word_and_list_activity_follow_its_report() {
+    use crate::model::Activity::{Alive, Busy, Waiting};
+    for (bytes, word) in [
+        (AGY_WORKING, Some(Busy)),
+        (AGY_BLOCKED, Some(Waiting)),
+        (AGY_IDLE, Some(Alive)),
+        (AGY_DONE, Some(Alive)),
+    ] {
+        let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
+        said(&mut state, &mut app, &pane, bytes, at + SECOND);
+        assert_eq!(
+            state.pane_word(&app, &pane),
+            word,
+            "{}",
+            String::from_utf8_lossy(bytes).escape_debug()
+        );
+    }
+    // On the list the report is laid over the row, and goes with `clear`.
+    let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
+    for (bytes, expected) in [
+        (AGY_WORKING, Busy),
+        (AGY_BLOCKED, Waiting),
+        (REPORT_CLEAR, Alive),
+    ] {
+        said(&mut state, &mut app, &pane, bytes, at + 2 * SECOND);
+        assert_eq!(row_activity(&app, "ag"), expected);
+    }
+}
+
+#[test]
+fn an_agy_report_from_a_claude_pane_is_still_not_read() {
+    // The seam between products: reading agy's report must not have opened the
+    // door for a Claude pane.
+    let (mut state, mut app, pane, at) = solo_fixture(row_for("cl"));
+    said(&mut state, &mut app, &pane, AGY_WORKING, at + SECOND);
+    assert!(state.screens[&pane].reported_state().is_some(), "taken in");
+    assert_eq!(state.quiescence_of(&app, &pane), Idle);
+    assert!(!app.is_waiting_id("cl"));
 }
 
 #[test]

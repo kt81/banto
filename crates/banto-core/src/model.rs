@@ -27,14 +27,36 @@ impl fmt::Display for SessionId {
 pub enum AgentKind {
     ClaudeCode,
     Codex,
+    Agy,
 }
 
 impl AgentKind {
     /// Every agent product banto currently discovers, in display order —
     /// what an absent, empty, or `"all"` `agents` config setting resolves to
-    /// (see `config::resolve_agents`). [`Self::toggle`] already hardcodes
-    /// "exactly two"; update both the day a third provider lands.
-    pub const ALL: [AgentKind; 2] = [AgentKind::ClaudeCode, AgentKind::Codex];
+    /// (see `config::resolve_agents`).
+    pub const ALL: [AgentKind; 3] = [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy];
+
+    /// The products that can be members of a Brigade (Director, Worker,
+    /// Goinkyo, Planner), in display order. The one definition the config
+    /// check, the Worker picker and the refusal to form a Brigade from a row
+    /// all read; it is [`Self::joins_a_brigade`] over [`Self::ALL`].
+    pub fn brigade_members() -> impl Iterator<Item = AgentKind> {
+        Self::ALL
+            .into_iter()
+            .filter(|agent| agent.joins_a_brigade())
+    }
+
+    /// Whether this product can be a member of a Brigade. agy cannot: a member
+    /// is briefed and woken through an MCP server and a hook that banto gives
+    /// the pane at each launch, and agy takes neither per launch (its MCP
+    /// servers are global settings).
+    pub fn joins_a_brigade(self) -> bool {
+        match self {
+            AgentKind::ClaudeCode => true,
+            AgentKind::Codex => true,
+            AgentKind::Agy => false,
+        }
+    }
 
     /// Short product name for display (the row list's agent column, the
     /// new-session modal) — never abbreviated or iconified: no single emoji
@@ -45,6 +67,7 @@ impl AgentKind {
         match self {
             AgentKind::ClaudeCode => "Claude",
             AgentKind::Codex => "Codex",
+            AgentKind::Agy => "agy",
         }
     }
 
@@ -55,6 +78,7 @@ impl AgentKind {
         match self {
             AgentKind::ClaudeCode => "claude",
             AgentKind::Codex => "codex",
+            AgentKind::Agy => "agy",
         }
     }
 
@@ -64,16 +88,22 @@ impl AgentKind {
         match token {
             "claude" => Some(AgentKind::ClaudeCode),
             "codex" => Some(AgentKind::Codex),
+            "agy" => Some(AgentKind::Agy),
             _ => None,
         }
     }
 
-    /// The other product — the new-session modal's only choice, since there
-    /// are exactly two.
-    pub fn toggle(self) -> Self {
+    /// Whether a pane started fresh for this product cannot say which session
+    /// it is. banto finds the id afterwards by watching the product's logs, and
+    /// until it has, a second pane opened on a session of this product might
+    /// be that same session: a double resume (invariant 4), so the open is
+    /// refused while one is unresolved. Claude's live file names the pid it
+    /// belongs to, so a Claude pane is placed without guessing.
+    pub fn may_launch_unidentified(self) -> bool {
         match self {
-            AgentKind::ClaudeCode => AgentKind::Codex,
-            AgentKind::Codex => AgentKind::ClaudeCode,
+            AgentKind::ClaudeCode => false,
+            AgentKind::Codex => true,
+            AgentKind::Agy => false,
         }
     }
 }
@@ -89,6 +119,27 @@ mod agent_kind_tests {
         }
         assert_eq!(AgentKind::from_token("future-agent"), None);
     }
+
+    #[test]
+    fn only_claude_and_codex_join_a_brigade() {
+        assert_eq!(
+            AgentKind::brigade_members().collect::<Vec<_>>(),
+            [AgentKind::ClaudeCode, AgentKind::Codex]
+        );
+        assert!(!AgentKind::Agy.joins_a_brigade());
+        assert_eq!(AgentKind::Agy.label(), "agy");
+    }
+}
+
+/// One product whose sessions a read could not give: the product and why, in one
+/// short line the operator can read. A product that simply has nothing yet (agy
+/// never ran, no Codex database) is not this; it is an empty answer. This is the
+/// "it is there and banto could not use it" case, which must not look like "it
+/// has no sessions" (the rows already listed would vanish).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductUnreadable {
+    pub agent: AgentKind,
+    pub reason: String,
 }
 
 /// Metadata for one discovered session, provider-agnostic.

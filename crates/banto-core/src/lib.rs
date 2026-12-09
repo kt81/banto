@@ -5,6 +5,8 @@
 //!
 //! Module map (see docs/REQUIREMENTS.md for the design):
 //! - [`model`]  shared domain types (pure data)
+//! - [`agy_bind`] which agy conversation a pane started with no conversation made (the index and
+//!   presence files are read by `banto_io::agy_index` / `agy_presence`)
 //! - [`input`]  pure key/mouse/paste/resize event types (no terminal backend)
 //! - [`codex_model`] resolving a Codex model family word to a catalog slug (the
 //!   catalog itself is read by `banto_io::codex_catalog`)
@@ -28,6 +30,7 @@
 //! - [`key_encode`] key-event -> PTY-child-stdin byte encoding
 //! - [`replay`] the record/replay event-stream format (`docs/DISCIPLINE.md` §8)
 
+pub mod agy_bind;
 pub mod app;
 pub mod archiving;
 pub mod codex_model;

@@ -15,8 +15,8 @@
 //! A leading `~` (alone, or followed by a separator) in a path banto reads is the
 //! home directory, and is expanded before anything else looks at the path
 //! ([`expand_tilde`]): in `db_path`, `data_dir` and
-//! the two `[agent_binaries]` entries of the config, in `--config`,
-//! `--claude-home`, `--codex-home`, `--db-path` and `--data-dir`, and in
+//! the three `[agent_binaries]` entries of the config, in `--config`,
+//! `--claude-home`, `--codex-home`, `--gemini-home`, `--db-path` and `--data-dir`, and in
 //! `BANTO_CONFIG` and `BANTO_DATA_DIR`. PowerShell hands all of these over
 //! unexpanded, so without this a `~/x` would be the directory `~` under the
 //! working directory. The agents' own variables (`CLAUDE_CONFIG_DIR`,
@@ -45,6 +45,7 @@ use anyhow::{Context, Result};
 
 use banto_core::config::Config;
 use banto_core::path_completion::{HomeExpansion, PathRules, expand_home};
+use banto_io::agy_home::AgyHome;
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_home::CodexHome;
 use banto_io::config as io_config;
@@ -91,6 +92,16 @@ impl Env {
         }
     }
 
+    /// agy's home, `<home>/.gemini`. It has no override variable (none is known),
+    /// so only the user's home directory decides it. It is the parent of the
+    /// `antigravity-cli` directory the session index reads, because the guard
+    /// must cover everything agy keeps, not only what banto reads.
+    fn gemini_home(&self, cwd: Option<&Path>) -> Option<PathBuf> {
+        self.home
+            .as_deref()
+            .map(|home| absolute(home, cwd).join(".gemini"))
+    }
+
     /// A product's default home: its own override variable when set and
     /// non-empty, else `<home>/<dot_dir>` — the rule `ClaudeHome::default_home`
     /// and `CodexHome::default_home` apply, but over this `Env` so a test never
@@ -110,6 +121,18 @@ impl Env {
     }
 }
 
+/// agy's directory under the resolved gemini home, where banto lists agy at all.
+/// `listed_here` is whether this platform lists agy (Windows only: agy's presence
+/// lock has been measured there and nowhere else, so on another platform a row
+/// could not be told running from stopped). Kept apart from the `cfg!` that
+/// supplies it so that the rule is tested on every platform: gating the I/O,
+/// not the logic.
+pub(crate) fn agy_home_in(gemini_home: Option<&Path>, listed_here: bool) -> Option<AgyHome> {
+    gemini_home
+        .filter(|_| listed_here)
+        .map(AgyHome::in_gemini_home)
+}
+
 /// The hook waiter is handed an absolute database path and loads no config.
 pub fn wake_db_path_safe(path: &Path) -> bool {
     if !path.is_absolute() || path.as_os_str().is_empty() {
@@ -119,7 +142,8 @@ pub fn wake_db_path_safe(path: &Path) -> bool {
     let cwd = std::env::current_dir().ok();
     let claude = env.default_home("CLAUDE_CONFIG_DIR", ".claude", cwd.as_deref());
     let codex = env.default_home("CODEX_HOME", ".codex", cwd.as_deref());
-    inside_an_agent_home(path, claude.as_deref(), codex.as_deref()).is_none()
+    let gemini = env.gemini_home(cwd.as_deref());
+    inside_an_agent_home(path, claude.as_deref(), codex.as_deref(), gemini.as_deref()).is_none()
 }
 
 /// Relative agent homes would resolve differently in a pane's working directory.
@@ -148,6 +172,8 @@ pub struct Inputs {
     pub cli_claude_home: Option<PathBuf>,
     /// `--codex-home`.
     pub cli_codex_home: Option<PathBuf>,
+    /// `--gemini-home`.
+    pub cli_gemini_home: Option<PathBuf>,
     /// `--db-path` (hidden: only a parent banto passes it).
     pub cli_db_path: Option<PathBuf>,
     /// `--data-dir`: the operator's flag, or the data directory the parent resolved.
@@ -189,6 +215,10 @@ pub struct Resolved {
     /// `None` when no Codex home can be determined: then there are no Codex
     /// sessions, which is not an error.
     pub codex_home: Option<PathBuf>,
+    /// agy's home, `<home>/.gemini`, known only to refuse a database or data
+    /// directory inside it. `None` when no home directory is known, and then a
+    /// child is handed none either.
+    pub gemini_home: Option<PathBuf>,
 }
 
 impl Resolved {
@@ -213,6 +243,12 @@ impl Resolved {
 
     pub fn codex_home(&self) -> Option<CodexHome> {
         self.codex_home.clone().map(CodexHome::new)
+    }
+
+    /// Where agy's sessions are read from, or `None` where banto does not list
+    /// agy (see [`agy_home_in`]).
+    pub fn agy_home(&self) -> Option<AgyHome> {
+        agy_home_in(self.gemini_home.as_deref(), cfg!(windows))
     }
 
     /// The data directory, from which the MCP configs, the consultation requests
@@ -266,6 +302,7 @@ impl Resolved {
             path,
             self.claude_home.as_deref(),
             self.codex_home.as_deref(),
+            self.gemini_home.as_deref(),
         ) {
             let from = match &self.config_file {
                 ConfigFile::File(file) => format!(" in {}", file.display()),
@@ -297,8 +334,8 @@ impl Resolved {
     /// every path is absolute and one argument, spaces and backslashes
     /// included. Only what this process actually resolved is passed. A location
     /// it could not determine is not passed, and the child — handed over by the
-    /// very flags this returns — does not look for the data directory or the Codex
-    /// home itself. It still falls back to its own search for the Claude home, and
+    /// very flags this returns — does not look for the data directory, the Codex
+    /// home or agy's home itself. It still falls back to its own search for the Claude home, and
     /// takes a `db_path` from the config the parent loaded; a parent that starts a
     /// child has resolved both, so that fallback is only for a child run by hand.
     pub fn child_args(&self) -> Vec<String> {
@@ -315,6 +352,7 @@ impl Resolved {
             ("--data-dir", &self.data_dir),
             ("--claude-home", &self.claude_home),
             ("--codex-home", &self.codex_home),
+            ("--gemini-home", &self.gemini_home),
         ] {
             if let Some(path) = path {
                 args.push(flag.to_string());
@@ -470,6 +508,7 @@ fn expand_inputs(inputs: &Inputs, strictness: Strictness) -> Result<Inputs> {
         (&mut inputs.cli_config, "`--config`"),
         (&mut inputs.cli_claude_home, "`--claude-home`"),
         (&mut inputs.cli_codex_home, "`--codex-home`"),
+        (&mut inputs.cli_gemini_home, "`--gemini-home`"),
         (&mut inputs.cli_db_path, "`--db-path`"),
         (&mut inputs.cli_data_dir, "`--data-dir`"),
         (&mut inputs.env.banto_config, "`BANTO_CONFIG`"),
@@ -480,7 +519,7 @@ fn expand_inputs(inputs: &Inputs, strictness: Strictness) -> Result<Inputs> {
     Ok(inputs)
 }
 
-/// [`expand_tilde`] over the config's four path keys and the two
+/// [`expand_tilde`] over the config's `db_path` and `data_dir` and its three
 /// `[agent_binaries]` entries. A binary that is a bare name stays one (it is
 /// looked up on `PATH`), and only a `~` spelling changes.
 fn expand_config(
@@ -498,6 +537,7 @@ fn expand_config(
         (&mut config.data_dir, "data_dir"),
         (&mut config.agent_binaries.claude, "agent_binaries.claude"),
         (&mut config.agent_binaries.codex, "agent_binaries.codex"),
+        (&mut config.agent_binaries.agy, "agent_binaries.agy"),
     ] {
         expand_tilde(slot, home, strictness, || {
             format!("the config key `{key}`{file}")
@@ -588,12 +628,24 @@ pub fn resolve(inputs: &Inputs, strictness: Strictness) -> Result<(Config, Resol
     // configuration, and reads the data directory only to name a Goinkyo's
     // consultation request: where this one is refused it goes without, and the
     // briefing then has no request path.
+    // Found the way the Codex home is: a child the parent handed its answers to
+    // takes only what it was given, so a parent with no home directory hands none.
+    let gemini_home = inputs
+        .cli_gemini_home
+        .as_deref()
+        .map(|path| absolute(path, cwd))
+        .or_else(|| {
+            (!handed_over)
+                .then(|| inputs.env.gemini_home(cwd))
+                .flatten()
+        });
     let data_dir = match checked_data_dir(
         inputs,
         &config,
         &config_file,
         claude_home.as_deref(),
         codex_home.as_deref(),
+        gemini_home.as_deref(),
     ) {
         Ok(dir) => dir,
         Err(err) if strictness == Strictness::Strict => return Err(err),
@@ -613,6 +665,7 @@ pub fn resolve(inputs: &Inputs, strictness: Strictness) -> Result<(Config, Resol
             data_dir,
             claude_home,
             codex_home,
+            gemini_home,
         },
     ))
 }
@@ -692,6 +745,7 @@ fn checked_data_dir(
     config_file: &ConfigFile,
     claude_home: Option<&Path>,
     codex_home: Option<&Path>,
+    gemini_home: Option<&Path>,
 ) -> Result<Option<PathBuf>> {
     let Some((source, written)) = data_dir_source(inputs, config) else {
         return Ok(None);
@@ -708,7 +762,7 @@ fn checked_data_dir(
             dir.display()
         );
     }
-    if let Some((label, home)) = inside_an_agent_home(&dir, claude_home, codex_home) {
+    if let Some((label, home)) = inside_an_agent_home(&dir, claude_home, codex_home, gemini_home) {
         anyhow::bail!(
             "{from} is {}, which is inside the {label} {}: banto never writes inside an \
              agent's home. Name a directory outside it",
@@ -779,6 +833,7 @@ fn inside_an_agent_home<'a>(
     path: &Path,
     claude_home: Option<&'a Path>,
     codex_home: Option<&'a Path>,
+    gemini_home: Option<&'a Path>,
 ) -> Option<(&'static str, &'a Path)> {
     let rules = Rules::of_this_platform();
     let place = resolved_place(path);
@@ -786,15 +841,19 @@ fn inside_an_agent_home<'a>(
         .ancestors()
         .filter_map(|ancestor| directory_identity(ancestor).ok())
         .collect();
-    [("Claude home", claude_home), ("Codex home", codex_home)]
-        .into_iter()
-        .find_map(|(label, home)| {
-            let home = home?;
-            let same_place = is_within(&place, &resolved_place(home), rules);
-            let same_directory =
-                directory_identity(home).is_ok_and(|identity| ancestors.contains(&identity));
-            (same_place || same_directory).then_some((label, home))
-        })
+    [
+        ("Claude home", claude_home),
+        ("Codex home", codex_home),
+        ("Gemini home", gemini_home),
+    ]
+    .into_iter()
+    .find_map(|(label, home)| {
+        let home = home?;
+        let same_place = is_within(&place, &resolved_place(home), rules);
+        let same_directory =
+            directory_identity(home).is_ok_and(|identity| ancestors.contains(&identity));
+        (same_place || same_directory).then_some((label, home))
+    })
 }
 
 /// `path` as the filesystem names it, without creating anything: the longest

@@ -7,8 +7,10 @@ terminal program that lists every Claude Code and Codex session on the machine a
 runs the ones you open in panes it hosts itself. There is one UI:
 
 - **The list** (the chōba, "the ledger") on the left: every session, read from the
-  files Claude Code keeps under `~/.claude` and the index Codex keeps under `~/.codex`.
-  banto never writes to either. Search, pin, group, archive, start a new session.
+  files Claude Code keeps under `~/.claude`, the index Codex keeps under `~/.codex` and,
+  on Windows and as an alpha, the conversation index agy (the Antigravity CLI) keeps
+  under `~/.gemini`. banto never writes to any of them (`AGENTS.md`, invariant 1; how
+  each is opened without writing: `docs/DISCIPLINE.md`, Appendix A). Search, pin, group, archive, start a new session.
   `banto list --json`, `banto archive` and `banto unarchive` read and change the same
   list from a script.
 - **The panes** (the emporium) on the right: a session you pick is resumed in a pane
@@ -98,6 +100,7 @@ What it does not hold
 
 - [Data sources (measured 2026-07-19, Claude Code 2.1.215)](requirements/data-sources-measured-2026-07-19-claude-code-2-1-215.md): Where Claude Code keeps sessions, titles and live state on disk, what each file means, and how banto reads and identifies them.
 - [Codex data sources (observed 2026-07-26, this machine's installed Codex CLI)](requirements/codex-data-sources-observed-2026-07-26.md): Where Codex keeps threads, rollouts and live state, how banto discovers and watches them, and what the pane's own report (OSC 7501) says.
+- [agy data sources (observed 2026-12-08, agy 1.5.26, Windows 11)](requirements/agy-data-sources-observed-2026-12-08.md): Where the Antigravity CLI keeps its conversation index and presence locks, how each can be read without changing agy, how a conversation is resumed or started, and when an MCP server is declared; what was not measured.
 
 ### How it is built
 

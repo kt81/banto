@@ -7,17 +7,14 @@ use anyhow::Result;
 use banto_core::listing;
 use banto_core::model::AgentKind;
 use banto_core::status::AgeThresholds;
-use banto_io::claude_home::ClaudeHome;
-use banto_io::codex_home::CodexHome;
 
-use crate::ledger_cli::{self, Done, EXIT_REFUSED, Opened};
+use crate::ledger_cli::{self, Done, EXIT_REFUSED, EXIT_UNREADABLE, Homes, Opened};
 
 const COMMAND: &str = "banto list --json";
 
 pub(crate) fn build(
     db_path: &Path,
-    claude_home: &ClaudeHome,
-    codex_home: Option<&CodexHome>,
+    homes: &Homes,
     thresholds: &AgeThresholds,
     enabled: &BTreeSet<AgentKind>,
 ) -> Result<Done> {
@@ -30,14 +27,18 @@ pub(crate) fn build(
             });
         }
     };
-    let snapshot = ledger_cli::snapshot(
-        &store,
-        db_path,
-        claude_home,
-        codex_home,
-        thresholds,
-        enabled,
-    )?;
+    let snapshot = ledger_cli::snapshot(&store, db_path, homes, thresholds, enabled)?;
     let listed = listing::listed(&snapshot.rows, &snapshot.facts);
-    Ok(Done::Stdout(listing::to_json(db_path, &listed)))
+    let json = listing::to_json(db_path, &listed);
+    // The readable products are the answer, whole and well formed; what is
+    // missing is said on standard error and in the exit status.
+    if snapshot.unreadable.is_empty() {
+        Ok(Done::Stdout(json))
+    } else {
+        Ok(Done::Partial {
+            stdout: json,
+            notice: listing::unreadable_notice(COMMAND, &snapshot.unreadable),
+            code: EXIT_UNREADABLE,
+        })
+    }
 }

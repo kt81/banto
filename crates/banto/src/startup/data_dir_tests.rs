@@ -126,6 +126,7 @@ fn a_data_directory_inside_an_agent_home_is_refused_by_whatever_name_it_came() {
     let m = Machine::new();
     let claude = m.path("home/.claude");
     let codex = m.path("home/.codex");
+    let gemini = m.path("home/.gemini");
     let config = m.write("cwd/conf.toml", "data_dir = \"placeholder\"\n");
     type Say = fn(&mut Inputs, &Path);
     let cases: [(&str, Say); 4] = [
@@ -149,7 +150,11 @@ fn a_data_directory_inside_an_agent_home_is_refused_by_whatever_name_it_came() {
         }),
     ];
     for (name, set) in cases {
-        for (home_name, home) in [("Claude home", &claude), ("Codex home", &codex)] {
+        for (home_name, home) in [
+            ("Claude home", &claude),
+            ("Codex home", &codex),
+            ("Gemini home", &gemini),
+        ] {
             for dir in [home.clone(), home.join("banto"), home.join("a/../banto/b")] {
                 let mut inputs = m.inputs();
                 inputs.cli_config = Some(config.clone());
@@ -208,7 +213,7 @@ fn the_homes_the_directory_is_checked_against_are_the_resolved_ones() {
 #[test]
 fn a_database_inside_an_agent_home_is_refused_where_the_store_is_opened() {
     let m = Machine::new();
-    for home in ["home/.claude", "home/.codex"] {
+    for home in ["home/.claude", "home/.codex", "home/.gemini"] {
         for db in [m.path(home), m.path(home).join("banto.db")] {
             let mut inputs = m.inputs();
             inputs.cli_db_path = Some(db.clone());

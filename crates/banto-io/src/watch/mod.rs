@@ -2,7 +2,8 @@
 //!
 //! Watches `<claude_home>/projects/`, `<claude_home>/sessions/`, and —
 //! when a Codex home resolves — `<codex_home>/sessions/` and filtered events
-//! for its `session_index.jsonl` with `notify`, debouncing bursts
+//! for its `session_index.jsonl`, and — when agy is listed — two files of
+//! `<gemini_home>/antigravity-cli/`, with `notify`, debouncing bursts
 //! into coarse per-root change events:
 //! - [`debounce`] holds the debounce/merge logic as a pure function of
 //!   recorded timestamps and an injected `now`; fully unit-tested without a
@@ -36,6 +37,10 @@ pub enum WatchRoot {
     /// Never fires when no Codex home was resolved; excludes sqlite and log
     /// activity under the home.
     CodexSessions,
+    /// agy's session index, `conversation_summaries.db`, and its write-ahead log
+    /// beside it. Never fires when agy is not listed (no agy home, or not on
+    /// Windows); no other file of that directory, `-shm` included, counts.
+    AgySessions,
 }
 
 /// One raw, un-debounced change observed under a [`WatchRoot`].

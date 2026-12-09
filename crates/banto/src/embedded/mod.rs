@@ -9,6 +9,7 @@
 //! straight to the child's stdin, so answering leaks the reply as typed input.
 //! A raw Unix PTY would need answering; that path is deferred.
 
+mod agy_watch;
 mod convert;
 mod emporium;
 mod link_merge;

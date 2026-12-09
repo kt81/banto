@@ -5,12 +5,15 @@
 //! already running somewhere ([`is_live`]) — AGENTS.md invariant 4.
 //!
 //! The emporium (`crate::embedded::emporium`) is the only caller. Liveness is
-//! judged purely by PID, the way `banto_io::status` judges session activity.
+//! judged by PID, the way `banto_io::status` judges session activity, except for
+//! agy, which holds no PID record: its conversation's presence lock says it.
 
 use std::path::{Path, PathBuf};
 
 use banto_core::config::AgentBinaries;
 use banto_core::model::{AgentKind, BrigadeRole, SessionToOpen};
+use banto_io::agy_home::AgyHome;
+use banto_io::agy_presence::{PresenceProbe, read_presence};
 use banto_io::codex_home::CodexHome;
 use banto_io::codex_liveness::{self, ProcessStartTime};
 use banto_io::status::{LiveSession, ProcessProbe, entry_is_alive};
@@ -29,6 +32,11 @@ pub struct OpenContext<'a> {
     /// `None` degrades a Codex session to "not live" — see [`is_live`].
     pub codex_home: Option<&'a CodexHome>,
     pub start_time: &'a dyn ProcessStartTime,
+    /// `None` degrades an agy conversation to "not open" — see [`is_live`].
+    pub agy_home: Option<&'a AgyHome>,
+    /// How agy's presence file is read; the real file's probe in the shell, a
+    /// stated answer in a test.
+    pub presence: &'a dyn PresenceProbe,
 }
 
 /// Whether `session` is currently running somewhere — in a pane of this banto
@@ -43,7 +51,9 @@ pub struct OpenContext<'a> {
 /// right now"); Codex checks `ctx.codex_home` via
 /// `codex_liveness::is_thread_alive`, which degrades to `false` — not live
 /// — whenever it can't be determined (see that function's doc for why
-/// under-reporting is the safe direction here too).
+/// under-reporting is the safe direction here too); agy reads the lock agy
+/// holds on the conversation's presence file ([`read_presence`]), and counts
+/// only a positive reading.
 ///
 /// For Claude, when `entry` carries a `proc_start` (Claude Code's own
 /// record of its process's kernel start time), liveness is checked via
@@ -67,6 +77,14 @@ pub(crate) fn is_live(session: &SessionToOpen, ctx: &OpenContext) -> bool {
         AgentKind::Codex => ctx.codex_home.is_some_and(|codex_home| {
             codex_liveness::is_thread_alive(codex_home, &session.id, ctx.start_time)
         }),
+        // agy holds a byte-range lock on the conversation's presence file for as
+        // long as it has the conversation open, and a read of it says so. A
+        // conversation whose lock could not be read at all (no home, an id that is
+        // no file name, a platform that cannot read it) counts as not open, as
+        // Codex's does: the refusal rests on a positive reading, not on a guess.
+        AgentKind::Agy => ctx
+            .agy_home
+            .is_some_and(|home| read_presence(home, &session.id, ctx.presence).is_open()),
     }
 }
 
@@ -198,7 +216,27 @@ pub(crate) enum AgentLaunch {
         /// [`SessionStart::Create`] only.
         first_prompt: Option<String>,
     },
+    /// agy in the folder the spawner sets as the process's directory: the
+    /// conversation `conversation` names, or, with `None`, a new one.
+    ///
+    /// A new one is the bare binary. agy has no argument that takes the id of a
+    /// conversation to be made, and one given an id it does not know starts an
+    /// empty conversation under another id
+    /// (`docs/requirements/agy-data-sources-observed-2026-12-08.md`), so
+    /// `--conversation` is for a resume only. Nothing else rides along: no `-i`,
+    /// so no prompt (agy makes no conversation until its first prompt, and the id
+    /// is found afterwards, `banto_core::agy_bind`), and no model or effort,
+    /// which a resume must not override.
+    Agy { conversation: Option<String> },
 }
+
+/// The two variables that make agy report its state in the output stream
+/// (`docs/requirements/agy-data-sources-observed-2026-12-08.md`, "What a pane
+/// reports"), which is where the tile's word comes from.
+const AGY_OSC_ENV: [(&str, &str); 2] = [
+    ("AGY_CLI_OSC7501", "on"),
+    ("AGY_CLI_OSC7501_MESSAGES", "brief"),
+];
 
 /// Brigade identity for a Codex launch, carried entirely as `-c` overrides
 /// instead of `~/.codex/config.toml` — measured 2026-07-28
@@ -228,12 +266,12 @@ pub(crate) struct CodexBrigade {
 
 /// Resolve the binary to invoke for `agent`: the operator's own
 /// `[agent_binaries]` override from config.toml, or the product's own bare
-/// name (found via `$PATH`) when unset — today's behavior, preserved as the
-/// default for both products.
+/// name (found via `$PATH`) when unset.
 pub(crate) fn agent_binary(agent: AgentKind, binaries: &AgentBinaries) -> String {
     let (override_path, default_name) = match agent {
         AgentKind::ClaudeCode => (&binaries.claude, "claude"),
         AgentKind::Codex => (&binaries.codex, "codex"),
+        AgentKind::Agy => (&binaries.agy, "agy"),
     };
     match override_path {
         Some(path) => path.to_string_lossy().into_owned(),
@@ -529,6 +567,25 @@ const NOTIFICATION_OVERRIDES: [&str; 3] = [
 const GOINKYO_CODEX_POLICY: [&str; 4] = ["-s", "read-only", "-a", "never"];
 
 impl AgentLaunch {
+    /// What the launch adds to the process's environment, past what every pane
+    /// gets. Only agy: it says nothing of its own state unless asked to, and
+    /// reports it as OSC 7501 when `AGY_CLI_OSC7501` is on. `AGY_CLI_OSC7501_MESSAGES=
+    /// brief` asks for the status alone, without details such as the pending
+    /// command or question (agy's own changelog says so): banto reads the
+    /// state, never the message, and the protocol drops a sequence past 4096
+    /// bytes whole (`banto_core::program_state`), which would leave the tile
+    /// on `working`. Whether `brief` also drops the answer a `done` carries is
+    /// not observed. Neither name is in `banto_io::pty::STRIPPED_CHILD_ENV_VARS`.
+    pub(crate) fn env(&self) -> Vec<(String, String)> {
+        match self {
+            AgentLaunch::Agy { .. } => AGY_OSC_ENV
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            AgentLaunch::Claude { .. } | AgentLaunch::Codex { .. } => Vec::new(),
+        }
+    }
+
     /// Render as `binary`'s own argv (see [`agent_binary`] for resolving
     /// it). Claude's fixed order is the one every existing call site already
     /// agreed on before this type existed, `effort` slotted in right after
@@ -564,6 +621,9 @@ impl AgentLaunch {
     ///
     /// "Member" is read from the banto channel (`mcp_config`), which the shell
     /// writes for a member and for nothing else.
+    ///
+    /// agy's is the binary, `--conversation` and the id, in that order and
+    /// nothing else ([`AgentLaunch::Agy`]).
     pub(crate) fn argv(&self, binary: &str) -> Vec<String> {
         let mut argv = vec![binary.to_string()];
         match self {
@@ -708,6 +768,12 @@ impl AgentLaunch {
                     argv.push(prompt.clone());
                 }
             }
+            AgentLaunch::Agy { conversation } => {
+                if let Some(conversation) = conversation {
+                    argv.push("--conversation".to_string());
+                    argv.push(conversation.clone());
+                }
+            }
         }
         argv
     }
@@ -718,6 +784,18 @@ impl AgentLaunch {
 /// string and not checked here: Codex is the one that knows its levels.
 fn model_reasoning_effort_override(effort: &str) -> String {
     format!("model_reasoning_effort=\"{}\"", toml_basic_string(effort))
+}
+
+/// A presence probe that answers one thing whatever file it is asked about, for
+/// a test that needs a conversation to read as open or not without a locked file.
+#[cfg(test)]
+pub(crate) struct StatedPresence(pub banto_io::agy_presence::PresenceReading);
+
+#[cfg(test)]
+impl PresenceProbe for StatedPresence {
+    fn read(&self, _lock_path: &Path) -> banto_io::agy_presence::PresenceReading {
+        self.0
+    }
 }
 
 #[cfg(test)]
@@ -783,6 +861,8 @@ mod tests {
             live,
             codex_home: None,
             start_time: &codex_liveness::SysinfoStartTime,
+            agy_home: None,
+            presence: &banto_io::agy_presence::FileLockPresence,
         }
     }
 
@@ -1861,6 +1941,7 @@ mod tests {
         let binaries = AgentBinaries {
             claude: None,
             codex: Some(PathBuf::from("C:/tools/codex.exe")),
+            agy: None,
         };
         assert_eq!(agent_binary(AgentKind::ClaudeCode, &binaries), "claude");
         assert_eq!(
@@ -1874,6 +1955,7 @@ mod tests {
         let binaries = AgentBinaries {
             claude: None,
             codex: Some(PathBuf::from("C:/tools/codex.exe")),
+            agy: None,
         };
         let launch = AgentLaunch::Codex {
             start: SessionStart::Resume("codex-uuid-1".to_string()),
@@ -2170,6 +2252,123 @@ mod tests {
         let argv = planner_launch(SessionStart::Resume("s".to_string()), None).argv("claude");
         assert!(!argv.iter().any(|a| a == "--tools"), "{argv:?}");
         assert!(argv.iter().any(|a| a == "--system-prompt-file"));
+    }
+
+    fn agy_session(id: &str) -> SessionToOpen {
+        SessionToOpen {
+            agent: AgentKind::Agy,
+            ..SessionToOpen {
+                id: id.to_string(),
+                ..session()
+            }
+        }
+    }
+
+    #[test]
+    fn an_agy_conversation_is_taken_as_open_only_on_a_positive_presence_reading() {
+        use banto_io::agy_presence::PresenceReading;
+        let probe = MockProbe::with_alive(&[]);
+        let home = AgyHome::new(PathBuf::from("/agy"));
+        for (reading, open) in [
+            (PresenceReading::Open, true),
+            (PresenceReading::NotOpen, false),
+            // The Plan's rule, the direction Codex's check leans too: a probe that
+            // could not tell does not forbid a resume.
+            (PresenceReading::Undeterminable, false),
+        ] {
+            let presence = StatedPresence(reading);
+            let ctx = OpenContext {
+                agy_home: Some(&home),
+                presence: &presence,
+                ..test_ctx(&probe, &[])
+            };
+            assert_eq!(is_live(&agy_session("conv-1"), &ctx), open, "{reading:?}");
+        }
+    }
+
+    #[test]
+    fn an_agy_conversation_is_not_open_without_a_home_to_look_in() {
+        let probe = MockProbe::with_alive(&[]);
+        let presence = StatedPresence(banto_io::agy_presence::PresenceReading::Open);
+        let ctx = OpenContext {
+            presence: &presence,
+            ..test_ctx(&probe, &[])
+        };
+        assert!(ctx.agy_home.is_none());
+        assert!(!is_live(&agy_session("conv-1"), &ctx));
+    }
+
+    #[test]
+    fn an_agy_id_that_is_not_one_file_name_is_never_read_as_open() {
+        // The id reaches a path under agy's home, so one that would leave the
+        // presence directory is not probed at all, whatever the probe says.
+        let probe = MockProbe::with_alive(&[]);
+        let home = AgyHome::new(PathBuf::from("/agy"));
+        let presence = StatedPresence(banto_io::agy_presence::PresenceReading::Open);
+        let ctx = OpenContext {
+            agy_home: Some(&home),
+            presence: &presence,
+            ..test_ctx(&probe, &[])
+        };
+        for id in ["../other", "a/b", ""] {
+            assert!(!is_live(&agy_session(id), &ctx), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn an_agy_resume_is_the_binary_and_the_conversation_and_nothing_else() {
+        let launch = AgentLaunch::Agy {
+            conversation: Some("conv-1".to_string()),
+        };
+        assert_eq!(
+            launch.argv("agy"),
+            ["agy", "--conversation", "conv-1"].map(str::to_string)
+        );
+    }
+
+    #[test]
+    fn a_new_agy_conversation_is_the_bare_binary_with_the_same_environment() {
+        let new = AgentLaunch::Agy { conversation: None };
+        assert_eq!(new.argv("agy"), ["agy"].map(str::to_string));
+        let resume = AgentLaunch::Agy {
+            conversation: Some("conv-1".to_string()),
+        };
+        assert_eq!(new.env(), resume.env());
+        assert!(!new.env().is_empty());
+    }
+
+    #[test]
+    fn only_an_agy_launch_asks_for_osc_7501_and_neither_name_is_stripped() {
+        let env = AgentLaunch::Agy {
+            conversation: Some("conv-1".to_string()),
+        }
+        .env();
+        assert_eq!(
+            env,
+            [
+                ("AGY_CLI_OSC7501".to_string(), "on".to_string()),
+                ("AGY_CLI_OSC7501_MESSAGES".to_string(), "brief".to_string()),
+            ]
+        );
+        for (name, _) in &env {
+            assert!(
+                !banto_io::pty::STRIPPED_CHILD_ENV_VARS.contains(&name.as_str()),
+                "{name} would be removed from the child's environment"
+            );
+        }
+        assert!(
+            every_claude_flag(SessionStart::Resume("s".to_string()))
+                .env()
+                .is_empty()
+        );
+        let codex = AgentLaunch::Codex {
+            start: SessionStart::Resume("s".to_string()),
+            cwd: PathBuf::from("/w"),
+            autocompact: None,
+            brigade: None,
+            first_prompt: None,
+        };
+        assert!(codex.env().is_empty());
     }
 
     #[test]

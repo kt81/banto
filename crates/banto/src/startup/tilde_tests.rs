@@ -37,11 +37,13 @@ fn a_tilde_in_each_path_flag_and_banto_variable_is_the_home() {
     let mut inputs = m.inputs();
     inputs.cli_claude_home = Some(PathBuf::from("~/ch"));
     inputs.cli_codex_home = Some(PathBuf::from("~/xh"));
+    inputs.cli_gemini_home = Some(PathBuf::from("~/gh"));
     inputs.cli_db_path = Some(PathBuf::from("~/db.sqlite"));
     inputs.cli_data_dir = Some(PathBuf::from("~/dd"));
     let r = resolved(&inputs);
     assert_eq!(r.claude_home, Some(home.join("ch")));
     assert_eq!(r.codex_home, Some(home.join("xh")));
+    assert_eq!(r.gemini_home, Some(home.join("gh")));
     assert_eq!(r.db_path, Some(home.join("db.sqlite")));
     assert_eq!(r.data_dir, Some(home.join("dd")));
 

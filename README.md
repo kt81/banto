@@ -35,6 +35,13 @@ buffers and kept alive in the background. One already open is switched to. One
 running anywhere else (another banto, a bare `claude`) is refused with a message and
 never started twice, since resuming a running session forks its history.
 
+agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows only, read from
+the conversation index agy keeps under `~/.gemini`, and not part of Brigades (it is a
+Director, Worker, Goinkyo or Planner of none). Its conversations are listed and
+resumed like the other two, and a new one can be started from the new-session dialog
+(which offers only the products `agents` enables); what was measured, and what was not, is in
+[agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md).
+
 ### Director/Worker brigades
 
 Press `B` on a session to make it the **Director**; banto spawns fresh **Worker**
@@ -180,16 +187,16 @@ API. The trade: banto speaks two agents and has no server that outlives it.
 
 ## Read-only guarantee
 
-**banto never writes anything under `~/.claude` or `~/.codex`.** Session files,
-live-state files, history, Codex's `threads` and `logs` sqlite databases: all
-strictly read-only. banto's own files live under:
+**banto never writes anything under `~/.claude`, `~/.codex` or `~/.gemini`.** Session files,
+live-state files, history, Codex's `threads` and `logs` sqlite databases, agy's
+conversation index and presence files: all strictly read-only. banto's own files live under:
 
 - Config: `dirs::config_dir()/banto/config.toml` (Windows: `%APPDATA%\banto\`) by
   default; see [Configuration](#configuration) for the resolution order.
 - Data (sqlite and working files): `dirs::data_local_dir()/banto/banto.db`
   (Windows: `%LOCALAPPDATA%\banto\`) by default; `data_dir` in the config,
   `$BANTO_DATA_DIR` or `--data-dir` names another place. A data directory or `db_path` inside
-  `~/.claude` or `~/.codex` (by any name, links included) is refused: the UI and
+  `~/.claude`, `~/.codex` or `~/.gemini` (by any name, links included) is refused: the UI and
   `banto _mcp` fail to start, `banto list --json`, `banto archive` and `banto unarchive`
   stop with an error, and the agent hook silently opens no store.
 
@@ -214,11 +221,16 @@ when it does not. Crash residue, a `-wal` left behind without its `-shm`, is the
 case that is not free: the first `mode=ro` open recreates a fresh `-shm`, a single
 ~32KB write. It is SQLite's own coordination index, not banto's data, and Codex's
 next run would create it anyway. It is named here because "banto never writes"
-should mean what it says everywhere.
+should mean what it says everywhere. agy's index is read the same way except for that
+case: a `-wal` without its `-shm` is not opened at all, so nothing is written under
+`~/.gemini`; a narrow race between the check and the open remains, and is written up in
+`docs/DISCIPLINE.md`, Appendix A. agy's presence files are opened with full sharing
+and one byte read, and never locked.
 
 ## Install & upgrade
 
-You need `claude` (Claude Code) and/or `codex` on your `PATH`. banto
+You need `claude` (Claude Code), `codex` and/or `agy` (the Antigravity CLI, Windows
+only) on your `PATH`. banto
 hosts the real CLIs and does not bundle them. If either lives somewhere else,
 name it in `config.toml`:
 
@@ -226,6 +238,7 @@ name it in `config.toml`:
 [agent_binaries]
 claude = "C:/tools/claude.exe"
 codex = "C:/tools/codex.exe"
+agy = "C:/tools/agy.exe"
 ```
 
 banto runs on Windows x64, Linux x64 with glibc 2.35 or newer (the release is
@@ -452,8 +465,15 @@ db_path = "..."                        # optional override; an empty value is a 
 # Changing it moves nothing: banto opens an empty database in the new place.
 data_dir = "D:/banto-data"
 
-# "all" (default) | "claude" | "codex" | "claude,codex": which products banto indexes.
+# "all" (default) | a comma-separated list of "claude", "codex" and "agy": which products
+# banto indexes. agy is Windows only and is never a Brigade member: worker_agent,
+# goinkyo_agent, planner_agent and a profile's agent do not take it.
 agents = "all"
+
+[agent_binaries]      # a product's binary, when it is not on the PATH
+claude = "C:/tools/claude.exe"
+codex = "C:/tools/codex.exe"
+agy = "C:/tools/agy.exe"
 
 [activity]
 today_hours = 24   # activity-dot bucketing
@@ -543,7 +563,7 @@ notify = "osc777"   # a desktop notification (OSC 777) with each bell; terminals
 
 When banto writes a notification, the banner names the session or brigade by its title, and the terminal needs the OS's notification permission.
 
-banto uses `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, or `~/.claude` and `~/.codex` when unset, just as the agents do. Set these variables before starting banto. The UI refuses relative paths because panes can have different working directories; `list` and `versions` accept them. The former `claude_home` and `codex_home` configuration keys are refused with migration instructions.
+banto uses `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, or `~/.claude` and `~/.codex` when unset, just as the agents do. agy has no variable: its home is always `~/.gemini/antigravity-cli`. Set these variables before starting banto. The UI refuses relative paths because panes can have different working directories; `list` and `versions` accept them. The former `claude_home` and `codex_home` configuration keys are refused with migration instructions.
 
 A leading `~` is your home directory in `db_path`, `data_dir`, the `[agent_binaries]` entries, `--config`, `--data-dir`, `$BANTO_CONFIG` and `$BANTO_DATA_DIR`. banto expands it itself, because PowerShell hands `~/x` over as typed. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `~user` are not expanded. If no home directory can be found, a `~` is a startup error; write `./~/x` for a directory really named `~`.
 

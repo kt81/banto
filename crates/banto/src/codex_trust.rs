@@ -128,6 +128,7 @@ mod tests {
         let binaries = AgentBinaries {
             claude: None,
             codex: Some(PathBuf::from("C:/tools/codex.exe")),
+            agy: None,
         };
         let argv = trust_argv(&PathBuf::from("/opt/banto/banto"), &binaries);
         assert_eq!(argv[0], "C:/tools/codex.exe");

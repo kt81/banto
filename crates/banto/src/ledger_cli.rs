@@ -11,8 +11,9 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use banto_core::consultation;
 use banto_core::listing::{self, Facts};
-use banto_core::model::{AgentKind, SessionRow};
+use banto_core::model::{AgentKind, ProductUnreadable, SessionRow};
 use banto_core::status::AgeThresholds;
+use banto_io::agy_home::AgyHome;
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_home::CodexHome;
 use banto_io::store::{SCHEMA_VERSION, Store, StoreError};
@@ -23,6 +24,12 @@ use crate::session;
 /// another schema. A program reads it as "run the UI's banto". 1 is every other
 /// failure and clap's own usage errors are 2.
 pub(crate) const EXIT_REFUSED: i32 = 3;
+
+/// The answer was written in full, but a product's sessions could not be read, so
+/// it is not the whole list. Not [`EXIT_REFUSED`] and not [`EXIT_UNLISTED`]: the
+/// call did what it was asked, over the readable products. A program that needs
+/// every product reads this as "the answer on standard output is short".
+pub(crate) const EXIT_UNREADABLE: i32 = 5;
 
 /// The call named ids the session list does not show, and nothing was written.
 /// Separate from [`EXIT_REFUSED`]: that one is about where the command ran, this
@@ -35,6 +42,13 @@ pub(crate) enum Done {
     Stdout(String),
     /// The whole standard error; the standard output stays empty.
     Refused { message: String, code: i32 },
+    /// The whole standard output, then `notice` on standard error and `code` as
+    /// the exit status: an answer that is short (see [`EXIT_UNREADABLE`]).
+    Partial {
+        stdout: String,
+        notice: String,
+        code: i32,
+    },
 }
 
 impl Done {
@@ -48,6 +62,19 @@ impl Done {
             }
             Done::Refused { message, code } => {
                 eprintln!("{message}");
+                std::process::exit(code);
+            }
+            Done::Partial {
+                stdout,
+                notice,
+                code,
+            } => {
+                use std::io::Write;
+                let mut out = std::io::stdout();
+                out.write_all(stdout.as_bytes())
+                    .and_then(|()| out.flush())
+                    .context("failed to write the answer")?;
+                eprintln!("{notice}");
                 std::process::exit(code);
             }
         }
@@ -86,20 +113,38 @@ pub(crate) fn open(command: &str, db_path: &Path) -> Result<Opened> {
 pub(crate) struct Snapshot {
     pub(crate) rows: Vec<SessionRow>,
     pub(crate) facts: Facts,
+    /// The products whose sessions could not be read: not among `rows`.
+    pub(crate) unreadable: Vec<ProductUnreadable>,
+}
+
+/// Where each product's sessions are read from. A product with no home is not
+/// read and is no failure.
+pub(crate) struct Homes<'a> {
+    pub(crate) claude: &'a ClaudeHome,
+    pub(crate) codex: Option<&'a CodexHome>,
+    pub(crate) agy: Option<&'a AgyHome>,
 }
 
 /// Reads the list. A store read that fails is an error, never an empty answer.
 pub(crate) fn snapshot(
     store: &Store,
     db_path: &Path,
-    claude_home: &ClaudeHome,
-    codex_home: Option<&CodexHome>,
+    homes: &Homes,
     thresholds: &AgeThresholds,
     enabled: &BTreeSet<AgentKind>,
 ) -> Result<Snapshot> {
-    // Discovery first and the store after, as the UI's reload does.
-    let mut metas = session::discover_all(claude_home, codex_home, enabled, None)
-        .context("failed to read sessions")?;
+    let Homes {
+        claude: claude_home,
+        codex: codex_home,
+        agy: agy_home,
+    } = *homes;
+    // Discovery first and the store after, as the UI's reload does. A product
+    // that cannot be read is not an error here: the others are still the answer,
+    // and the caller says what is missing.
+    let session::Discovery {
+        mut metas,
+        unreadable,
+    } = session::discover_all(claude_home, codex_home, agy_home, enabled, None);
     let ledger = store
         .read_ledger()
         .with_context(|| format!("could not read {}", db_path.display()))?;
@@ -109,7 +154,7 @@ pub(crate) fn snapshot(
         &ledger.consultation_titles,
         &ledger.planner_titles,
     );
-    let rows = session::rows_from_metas(metas, claude_home, codex_home, thresholds);
+    let rows = session::rows_from_metas(metas, claude_home, codex_home, agy_home, thresholds);
     let archived: HashSet<String> = ledger.archived.into_iter().map(|id| id.0).collect();
     let rows = listing::mark_archived(rows, &archived);
 
@@ -121,5 +166,9 @@ pub(crate) fn snapshot(
         session_group: listing::session_groups(&groups, &ledger.group_members),
         groups,
     };
-    Ok(Snapshot { rows, facts })
+    Ok(Snapshot {
+        rows,
+        facts,
+        unreadable,
+    })
 }

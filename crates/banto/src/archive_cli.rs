@@ -13,10 +13,8 @@ use anyhow::{Context, Result};
 use banto_core::archiving;
 use banto_core::model::{AgentKind, SessionId};
 use banto_core::status::AgeThresholds;
-use banto_io::claude_home::ClaudeHome;
-use banto_io::codex_home::CodexHome;
 
-use crate::ledger_cli::{self, Done, EXIT_REFUSED, EXIT_UNLISTED, Opened};
+use crate::ledger_cli::{self, Done, EXIT_REFUSED, EXIT_UNLISTED, Homes, Opened};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Direction {
@@ -40,8 +38,7 @@ pub(crate) fn run(
     direction: Direction,
     ids: &[String],
     db_path: &Path,
-    claude_home: &ClaudeHome,
-    codex_home: Option<&CodexHome>,
+    homes: &Homes,
     thresholds: &AgeThresholds,
     enabled: &BTreeSet<AgentKind>,
 ) -> Result<Done> {
@@ -55,18 +52,11 @@ pub(crate) fn run(
             });
         }
     };
-    let snapshot = ledger_cli::snapshot(
-        &store,
-        db_path,
-        claude_home,
-        codex_home,
-        thresholds,
-        enabled,
-    )?;
+    let snapshot = ledger_cli::snapshot(&store, db_path, homes, thresholds, enabled)?;
     let unlisted = archiving::unlisted(ids, &snapshot.rows, &snapshot.facts.hidden);
     if !unlisted.is_empty() {
         return Ok(Done::Refused {
-            message: archiving::refuse_unlisted(command, &unlisted),
+            message: archiving::refuse_unlisted(command, &unlisted, &snapshot.unreadable),
             code: EXIT_UNLISTED,
         });
     }

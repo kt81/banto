@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::app::{GroupId, Reveal, is_listed};
-use crate::model::{SessionId, SessionRow};
+use crate::model::{ProductUnreadable, SessionId, SessionRow};
 
 /// Drop archived sessions from `rows` and mark the rest: the union of two
 /// independent facts, banto's own archive (soft-hide via `d`) and, for Codex,
@@ -166,6 +166,24 @@ pub fn to_json(db_path: &Path, sessions: &[ListedRow]) -> String {
     out
 }
 
+/// One line per product whose sessions could not be read, for a command that
+/// answers with the rest (`banto list`, `banto list --json`) or refuses and wants
+/// to say why a session is missing (`archive`, `unarchive`). `command` is what the
+/// operator typed. No trailing newline. Empty when every product read.
+pub fn unreadable_notice(command: &str, unreadable: &[ProductUnreadable]) -> String {
+    unreadable
+        .iter()
+        .map(|product| {
+            format!(
+                "{command}: {}: sessions could not be read — {}",
+                product.agent.label(),
+                product.reason
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Why a ledger command (`list --json`, `archive`, `unarchive`) stops before it
 /// reads or writes anything, and the words for it. `command` is what the operator
 /// typed, so the message answers the call that failed. Each leaves the database
@@ -209,6 +227,27 @@ mod tests {
     use super::*;
     use crate::app::App;
     use crate::model::{Activity, AgeBucket, AgentKind};
+
+    #[test]
+    fn the_unreadable_notice_is_one_line_per_product_and_empty_when_all_read() {
+        assert_eq!(unreadable_notice("banto list", &[]), "");
+        let products = [
+            ProductUnreadable {
+                agent: AgentKind::Codex,
+                reason: "database is locked".to_string(),
+            },
+            ProductUnreadable {
+                agent: AgentKind::Agy,
+                reason: "its write-ahead log has no shared-memory file".to_string(),
+            },
+        ];
+        assert_eq!(
+            unreadable_notice("banto list --json", &products),
+            "banto list --json: Codex: sessions could not be read — database is locked\n\
+             banto list --json: agy: sessions could not be read — its write-ahead log has \
+             no shared-memory file"
+        );
+    }
 
     fn row(id: &str) -> SessionRow {
         SessionRow {

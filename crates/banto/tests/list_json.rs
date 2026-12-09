@@ -150,6 +150,90 @@ fn a_store_that_cannot_be_read_fails_instead_of_listing_without_it() {
     assert!(!output.stderr.is_empty());
 }
 
+/// Where agy is listed at all (Windows): a conversation of its index is a row
+/// with the agent `agy`. Elsewhere the same index is not read.
+#[test]
+fn an_agy_conversation_is_listed_where_agy_is_listed_and_nowhere_else() {
+    let world = World::new();
+    world.session("plain", &title("Plain"));
+    world.agy_conversation("agy-1");
+    drop(Store::open(&world.db()).unwrap());
+
+    let json = stdout_json(&world.run());
+
+    let ids: BTreeSet<&str> = json["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    if cfg!(windows) {
+        assert_eq!(ids, BTreeSet::from(["plain", "agy-1"]));
+        let agy = json["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "agy-1")
+            .unwrap();
+        assert_eq!(agy["agent"], "agy");
+        assert_eq!(agy["title"], "Agy title");
+    } else {
+        assert_eq!(ids, BTreeSet::from(["plain"]));
+    }
+}
+
+/// A product that cannot be read leaves the others whole, says why on standard
+/// error and exits 5. Where agy is not listed its index is never opened, so the
+/// same file is no failure.
+#[test]
+fn an_unreadable_agy_gives_the_readable_rows_the_reason_on_stderr_and_exit_5() {
+    let world = World::new();
+    world.session("plain", &title("Plain"));
+    world.agy_index_unreadable();
+    drop(Store::open(&world.db()).unwrap());
+
+    let output = world.run();
+
+    if cfg!(windows) {
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(json["sessions"][0]["id"], "plain");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.starts_with("banto list --json: agy: sessions could not be read"),
+            "{stderr}"
+        );
+        assert_eq!(stderr.trim_end().lines().count(), 1, "{stderr}");
+    } else {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+    }
+}
+
+/// `banto list` answers an unreadable product the way `list --json` does.
+#[test]
+fn the_plain_list_answers_an_unreadable_agy_the_same_way() {
+    let world = World::new();
+    world.session("plain", &title("Plain"));
+    world.agy_index_unreadable();
+
+    let output = world.run_args(&["list"]);
+
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    assert!(stdout.contains("plain"), "{stdout}");
+    if cfg!(windows) {
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.starts_with("banto list: agy: sessions could not be read"),
+            "{stderr}"
+        );
+    } else {
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
 #[test]
 fn a_database_inside_an_agent_home_is_refused_like_everywhere_else() {
     let world = World::new();

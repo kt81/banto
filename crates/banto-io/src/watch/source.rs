@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use super::{RawChange, WatchRoot};
+use crate::agy_home::AgyHome;
 use crate::claude_home::ClaudeHome;
 use crate::codex_home::CodexHome;
 
@@ -61,7 +62,19 @@ impl NotifyChangeSource {
         claude_home: &ClaudeHome,
         codex_home: Option<&CodexHome>,
     ) -> Result<Self, WatchError> {
-        let roots = WatchRoots::new(claude_home, codex_home);
+        Self::with_agy(claude_home, codex_home, None)
+    }
+
+    /// [`Self::new`], and agy's session index too when an agy home is given: the
+    /// `antigravity-cli` directory, non-recursively, of which only
+    /// `conversation_summaries.db` and `conversation_summaries.db-wal` count
+    /// ([`is_agy_index_file`]).
+    pub fn with_agy(
+        claude_home: &ClaudeHome,
+        codex_home: Option<&CodexHome>,
+        agy_home: Option<&AgyHome>,
+    ) -> Result<Self, WatchError> {
+        let roots = WatchRoots::new(claude_home, codex_home, agy_home);
         let (tx, rx) = mpsc::channel();
         let watch_roots = roots.clone();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
@@ -130,6 +143,11 @@ fn register_roots(
     {
         let _ = watch(&root.given, RecursiveMode::NonRecursive);
     }
+    if let Some(root) = &roots.agy
+        && root.given.is_dir()
+    {
+        let _ = watch(&root.given, RecursiveMode::NonRecursive);
+    }
     Ok(())
 }
 
@@ -166,17 +184,47 @@ struct WatchRoots {
     sessions: WatchedRoot,
     codex_sessions: Option<WatchedRoot>,
     codex_home: Option<WatchedRoot>,
+    /// agy's `antigravity-cli` directory.
+    agy: Option<WatchedRoot>,
 }
 
 impl WatchRoots {
-    fn new(claude_home: &ClaudeHome, codex_home: Option<&CodexHome>) -> Self {
+    fn new(
+        claude_home: &ClaudeHome,
+        codex_home: Option<&CodexHome>,
+        agy_home: Option<&AgyHome>,
+    ) -> Self {
         Self {
+            agy: agy_home.map(|home| WatchedRoot::new(home.root().to_path_buf())),
             projects: WatchedRoot::new(claude_home.projects_dir()),
             sessions: WatchedRoot::new(claude_home.sessions_dir()),
             codex_sessions: codex_home.map(|home| WatchedRoot::new(home.rollout_dir())),
             codex_home: codex_home.map(|home| WatchedRoot::new(home.root().to_path_buf())),
         }
     }
+}
+
+/// What the agy watch reacts to: the index and its write-ahead log, by exact
+/// name and directly under the directory.
+///
+/// The `-wal` is what a turn writes while agy runs, and the index itself is what
+/// the exit checkpoint changes (`docs/requirements/agy-data-sources-observed-2026-12-08.md`).
+/// `-shm` is left out on purpose: it is created and removed around the run,
+/// carries no row, and is the file banto's own reader must never create, so an
+/// event on it can only be noise or a loop. The directory also holds presence
+/// locks, logs and per-conversation files that change constantly and say nothing
+/// about the list.
+fn is_agy_index_file(root: &WatchedRoot, path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if name != "conversation_summaries.db" && name != "conversation_summaries.db-wal" {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    parent == root.given || root.canonical.as_deref().is_some_and(|dir| parent == dir)
 }
 
 // FSEvents reports canonical paths; Windows can report the original spelling
@@ -202,6 +250,12 @@ fn classify_paths(paths: &[PathBuf], watched: &WatchRoots, index_changed: bool) 
                 }))
         {
             WatchRoot::CodexSessions
+        } else if watched
+            .agy
+            .as_ref()
+            .is_some_and(|root| is_agy_index_file(root, path))
+        {
+            WatchRoot::AgySessions
         } else {
             continue;
         };
@@ -233,7 +287,95 @@ mod tests {
                 given: "given/codex".into(),
                 canonical: Some("canonical/codex".into()),
             }),
+            agy: Some(WatchedRoot {
+                given: "given/agy".into(),
+                canonical: Some("canonical/agy".into()),
+            }),
         }
+    }
+
+    #[test]
+    fn only_the_agy_index_and_its_wal_count_and_only_directly_under_the_directory() {
+        let roots = synthetic_roots();
+        for path in [
+            "given/agy/conversation_summaries.db",
+            "given/agy/conversation_summaries.db-wal",
+            "canonical/agy/conversation_summaries.db",
+            "canonical/agy/conversation_summaries.db-wal",
+        ] {
+            assert_eq!(
+                classify_paths(&[path.into()], &roots, true),
+                vec![WatchRoot::AgySessions],
+                "{path}"
+            );
+        }
+        for path in [
+            // The shared-memory file comes and goes around a run and carries no row.
+            "given/agy/conversation_summaries.db-shm",
+            "given/agy/conversation_summaries.db-journal",
+            "given/agy/conversation_summaries.db.bak",
+            "given/agy/Conversation_Summaries.db",
+            "given/agy/presence/1234.lock",
+            "given/agy/logs/conversation_summaries.db",
+            "given/agy/other.db",
+            "given/agy",
+            "given/other/conversation_summaries.db",
+            "given/agy-other/conversation_summaries.db",
+        ] {
+            assert!(
+                classify_paths(&[path.into()], &roots, true).is_empty(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_agy_names_mean_nothing_when_agy_is_not_watched() {
+        let mut roots = synthetic_roots();
+        roots.agy = None;
+        assert!(
+            classify_paths(
+                &["given/agy/conversation_summaries.db".into()],
+                &roots,
+                true
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_real_agy_directory_reports_its_index_and_wal_and_not_its_shm() {
+        let claude = tempfile::tempdir().unwrap();
+        let agy = tempfile::tempdir().unwrap();
+        let source = NotifyChangeSource::with_agy(
+            &ClaudeHome::new(claude.path().to_path_buf()),
+            None,
+            Some(&AgyHome::new(agy.path().to_path_buf())),
+        )
+        .unwrap();
+
+        fs::write(agy.path().join("conversation_summaries.db-shm"), "x").unwrap();
+        fs::write(agy.path().join("other.log"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            source.drain().is_empty(),
+            "neither -shm nor an unrelated file is a change"
+        );
+
+        fs::write(agy.path().join("conversation_summaries.db-wal"), "x").unwrap();
+        assert!(wait_for(
+            &source,
+            WatchRoot::AgySessions,
+            Duration::from_secs(3)
+        ));
+        std::thread::sleep(Duration::from_millis(100));
+        source.drain();
+        fs::write(agy.path().join("conversation_summaries.db"), "x").unwrap();
+        assert!(wait_for(
+            &source,
+            WatchRoot::AgySessions,
+            Duration::from_secs(3)
+        ));
     }
 
     #[test]
@@ -293,7 +435,7 @@ mod tests {
         symlink(&target, &link).unwrap();
         let home = ClaudeHome::new(link.clone());
         let _source = NotifyChangeSource::new(&home, None).unwrap();
-        let roots = WatchRoots::new(&home, None);
+        let roots = WatchRoots::new(&home, None, None);
         let canonical_event = target
             .join("projects/a")
             .parent()
@@ -501,6 +643,7 @@ mod tests {
         let roots = WatchRoots::new(
             &ClaudeHome::new(claude.path().into()),
             Some(&CodexHome::new(codex.path().into())),
+            None,
         );
         let mut registered = Vec::new();
         let result = register_roots(&roots, |path, _| {
@@ -595,6 +738,7 @@ mod tests {
                 WatchRoot::Projects => projects.join("sentinel.jsonl"),
                 WatchRoot::Sessions => sessions.join("sentinel.json"),
                 WatchRoot::CodexSessions => rollouts.join("sentinel.jsonl"),
+                WatchRoot::AgySessions => unreachable!("not one of the roots this test passes"),
             };
             fs::write(sentinel, "{}\n").unwrap();
             let seen = collect_until(&source, sentinel_root, Duration::from_secs(5))

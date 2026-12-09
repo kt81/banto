@@ -137,6 +137,37 @@ fn an_id_the_list_does_not_show_refuses_the_whole_call_and_is_named() {
     assert_eq!(archived(&world), set(&["was-archived"]));
 }
 
+/// An id may be missing from the list only because its product could not be
+/// read; the refusal says which product, and is still exit 4.
+#[test]
+fn an_id_missing_because_a_product_could_not_be_read_names_the_product() {
+    let world = world();
+    world.agy_index_unreadable();
+    // `archived` reads through `list --json`, which now ends with 5 here; the
+    // store is read directly.
+    let archived_now = || {
+        Store::open(&world.db())
+            .unwrap()
+            .read_ledger()
+            .unwrap()
+            .archived
+    };
+    let before = archived_now();
+
+    let message = refusal(&world.run_args(&["archive", "plain", "agy-1"]), 4);
+
+    assert!(message.contains("\n  agy-1\n"), "{message}");
+    if cfg!(windows) {
+        assert!(
+            message.contains("archive: agy: sessions could not be read"),
+            "{message}"
+        );
+    } else {
+        assert!(!message.contains("could not be read"), "{message}");
+    }
+    assert_eq!(archived_now(), before, "nothing was written");
+}
+
 #[test]
 fn a_directors_row_is_accepted() {
     let world = world();

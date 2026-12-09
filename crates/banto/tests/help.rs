@@ -101,7 +101,13 @@ fn the_list_page_names_every_row_key_activity_word_and_exit_code() {
             activity.tag()
         );
     }
-    exit_code_lines(&text, &["0", "1", "3"]);
+    exit_code_lines(&text, &["0", "1", "3", "5"]);
+    // The values of "agent" are the products, agy among them, and 5 is the answer that is
+    // short because a product could not be read.
+    for product in ["\"claude\"", "\"codex\"", "\"agy\""] {
+        assert!(text.contains(product), "the list page lacks {product}");
+    }
+    assert!(text.contains("could not be read"));
     for term in ["brigade", "Director", "Worker", "Goinkyo", "Planner"] {
         assert!(text.contains(term), "the list page does not explain {term}");
     }
@@ -275,6 +281,7 @@ fn the_flags_that_matter_are_on_every_page_and_the_internal_ones_are_on_none() {
             "--parent-no-config",
             "--claude-home",
             "--codex-home",
+            "--gemini-home",
             "_mcp",
             "_hook",
         ] {

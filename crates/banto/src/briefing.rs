@@ -309,6 +309,9 @@ pub(crate) fn compose(
     match agent {
         AgentKind::Codex => Some(with_codex_addendum(&text, role)),
         AgentKind::ClaudeCode => (!text.is_empty()).then_some(text),
+        // Not a member of a Brigade ([`AgentKind::joins_a_brigade`]): nothing
+        // to brief.
+        AgentKind::Agy => None,
     }
 }
 
@@ -353,6 +356,9 @@ fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
         (AgentKind::Codex, None) => {
             "Your banto tools may not be connected yet during your first turn. ".to_string()
         }
+        // No Planner is agy ([`AgentKind::joins_a_brigade`]); no first-turn
+        // advice to give.
+        (AgentKind::Agy, _) => String::new(),
     };
     let first_turn = format!(
         "{opening}From your second turn on, read_plan shows you the Plan as banto holds it, \
@@ -405,6 +411,7 @@ fn compose_planner(
     match agent {
         AgentKind::Codex => Some(with_codex_addendum(&text, BrigadeRole::Planner)),
         AgentKind::ClaudeCode => (!text.is_empty()).then_some(text),
+        AgentKind::Agy => None,
     }
 }
 

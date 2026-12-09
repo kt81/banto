@@ -26,12 +26,12 @@ A row has these eleven keys, always all of them:
 | Key | Value |
 |---|---|
 | `id` | the session id |
-| `agent` | `"claude"` or `"codex"` |
+| `agent` | `"claude"`, `"codex"` or `"agy"` |
 | `cwd` | the working directory, or `null` |
 | `archived` | `true` if archived in banto (the list's `d` key) |
 | `spawned` | `true` if an agent started the session (a subagent, a teammate), not a person |
 | `title` | the title as the list shows it, or `null` |
-| `activity` | `"busy"`, `"waiting"` or `"alive"` for a live process; `"today"`, `"week"` or `"older"` for none, by the age of the last write ("Activity indicator") |
+| `activity` | `"busy"`, `"waiting"` or `"alive"` for a live process; `"today"`, `"week"` or `"older"` for none, by the age of the last write ("Activity indicator"). An agy conversation is `"alive"` while its presence lock reads as open and is never `"busy"` or `"waiting"` here |
 | `mtime` | the last write, in Unix seconds |
 | `pinned` | `true` if pinned |
 | `group` | the name of its group, or `null` |
@@ -58,6 +58,15 @@ Ids for `archive` and `unarchive` come from `list --json`.
 The read is one consistent read of the database. A database that cannot be read is an
 error (exit 1), never an empty list.
 
+*A product that cannot be read.* The rows come from the agents' own files as well as
+from the database, and one product's may be unreadable (today only agy's index, "agy
+data sources", "When the index cannot be read"). The call then answers with the
+rows of the others in full, prints one line to standard error for each product that
+could not be read, naming it and the reason, and ends with exit 5. Plain `banto list`
+does the same. An answer that ended 5 is not the whole list: a program that needs every
+product treats it as short. Claude and Codex are held to this rule too: before it, a
+failure of either failed the whole read (an error for `banto list`).
+
 ## `banto archive` and `banto unarchive`
 
 The ids are given as arguments, or as a single `-` that reads them from standard
@@ -65,7 +74,9 @@ input: one per line, CRLF or LF, blank lines skipped, a leading byte-order mark
 ignored. `-` mixed with ids is a usage error. An id given twice counts once.
 
 Every id must be in `list --json`. If any is not, nothing is written and the message
-(on standard error, exit 4) names each id that is not. A Director's row and a live
+(on standard error, exit 4) names each id that is not, and names any product whose
+sessions could not be read in this call, since an id of that product is then missing
+only for that reason. A Director's row and a live
 row are listed, so they are accepted; scripts usually leave them out.
 
 The call changes all of its ids in one transaction or none. It prints one line:
@@ -92,8 +103,9 @@ agent's home is touched, and a pane that session has open keeps running.
 | 2 | wrong usage: no id argument and no `-`, or `-` mixed with ids |
 | 3 | refused: no database at that path, or a database whose schema is not the one this banto reads |
 | 4 | refused (`archive`, `unarchive`): an id is not in `list --json`; nothing was written |
+| 5 | `list`, `list --json`: done, but a product's sessions could not be read, so the answer is short; every row that was read is on standard output and the reason for each product is on standard error |
 
-A refusal prints nothing on standard output; its reason, with what to do, goes to
+A refusal prints nothing on standard output (exit 5 is not one: it prints the answer); its reason, with what to do, goes to
 standard error. `list --json` and the two commands refuse a missing or foreign
 database in the same words.
 

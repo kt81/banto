@@ -823,6 +823,62 @@ fn what_the_picker_confirms_is_what_the_workers_are_created_with() {
 }
 
 #[test]
+fn a_stored_last_worker_agent_a_brigade_cannot_hold_does_not_start_the_picker() {
+    let brigade = BrigadeConfig {
+        worker_agent: WorkerAgentSetting::Select,
+        ..configured()
+    };
+    let mut state = EmporiumState::new(PrefixKey::default());
+    // What a hand-edited database, or a later version, can leave in `ui_prefs`.
+    state.last_worker_agent = Some(AgentKind::Agy);
+    state.stage = Stage::Brigade {
+        id: 1,
+        director: Some(SessionKey::from_id("dir")),
+        panes: vec![SessionKey::from_id("dir")],
+        focused: 0,
+    };
+    let mut app = App::new(vec![row("dir", AgentKind::Codex)]);
+    assert!(add_worker(&mut state, &mut app, &brigade).is_empty());
+    let Some(Modal::WorkerAgentPicker(picker)) = app.modal() else {
+        panic!("expected the picker");
+    };
+    assert_eq!(
+        picker.agent(),
+        AgentKind::Codex,
+        "the Director's own product, as when nothing is stored"
+    );
+}
+
+#[test]
+fn confirming_a_picker_on_a_product_a_brigade_cannot_hold_adds_no_worker() {
+    let brigade = BrigadeConfig {
+        worker_agent: WorkerAgentSetting::Select,
+        ..configured()
+    };
+    let mut state = EmporiumState::new(PrefixKey::default());
+    state.pending_worker_addition = Some(PendingWorkerAddition {
+        brigade_id: 1,
+        cwd: PathBuf::from("."),
+    });
+    let mut app = App::new(vec![row("dir", AgentKind::ClaudeCode)]);
+    app.open_worker_agent_modal(
+        WorkerPickerFor::AddWorker,
+        AgentKind::Agy,
+        WorkerDefaults::of(&brigade),
+    );
+    let cmds = confirm_worker_agent_modal(&mut state, &mut app);
+    assert!(cmds.is_empty(), "no Worker is added");
+    assert!(app.modal().is_none());
+    assert!(state.pending_worker_addition.is_none());
+    assert_eq!(state.last_worker_agent, None, "and nothing is remembered");
+    assert!(
+        state.status.as_deref().is_some_and(|s| s.contains("agy")),
+        "{:?}",
+        state.status
+    );
+}
+
+#[test]
 fn the_picker_for_adding_a_worker_creates_that_worker_with_its_choice() {
     let brigade = BrigadeConfig {
         worker_agent: WorkerAgentSetting::Select,
@@ -1712,6 +1768,7 @@ fn a_padded_or_blank_worker_value_is_trimmed_or_passes_no_flag_on_every_path() {
         let (model, effort) = match agent {
             AgentKind::ClaudeCode => ("opus", "low"),
             AgentKind::Codex => ("gpt-5.6-terra", "xhigh"),
+            AgentKind::Agy => unreachable!("agy does not join a Brigade"),
         };
         assert_eq!(worker.model, s(model), "{agent:?}");
         assert_eq!(worker.effort, s(effort), "{agent:?}");

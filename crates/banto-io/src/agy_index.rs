@@ -1,0 +1,718 @@
+//! Reader for agy's conversation index, `conversation_summaries.db`
+//! (`docs/requirements/agy-data-sources-observed-2026-12-08.md`).
+//!
+//! The file is a WAL database agy rewrites on every launch and keeps `-wal` /
+//! `-shm` sidecars for while it runs. It is opened through
+//! [`crate::sqlite_ro`], with one difference from Codex: Codex's reader accepts
+//! that a `mode=ro` open against `-wal` without `-shm` (crash residue)
+//! recreates the `-shm`; this reader does not, because that would be a write
+//! under `~/.gemini`. That state is returned as
+//! [`AgyIndexError::WalWithoutShm`] and nothing is opened. The check and the open
+//! are not atomic, so one instant remains: an agy that exits between the stat and
+//! the open can still make a `mode=ro` open create the `-shm`. The window is not
+//! the exit itself. agy deletes `-shm` before `-wal` (3 ms and 121 ms before, in
+//! two measured exits), so a reader that decides on `-shm` is already refused
+//! while the `-wal` is still there. A reader that decided on `-wal` alone, polled
+//! every 200 ms, did create `-shm` and `-wal` at an agy exit once; that is why the
+//! decision is made on `-shm`.
+//!
+//! No row is filtered. Sub-agent rows (a parent or a nesting depth) and rows
+//! with no step are returned like the rest: the caller that needs "every id agy
+//! knows" gets them all, and the caller that lists sessions applies its own
+//! rule with [`AgyIndexRow::is_sub_agent`] and `step_count`. The one row dropped
+//! is one with no readable id, which cannot be addressed by anything.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use rusqlite::types::ValueRef;
+
+use crate::agy_home::AgyHome;
+use crate::sqlite_ro::{ReadOnlyOpen, open_read_only_never_creating_shm};
+
+/// Why the index could not be read. `Absent` is the ordinary case of a machine
+/// where agy never ran; the other two mean the file is there and banto could not
+/// use it, which a caller may want to say out loud.
+#[derive(Debug, thiserror::Error)]
+pub enum AgyIndexError {
+    /// There is no `conversation_summaries.db`.
+    #[error("agy's conversation index is absent")]
+    Absent,
+    /// `-wal` exists and `-shm` does not (agy was killed, say). Reading would
+    /// make SQLite create the `-shm` in agy's directory, so banto does not read.
+    #[error("agy's conversation index has a -wal but no -shm, so it was not opened")]
+    WalWithoutShm,
+    /// The file is there but could not be opened or queried: not a database,
+    /// locked, a column this reader needs is missing, or a row failed to read.
+    #[error("agy's conversation index could not be read: {0}")]
+    Unreadable(String),
+}
+
+/// One row of `conversation_summaries`, the columns banto reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyIndexRow {
+    pub conversation_id: String,
+    /// `None` for an empty title.
+    pub title: Option<String>,
+    /// `None` for an empty preview.
+    pub preview: Option<String>,
+    pub step_count: i64,
+    /// `last_modified_time` as Unix milliseconds. `None` when agy stored its
+    /// "no input yet" value (`0001-01-01 ...`, before the epoch) or a text this
+    /// reader cannot parse.
+    pub last_modified_ms: Option<i64>,
+    /// The strings of the `workspace_uris` JSON array, in order. Empty when the cell
+    /// is not an array, and also when its first element is not a string: the first
+    /// is the place, and [`AgyIndexRow::place`] must not fall through to a later one.
+    pub workspace_uris: Vec<String>,
+    /// `None` for an empty `parent_conversation_id`.
+    pub parent_conversation_id: Option<String>,
+    pub nesting_depth: i64,
+}
+
+impl AgyIndexRow {
+    /// A row that agy created for a sub-agent: it names a parent or sits below
+    /// depth 0. The index itself is unfiltered; this is the caller's predicate.
+    pub fn is_sub_agent(&self) -> bool {
+        self.parent_conversation_id.is_some() || self.nesting_depth > 0
+    }
+
+    /// The conversation's place: its first workspace URI as a path. `None` when
+    /// there is no URI or the first one cannot be converted. Only the first is
+    /// tried: the order is agy's, and the first is the one it opened the
+    /// conversation in.
+    pub fn place(&self) -> Option<PathBuf> {
+        self.workspace_uris
+            .first()
+            .and_then(|uri| file_uri_to_path(uri))
+    }
+}
+
+/// Every row of `home`'s index. See [`AgyIndexError`] for the three ways it can
+/// fail to give any.
+pub fn read_index(home: &AgyHome) -> Result<Vec<AgyIndexRow>, AgyIndexError> {
+    read_index_at(&home.index_db_path())
+}
+
+/// [`read_index`] for a database path.
+pub fn read_index_at(db_path: &Path) -> Result<Vec<AgyIndexRow>, AgyIndexError> {
+    match std::fs::metadata(db_path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(AgyIndexError::Absent),
+        Err(error) => return Err(AgyIndexError::Unreadable(error.to_string())),
+    }
+    // The sidecar stats and the open they choose are one call, so agy has only
+    // the gap between them to change the answer. If it exits in that gap, a
+    // `mode=ro` open can still create the `-shm`. The decision rests on `-shm`
+    // because agy removes it first at exit (module doc), which leaves only that
+    // instant; it has not been seen to happen.
+    match open_read_only_never_creating_shm(db_path).map_err(unreadable)? {
+        ReadOnlyOpen::Opened(conn) => query_rows(&conn).map_err(unreadable),
+        ReadOnlyOpen::WalWithoutShm => Err(AgyIndexError::WalWithoutShm),
+    }
+}
+
+fn unreadable(error: rusqlite::Error) -> AgyIndexError {
+    AgyIndexError::Unreadable(error.to_string())
+}
+
+fn query_rows(conn: &Connection) -> rusqlite::Result<Vec<AgyIndexRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT conversation_id, title, preview, step_count, last_modified_time, \
+         workspace_uris, parent_conversation_id, nesting_depth \
+         FROM conversation_summaries",
+    )?;
+    let rows = stmt.query_map([], index_row)?;
+    // A failing step is the database's, not one row's shape: returning the rows
+    // before it would hand a caller that wants "every known id" a short list.
+    let mut out = Vec::new();
+    for row in rows {
+        out.extend(row?);
+    }
+    Ok(out)
+}
+
+/// `None` for a row with no readable id.
+fn index_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgyIndexRow>> {
+    let Some(conversation_id) = text(row.get_ref(0)?).filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(Some(AgyIndexRow {
+        conversation_id,
+        title: text(row.get_ref(1)?).filter(|s| !s.is_empty()),
+        preview: text(row.get_ref(2)?).filter(|s| !s.is_empty()),
+        step_count: integer(row.get_ref(3)?),
+        last_modified_ms: text(row.get_ref(4)?).and_then(|s| parse_agy_time_ms(&s)),
+        workspace_uris: text(row.get_ref(5)?)
+            .map(|s| parse_uri_array(&s))
+            .unwrap_or_default(),
+        parent_conversation_id: text(row.get_ref(6)?).filter(|s| !s.is_empty()),
+        nesting_depth: integer(row.get_ref(7)?),
+    }))
+}
+
+/// A text cell, lossily; anything else is no text. A typed `get` would fail on
+/// a value of another type and take the whole row with it.
+fn text(value: ValueRef<'_>) -> Option<String> {
+    match value {
+        ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        _ => None,
+    }
+}
+
+fn integer(value: ValueRef<'_>) -> i64 {
+    match value {
+        ValueRef::Integer(n) => n,
+        _ => 0,
+    }
+}
+
+/// The strings of the array. When its first element is not a string the result is
+/// empty: the first element is the conversation's place, and a place that cannot
+/// be read must not be replaced by the second one. Later non-strings are skipped.
+fn parse_uri_array(cell: &str) -> Vec<String> {
+    match serde_json::from_str::<serde_json::Value>(cell) {
+        Ok(serde_json::Value::Array(items)) if items.first().is_some_and(|f| f.is_string()) => {
+            items
+                .into_iter()
+                .filter_map(|item| match item {
+                    serde_json::Value::String(s) => Some(s),
+                    _ => None,
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A `file://` URI as the path it names, or `None` when it cannot be converted
+/// here: another scheme, a host that is not empty or `localhost` (a network
+/// share; not measured), a query or fragment, bad percent-encoding, a decoded
+/// path that is not UTF-8 or holds a NUL, or no path at all.
+///
+/// Pure, and the same on every platform: a Windows drive path comes back with
+/// forward slashes (`C:/Users/x`), which `Path` on Windows compares equal to the
+/// backslash spelling, and the drive letter keeps the case it had.
+pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    const SCHEME: &str = "file://";
+    let head = uri.get(..SCHEME.len())?;
+    if !head.eq_ignore_ascii_case(SCHEME) {
+        return None;
+    }
+    let rest = &uri[SCHEME.len()..];
+    if rest.contains(['?', '#']) {
+        return None;
+    }
+    let path = match rest.find('/') {
+        Some(0) => rest,
+        Some(slash) => {
+            if !rest[..slash].eq_ignore_ascii_case("localhost") {
+                return None;
+            }
+            &rest[slash..]
+        }
+        None => return None,
+    };
+    let decoded = percent_decode(path)?;
+    if decoded.contains('\0') {
+        return None;
+    }
+    let bytes = decoded.as_bytes();
+    let is_drive = bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && bytes.get(3).is_none_or(|b| *b == b'/');
+    if !is_drive {
+        return Some(PathBuf::from(decoded));
+    }
+    let drive_path = &decoded[1..];
+    Some(PathBuf::from(if drive_path.len() == 2 {
+        format!("{drive_path}/")
+    } else {
+        drive_path.to_owned()
+    }))
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The latest year [`parse_agy_time_ms`] accepts.
+const MAX_YEAR: i64 = 9999;
+
+/// agy's `last_modified_time` text (`YYYY-MM-DD HH:MM:SS.fffffff+00:00`, UTC) as
+/// Unix milliseconds. `None` for text that is not that shape and for any time
+/// before the epoch: agy writes `0001-01-01 00:00:00+00:00` for a conversation
+/// that has had no input, and that is "no time", not a date. Also `None` for a
+/// year past [`MAX_YEAR`], which only a damaged value has.
+pub fn parse_agy_time_ms(raw: &str) -> Option<i64> {
+    let (date, rest) = raw.trim().split_once([' ', 'T'])?;
+    let mut parts = date.split('-');
+    let year = digits(parts.next()?)?;
+    let month = digits(parts.next()?)?;
+    let day = digits(parts.next()?)?;
+    // The cap keeps `days_from_civil` and the seconds-to-milliseconds multiplication
+    // far from i64 overflow for any text a damaged database could hold (a year of
+    // 9223372036854775807 parses as a digit run), and no real agy time is past it.
+    if parts.next().is_some()
+        || !(0..=MAX_YEAR).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
+        return None;
+    }
+
+    let (clock, offset_secs) = split_offset(rest)?;
+    let (hms, fraction) = match clock.split_once('.') {
+        Some((hms, fraction)) => (hms, Some(fraction)),
+        None => (clock, None),
+    };
+    let mut parts = hms.split(':');
+    let hour = digits(parts.next()?)?;
+    let minute = digits(parts.next()?)?;
+    let second = digits(parts.next()?)?;
+    if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let millis = match fraction {
+        None => 0,
+        Some(f) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
+            // Milliseconds are the first three digits, zero-padded.
+            digits(&format!("{:0<3}", &f[..f.len().min(3)]))?
+        }
+        Some(_) => return None,
+    };
+
+    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second
+        - offset_secs;
+    (seconds >= 0).then(|| seconds * 1_000 + millis)
+}
+
+fn digits(s: &str) -> Option<i64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// The clock text without its zone, and the zone's offset from UTC in seconds.
+fn split_offset(rest: &str) -> Option<(&str, i64)> {
+    if let Some(clock) = rest.strip_suffix('Z') {
+        return Some((clock, 0));
+    }
+    let Some(sign_at) = rest.rfind(['+', '-']) else {
+        return Some((rest, 0));
+    };
+    let sign = if rest.as_bytes()[sign_at] == b'+' {
+        1
+    } else {
+        -1
+    };
+    let (hours, minutes) = rest[sign_at + 1..].split_once(':')?;
+    let (hours, minutes) = (digits(hours)?, digits(minutes)?);
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some((&rest[..sign_at], sign * (hours * 3_600 + minutes * 60)))
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's
+/// `days_from_civil`).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use tempfile::TempDir;
+
+    /// The columns of the real table, by name and order (the CREATE statement
+    /// is the schema, not data). Defaults are the real ones.
+    const SCHEMA: &str = "CREATE TABLE `conversation_summaries` (\
+        `conversation_id` text,`title` text NOT NULL DEFAULT \"\",\
+        `preview` text NOT NULL DEFAULT \"\",`step_count` integer NOT NULL DEFAULT 0,\
+        `last_modified_time` datetime NOT NULL,`workspace_uris` text NOT NULL,\
+        `status` text NOT NULL DEFAULT \"\",`source` text NOT NULL DEFAULT \"\",\
+        `project_id` text NOT NULL DEFAULT \"\",`agent_name` text NOT NULL DEFAULT \"\",\
+        `parent_conversation_id` text NOT NULL DEFAULT \"\",\
+        `nesting_depth` integer NOT NULL DEFAULT 0,`battle_id` text NOT NULL DEFAULT \"\",\
+        `winning_conversation_id` text NOT NULL DEFAULT \"\",\
+        `not_fully_idle` numeric NOT NULL DEFAULT false,`killed` numeric NOT NULL DEFAULT false,\
+        `last_user_input_time` datetime NOT NULL,\
+        `last_user_input_step_index` integer NOT NULL DEFAULT -1,\
+        `app_data_dir` text NOT NULL DEFAULT \"\",`raw_summary` blob,\
+        `group_id` text NOT NULL DEFAULT \"\",PRIMARY KEY (`conversation_id`))";
+
+    struct Fixture {
+        dir: TempDir,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                dir: TempDir::new().unwrap(),
+            }
+        }
+
+        fn db(&self) -> PathBuf {
+            self.dir.path().join("conversation_summaries.db")
+        }
+
+        /// A database with the real schema in WAL mode (the real file's mode),
+        /// cleanly closed: no sidecars remain.
+        fn cold(&self, rows: &[Row]) {
+            let conn = self.open_with_rows(rows);
+            drop(conn);
+        }
+
+        fn open_with_rows(&self, rows: &[Row]) -> Connection {
+            let conn = Connection::open(self.db()).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            for r in rows {
+                conn.execute(
+                    "INSERT INTO conversation_summaries \
+                     (conversation_id, title, preview, step_count, last_modified_time, \
+                      workspace_uris, parent_conversation_id, nesting_depth, last_user_input_time) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?5)",
+                    rusqlite::params![
+                        r.id, r.title, r.preview, r.steps, r.time, r.uris, r.parent, r.depth
+                    ],
+                )
+                .unwrap();
+            }
+            conn
+        }
+
+        fn files(&self) -> BTreeSet<String> {
+            std::fs::read_dir(self.dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        }
+    }
+
+    struct Row {
+        id: &'static str,
+        title: &'static str,
+        preview: &'static str,
+        steps: i64,
+        time: &'static str,
+        uris: &'static str,
+        parent: &'static str,
+        depth: i64,
+    }
+
+    const MAIN: Row = Row {
+        id: "11111111-synthetic-main",
+        title: "Synthetic title",
+        preview: "Synthetic preview",
+        steps: 4,
+        time: "2001-09-09 01:46:40.1234567+00:00",
+        uris: "[\"file:///C:/synthetic/work\",\"file:///C:/synthetic/other\"]",
+        parent: "",
+        depth: 0,
+    };
+    const SUB: Row = Row {
+        id: "22222222-synthetic-sub",
+        title: "",
+        preview: "",
+        steps: 2,
+        time: "2001-09-09 01:46:41+00:00",
+        uris: "[]",
+        parent: "11111111-synthetic-main",
+        depth: 1,
+    };
+    const EMPTY: Row = Row {
+        id: "33333333-synthetic-zero",
+        title: "",
+        preview: "",
+        steps: 0,
+        time: "0001-01-01 00:00:00+00:00",
+        uris: "[\"file:///synthetic/unix\"]",
+        parent: "",
+        depth: 0,
+    };
+
+    #[test]
+    fn an_absent_index_is_absent() {
+        let fx = Fixture::new();
+        assert!(matches!(
+            read_index_at(&fx.db()),
+            Err(AgyIndexError::Absent)
+        ));
+        let home = AgyHome::new(fx.dir.path().to_path_buf());
+        assert!(matches!(read_index(&home), Err(AgyIndexError::Absent)));
+    }
+
+    #[test]
+    fn every_row_is_returned_sub_agents_and_zero_step_rows_included() {
+        let fx = Fixture::new();
+        fx.cold(&[MAIN, SUB, EMPTY]);
+        let rows = read_index_at(&fx.db()).unwrap();
+        assert_eq!(rows.len(), 3);
+
+        let main = rows.iter().find(|r| r.conversation_id == MAIN.id).unwrap();
+        assert_eq!(main.title.as_deref(), Some("Synthetic title"));
+        assert_eq!(main.preview.as_deref(), Some("Synthetic preview"));
+        assert_eq!(main.step_count, 4);
+        assert_eq!(main.last_modified_ms, Some(1_000_000_000_123));
+        assert_eq!(main.workspace_uris.len(), 2);
+        assert_eq!(main.parent_conversation_id, None);
+        assert!(!main.is_sub_agent());
+        assert_eq!(main.place(), Some(PathBuf::from("C:/synthetic/work")));
+
+        let sub = rows.iter().find(|r| r.conversation_id == SUB.id).unwrap();
+        assert_eq!(sub.title, None);
+        assert_eq!(sub.parent_conversation_id.as_deref(), Some(MAIN.id));
+        assert_eq!(sub.nesting_depth, 1);
+        assert!(sub.is_sub_agent());
+        assert_eq!(sub.place(), None);
+
+        let zero = rows.iter().find(|r| r.conversation_id == EMPTY.id).unwrap();
+        assert_eq!(zero.step_count, 0);
+        assert_eq!(zero.last_modified_ms, None);
+        assert_eq!(zero.place(), Some(PathBuf::from("/synthetic/unix")));
+    }
+
+    #[test]
+    fn a_warm_database_with_its_sidecars_is_read_and_left_alone() {
+        let fx = Fixture::new();
+        let conn = fx.open_with_rows(&[MAIN]);
+        let before = fx.files();
+        assert!(
+            before.iter().any(|f| f.ends_with("-wal"))
+                && before.iter().any(|f| f.ends_with("-shm")),
+            "the fixture should hold both sidecars: {before:?}"
+        );
+        let rows = read_index_at(&fx.db()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(fx.files(), before);
+        drop(conn);
+    }
+
+    #[test]
+    fn a_wal_without_a_shm_is_not_read_and_nothing_is_created() {
+        let fx = Fixture::new();
+        fx.cold(&[MAIN]);
+        let mut wal = fx.db().into_os_string();
+        wal.push("-wal");
+        std::fs::write(&wal, b"synthetic crash residue").unwrap();
+        let before = fx.files();
+        assert!(!before.iter().any(|f| f.ends_with("-shm")));
+
+        let result = read_index_at(&fx.db());
+        assert!(
+            matches!(result, Err(AgyIndexError::WalWithoutShm)),
+            "{result:?}"
+        );
+        assert_eq!(fx.files(), before, "reading must not create a sidecar");
+    }
+
+    #[test]
+    fn a_table_without_the_columns_is_unreadable_not_absent() {
+        let fx = Fixture::new();
+        let conn = Connection::open(fx.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id text, title text)",
+        )
+        .unwrap();
+        drop(conn);
+        assert!(matches!(
+            read_index_at(&fx.db()),
+            Err(AgyIndexError::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_database_is_unreadable() {
+        let fx = Fixture::new();
+        std::fs::write(fx.db(), vec![b'x'; 8192]).unwrap();
+        assert!(matches!(
+            read_index_at(&fx.db()),
+            Err(AgyIndexError::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn a_row_without_a_readable_id_is_the_only_one_dropped() {
+        let fx = Fixture::new();
+        let conn = fx.open_with_rows(&[MAIN]);
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, last_modified_time, \
+             workspace_uris, last_user_input_time) VALUES (NULL, '', '', '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, last_modified_time, \
+             workspace_uris, last_user_input_time) VALUES ('', '', 'not json', '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, last_modified_time, \
+             workspace_uris, last_user_input_time) VALUES ('44444444-synthetic-odd', 5, 'not json', '')",
+            [],
+        )
+        .unwrap();
+        let rows = read_index_at(&fx.db()).unwrap();
+        let ids: Vec<_> = rows.iter().map(|r| r.conversation_id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        let odd = rows
+            .iter()
+            .find(|r| r.conversation_id == "44444444-synthetic-odd")
+            .unwrap();
+        assert_eq!(odd.workspace_uris, Vec::<String>::new());
+        assert_eq!(odd.last_modified_ms, None);
+        drop(conn);
+    }
+
+    #[test]
+    fn file_uris_become_paths() {
+        let cases: &[(&str, Option<&str>)] = &[
+            (
+                "file:///C:/Users/synthetic/work",
+                Some("C:/Users/synthetic/work"),
+            ),
+            ("file:///c:/Users/synthetic", Some("c:/Users/synthetic")),
+            ("file:///c%3A/Users/synthetic", Some("c:/Users/synthetic")),
+            ("file:///C%3a/Users", Some("C:/Users")),
+            ("file:///C:", Some("C:/")),
+            ("file:///C:/", Some("C:/")),
+            ("FILE:///C:/Users", Some("C:/Users")),
+            (
+                "file:///C:/Users/%E3%83%86%E3%82%B9%E3%83%88/%E4%BD%9C%E6%A5%AD",
+                Some("C:/Users/テスト/作業"),
+            ),
+            ("file:///C:/Users/テスト", Some("C:/Users/テスト")),
+            ("file:///C:/with%20space/a%23b", Some("C:/with space/a#b")),
+            ("file:///home/synthetic/work", Some("/home/synthetic/work")),
+            ("file://localhost/home/synthetic", Some("/home/synthetic")),
+            ("file:///", Some("/")),
+            ("file:///Cx/dir", Some("/Cx/dir")),
+            ("", None),
+            ("file://", None),
+            ("file:", None),
+            ("file:/C:/x", None),
+            ("https://example.invalid/x", None),
+            ("vscode-remote://ssh-remote/home/x", None),
+            ("C:/Users/synthetic", None),
+            ("file://server/share/x", None),
+            ("file:///C:/x?y=1", None),
+            ("file:///C:/x#frag", None),
+            ("file:///C:/bad%zz", None),
+            ("file:///C:/bad%4", None),
+            ("file:///C:/%FF%FE", None),
+            ("file:///C:/nul%00x", None),
+            ("fil", None),
+            ("日本語", None),
+        ];
+        for (uri, want) in cases {
+            assert_eq!(
+                file_uri_to_path(uri),
+                want.map(PathBuf::from),
+                "converting {uri:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_array_has_no_place() {
+        let row = AgyIndexRow {
+            conversation_id: "x".into(),
+            title: None,
+            preview: None,
+            step_count: 0,
+            last_modified_ms: None,
+            workspace_uris: Vec::new(),
+            parent_conversation_id: None,
+            nesting_depth: 0,
+        };
+        assert_eq!(row.place(), None);
+        assert_eq!(parse_uri_array("[]"), Vec::<String>::new());
+        assert_eq!(parse_uri_array("{\"a\":1}"), Vec::<String>::new());
+        assert_eq!(parse_uri_array("[\"a\",3,\"b\"]"), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_first_element_that_is_not_text_leaves_no_place() {
+        for cell in [
+            "[null,\"file:///C:/other\"]",
+            "[3,\"file:///C:/other\"]",
+            "[[],\"file:///C:/other\"]",
+        ] {
+            assert_eq!(parse_uri_array(cell), Vec::<String>::new(), "{cell}");
+        }
+        let row = AgyIndexRow {
+            conversation_id: "x".into(),
+            title: None,
+            preview: None,
+            step_count: 0,
+            last_modified_ms: None,
+            workspace_uris: parse_uri_array("[null,\"file:///C:/other\"]"),
+            parent_conversation_id: None,
+            nesting_depth: 0,
+        };
+        assert_eq!(row.place(), None);
+    }
+
+    #[test]
+    fn agy_times_become_unix_milliseconds() {
+        let cases: &[(&str, Option<i64>)] = &[
+            ("1970-01-01 00:00:00+00:00", Some(0)),
+            ("2000-01-01 00:00:00+00:00", Some(946_684_800_000)),
+            ("2001-09-09 01:46:40+00:00", Some(1_000_000_000_000)),
+            ("2001-09-09 01:46:40.1234567+00:00", Some(1_000_000_000_123)),
+            ("2001-09-09 01:46:40.5+00:00", Some(1_000_000_000_500)),
+            ("2001-09-09T01:46:40Z", Some(1_000_000_000_000)),
+            ("2001-09-09 03:46:40+02:00", Some(1_000_000_000_000)),
+            ("2001-09-08 20:46:40-05:00", Some(1_000_000_000_000)),
+            ("2001-09-09 01:46:40", Some(1_000_000_000_000)),
+            ("2024-02-29 12:00:00+00:00", Some(1_709_208_000_000)),
+            ("0001-01-01 00:00:00+00:00", None),
+            ("0001-01-01 00:00:00.0000000+00:00", None),
+            ("1969-12-31 23:59:59+00:00", None),
+            ("", None),
+            ("yesterday", None),
+            ("2001-13-09 01:46:40+00:00", None),
+            ("2001-09-09 25:46:40+00:00", None),
+            ("2001-09-09 01:46:40.+00:00", None),
+            ("2001-09-09 01:46:40+0200", None),
+            ("2001-09-09", None),
+            ("9999-12-31 23:59:59+00:00", Some(253_402_300_799_000)),
+            ("10000-01-01 00:00:00+00:00", None),
+            ("9223372036854775807-01-01 00:00:00+00:00", None),
+            ("9223372036854775807-12-31 23:59:59.999+99:99", None),
+            ("2001-09-09 99999999999999999999:46:40+00:00", None),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(parse_agy_time_ms(raw), *want, "parsing {raw:?}");
+        }
+    }
+}

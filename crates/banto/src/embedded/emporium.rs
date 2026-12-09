@@ -71,6 +71,7 @@ use banto_core::plan::{
 use banto_core::replay::{STREAM_VERSION, TimedEvent};
 use banto_core::screen::{SPAWN_COLS, SPAWN_ROWS, Screen};
 use banto_core::status::AgeThresholds;
+use banto_io::agy_home::AgyHome;
 use banto_io::brigade_log::BrigadeLog;
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_activity;
@@ -104,6 +105,7 @@ use crate::launch;
 use crate::session;
 use banto_io::watch::LiveWatch;
 
+use super::agy_watch;
 use super::convert;
 use super::link_merge::LinkMergeBackend;
 use super::paste_accum::{PasteAccumulator, is_in_scope};
@@ -398,6 +400,7 @@ pub struct EmporiumSettings<'a> {
 pub fn run(
     claude_home: &ClaudeHome,
     codex_home: Option<&CodexHome>,
+    agy_home: Option<&AgyHome>,
     thresholds: &AgeThresholds,
     store: &RefCell<Store>,
     settings: &EmporiumSettings,
@@ -415,8 +418,19 @@ pub fn run(
     // Created once here so the bootstrap walk's parses are already in it when
     // the loop's first `gather_reload` runs a second later.
     let meta_cache = MetaCache::new();
-    let mut metas =
-        session::discover_all(claude_home, codex_home, enabled_agents, Some(&meta_cache))?;
+    // A product that cannot be read does not stop the start: its rows are simply
+    // not there yet, and the operator is told which and why (the notice is
+    // queued by `Event::ProductsUnreadable`, fed first thing in the loop).
+    let session::Discovery {
+        mut metas,
+        unreadable: startup_unreadable,
+    } = session::discover_all(
+        claude_home,
+        codex_home,
+        agy_home,
+        enabled_agents,
+        Some(&meta_cache),
+    );
     // The store-backed state the sidebar shows: grouping, pins, archived-hiding
     // and brigade hiding. This
     // one-time bootstrap stays outside `update`: `App::with_*` are
@@ -425,7 +439,7 @@ pub fn run(
         let store = store.borrow();
         // Same two calls as `gather_reload`, same reason for the order.
         session::apply_consultation_titles(&mut metas, &store);
-        let rows = session::rows_from_metas(metas, claude_home, codex_home, thresholds);
+        let rows = session::rows_from_metas(metas, claude_home, codex_home, agy_home, thresholds);
         // Before the archive marks, for the reason `gather_reload` gives.
         let hidden = crate::session::load_hidden_member_ids(&store);
         let rows = crate::session::mark_archived(rows, &store);
@@ -441,6 +455,9 @@ pub fn run(
         .with_hidden_member_ids(hidden)
         .with_directors(directors)
         .with_enabled_agents(enabled_agents.clone())
+        // `agy_home` is `Some` only where agy is listed at all (`startup::agy_home_in`),
+        // and a pane the list could never show again is not worth offering.
+        .with_agy_listable(agy_home.is_some())
         .with_home(settings.home.map(Path::to_path_buf));
     // Both are shown when both apply, the trust notice first: an untrusted hook
     // is a cell about to form with members nothing will ever brief, while an
@@ -473,10 +490,25 @@ pub fn run(
             .collect(),
     );
 
+    // Fed in this order: the notices decided before the first frame, then which
+    // products could not be read. Each is an event of the recorded stream.
+    let startup_events: Vec<Event> = (!startup_notices.is_empty())
+        .then_some(Event::StartupNotices {
+            notices: startup_notices,
+        })
+        .into_iter()
+        .chain(
+            (!startup_unreadable.is_empty()).then_some(Event::ProductsUnreadable {
+                unreadable: startup_unreadable,
+            }),
+        )
+        .collect();
+
     let codex_queue = CodexQueueWorker::spawn(Box::new(CodexQueueCli));
     let deps = Deps {
         claude_home,
         codex_home,
+        agy_home,
         thresholds,
         store,
         meta_cache: &meta_cache,
@@ -499,7 +531,7 @@ pub fn run(
         &deps,
         keys,
         settings.attention.notify == HostNotify::Osc777,
-        startup_notices,
+        startup_events,
     );
     let restored = restore_terminal();
     result.and(restored)
@@ -553,6 +585,9 @@ struct Deps<'a> {
     claude_home: &'a ClaudeHome,
     /// `None` degrades to no Codex sessions in the sidebar, not an error.
     codex_home: Option<&'a CodexHome>,
+    /// `None` is every platform but Windows, and a machine with no home
+    /// directory: no agy sessions, and agy's directory is never touched.
+    agy_home: Option<&'a AgyHome>,
     thresholds: &'a AgeThresholds,
     store: &'a RefCell<Store>,
     /// Transcript parses carried between reloads (`banto_io::provider::cache`).
@@ -610,17 +645,20 @@ fn event_loop(
     deps: &Deps,
     keys: &KeysConfig,
     host_notify: bool,
-    startup_notices: Vec<String>,
+    startup_events: Vec<Event>,
 ) -> Result<()> {
     let brigade = deps.brigade;
     let mut state = EmporiumState::new(PrefixKey::parse(&keys.prefix));
     state.set_host_notify(host_notify);
     let mut handles: HashMap<SessionKey, PtyHandle> = HashMap::new();
     let mut discovery: Vec<DiscoveryTracker> = Vec::new();
+    let mut agy_index = agy_watch::AgyIndexWatch::default();
     let mut watch = LiveWatch::new(
         deps.claude_home,
         deps.codex_home
             .filter(|_| deps.enabled_agents.contains(&AgentKind::Codex)),
+        deps.agy_home
+            .filter(|_| deps.enabled_agents.contains(&AgentKind::Agy)),
     );
     let provider = ClaudeCodeProvider::new(deps.claude_home.clone());
     let mut last_tick: Option<Instant> = None;
@@ -648,9 +686,7 @@ fn event_loop(
         agent: deps.store.borrow().last_worker_agent().ok().flatten(),
     });
     // Fed right after it, for the same reason: as part of the recorded stream.
-    let mut startup_notices = (!startup_notices.is_empty()).then_some(Event::StartupNotices {
-        notices: startup_notices,
-    });
+    let mut startup_events = startup_events;
     // Opened once, off this thread — see `banto_io::input`'s module doc for
     // why the read no longer happens inline here: a slow iteration
     // (rendering, a reload pass, ...) between this loop getting back around
@@ -682,7 +718,7 @@ fn event_loop(
         events.extend(stored_sidebar_width.take());
         events.extend(stored_bell_switch.take());
         events.extend(stored_worker_agent.take());
-        events.extend(startup_notices.take());
+        events.extend(startup_events.drain(..));
 
         // Geometry is cached from startup, native resize input, and the
         // once-a-second fallback below. `Terminal::draw` used to perform a
@@ -793,10 +829,10 @@ fn event_loop(
                 handles.keys().map(|key| key.as_str().to_string()).collect();
             // Only a Claude tracker looks at the live files, and this runs every
             // pass; a Codex-only pending set would pay the directory read for nothing.
-            let live = if discovery
-                .iter()
-                .any(|tracker| tracker.agent == AgentKind::ClaudeCode)
-            {
+            let live = if discovery.iter().any(|tracker| match tracker.agent {
+                AgentKind::ClaudeCode => true,
+                AgentKind::Codex | AgentKind::Agy => false,
+            }) {
                 read_live_sessions(&deps.claude_home.sessions_dir())
             } else {
                 Vec::new()
@@ -819,6 +855,26 @@ fn event_loop(
                     &SysinfoStartTime,
                 ));
             }
+        }
+        // The conversation a new agy pane makes is found in agy's index, which
+        // nothing watches: read on the tick, and once right after a spawn.
+        if let Some(home) = deps.agy_home {
+            let panes: Vec<agy_watch::WaitingPane<'_>> = discovery
+                .iter()
+                .filter(|tracker| tracker.agent == AgentKind::Agy)
+                .map(|tracker| agy_watch::WaitingPane {
+                    key: &tracker.key,
+                    folder: &tracker.spawned,
+                })
+                .collect();
+            let tick_due = last_tick.is_none_or(|tick| now.duration_since(tick) >= TICK_INTERVAL);
+            events.extend(agy_index.poll(
+                home,
+                &panes,
+                tick_due,
+                &banto_io::agy_presence::FileLockPresence,
+                |pane, id| state.agy_wants_presence(pane, id),
+            ));
         }
         let discovery_dur = discovery_start.elapsed();
 
@@ -1666,6 +1722,20 @@ fn build_open_launch(
             brigade: None,
             first_prompt: first_prompt.map(str::to_string),
         },
+        // A creation is the bare binary, and takes neither the model, the effort
+        // nor the first prompt: agy has no argument for any of them
+        // (`launch::AgentLaunch::Agy`), and nothing offers one. The id of the
+        // conversation it makes is not known until agy has made it, after the
+        // first prompt, which is why the pane starts under a placeholder key
+        // (`banto_core::agy_bind`). The place agy is started in is `target.cwd`:
+        // the folder typed into the new-session modal, or, for a resume, the one
+        // the core only hands over when the index gave one (`open_solo`).
+        AgentKind::Agy => launch::AgentLaunch::Agy {
+            conversation: match start {
+                launch::SessionStart::Resume(id) => Some(id),
+                launch::SessionStart::Create { .. } => None,
+            },
+        },
     })
 }
 
@@ -1727,11 +1797,11 @@ fn execute_open_embedded(
         autocompact,
         first_prompt,
     } = request;
-    if target.agent == AgentKind::Codex
+    if target.agent.may_launch_unidentified()
         && !target.id.is_empty()
         && discovery
             .iter()
-            .any(|tracker| tracker.agent == AgentKind::Codex)
+            .any(|tracker| tracker.agent.may_launch_unidentified())
     {
         // The core's own filter refuses the same open with the same error; what
         // the operator is told, and what comes forward, is the core's answer to
@@ -1761,6 +1831,26 @@ fn execute_open_embedded(
             os_error: None,
         }];
     }
+    // The spawner does not fail on a folder that is not there: it starts the
+    // process in the home directory instead (`portable-pty-psmux` 0.9.6,
+    // `cmdbuilder.rs`: both the Unix and the Windows launch filter `cwd` by
+    // `is_dir()` and fall back to home). That is harmless for a Claude or Codex
+    // session, which finds its record by id, and wrong for agy, which opens the
+    // conversation it is given under whatever workspace it is started in, and
+    // makes a new one in it. So the folder is checked here, and an agy whose
+    // folder is gone is not started anywhere; the new-session dialog checked it
+    // when the operator confirmed, and this is the same check at the spawn.
+    if target.agent == AgentKind::Agy && !target.cwd.is_dir() {
+        return vec![Event::SpawnFailed {
+            key,
+            error: format!(
+                "the folder agy was to run in is gone ({}); it is not started elsewhere",
+                target.cwd.display()
+            ),
+            refusal: SpawnRefusal::PtyOpen,
+            os_error: None,
+        }];
+    }
     let claude_home = deps.claude_home;
     // Only read live sessions when a resume might actually need them — a
     // fresh (unresumed) spawn never does.
@@ -1777,6 +1867,8 @@ fn execute_open_embedded(
         live: &live,
         codex_home: deps.codex_home,
         start_time: &SysinfoStartTime,
+        agy_home: deps.agy_home,
+        presence: &banto_io::agy_presence::FileLockPresence,
     };
     let Some(mut launch) = build_open_launch(
         &target,
@@ -1895,6 +1987,9 @@ fn execute_open_embedded(
                 });
                 Ok(())
             }
+            // The core turns such an open away before it is issued; this is the
+            // shell's own refusal, so no agy process ever starts as a member.
+            launch::AgentLaunch::Agy { .. } => Err(anyhow::anyhow!("agy cannot join a brigade")),
         };
         if let Err(err) = wiring {
             return vec![Event::SpawnFailed {
@@ -1909,13 +2004,15 @@ fn execute_open_embedded(
     // Hooks need the private parent answers; commands use the public overrides.
     let mut env = brigade_env(brigade.as_ref(), deps.child);
     env.extend_from_slice(deps.pane_env);
+    env.extend(launch.env());
     let discovery_since = SystemTime::now();
-    let mut codex_log_scan = (target.agent == AgentKind::Codex && target.id.is_empty())
-        .then(|| {
-            deps.codex_home
-                .and_then(banto_io::codex_liveness::CodexLogScan::open)
-        })
-        .flatten();
+    let mut codex_log_scan = match target.agent {
+        AgentKind::ClaudeCode | AgentKind::Agy => None,
+        AgentKind::Codex if target.id.is_empty() => deps
+            .codex_home
+            .and_then(banto_io::codex_liveness::CodexLogScan::open),
+        AgentKind::Codex => None,
+    };
     // Size is corrected on this same tick's resize pass, once staged.
     match PtyHandle::open(
         deps.pty_host,
@@ -2572,9 +2669,6 @@ fn add_worker_store(
         .map_err(|err| err.to_string())
 }
 
-/// Reload the session list from disk. A read failure is tolerated (yields no
-/// event, keeping the previous rows) rather than erroring the whole loop out
-/// over a transient filesystem hiccup.
 fn worker_row_fact(member: &banto_core::model::BrigadeMember) -> WorkerRowFact {
     WorkerRowFact {
         token: member.token.clone(),
@@ -2585,15 +2679,21 @@ fn worker_row_fact(member: &banto_core::model::BrigadeMember) -> WorkerRowFact {
     }
 }
 
+/// Reload the session list from disk. A product that cannot be read is not an
+/// error for the loop: it is reported ([`Event::ProductsUnreadable`]) and the
+/// rows it had stay listed, so a transient filesystem hiccup (or agy's index in
+/// the instant an agy exits) costs one line of notice and no rows.
 fn gather_reload(deps: &Deps) -> Vec<Event> {
-    let Ok(mut metas) = session::discover_all(
+    let session::Discovery {
+        mut metas,
+        unreadable,
+    } = session::discover_all(
         deps.claude_home,
         deps.codex_home,
+        deps.agy_home,
         deps.enabled_agents,
         Some(deps.meta_cache),
-    ) else {
-        return Vec::new();
-    };
+    );
     let store = deps.store.borrow();
     // Names are applied to the metas, which still know whether a title was the
     // operator's own (`SessionMeta::title_is_custom`); a row no longer does. This
@@ -2601,7 +2701,13 @@ fn gather_reload(deps: &Deps) -> Vec<Event> {
     // a Worker dismissed in between is archived and not yet named for this load, never
     // named and not archived; the next reload has both.
     session::apply_consultation_titles(&mut metas, &store);
-    let rows = session::rows_from_metas(metas, deps.claude_home, deps.codex_home, deps.thresholds);
+    let rows = session::rows_from_metas(
+        metas,
+        deps.claude_home,
+        deps.codex_home,
+        deps.agy_home,
+        deps.thresholds,
+    );
     // The hidden member ids come BEFORE the archive marks, and an innocent
     // reorder would reintroduce a race. The Director's `_mcp` process ends a
     // Goinkyo (`dismiss_goinkyo`) or a Worker (`remove_workers`) with one
@@ -2616,11 +2722,17 @@ fn gather_reload(deps: &Deps) -> Vec<Event> {
     let hidden = crate::session::load_hidden_member_ids(&store);
     let rows = crate::session::mark_archived(rows, &store);
     let directors = crate::session::load_directors(&store);
-    vec![Event::RowsLoaded {
-        rows,
-        hidden,
-        directors,
-    }]
+    // The unreadable products first, even when there are none: it is the event
+    // that clears an earlier failure, and the `RowsLoaded` after it keeps the
+    // listed rows of the products it names.
+    vec![
+        Event::ProductsUnreadable { unreadable },
+        Event::RowsLoaded {
+            rows,
+            hidden,
+            directors,
+        },
+    ]
 }
 
 /// Drop the trackers whose pane no longer has a screen. With no tracker
@@ -2678,8 +2790,10 @@ fn poll_solo_codex_discovery(
     let mut used = claimed.clone();
     let mut events = Vec::new();
     trackers.retain_mut(|tracker| {
-        if tracker.agent != AgentKind::Codex || tracker.member.is_some() {
-            return true;
+        match tracker.agent {
+            AgentKind::ClaudeCode | AgentKind::Agy => return true,
+            AgentKind::Codex if tracker.member.is_some() => return true,
+            AgentKind::Codex => {}
         }
         let Some(pid) = tracker.pid else { return true };
         let Ok(since) = tracker.since.duration_since(SystemTime::UNIX_EPOCH) else {
@@ -2773,8 +2887,9 @@ fn note_briefed_since_launch(
         return;
     };
     for observation in relay {
-        if observation.agent != Some(AgentKind::Codex) {
-            continue;
+        match observation.agent {
+            Some(AgentKind::Codex) => {}
+            Some(AgentKind::ClaudeCode | AgentKind::Agy) | None => continue,
         }
         let (Some(handle), Some((_, Some(members)))) = (
             handles.get(&observation.key),
@@ -2859,15 +2974,17 @@ fn poll_discovery(
     let mut resolved: Vec<(usize, String)> = Vec::new();
     let mut newly_untrusted: Vec<usize> = Vec::new();
     for (i, tracker) in trackers.iter().enumerate() {
-        let by_pid = (tracker.agent == AgentKind::ClaudeCode)
-            .then_some(tracker.pid)
-            .flatten()
-            .and_then(|pid| live_session_id(live, pid, &tracker.spawned));
+        let by_pid = match tracker.agent {
+            AgentKind::ClaudeCode => tracker.pid,
+            AgentKind::Codex | AgentKind::Agy => None,
+        }
+        .and_then(|pid| live_session_id(live, pid, &tracker.spawned));
         let id = by_pid
             .filter(|id| !claimed.contains(id) && !used_this_pass.contains(id))
             .or_else(|| {
-                if tracker.agent != AgentKind::ClaudeCode {
-                    return None;
+                match tracker.agent {
+                    AgentKind::ClaudeCode => {}
+                    AgentKind::Codex | AgentKind::Agy => return None,
                 }
                 provider
                     .find_new_sessions_in(&tracker.spawned, tracker.since)
@@ -2876,19 +2993,22 @@ fn poll_discovery(
                     .find(|id| !claimed.contains(id) && !used_this_pass.contains(id))
             })
             .or_else(|| {
-                (tracker.agent == AgentKind::Codex)
-                    .then_some(tracker.member.as_ref())
-                    .flatten()
-                    .and_then(|(brigade_id, token)| {
-                        codex_briefed_session_id(store, *brigade_id, token, tracker.since)
-                    })
-                    .filter(|id| !claimed.contains(id) && !used_this_pass.contains(id))
+                match tracker.agent {
+                    AgentKind::ClaudeCode | AgentKind::Agy => None,
+                    AgentKind::Codex => tracker.member.as_ref(),
+                }
+                .and_then(|(brigade_id, token)| {
+                    codex_briefed_session_id(store, *brigade_id, token, tracker.since)
+                })
+                .filter(|id| !claimed.contains(id) && !used_this_pass.contains(id))
             });
         if let Some(id) = id {
             used_this_pass.insert(id.clone());
             resolved.push((i, id));
-        } else if tracker.agent == AgentKind::ClaudeCode
-            && !tracker.notified_untrusted
+        } else if match tracker.agent {
+            AgentKind::ClaudeCode => true,
+            AgentKind::Codex | AgentKind::Agy => false,
+        } && !tracker.notified_untrusted
             && banto_io::directory_trust::claude_directory_trust_in(
                 claude_home,
                 &tracker.cwd,
@@ -3161,10 +3281,12 @@ fn gather_relay_observations_from(
                     }
                     None => None,
                 },
-                None => None,
+                Some(AgentKind::Agy) | None => None,
             };
             let quiescence = match agent {
                 Some(AgentKind::Codex) => Quiescence::from_probe(is_idle_this_tick),
+                // Not read as idle until there is a way to tell: never nudged.
+                Some(AgentKind::Agy) => Quiescence::Unknown,
                 // No product on record and no live file is `Unknown` too, so
                 // an unresolved member is never read as idle.
                 Some(AgentKind::ClaudeCode) | None => {
@@ -3187,7 +3309,7 @@ fn gather_relay_observations_from(
                             && waiting_on_a_dialog(live, &session_id.0, alive_claude),
                         status_busy: live_reports_busy(live, &session_id.0, alive_claude),
                     }),
-                Some(AgentKind::Codex) | None => None,
+                Some(AgentKind::Codex | AgentKind::Agy) | None => None,
             };
             let glance_start = Instant::now();
             let glance = glance_gate.read(
@@ -3249,6 +3371,7 @@ fn gather_relay_observations_from(
                     }
                     None => Quiescence::Unknown,
                 },
+                Some(AgentKind::Agy) => Quiescence::Unknown,
                 Some(AgentKind::ClaudeCode) | None => {
                     claude_quiescence(live, key.as_str(), alive_claude)
                 }
@@ -4016,7 +4139,10 @@ fn gather_session_moves(
     if let Some(roster) = roster {
         let mut member_keys: HashSet<SessionKey> = HashSet::new();
         let agent_of = |id: &str| app.row_for_id(id).map(|row| row.agent);
-        let is_claude = |id: &str| agent_of(id) == Some(AgentKind::ClaudeCode);
+        let is_claude = |id: &str| match agent_of(id) {
+            Some(AgentKind::ClaudeCode) => true,
+            Some(AgentKind::Codex | AgentKind::Agy) | None => false,
+        };
         for (brigade, members) in roster {
             for member in members.iter().flatten() {
                 let Some(session_id) = member.session_id.as_ref() else {
@@ -4027,7 +4153,10 @@ fn gather_session_moves(
                 if !state.screens.contains_key(&old_key) {
                     continue;
                 }
-                if agent_of(&session_id.0) == Some(AgentKind::Codex) {
+                if match agent_of(&session_id.0) {
+                    Some(AgentKind::Codex) => true,
+                    Some(AgentKind::ClaudeCode | AgentKind::Agy) | None => false,
+                } {
                     let Some(handle) = handles.get(&old_key) else {
                         continue;
                     };
@@ -4192,8 +4321,11 @@ fn confirm_codex_thread(
     app: &App,
     owns_thread: &dyn Fn(&str, u32) -> bool,
 ) -> Result<(), &'static str> {
-    if app.row_for_id(new_id).map(|row| row.agent) != Some(AgentKind::Codex) {
-        return Err("it is not a listed Codex session");
+    match app.row_for_id(new_id).map(|row| row.agent) {
+        Some(AgentKind::Codex) => {}
+        Some(AgentKind::ClaudeCode | AgentKind::Agy) | None => {
+            return Err("it is not a listed Codex session");
+        }
     }
     if !owns_thread(new_id, pid) {
         return Err("Codex's log does not show this pane's process writing it");
@@ -7182,6 +7314,7 @@ mod tests {
         let rows = crate::session::rows_from_metas(
             vec![meta],
             &home,
+            None,
             None,
             &banto_core::status::AgeThresholds::default(),
         );
@@ -13049,6 +13182,7 @@ mod tests {
         let deps = Deps {
             claude_home: &claude_home,
             codex_home: None,
+            agy_home: None,
             thresholds: &thresholds,
             store: &store,
             meta_cache: &meta_cache,
@@ -13117,6 +13251,7 @@ mod tests {
         let deps = Deps {
             claude_home: &claude_home,
             codex_home: None,
+            agy_home: None,
             thresholds: &thresholds,
             store: &store,
             meta_cache: &meta_cache,
@@ -13189,6 +13324,7 @@ mod tests {
         let deps = Deps {
             claude_home: &claude_home,
             codex_home: None,
+            agy_home: None,
             thresholds: &thresholds,
             store: &store,
             meta_cache: &meta_cache,
@@ -13336,6 +13472,7 @@ mod tests {
         let deps = Deps {
             claude_home: &claude_home,
             codex_home: None,
+            agy_home: None,
             thresholds: &thresholds,
             store: &store,
             meta_cache: &meta_cache,
@@ -13388,6 +13525,7 @@ mod tests {
         let deps = Deps {
             claude_home: &claude_home,
             codex_home: None,
+            agy_home: None,
             thresholds: &thresholds,
             store: &store,
             meta_cache: &meta_cache,
@@ -16741,6 +16879,8 @@ mod tests {
             live,
             codex_home: None,
             start_time: &SysinfoStartTime,
+            agy_home: None,
+            presence: &banto_io::agy_presence::FileLockPresence,
         }
     }
 
@@ -17378,8 +17518,70 @@ mod tests {
                 assert_eq!(mcp_config, None);
                 assert_eq!(settings, None);
             }
-            launch::AgentLaunch::Codex { .. } => panic!("expected a Claude launch"),
+            launch::AgentLaunch::Codex { .. } | launch::AgentLaunch::Agy { .. } => {
+                panic!("expected a Claude launch")
+            }
         }
+    }
+
+    fn agy_target(id: &str) -> SessionToOpen {
+        SessionToOpen {
+            agent: AgentKind::Agy,
+            ..open_target(id)
+        }
+    }
+
+    #[test]
+    fn build_open_launch_resumes_an_agy_conversation_that_is_not_open_and_refuses_one_that_is() {
+        use banto_io::agy_presence::PresenceReading;
+        let probe = MockProbe {
+            alive: HashSet::new(),
+        };
+        let home = AgyHome::new(PathBuf::from("/agy"));
+        let build = |reading: PresenceReading, home: Option<&AgyHome>| {
+            let presence = launch::StatedPresence(reading);
+            let ctx = launch::OpenContext {
+                agy_home: home,
+                presence: &presence,
+                ..test_ctx(&probe, &[])
+            };
+            build_open_launch(
+                &agy_target("conv-1"),
+                None,
+                None,
+                RoleFlags::default(),
+                None,
+                &ctx,
+                None,
+            )
+        };
+        let resume = Some(launch::AgentLaunch::Agy {
+            conversation: Some("conv-1".to_string()),
+        });
+        assert_eq!(build(PresenceReading::NotOpen, Some(&home)), resume);
+        assert_eq!(build(PresenceReading::Undeterminable, Some(&home)), resume);
+        // Invariant 4: an open conversation is never resumed a second time.
+        assert_eq!(build(PresenceReading::Open, Some(&home)), None);
+    }
+
+    #[test]
+    fn build_open_launch_creates_an_agy_conversation_with_no_argument_of_any_kind() {
+        let probe = MockProbe {
+            alive: HashSet::new(),
+        };
+        // The model, the effort and the first prompt have nowhere to go.
+        assert_eq!(
+            build_open_launch(
+                &agy_target(""),
+                Some("a-model"),
+                Some("high"),
+                RoleFlags::default(),
+                None,
+                &test_ctx(&probe, &[]),
+                Some("a prompt"),
+            ),
+            Some(launch::AgentLaunch::Agy { conversation: None })
+        );
     }
 
     #[test]
@@ -17404,6 +17606,7 @@ mod tests {
             db_path: None,
             claude_home: None,
             codex_home: None,
+            gemini_home: None,
             data_dir: None,
         };
         assert!(brigade_env(None, None).is_empty());
@@ -17418,6 +17621,7 @@ mod tests {
             db_path: Some(PathBuf::from("/d dir/banto.db")),
             claude_home: Some(PathBuf::from("/h/claude")),
             codex_home: Some(PathBuf::from("/h/codex")),
+            gemini_home: None,
             data_dir: None,
         };
         let env = brigade_env(
@@ -17510,6 +17714,7 @@ mod tests {
         let deps = |brigade| Deps {
             claude_home: &claude_home,
             codex_home: None,
+            agy_home: None,
             thresholds: &thresholds,
             store: &store,
             meta_cache: &meta_cache,
@@ -17596,6 +17801,7 @@ mod tests {
         let deps = Deps {
             claude_home: &claude_home,
             codex_home: None,
+            agy_home: None,
             thresholds: &thresholds,
             store: &store,
             meta_cache: &meta_cache,
@@ -19792,6 +19998,7 @@ mod tests {
             Deps {
                 claude_home: &self.claude_home,
                 codex_home: None,
+                agy_home: None,
                 thresholds: &self.thresholds,
                 store: &self.store,
                 meta_cache: &self.meta_cache,
@@ -19815,6 +20022,41 @@ mod tests {
         fn env_removes(&self) -> Vec<Vec<String>> {
             self.pty_host.env_removes.lock().unwrap().clone()
         }
+    }
+
+    /// A reload says which products it could not read before it gives the rows,
+    /// and says so (with none) when everything read: that first event is what
+    /// clears an earlier failure.
+    #[test]
+    fn a_reload_reports_the_unreadable_products_before_the_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = SpawnFixture::new(dir.path().join("claude"));
+        let agy = AgyHome::new(dir.path().join("agy"));
+
+        let events = gather_reload(&fixture.deps());
+        assert!(
+            matches!(
+                &events[..],
+                [Event::ProductsUnreadable { unreadable }, Event::RowsLoaded { .. }]
+                    if unreadable.is_empty()
+            ),
+            "{events:?}"
+        );
+
+        std::fs::create_dir_all(agy.root()).unwrap();
+        std::fs::write(agy.index_db_path(), "this is not a database").unwrap();
+        let events = gather_reload(&Deps {
+            agy_home: Some(&agy),
+            ..fixture.deps()
+        });
+        assert!(
+            matches!(
+                &events[..],
+                [Event::ProductsUnreadable { unreadable }, Event::RowsLoaded { .. }]
+                    if unreadable.len() == 1 && unreadable[0].agent == AgentKind::Agy
+            ),
+            "{events:?}"
+        );
     }
 
     fn open_embedded_cmd(agent: AgentKind, id: &str, cwd: &Path) -> Cmd {
@@ -20184,6 +20426,210 @@ mod tests {
     }
 
     #[test]
+    fn an_agy_pane_resumes_its_conversation_in_its_folder_and_asks_to_report_its_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let mut handles = HashMap::new();
+        let mut discovery = Vec::new();
+        let events = execute_cmd(
+            open_embedded_cmd(AgentKind::Agy, "conv-1", dir.path()),
+            &fixture.deps(),
+            &mut handles,
+            &mut discovery,
+        );
+        assert_eq!(
+            events,
+            vec![Event::Spawned {
+                key: SessionKey::from_id("pane"),
+                agent: Some(AgentKind::Agy),
+            }]
+        );
+        let launches = fixture.launches();
+        assert_eq!(launches.len(), 1);
+        assert_eq!(launches[0].argv[1..], ["--conversation", "conv-1"]);
+        assert_eq!(launches[0].cwd.as_deref(), Some(dir.path()));
+        for pair in [
+            ("AGY_CLI_OSC7501", "on"),
+            ("AGY_CLI_OSC7501_MESSAGES", "brief"),
+        ] {
+            assert!(
+                launches[0]
+                    .env
+                    .iter()
+                    .any(|(name, value)| (name.as_str(), value.as_str()) == pair),
+                "{pair:?} in {:?}",
+                launches[0].env
+            );
+        }
+        // The pane knows its conversation: nothing is left to discover.
+        assert!(discovery.is_empty());
+    }
+
+    #[test]
+    fn an_agy_conversation_whose_folder_is_gone_is_not_opened_in_another_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("moved-away");
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let mut handles = HashMap::new();
+        let mut discovery = Vec::new();
+        let events = execute_cmd(
+            open_embedded_cmd(AgentKind::Agy, "conv-1", &gone),
+            &fixture.deps(),
+            &mut handles,
+            &mut discovery,
+        );
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::SpawnFailed { refusal: SpawnRefusal::PtyOpen, error, .. }]
+                    if error.contains("is gone") && error.contains("moved-away")
+            ),
+            "{events:?}"
+        );
+        assert!(fixture.launches().is_empty(), "no process was started");
+        assert!(handles.is_empty());
+    }
+
+    /// `open_embedded_cmd` under a placeholder key, as the new-session dialog
+    /// opens one.
+    fn open_new_in(agent: AgentKind, cwd: &Path) -> Cmd {
+        let Cmd::OpenEmbedded {
+            target,
+            brigade,
+            model,
+            effort,
+            permission_mode,
+            disallowed_tools,
+            autocompact,
+            first_prompt,
+            ..
+        } = open_embedded_cmd(agent, "", cwd)
+        else {
+            unreachable!()
+        };
+        Cmd::OpenEmbedded {
+            key: SessionKey::from_id(&format!("new::{}::1", cwd.display())),
+            target,
+            brigade,
+            model,
+            effort,
+            permission_mode,
+            disallowed_tools,
+            autocompact,
+            first_prompt,
+        }
+    }
+
+    #[test]
+    fn a_new_agy_pane_is_the_bare_binary_with_its_report_asked_for_and_waits_to_be_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let mut handles = HashMap::new();
+        let mut discovery = Vec::new();
+        let events = execute_cmd(
+            open_new_in(AgentKind::Agy, dir.path()),
+            &fixture.deps(),
+            &mut handles,
+            &mut discovery,
+        );
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::Spawned {
+                    agent: Some(AgentKind::Agy),
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+        let launches = fixture.launches();
+        assert_eq!(launches.len(), 1);
+        assert_eq!(launches[0].argv.len(), 1, "no argument of any kind");
+        assert!(
+            launches[0]
+                .env
+                .iter()
+                .any(|(name, value)| name == "AGY_CLI_OSC7501" && value == "on"),
+            "{:?}",
+            launches[0].env
+        );
+        assert_eq!(launches[0].cwd.as_deref(), Some(dir.path()));
+        assert_eq!(discovery.len(), 1, "the tracker of the folder it waits in");
+        assert_eq!(discovery[0].agent, AgentKind::Agy);
+        assert!(discovery[0].spawned.names(dir.path()));
+    }
+
+    #[test]
+    fn a_new_agy_in_a_folder_that_is_gone_is_not_started_anywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("removed-since");
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let mut handles = HashMap::new();
+        let mut discovery = Vec::new();
+        let events = execute_cmd(
+            open_new_in(AgentKind::Agy, &gone),
+            &fixture.deps(),
+            &mut handles,
+            &mut discovery,
+        );
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::SpawnFailed { refusal: SpawnRefusal::PtyOpen, error, .. }]
+                    if error.contains("is gone") && error.contains("removed-since")
+            ),
+            "{events:?}"
+        );
+        assert!(fixture.launches().is_empty());
+        assert!(handles.is_empty() && discovery.is_empty());
+    }
+
+    #[test]
+    fn a_claude_session_whose_folder_is_gone_is_still_opened_as_it_always_was() {
+        // Not agy's rule: the spawner's own fallback stays what it was for the
+        // other two products.
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("moved-away");
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let mut handles = HashMap::new();
+        let mut discovery = Vec::new();
+        let events = execute_cmd(
+            open_embedded_cmd(AgentKind::ClaudeCode, "", &gone),
+            &fixture.deps(),
+            &mut handles,
+            &mut discovery,
+        );
+        assert!(
+            matches!(events.as_slice(), [Event::Spawned { .. }]),
+            "{events:?}"
+        );
+        assert_eq!(fixture.launches().len(), 1);
+    }
+
+    #[test]
+    fn a_claude_pane_is_not_asked_to_report_its_state_the_agy_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let mut handles = HashMap::new();
+        let mut discovery = Vec::new();
+        execute_cmd(
+            open_embedded_cmd(AgentKind::ClaudeCode, "", dir.path()),
+            &fixture.deps(),
+            &mut handles,
+            &mut discovery,
+        );
+        let launches = fixture.launches();
+        assert!(
+            launches[0]
+                .env
+                .iter()
+                .all(|(name, _)| !name.starts_with("AGY_CLI_")),
+            "{:?}",
+            launches[0].env
+        );
+    }
+
+    #[test]
     fn a_claude_pane_is_launched_with_autocompact_whether_it_is_new_or_resumed() {
         let dir = tempfile::tempdir().unwrap();
         for id in ["", "claude-session"] {
@@ -20351,6 +20797,7 @@ mod tests {
                     assert_eq!(argv.contains(&"-m".to_string()), created, "{argv:?}");
                     assert_eq!(has("resume"), !created, "{agent:?} {id:?}: {argv:?}");
                 }
+                AgentKind::Agy => unreachable!("agy does not join a Brigade"),
             }
         }
     }
@@ -20403,6 +20850,7 @@ mod tests {
                 db_path: Some(DataDir::new(self.data_dir.path().to_path_buf()).db_path()),
                 claude_home: None,
                 codex_home: None,
+                gemini_home: None,
                 data_dir: Some(self.data_dir.path().to_path_buf()),
             }
         }
@@ -21243,6 +21691,7 @@ mod tests {
         let binaries = AgentBinaries {
             claude: None,
             codex: Some(PathBuf::from("C:/tools/codex.exe")),
+            agy: None,
         };
         let failing = ScriptedCatalog {
             answer: Err("timed out after 5s".to_string()),
@@ -21341,6 +21790,7 @@ second line"
         let binaries = AgentBinaries {
             claude: None,
             codex: Some(PathBuf::from("C:/tools/codex.exe")),
+            agy: None,
         };
         let queue = RecordingQueue::default();
         queue_once(&queue, &binaries);
@@ -21623,6 +22073,7 @@ second line"
                 data_dir,
                 claude_home: None,
                 codex_home: None,
+                gemini_home: None,
             };
             // The fixture's own store is empty; the sweep must read this world's.
             let deps = Deps {

@@ -151,9 +151,18 @@ impl WorkerAgentSetting {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inherit" => Some(Self::Inherit),
             "select" => Some(Self::Select),
-            "claude" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            _ => None,
+            product => brigade_agent_named(product).and_then(Self::naming),
+        }
+    }
+
+    /// The setting that names `product`. A product that cannot join a Brigade
+    /// never gets this far ([`brigade_agent_named`]); the arm for it is what a
+    /// new product must decide.
+    fn naming(product: AgentKind) -> Option<Self> {
+        match product {
+            AgentKind::ClaudeCode => Some(Self::Claude),
+            AgentKind::Codex => Some(Self::Codex),
+            AgentKind::Agy => None,
         }
     }
 }
@@ -165,7 +174,7 @@ impl<'de> Deserialize<'de> for WorkerAgentSetting {
     {
         let raw = String::deserialize(deserializer)?;
         Self::parse(&raw).ok_or_else(|| {
-            not_accepted(
+            not_accepted_agent(
                 "worker_agent",
                 &raw,
                 "\"inherit\", \"claude\", \"codex\" or \"select\"",
@@ -235,9 +244,16 @@ impl GoinkyoAgentSetting {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inherit" => Some(Self::Inherit),
-            "codex" => Some(Self::Codex),
-            "claude" => Some(Self::Claude),
-            _ => None,
+            product => brigade_agent_named(product).and_then(Self::naming),
+        }
+    }
+
+    /// The setting that names `product` ([`WorkerAgentSetting::naming`]).
+    fn naming(product: AgentKind) -> Option<Self> {
+        match product {
+            AgentKind::ClaudeCode => Some(Self::Claude),
+            AgentKind::Codex => Some(Self::Codex),
+            AgentKind::Agy => None,
         }
     }
 }
@@ -260,6 +276,10 @@ pub fn resolve_goinkyo_agent(setting: GoinkyoAgentSetting, director: AgentKind) 
 /// reports it. Each condition can be changed by the operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberRefusal {
+    /// The product cannot be a member of a Brigade at all
+    /// ([`AgentKind::joins_a_brigade`]). Nothing the operator can change in
+    /// the config; the other conditions are.
+    NotAMemberProduct(AgentKind),
     /// The `agents` setting leaves the product out, so banto neither lists nor
     /// opens its sessions.
     NotEnabled(AgentKind),
@@ -301,14 +321,20 @@ pub fn member_refusal(
     home_resolved: bool,
     codex_hook: CodexHookFacts,
 ) -> Option<MemberRefusal> {
+    if !product.joins_a_brigade() {
+        return Some(MemberRefusal::NotAMemberProduct(product));
+    }
     if !enabled.contains(&product) {
         return Some(MemberRefusal::NotEnabled(product));
     }
     if !home_resolved {
         return Some(MemberRefusal::HomeUnresolved(product));
     }
-    if product != AgentKind::Codex {
-        return None;
+    match product {
+        AgentKind::ClaudeCode => return None,
+        AgentKind::Codex => {}
+        // Refused above: not a member, so no hook to be trusted.
+        AgentKind::Agy => return None,
     }
     if !codex_hook.launchable {
         return Some(MemberRefusal::CodexHookNotLaunchable);
@@ -323,7 +349,7 @@ impl<'de> Deserialize<'de> for GoinkyoAgentSetting {
     {
         let raw = String::deserialize(deserializer)?;
         Self::parse(&raw).ok_or_else(|| {
-            not_accepted(
+            not_accepted_agent(
                 "goinkyo_agent",
                 &raw,
                 "\"inherit\", \"claude\" or \"codex\"",
@@ -358,9 +384,16 @@ impl PlannerAgentSetting {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inherit" => Some(Self::Inherit),
-            "codex" => Some(Self::Codex),
-            "claude" => Some(Self::Claude),
-            _ => None,
+            product => brigade_agent_named(product).and_then(Self::naming),
+        }
+    }
+
+    /// The setting that names `product` ([`WorkerAgentSetting::naming`]).
+    fn naming(product: AgentKind) -> Option<Self> {
+        match product {
+            AgentKind::ClaudeCode => Some(Self::Claude),
+            AgentKind::Codex => Some(Self::Codex),
+            AgentKind::Agy => None,
         }
     }
 }
@@ -372,7 +405,7 @@ impl<'de> Deserialize<'de> for PlannerAgentSetting {
     {
         let raw = String::deserialize(deserializer)?;
         Self::parse(&raw).ok_or_else(|| {
-            not_accepted(
+            not_accepted_agent(
                 "planner_agent",
                 &raw,
                 "\"inherit\", \"claude\" or \"codex\"",
@@ -595,11 +628,9 @@ pub struct WorkerProfile {
 
 fn profile_agent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<AgentKind, D::Error> {
     let raw = String::deserialize(deserializer)?;
-    match raw.as_str() {
-        "claude" => Ok(AgentKind::ClaudeCode),
-        "codex" => Ok(AgentKind::Codex),
-        _ => Err(not_accepted("agent", &raw, "\"claude\" or \"codex\"")),
-    }
+    AgentKind::from_token(&raw)
+        .filter(|product| product.joins_a_brigade())
+        .ok_or_else(|| not_accepted_agent("agent", &raw, "\"claude\" or \"codex\""))
 }
 
 /// Profile names work both in config and in a tool request.
@@ -1131,6 +1162,22 @@ impl Default for BrigadeConfig {
     }
 }
 
+/// [`not_accepted`] for a key that names a product. A product that exists but
+/// cannot be a member of a Brigade ([`AgentKind::joins_a_brigade`]) is told why,
+/// not only what the key takes: "does not take \"agy\"" beside a list of agents
+/// banto supports reads as a typo.
+fn not_accepted_agent<E: serde::de::Error>(key: &str, given: &str, accepted: &str) -> E {
+    match AgentKind::from_token(&given.trim().to_ascii_lowercase()) {
+        Some(product) if !product.joins_a_brigade() => E::custom(format!(
+            "`{key}` does not take {given:?}: {} cannot be a member of a Brigade \
+             (banto gives a member an MCP server and a hook, which that product does not take); \
+             it takes {accepted}",
+            product.label()
+        )),
+        _ => not_accepted(key, given, accepted),
+    }
+}
+
 /// The error every setting that takes one of a fixed set of words gives for a
 /// value that is none of them. It names the key, what the operator wrote (cut
 /// short and escaped, so a pasted blob or a control character cannot flood or
@@ -1236,7 +1283,7 @@ where
         Err(not_accepted(
             "agents",
             &written,
-            "\"all\", \"\", or a comma-separated list of \"claude\" and \"codex\"",
+            "\"all\", \"\", or a comma-separated list of \"claude\", \"codex\" and \"agy\"",
         ))
     }
 }
@@ -1413,6 +1460,9 @@ impl BrigadeConfig {
             AgentKind::Codex => {
                 table_then_legacy(&self.codex.worker_model, &self.worker_model_codex)
             }
+            // Not a member of a Brigade ([`AgentKind::joins_a_brigade`]): no
+            // role of one ever launches it, so there is nothing to pass.
+            AgentKind::Agy => return None,
         };
         flag_value(raw)
     }
@@ -1428,6 +1478,7 @@ impl BrigadeConfig {
             AgentKind::Codex => {
                 table_then_legacy(&self.codex.worker_effort, &self.worker_effort_codex)
             }
+            AgentKind::Agy => return None,
         };
         flag_value(raw)
     }
@@ -1453,6 +1504,7 @@ impl BrigadeConfig {
         match agent {
             AgentKind::ClaudeCode => Some(value),
             AgentKind::Codex => (value != "auto").then_some(value),
+            AgentKind::Agy => None,
         }
     }
 
@@ -1508,6 +1560,7 @@ impl BrigadeConfig {
                 .goinkyo_model
                 .as_deref()
                 .unwrap_or(CODEX_BUILT_IN_MODEL),
+            AgentKind::Agy => return None,
         };
         flag_value(raw)
     }
@@ -1524,6 +1577,7 @@ impl BrigadeConfig {
                 .goinkyo_effort
                 .as_deref()
                 .unwrap_or(CODEX_BUILT_IN_EFFORT),
+            AgentKind::Agy => return None,
         };
         flag_value(raw)
     }
@@ -1562,6 +1616,7 @@ impl BrigadeConfig {
                 .planner_model
                 .as_deref()
                 .unwrap_or(CODEX_BUILT_IN_MODEL),
+            AgentKind::Agy => return None,
         })
     }
 
@@ -1577,6 +1632,7 @@ impl BrigadeConfig {
                 .planner_effort
                 .as_deref()
                 .unwrap_or(CODEX_BUILT_IN_EFFORT),
+            AgentKind::Agy => return None,
         })
     }
 
@@ -1953,13 +2009,14 @@ where
 /// on `$PATH`" — today's behavior, and still the default. Codex is not
 /// reliably on `PATH` in practice (observed: present in two install
 /// locations, absent from `PATH` until the shell that installed it was
-/// reopened), which is the whole reason this exists; Claude gets the same
-/// treatment for symmetry rather than a special case.
+/// reopened), which is the whole reason this exists; Claude and agy get the
+/// same treatment for symmetry rather than a special case.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct AgentBinaries {
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
+    pub agy: Option<PathBuf>,
 }
 
 /// Emporium keybinding settings. Just the tmux-style prefix chord — full
@@ -2045,11 +2102,15 @@ pub struct ResolvedAgents {
 
 /// The product a name in `agents` stands for, case-insensitive.
 fn agent_named(name: &str) -> Option<AgentKind> {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "claude" => Some(AgentKind::ClaudeCode),
-        "codex" => Some(AgentKind::Codex),
-        _ => None,
-    }
+    AgentKind::from_token(name.trim().to_ascii_lowercase().as_str())
+}
+
+/// [`agent_named`], for a key that places a product in a Brigade (`worker_agent`,
+/// `goinkyo_agent`, `planner_agent`, a profile's `agent`): the products
+/// [`AgentKind::joins_a_brigade`] says can be members, and no other. The one
+/// test those keys apply.
+fn brigade_agent_named(name: &str) -> Option<AgentKind> {
+    agent_named(name).filter(|product| product.joins_a_brigade())
 }
 
 /// Whether `raw` is a value `agents` takes: empty, `all` (case-insensitive), or
@@ -2685,6 +2746,12 @@ goinkyo_agent = 5
                 Some(MemberRefusal::CodexHookNotLaunchable)
             );
         }
+        // agy is refused first, before `agents` or the home is asked: no setting
+        // can make it a member.
+        assert_eq!(
+            member_refusal(AgentKind::Agy, &both, true, hook(true, true)),
+            Some(MemberRefusal::NotAMemberProduct(AgentKind::Agy))
+        );
         // Left out of `agents`.
         assert_eq!(
             member_refusal(Codex, &only(ClaudeCode), true, hook(true, true)),
@@ -3106,6 +3173,17 @@ goinkyo_agent = 5
         let config = Config::default();
         assert_eq!(config.agent_binaries.claude, None);
         assert_eq!(config.agent_binaries.codex, None);
+        assert_eq!(config.agent_binaries.agy, None);
+    }
+
+    #[test]
+    fn the_agy_binary_override_parses() {
+        let config = parse("[agent_binaries]\nagy = \"C:/tools/agy.exe\"\n");
+        assert_eq!(
+            config.agent_binaries.agy,
+            Some(PathBuf::from("C:/tools/agy.exe"))
+        );
+        assert_eq!(config.agent_binaries.claude, None);
     }
 
     #[test]
@@ -3458,8 +3536,68 @@ data_dir = \"C:/synthetic/banto-data\"
             "codex",
             "claude,codex",
             " Claude , CODEX ",
+            "agy",
+            "claude,agy",
         ] {
             assert_eq!(parse(&format!("agents = \"{ok}\"\n")).agents, ok);
+        }
+    }
+
+    #[test]
+    fn agy_is_a_product_but_not_one_a_brigade_can_hold() {
+        // Accepted where it only names a product...
+        assert_eq!(AgentKind::from_token("agy"), Some(AgentKind::Agy));
+        // ...and refused, with the reason and what is accepted, in every key
+        // that picks a member's product.
+        for text in [
+            "[brigade]\nworker_agent = \"agy\"\n",
+            "[brigade]\ngoinkyo_agent = \"agy\"\n",
+            "[brigade]\nplanner_agent = \"agy\"\n",
+            "[brigade.worker_profiles.fast]\nagent = \"agy\"\n",
+        ] {
+            let message = refusal(text).unwrap_or_else(|| panic!("{text:?} loaded"));
+            assert!(
+                message.contains("agy cannot be a member of a Brigade")
+                    && message.contains("claude")
+                    && message.contains("codex"),
+                "{text:?}: {message}"
+            );
+            // The text reaches the operator as one startup error: a literal
+            // `\n` or a source line's indentation inside the quotes once put a
+            // line break and a run of spaces in the middle of it.
+            let reason = toml::from_str::<Config>(text).unwrap_err();
+            let reason = reason.message();
+            assert!(
+                !reason.contains('\n') && !reason.contains("  "),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_key_that_picks_a_members_product_accepts_exactly_the_products_that_join_a_brigade() {
+        // Walks every product, so a new one is judged by `joins_a_brigade` and
+        // not by a list of words kept beside it.
+        for product in AgentKind::ALL {
+            let token = product.as_token();
+            let joins = product.joins_a_brigade();
+            assert_eq!(WorkerAgentSetting::parse(token).is_some(), joins, "{token}");
+            assert_eq!(
+                GoinkyoAgentSetting::parse(token).is_some(),
+                joins,
+                "{token}"
+            );
+            assert_eq!(
+                PlannerAgentSetting::parse(token).is_some(),
+                joins,
+                "{token}"
+            );
+            let profile = format!(
+                "[brigade.worker_profiles.p]
+agent = \"{token}\"
+"
+            );
+            assert_eq!(refusal(&profile).is_none(), joins, "{token}");
         }
     }
 

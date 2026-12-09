@@ -112,13 +112,14 @@ reads the painted screen.
 
 Reading a program's own state report out of its output stream is not a read of
 the painted screen: it is the child's explicit announcement (OSC 7501, for a
-hosted Codex pane), arriving in an event that already exists (`PtyOutput`),
+hosted Codex or agy pane), arriving in an event that already exists (`PtyOutput`),
 recorded and replayed like the rest, and it closes to the previous rule whenever
 it is unsure (no report, or `clear`, and the earlier signal decides). It is not an
 instance of the paragraph above, so a shortcut must not cite it for one. A pane's `done` or `error` is also latched
 (`codex_turn_ran`) to say that a turn ran, which the notice for a first prompt
 that was never identified reads. `working` is never latched or used that way:
-Codex reports it while it starts as well.
+Codex reports it while it starts as well. agy speaks the same report
+(`app=antigravity`) and is held to the same rule.
 
 ## 4. The core signature
 
@@ -362,6 +363,23 @@ refuses databases with a WAL but no shared-memory sidecar, and rejects a
 replaced log file, rather than creating sidecars or trusting a changed source.
 These bounds apply to log rows and retained associations, not necessarily the
 number or cost of candidate-session queries.
+agy (Windows only; added on 2026-12-09 by reading the code, not by repeating the
+sweep; measurements in "agy data sources", `docs/REQUIREMENTS.md`) reads two things
+under `~/.gemini/antigravity-cli`, and neither read may write there, since the
+directory has no exception to name. *The conversation index*
+(`conversation_summaries.db`) is opened through `banto_io::sqlite_ro`, as Codex's
+databases are, with one difference: `open_read_only_never_creating_shm` looks for
+`-wal` and `-shm` and, finding a `-wal` with no `-shm`, does not open at all (a
+`mode=ro` open would create the `-shm`) and answers that the index is unreadable. A
+narrow race remains between the look and the open: if agy exits between them, a
+`mode=ro` open can still create the `-shm`. It has not been seen to happen; a reader
+that decided on `-wal` alone did create `-shm` and `-wal` at an agy exit once, which
+is why the decision is on `-shm`. Only `immutable=1` would close the race, and it
+reads stale rows while agy runs. *Presence* (`presence/<conversation id>.lock`) is
+opened with full sharing (read, write, delete) and one byte is read; a held byte-range
+lock makes that read fail, which is the answer "open". No lock is taken: a lock held
+by a reader at agy's launch changes what agy does (it skips its own), so taking one
+is not an option. Neither read, nor any of the above, writes to `~/.gemini`.
 File writes: banto's own sqlite DB (`banto archive` and `banto unarchive` write the
 archive marks to it in one transaction, with no instance lock; added on 2026-12-02
 by reading the code), per-member `--mcp-config` files, diagnostic logs
@@ -396,8 +414,10 @@ at this boundary. A hosted screen tracks its own Win32 input mode from child
 output; the pure key encoder uses that state and the pane's agent identity for
 the narrowly scoped Codex newline keys described in `docs/REQUIREMENTS.md`.
 Watch: `notify` on Claude `projects/` and `sessions/`, the Codex rollout tree,
-and filtered name-index events in the Codex home (`LiveWatch`; its debounce
-is already a pure function of injected timestamps).
+and filtered name-index events in the Codex home, and, on Windows, agy's
+`antigravity-cli` directory (not recursively; only the index file and its `-wal`
+count) (`LiveWatch`; its debounce is already a pure function of injected
+timestamps).
 Processes: PID liveness via sysinfo (`ProcessProbe`).
 MCP: stdio JSON-RPC in `_mcp` (per-connection).
 Terminal control: raw mode, alt screen, mouse capture, bracketed paste, terminal

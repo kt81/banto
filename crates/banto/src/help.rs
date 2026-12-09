@@ -18,7 +18,7 @@
 //! explained where it first appears on a page, not in a glossary.
 
 use crate::archive_cli::Direction;
-use crate::ledger_cli::{EXIT_REFUSED, EXIT_UNLISTED};
+use crate::ledger_cli::{EXIT_REFUSED, EXIT_UNLISTED, EXIT_UNREADABLE};
 
 /// The first line of every page that starts with what banto is.
 pub(crate) const ABOUT: &str = "Resident TUI that lists Claude Code and Codex sessions and resumes them in panes it hosts itself";
@@ -153,14 +153,15 @@ and plain `banto list` shows it.
   "db_path"    the database it read
   "sessions"   the rows, newest first; each row has these keys
     "id"        the session id
-    "agent"     "claude" or "codex"
+    "agent"     "claude", "codex" or "agy"
     "cwd"       the working directory, or null
     "archived"  true if archived in banto (the `d` key of the list)
     "spawned"   true if an agent started the session (a subagent or a teammate), not a person
     "title"     as the list shows it, or null
     "activity"  "busy": a live Claude Code process is working (a turn, or a background command)
                 "waiting": a live Claude Code process waits for a person
-                "alive": a live process: idle, or any live Codex session, working or not
+                "alive": a live process: idle, or any live Codex session, working or not; an agy
+                         conversation is "alive" while it is open, and never "busy" or "waiting"
                 "today", "week", "older": no live process, by the age of the last write
     "mtime"     the last write, in Unix seconds
     "pinned"    true if pinned
@@ -173,6 +174,8 @@ Exit codes
   0  done
   1  any other failure, among them a database that cannot be read
 {refused}
+  {EXIT_UNREADABLE}  done, but a product's sessions could not be read, so the list is short. Every
+     row that was read is printed; a line on standard error says which product and why.
   A refusal prints nothing to standard output and its reason to standard error."#,
         refused = refused_line(),
     )
@@ -252,7 +255,9 @@ Exit codes
      directory: `banto list --json` still reads there, and archiving needs the sandbox widened.
   2  wrong usage: no id argument and no `-`, or `-` mixed with ids
 {refused}
-  {EXIT_UNLISTED}  refused: an id is not in `banto list --json`. Nothing was written.
+  {EXIT_UNLISTED}  refused: an id is not in `banto list --json`. Nothing was written. When a
+     product's sessions could not be read, the message names it: an id of that product may be
+     missing only for that reason.
   A refusal prints nothing to standard output and its reason to standard error."#,
         refused = refused_line(),
     )

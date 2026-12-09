@@ -574,6 +574,44 @@ struct DirListing {
     names: Vec<String>,
 }
 
+/// The products the new-session modal offers, in the order its agent key cycles
+/// through them, the first being the one it starts on: those the `agents` setting
+/// names and whose sessions this operating system can list (`agy_listable`, which
+/// the shell decides). A product the operator turned off has no rows in the list,
+/// and a pane the list could never show again is a tile nobody can find; neither
+/// is offered. Never empty: when nothing is left (`agents = "agy"` where agy is
+/// not listed), the two that every platform lists are offered, since a dialog with
+/// nothing to start would be a key that does nothing.
+fn new_session_agents(enabled: &BTreeSet<AgentKind>, agy_listable: bool) -> Vec<AgentKind> {
+    let listed = |agent: AgentKind| agent != AgentKind::Agy || agy_listable;
+    let offered: Vec<AgentKind> = [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy]
+        .into_iter()
+        .filter(|agent| enabled.contains(agent) && listed(*agent))
+        .collect();
+    if offered.is_empty() {
+        vec![AgentKind::ClaudeCode, AgentKind::Codex]
+    } else {
+        offered
+    }
+}
+
+/// The products the Worker picker offers, in cycling order: those that can be
+/// Brigade members ([`AgentKind::brigade_members`]), not every product that can
+/// be opened alone.
+fn worker_picker_agents() -> Vec<AgentKind> {
+    AgentKind::brigade_members().collect()
+}
+
+/// The choice after `current` in `choices`, wrapping; the first when `current`
+/// is not among them.
+fn next_choice(choices: &[AgentKind], current: AgentKind) -> AgentKind {
+    let next = choices
+        .iter()
+        .position(|&choice| choice == current)
+        .map_or(0, |at| (at + 1) % choices.len());
+    choices[next]
+}
+
 /// State for the new-session modal: a free-text cwd input, the directories Tab
 /// found on disk for it, and a substring-filtered list of previously seen cwds
 /// (extracted from the loaded sessions) to pick from instead of typing a full
@@ -615,16 +653,25 @@ pub struct NewSessionState {
     /// a second Enter from firing a second round trip before the first
     /// answers.
     checking: bool,
-    /// Which agent product confirming would launch, defaulting to
-    /// [`AgentKind::ClaudeCode`] — toggled by [`Self::toggle_agent`].
+    /// Which agent product confirming would launch: the first of
+    /// [`Self::choices`], [`AgentKind::ClaudeCode`] unless the `agents` setting
+    /// leaves it out — toggled by [`Self::toggle_agent`].
     agent: AgentKind,
+    /// The products [`Self::toggle_agent`] cycles through ([`new_session_agents`]),
+    /// fixed when the dialog opens.
+    choices: Vec<AgentKind>,
     /// The home directory a leading `~` stands for; `None` when none is known.
     home: Option<PathBuf>,
     rules: PathRules,
 }
 
 impl NewSessionState {
-    fn new(rows: &[SessionRow], home: Option<PathBuf>, rules: PathRules) -> Self {
+    fn new(
+        rows: &[SessionRow],
+        home: Option<PathBuf>,
+        rules: PathRules,
+        choices: Vec<AgentKind>,
+    ) -> Self {
         let mut state = Self {
             candidates: unique_cwds(rows),
             input: String::new(),
@@ -636,7 +683,8 @@ impl NewSessionState {
             selected: None,
             error: None,
             checking: false,
-            agent: AgentKind::ClaudeCode,
+            agent: choices[0],
+            choices,
             home,
             rules,
         };
@@ -891,7 +939,7 @@ impl NewSessionState {
     }
 
     fn toggle_agent(&mut self) {
-        self.agent = self.agent.toggle();
+        self.agent = next_choice(&self.choices, self.agent);
     }
 
     /// The cwd that would be launched if confirmed right now: the highlighted
@@ -953,6 +1001,8 @@ impl WorkerDefaults {
         match agent {
             AgentKind::ClaudeCode => &self.claude_model,
             AgentKind::Codex => &self.codex_model,
+            // Not offered by the picker ([`AgentKind::joins_a_brigade`]).
+            AgentKind::Agy => "",
         }
     }
 
@@ -960,6 +1010,7 @@ impl WorkerDefaults {
         match agent {
             AgentKind::ClaudeCode => &self.claude_effort,
             AgentKind::Codex => &self.codex_effort,
+            AgentKind::Agy => "",
         }
     }
 }
@@ -1077,7 +1128,7 @@ impl WorkerAgentPickerState {
     /// string for the newly selected product rather than a clean default to
     /// start editing from again. The field with the cursor stays the same.
     fn toggle_agent(&mut self) {
-        self.agent = self.agent.toggle();
+        self.agent = next_choice(&worker_picker_agents(), self.agent);
         self.model_input = self.defaults.model_for(self.agent).to_string();
         self.effort_input = self.defaults.effort_for(self.agent).to_string();
         self.cursor = self.active_len();
@@ -1203,6 +1254,10 @@ pub struct App {
     /// calls [`Self::with_enabled_agents`] (most tests) behaves as
     /// unrestricted, matching `Config.agents`'s own empty-string default.
     enabled_agents: BTreeSet<AgentKind>,
+    /// Whether this operating system can list agy's sessions, which the new-session
+    /// dialog needs before it offers agy ([`new_session_agents`]). A startup fact
+    /// like `enabled_agents`; `false` until [`Self::with_agy_listable`].
+    agy_listable: bool,
     /// The operator's home directory, for the `~` of the new-session dialog's
     /// path. A startup fact like `enabled_agents`, and like it not part of the
     /// event stream (`crate::replay`): `None` until [`Self::with_home`].
@@ -1331,6 +1386,7 @@ impl App {
             hidden: HashSet::new(),
             directors: HashSet::new(),
             enabled_agents: AgentKind::ALL.into_iter().collect(),
+            agy_listable: false,
             home: None,
             reveal: Reveal::Ordinary,
             groups: Vec::new(),
@@ -1424,6 +1480,7 @@ impl App {
             &self.base_rows,
             self.home.clone(),
             PathRules::NATIVE,
+            new_session_agents(&self.enabled_agents, self.agy_listable),
         )));
     }
 
@@ -2002,6 +2059,13 @@ impl App {
         self
     }
 
+    /// Say whether this operating system can list agy's sessions (read once at
+    /// startup). Without it the new-session dialog never offers agy.
+    pub fn with_agy_listable(mut self, listable: bool) -> Self {
+        self.agy_listable = listable;
+        self
+    }
+
     /// Hand in the home directory a leading `~` stands for in the new-session
     /// dialog (read once at startup; it never changes while banto runs). Without
     /// one, `~` stays as typed.
@@ -2240,7 +2304,28 @@ impl App {
     /// falls back to the top of the new list. Scroll is re-clamped to the
     /// new bounds.
     pub fn replace_rows(&mut self, rows: Vec<SessionRow>) {
+        self.replace_rows_keeping(rows, &BTreeSet::new());
+    }
+
+    /// [`Self::replace_rows`] for a read in which the products in `kept` could not
+    /// be read: their rows are not in `rows`, and the ones already listed stay
+    /// (as they were last read, activity included) instead of vanishing with the
+    /// read that failed. The merged list keeps the order a read gives: newest
+    /// first, ties by id.
+    pub fn replace_rows_keeping(&mut self, mut rows: Vec<SessionRow>, kept: &BTreeSet<AgentKind>) {
         let selected_id = self.selected_row().map(|row| row.id.clone());
+        if !kept.is_empty() {
+            let before = rows.len();
+            rows.extend(
+                self.base_rows
+                    .iter()
+                    .filter(|row| kept.contains(&row.agent))
+                    .cloned(),
+            );
+            if rows.len() > before {
+                rows.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.id.cmp(&b.id)));
+            }
+        }
         self.base_rows = rows;
         self.resort_rows();
         self.refilter_keeping_selected(selected_id);
@@ -4004,11 +4089,14 @@ mod tests {
     #[test]
     fn restricted_agents_label_is_none_when_every_kind_is_named_explicitly() {
         // Same outcome as the `all`/unset case, reached a different way
-        // (naming both products individually rather than relying on the
+        // (naming every product individually rather than relying on the
         // `all` shorthand) — the check is "is every product enabled",
         // never "was the literal string `all` used".
-        let app = App::new(vec![])
-            .with_enabled_agents(BTreeSet::from([AgentKind::Codex, AgentKind::ClaudeCode]));
+        let app = App::new(vec![]).with_enabled_agents(BTreeSet::from([
+            AgentKind::Codex,
+            AgentKind::ClaudeCode,
+            AgentKind::Agy,
+        ]));
         assert_eq!(app.restricted_agents_label(), None);
     }
 
@@ -4075,6 +4163,72 @@ mod tests {
         };
         assert_eq!(state.candidates(), vec!["/a", "/b"]);
         assert_eq!(state.input(), "");
+    }
+
+    #[test]
+    fn new_session_modal_offers_agy_only_where_it_is_listable_and_enabled() {
+        let cycle = |app: App| {
+            let mut app = app;
+            app.open_new_session_modal();
+            let mut seen = vec![app.modal_new_session_agent()];
+            for _ in 0..3 {
+                app.modal_toggle_agent();
+                seen.push(app.modal_new_session_agent());
+            }
+            seen
+        };
+        use AgentKind::{Agy, ClaudeCode, Codex};
+        // Every product enabled, listable: the third key press reaches agy, the
+        // fourth wraps to Claude.
+        assert_eq!(
+            cycle(App::new(vec![]).with_agy_listable(true)),
+            [ClaudeCode, Codex, Agy, ClaudeCode]
+        );
+        // Not listable on this OS: never offered, enabled or not.
+        assert_eq!(
+            cycle(App::new(vec![])),
+            [ClaudeCode, Codex, ClaudeCode, Codex]
+        );
+        // Listable but the `agents` setting leaves it out.
+        assert_eq!(
+            cycle(
+                App::new(vec![])
+                    .with_agy_listable(true)
+                    .with_enabled_agents(BTreeSet::from([ClaudeCode, Codex]))
+            ),
+            [ClaudeCode, Codex, ClaudeCode, Codex]
+        );
+        // The setting takes a product out of the dialog, and the dialog starts on
+        // the first that is left.
+        assert_eq!(
+            cycle(
+                App::new(vec![])
+                    .with_agy_listable(true)
+                    .with_enabled_agents(BTreeSet::from([Codex]))
+            ),
+            [Codex, Codex, Codex, Codex]
+        );
+        assert_eq!(
+            cycle(
+                App::new(vec![])
+                    .with_agy_listable(true)
+                    .with_enabled_agents(BTreeSet::from([Codex, Agy]))
+            ),
+            [Codex, Agy, Codex, Agy]
+        );
+        assert_eq!(
+            cycle(
+                App::new(vec![])
+                    .with_agy_listable(true)
+                    .with_enabled_agents(BTreeSet::from([Agy]))
+            ),
+            [Agy, Agy, Agy, Agy]
+        );
+        // Nothing left to offer: not an empty dialog.
+        assert_eq!(
+            cycle(App::new(vec![]).with_enabled_agents(BTreeSet::from([Agy]))),
+            [ClaudeCode, Codex, ClaudeCode, Codex]
+        );
     }
 
     #[test]
@@ -4145,6 +4299,14 @@ mod tests {
         assert_eq!(state.model_input(), "sonnet");
         assert_eq!(state.effort_input(), "high");
         assert_eq!(state.purpose(), WorkerPickerFor::AddWorker);
+    }
+
+    #[test]
+    fn the_worker_picker_offers_only_the_products_a_brigade_can_hold() {
+        assert_eq!(
+            worker_picker_agents(),
+            [AgentKind::ClaudeCode, AgentKind::Codex]
+        );
     }
 
     #[test]
@@ -4570,7 +4732,12 @@ mod tests {
                 .enumerate()
                 .map(|(i, cwd)| row(&i.to_string(), "t", &self.p(cwd)))
                 .collect();
-            NewSessionState::new(&rows, home.map(|h| PathBuf::from(self.p(h))), self.rules)
+            NewSessionState::new(
+                &rows,
+                home.map(|h| PathBuf::from(self.p(h))),
+                self.rules,
+                vec![AgentKind::ClaudeCode, AgentKind::Codex],
+            )
         }
     }
 

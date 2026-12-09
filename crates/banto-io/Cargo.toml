@@ -35,3 +35,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 
 [dev-dependencies]
 tempfile = "3.24.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+# `LockFileEx` and `OVERLAPPED`, for the test that takes a range lock the way agy does.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }

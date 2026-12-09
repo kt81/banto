@@ -234,6 +234,7 @@ fn through_the_command_line(r: &Resolved, cwd: &Path, subcommand: &str) -> Resol
         cli_config: cli.config,
         cli_claude_home: cli.claude_home,
         cli_codex_home: cli.codex_home,
+        cli_gemini_home: cli.gemini_home,
         cli_db_path: cli.db_path,
         cli_data_dir: cli.data_dir,
         parent_config: cli.parent_config,
@@ -259,6 +260,7 @@ fn child_args_survive_the_command_line_for_paths_with_spaces_backslashes_and_quo
             db_path: Some(PathBuf::from(format!("{tricky}.db"))),
             claude_home: Some(PathBuf::from(format!("{tricky}-claude"))),
             codex_home: Some(PathBuf::from(format!("{tricky}-codex"))),
+            gemini_home: None,
             data_dir: Some(PathBuf::from(format!("{tricky}-data"))),
         };
         let args = r.child_args();
@@ -281,6 +283,7 @@ fn child_args_and_env_say_the_same_two_things_about_the_config_and_the_database(
         db_path: Some(PathBuf::from("/d/banto.db")),
         claude_home: Some(PathBuf::from("/h/claude")),
         codex_home: None,
+        gemini_home: None,
         data_dir: None,
     };
     assert_eq!(
@@ -307,6 +310,7 @@ fn child_args_and_env_say_the_same_two_things_about_the_config_and_the_database(
         db_path: None,
         claude_home: None,
         codex_home: None,
+        gemini_home: None,
         data_dir: None,
     };
     assert_eq!(without.child_args(), ["--parent-no-config"]);
@@ -324,6 +328,7 @@ fn the_hand_off_never_touches_an_agents_own_variables() {
         db_path: Some(PathBuf::from("/d.db")),
         claude_home: Some(PathBuf::from("/h/claude")),
         codex_home: Some(PathBuf::from("/h/codex")),
+        gemini_home: None,
         data_dir: None,
     };
     for (name, _) in r.child_env() {
@@ -469,6 +474,20 @@ fn a_child_handed_the_parents_answers_has_no_codex_home_when_the_parent_had_none
 }
 
 #[test]
+fn agys_home_is_the_gemini_directory_under_the_home_and_a_handed_over_child_takes_only_what_it_was_given()
+ {
+    let m = Machine::new();
+    let mut inputs = m.inputs();
+    assert_eq!(resolved(&inputs).gemini_home, Some(m.path("home/.gemini")));
+
+    // No variable moves it: only the flag a parent passes does.
+    inputs.parent_no_config = true;
+    assert_eq!(resolved(&inputs).gemini_home, None);
+    inputs.cli_gemini_home = Some(m.path("given"));
+    assert_eq!(resolved(&inputs).gemini_home, Some(m.path("given")));
+}
+
+#[test]
 fn a_parent_without_a_codex_home_hands_its_child_none_end_to_end() {
     let m = Machine::new();
     let parent = Resolved {
@@ -476,6 +495,7 @@ fn a_parent_without_a_codex_home_hands_its_child_none_end_to_end() {
         db_path: Some(m.path("d.db")),
         claude_home: Some(m.path("claude")),
         codex_home: None,
+        gemini_home: None,
         data_dir: Some(m.path("data")),
     };
     assert!(!parent.child_args().iter().any(|arg| arg == "--codex-home"));
@@ -489,6 +509,7 @@ fn a_parent_without_a_codex_home_hands_its_child_none_end_to_end() {
         cli_config: cli.config,
         cli_claude_home: cli.claude_home,
         cli_codex_home: cli.codex_home,
+        cli_gemini_home: cli.gemini_home,
         cli_db_path: cli.db_path,
         cli_data_dir: cli.data_dir,
         parent_config: cli.parent_config,
@@ -648,6 +669,7 @@ fn a_childs_arguments_never_carry_the_parents_own_config_flag() {
             db_path: Some(PathBuf::from("/d.db")),
             claude_home: Some(PathBuf::from("/h")),
             codex_home: Some(PathBuf::from("/x")),
+            gemini_home: None,
             data_dir: None,
         };
         assert!(!r.child_args().iter().any(|arg| arg == "--config"));
@@ -675,6 +697,7 @@ fn a_hook_resolves_the_data_directory_its_parent_handed_it() {
         data_dir: Some(m.path("a chosen data dir")),
         claude_home: None,
         codex_home: None,
+        gemini_home: None,
     };
     let given = parent.child_env();
     let mut inputs = m.inputs();
@@ -707,6 +730,7 @@ fn a_parent_without_a_data_directory_sets_no_variable_for_it() {
         data_dir: None,
         claude_home: None,
         codex_home: None,
+        gemini_home: None,
     };
     assert!(
         r.child_env()
@@ -852,6 +876,7 @@ fn only_a_data_directory_whose_own_database_is_open_is_swept() {
         data_dir: dir,
         claude_home: None,
         codex_home: None,
+        gemini_home: None,
     };
     let dir = m.path("data");
     let own = DataDir::new(dir.clone());
@@ -910,6 +935,7 @@ fn the_data_directory_is_an_argument_for_mcp_and_a_variable_for_the_hook() {
         data_dir: Some(PathBuf::from("/my data/banto")),
         claude_home: None,
         codex_home: None,
+        gemini_home: None,
     };
     let args = r.child_args();
     let at = args.iter().position(|arg| arg == "--data-dir").unwrap();
@@ -1276,4 +1302,29 @@ fn a_refusal_names_the_path_as_it_is_spelled_and_a_read_error_names_the_io_error
     );
     assert!(message.contains(&error.reason()), "{message}");
     assert!(message.ends_with("banto did not start. Fix the file and run banto again."));
+}
+
+#[test]
+fn agy_is_listed_from_the_antigravity_directory_of_the_gemini_home_only_where_the_platform_lists_it()
+ {
+    let gemini = Path::new("/home/someone/.gemini");
+    assert_eq!(
+        agy_home_in(Some(gemini), true).map(|home| home.root().to_path_buf()),
+        Some(gemini.join("antigravity-cli"))
+    );
+    assert!(
+        agy_home_in(Some(gemini), false).is_none(),
+        "a platform where agy's presence lock was never measured lists no agy"
+    );
+    assert!(
+        agy_home_in(None, true).is_none(),
+        "no home directory, no agy home"
+    );
+}
+
+#[test]
+fn the_resolved_agy_home_follows_the_platform() {
+    let m = Machine::new();
+    let (_, resolved) = resolve(&m.inputs(), Strictness::Strict).unwrap();
+    assert_eq!(resolved.agy_home().is_some(), cfg!(windows));
 }

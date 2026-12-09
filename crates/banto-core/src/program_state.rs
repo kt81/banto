@@ -16,6 +16,13 @@
 //! does not answer it. A payload the parser may have cut short, in which no state
 //! survived, is [`StateReport::Cut`].
 //!
+//! Two products speak it to banto: Codex and agy (`app=antigravity`). The parser
+//! does not look at `app`; which panes are believed is the engine's decision
+//! (`EmporiumState::pane_report`). agy was seen to send `idle`, `working` and
+//! `done`, and never `blocked` or `error`
+//! (`docs/requirements/agy-data-sources-observed-2026-12-08.md`, "What a pane
+//! reports").
+//!
 //! What the mapping to idle and not idle relies on: `done` and `error` are what
 //! Codex leaves after a turn, and it reverts them to `idle` only when the operator
 //! interacts, so a pane can sit in either for good with nothing running; `working`

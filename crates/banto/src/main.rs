@@ -50,12 +50,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use banto_core::model::{AgentKind, BrigadeRole, NO_TITLE};
+use banto_core::model::{AgentKind, BrigadeRole, NO_TITLE, SessionMeta};
 use banto_core::status::AgeThresholds;
 use banto_io::agent_versions::{
     read_claude_last_auto_update, read_codex_current_version, read_codex_release_history,
     read_codex_session_version,
 };
+use banto_io::agy_home::AgyHome;
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_home::CodexHome;
 use banto_io::codex_liveness::{SysinfoStartTime, live_thread_ids};
@@ -63,7 +64,7 @@ use banto_io::provider::SessionProvider;
 use banto_io::provider::codex::CodexProvider;
 use banto_io::store::Store;
 
-use session::{load_rows, thresholds_from};
+use session::{Loaded, load_rows, thresholds_from};
 
 // The help texts are `help`'s, not doc comments: a bare `about` takes Cargo.toml's
 // description and ignores a doc comment, which is how this one used to say Claude
@@ -84,6 +85,10 @@ struct Cli {
     /// Internal: the Codex home resolved by the parent.
     #[arg(long, global = true, hide = true, value_name = "PATH")]
     codex_home: Option<PathBuf>,
+
+    /// Internal: the agy home (`~/.gemini`) resolved by the parent.
+    #[arg(long, global = true, hide = true, value_name = "PATH")]
+    gemini_home: Option<PathBuf>,
 
     /// Use this config.toml instead of searching for one; it must exist
     #[arg(
@@ -202,12 +207,12 @@ impl Cli {
         if self.config.is_some() && (self.parent_config.is_some() || self.parent_no_config) {
             return Err("--config cannot be used with --parent-config or --parent-no-config");
         }
-        if (self.claude_home.is_some() || self.codex_home.is_some())
+        if (self.claude_home.is_some() || self.codex_home.is_some() || self.gemini_home.is_some())
             && self.parent_config.is_none()
             && !self.parent_no_config
         {
             return Err(
-                "--claude-home and --codex-home are internal; set CLAUDE_CONFIG_DIR or CODEX_HOME before starting banto",
+                "--claude-home, --codex-home and --gemini-home are internal; set CLAUDE_CONFIG_DIR or CODEX_HOME before starting banto",
             );
         }
         Ok(())
@@ -268,6 +273,7 @@ fn main() -> Result<()> {
         cli_config: cli.config.clone(),
         cli_claude_home: cli.claude_home.clone(),
         cli_codex_home: cli.codex_home.clone(),
+        cli_gemini_home: cli.gemini_home.clone(),
         cli_db_path: cli.db_path.clone(),
         cli_data_dir: cli.data_dir.clone(),
         parent_config: cli.parent_config.clone(),
@@ -300,11 +306,15 @@ fn main() -> Result<()> {
         Some(Command::List { json: true }) => {
             let claude_home = resolved.claude_home()?;
             let codex_home = resolved.codex_home();
+            let agy_home = resolved.agy_home();
             let thresholds = thresholds_from(&config.activity);
             list_json::build(
                 resolved.db_path()?,
-                &claude_home,
-                codex_home.as_ref(),
+                &ledger_cli::Homes {
+                    claude: &claude_home,
+                    codex: codex_home.as_ref(),
+                    agy: agy_home.as_ref(),
+                },
                 &thresholds,
                 &resolved_agents.enabled,
             )?
@@ -327,10 +337,12 @@ fn main() -> Result<()> {
         Some(Command::List { json: false }) => {
             let claude_home = resolved.claude_home()?;
             let codex_home = resolved.codex_home();
+            let agy_home = resolved.agy_home();
             let thresholds = thresholds_from(&config.activity);
             run_list(
                 &claude_home,
                 codex_home.as_ref(),
+                agy_home.as_ref(),
                 &thresholds,
                 &resolved_agents.enabled,
             )
@@ -397,6 +409,7 @@ fn main() -> Result<()> {
         None => {
             let claude_home = resolved.claude_home()?;
             let codex_home = resolved.codex_home();
+            let agy_home = resolved.agy_home();
             let thresholds = thresholds_from(&config.activity);
             // Before the store: opening it migrates, and a migration under a
             // running older banto would leave that one unable to reopen its own
@@ -420,6 +433,7 @@ fn main() -> Result<()> {
             embedded::run_emporium(
                 &claude_home,
                 codex_home.as_ref(),
+                agy_home.as_ref(),
                 &thresholds,
                 &store,
                 &embedded::EmporiumSettings {
@@ -475,36 +489,71 @@ fn run_archive(
     };
     let claude_home = resolved.claude_home()?;
     let codex_home = resolved.codex_home();
+    let agy_home = resolved.agy_home();
     archive_cli::run(
         direction,
         &ids,
         resolved.db_path()?,
-        &claude_home,
-        codex_home.as_ref(),
+        &ledger_cli::Homes {
+            claude: &claude_home,
+            codex: codex_home.as_ref(),
+            agy: agy_home.as_ref(),
+        },
         thresholds,
         enabled_agents,
     )?
     .finish()
 }
 
-/// `banto list`: one line per session — activity tag, id, title, cwd.
+/// `banto list`: one line per session — activity tag, id, title, cwd. A product
+/// whose sessions could not be read is not among them: the others are printed in
+/// full, the reason goes on standard error and the exit status is
+/// [`ledger_cli::EXIT_UNREADABLE`], as for `banto list --json`.
 fn run_list(
     claude_home: &ClaudeHome,
     codex_home: Option<&CodexHome>,
+    agy_home: Option<&AgyHome>,
     thresholds: &AgeThresholds,
     enabled_agents: &BTreeSet<AgentKind>,
 ) -> Result<()> {
-    let rows = load_rows(claude_home, codex_home, thresholds, enabled_agents)
-        .context("failed to read sessions")?;
-    for row in &rows {
+    list_done(load_rows(
+        claude_home,
+        codex_home,
+        agy_home,
+        thresholds,
+        enabled_agents,
+    ))
+    .finish()
+}
+
+/// How `banto list` ends over what was read: every readable row on standard
+/// output, and for a product that could not be read the same short answer as
+/// `list --json` ([`ledger_cli::Done::Partial`]).
+fn list_done(loaded: Loaded) -> ledger_cli::Done {
+    let mut text = String::new();
+    for row in &loaded.rows {
         let title = row.title().unwrap_or(NO_TITLE);
         let cwd = row
             .cwd
             .as_ref()
             .map_or_else(|| "-".to_string(), |path| path.display().to_string());
-        println!("{:<5}  {}  {}  {}", row.activity.tag(), row.id, title, cwd);
+        text.push_str(&format!(
+            "{:<5}  {}  {}  {}\n",
+            row.activity.tag(),
+            row.id,
+            title,
+            cwd
+        ));
     }
-    Ok(())
+    if loaded.unreadable.is_empty() {
+        ledger_cli::Done::Stdout(text)
+    } else {
+        ledger_cli::Done::Partial {
+            stdout: text,
+            notice: banto_core::listing::unreadable_notice("banto list", &loaded.unreadable),
+            code: ledger_cli::EXIT_UNREADABLE,
+        }
+    }
 }
 
 /// `banto versions`: a deliberately pull-only juxtaposition of upstream
@@ -580,13 +629,12 @@ fn run_versions(claude_home: &ClaudeHome, codex_home: Option<&CodexHome>) -> Res
     // Resolve liveness in one logs-db connection, then pay rollout-head I/O
     // only for the small running subset rather than every retained session.
     let live_codex = live_thread_ids(codex_home, &SysinfoStartTime);
-    let has_codex_sessions = metas
-        .iter()
-        .any(|meta| meta.agent == AgentKind::Codex && live_codex.contains(&meta.id.0));
-    for meta in metas
-        .into_iter()
-        .filter(|meta| meta.agent == AgentKind::Codex && live_codex.contains(&meta.id.0))
-    {
+    let is_live_codex = |meta: &SessionMeta| match meta.agent {
+        AgentKind::ClaudeCode | AgentKind::Agy => false,
+        AgentKind::Codex => live_codex.contains(&meta.id.0),
+    };
+    let has_codex_sessions = metas.iter().any(is_live_codex);
+    for meta in metas.into_iter().filter(is_live_codex) {
         let version =
             read_codex_session_version(&meta.source_path).unwrap_or_else(|| "unknown".into());
         println!("    {}: {version}", meta.id);
@@ -637,7 +685,7 @@ mod tests {
 
     #[test]
     fn homes_are_internal_handoffs_and_relative_variables_refuse_only_the_ui() {
-        for flag in ["--claude-home", "--codex-home"] {
+        for flag in ["--claude-home", "--codex-home", "--gemini-home"] {
             let standalone = Cli::try_parse_from(["banto", flag, "synthetic"]).unwrap();
             assert!(standalone.check_hand_off_flags().is_err());
             let child =
@@ -716,5 +764,63 @@ mod tests {
             format_timestamp(Some(UNIX_EPOCH - Duration::from_secs(1))),
             "unknown"
         );
+    }
+
+    fn listed(id: &str, agent: AgentKind) -> banto_core::model::SessionRow {
+        banto_core::model::SessionRow {
+            id: id.to_string(),
+            agent,
+            title: Some(format!("title {id}")),
+            cwd: None,
+            activity: banto_core::model::Activity::Alive,
+            dialog_open: false,
+            is_agent: false,
+            preview: None,
+            mtime: UNIX_EPOCH,
+            size: 0,
+            source_archived: false,
+            archived: false,
+        }
+    }
+
+    #[test]
+    fn the_plain_list_is_whole_when_every_product_read() {
+        let done = list_done(Loaded {
+            rows: vec![listed("a", AgentKind::ClaudeCode)],
+            unreadable: Vec::new(),
+        });
+        match done {
+            ledger_cli::Done::Stdout(text) => {
+                assert!(text.ends_with("title a  -\n"), "{text:?}");
+                assert_eq!(text.lines().count(), 1);
+            }
+            _ => panic!("a list that read in full is plain standard output"),
+        }
+    }
+
+    #[test]
+    fn the_plain_list_prints_the_readable_rows_and_ends_with_exit_5_when_a_product_did_not_read() {
+        let done = list_done(Loaded {
+            rows: vec![listed("a", AgentKind::ClaudeCode)],
+            unreadable: vec![banto_core::model::ProductUnreadable {
+                agent: AgentKind::Agy,
+                reason: "locked".to_string(),
+            }],
+        });
+        match done {
+            ledger_cli::Done::Partial {
+                stdout,
+                notice,
+                code,
+            } => {
+                assert!(stdout.contains("title a"), "{stdout:?}");
+                assert_eq!(
+                    notice,
+                    "banto list: agy: sessions could not be read \u{2014} locked"
+                );
+                assert_eq!(code, 5);
+            }
+            _ => panic!("a short list says so"),
+        }
     }
 }

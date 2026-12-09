@@ -3,6 +3,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use crate::agy_home::AgyHome;
 use crate::claude_home::ClaudeHome;
 use crate::codex_home::CodexHome;
 
@@ -22,9 +23,13 @@ pub struct LiveWatch {
 }
 
 impl LiveWatch {
-    pub fn new(claude_home: &ClaudeHome, codex_home: Option<&CodexHome>) -> Self {
+    pub fn new(
+        claude_home: &ClaudeHome,
+        codex_home: Option<&CodexHome>,
+        agy_home: Option<&AgyHome>,
+    ) -> Self {
         Self {
-            source: NotifyChangeSource::new(claude_home, codex_home).ok(),
+            source: NotifyChangeSource::with_agy(claude_home, codex_home, agy_home).ok(),
             debouncer: Debouncer::new(DEBOUNCE_QUIET),
         }
     }

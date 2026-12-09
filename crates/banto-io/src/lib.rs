@@ -4,6 +4,9 @@
 //!
 //! Module map:
 //! - [`agent_versions`] pull-only readers for upstream agent-version facts
+//! - [`agy_home`] the root agy (the Antigravity CLI) stores its state under, plus the index and presence paths
+//! - [`agy_index`] agy's conversation index (`conversation_summaries.db`), read-only, and the `file://` URI → path conversion
+//! - [`agy_presence`] whether agy has a conversation open, read from its presence file without taking a lock
 //! - [`brigade_log`] the opt-in plain-text log of brigade messages (`[brigade] message_log`)
 //! - [`claude_home`] the root Claude Code stores its state under, plus its subdirs
 //! - [`claude_model`] the model and effort a Claude member last answered with (read from its own transcript)
@@ -30,6 +33,9 @@
 //! - [`watch`]   filesystem watching (notify) for live updates
 
 pub mod agent_versions;
+pub mod agy_home;
+pub mod agy_index;
+pub mod agy_presence;
 pub mod brigade_log;
 pub mod claude_home;
 pub mod claude_model;

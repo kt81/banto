@@ -1094,22 +1094,19 @@ fn tool_add_workers(ctx: &mut ServerContext, msg: &Value) -> Value {
         }
         Err(err) => return tool_error(&err.to_string()),
     };
-    // Trust can be approved after this server starts, so read it for each call.
-    let hook_primed = worker.agent == AgentKind::Codex
-        && ctx
-            .codex_home
-            .as_ref()
-            .is_some_and(|home| hook_trust_state(home) == HookTrustState::Primed);
     if let Some(reason) = member_refusal(
         worker.agent,
         &enabled,
-        worker.agent != AgentKind::Codex || ctx.codex_home.is_some(),
+        home_resolved(ctx, worker.agent),
         CodexHookFacts {
             launchable: ctx.goinkyo_policy.hook_launchable,
-            primed: hook_primed,
+            primed: hook_primed(ctx, worker.agent),
         },
     ) {
         let why = match reason {
+            MemberRefusal::NotAMemberProduct(_) => {
+                "that product cannot be a member of a Brigade; choose Claude or Codex"
+            }
             MemberRefusal::NotEnabled(_) => {
                 "the product is disabled by `agents`; add it to `agents` in the config"
             }
@@ -1593,6 +1590,8 @@ fn read_member_model(
     match peer.agent {
         Some(AgentKind::ClaudeCode) => claude(),
         Some(AgentKind::Codex) => codex(),
+        // Not a member of a Brigade, so no row of one names it.
+        Some(AgentKind::Agy) => MemberModel::NotFound,
         // The store does not know the product, so each side's failure is only half of
         // the story: a Codex database that cannot be read says nothing about a member
         // that may be a Claude with no transcript yet, and the other way round. An
@@ -2345,29 +2344,42 @@ fn goinkyo_product(setting: GoinkyoAgentSetting, director: Option<AgentKind>) ->
     }
 }
 
+/// Whether `product`'s home directory is known to this process.
+fn home_resolved(ctx: &ServerContext, product: AgentKind) -> bool {
+    match product {
+        // This process only exists with a Claude home: startup fails without
+        // one, so there is no unresolved Claude home to refuse on.
+        AgentKind::ClaudeCode => true,
+        AgentKind::Codex => ctx.codex_home.is_some(),
+        // Not a member product: [`member_refusal`] refuses it before this is read.
+        AgentKind::Agy => false,
+    }
+}
+
+/// Whether `product`'s SessionStart hook is trusted now. Read at each call,
+/// since the operator may approve it after this process started.
+fn hook_primed(ctx: &ServerContext, product: AgentKind) -> bool {
+    match product {
+        AgentKind::ClaudeCode | AgentKind::Agy => false,
+        AgentKind::Codex => ctx
+            .codex_home
+            .as_ref()
+            .is_some_and(|home| hook_trust_state(home) == HookTrustState::Primed),
+    }
+}
+
 /// The condition, if any, that keeps a Goinkyo of `product` from working. Reads
 /// the one fact that can change under a running process, Codex's hook trust, fresh
 /// and only for a Codex Goinkyo, since the operator may have approved it since
 /// this process started.
 fn goinkyo_launch_refusal(ctx: &ServerContext, product: AgentKind) -> Option<MemberRefusal> {
-    // This process only exists with a Claude home: startup fails without one,
-    // so there is no unresolved Claude home to refuse on.
-    let home_resolved = match product {
-        AgentKind::ClaudeCode => true,
-        AgentKind::Codex => ctx.codex_home.is_some(),
-    };
-    let hook_primed = product == AgentKind::Codex
-        && ctx
-            .codex_home
-            .as_ref()
-            .is_some_and(|home| hook_trust_state(home) == HookTrustState::Primed);
     member_refusal(
         product,
         &ctx.goinkyo_policy.enabled,
-        home_resolved,
+        home_resolved(ctx, product),
         CodexHookFacts {
             launchable: ctx.goinkyo_policy.hook_launchable,
-            primed: hook_primed,
+            primed: hook_primed(ctx, product),
         },
     )
 }
@@ -2389,6 +2401,11 @@ fn goinkyo_refusal_message(
         GoinkyoAgentSetting::Codex => "`[brigade] goinkyo_agent` is \"codex\"".to_string(),
     };
     let (failed, remedy) = match refusal {
+        MemberRefusal::NotAMemberProduct(_) => (
+            format!("{name} cannot be a member of a Brigade"),
+            "The operator can set `[brigade] goinkyo_agent` to \"claude\" or \"codex\"."
+                .to_string(),
+        ),
         MemberRefusal::NotEnabled(_) => (
             format!("the `agents` setting does not enable {name}"),
             "The operator can add it to `agents` in banto's config.toml, or set \
@@ -3496,6 +3513,11 @@ fn planner_refusal_message(
         PlannerAgentSetting::Codex => "`[brigade] planner_agent` is \"codex\"".to_string(),
     };
     let (failed, remedy) = match refusal {
+        MemberRefusal::NotAMemberProduct(_) => (
+            format!("{name} cannot be a member of a Brigade"),
+            "The operator can set `[brigade] planner_agent` to \"claude\" or \"codex\"."
+                .to_string(),
+        ),
         MemberRefusal::NotEnabled(_) => (
             format!("the `agents` setting does not enable {name}"),
             "The operator can add it to `agents` in banto's config.toml, or set \

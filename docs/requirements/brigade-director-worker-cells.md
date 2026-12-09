@@ -932,6 +932,13 @@ Codex's holds the model and effort of the Worker, the Goinkyo and the Planner.
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
 `[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
+**agy is not a Brigade member.** `worker_agent`, `goinkyo_agent`, `planner_agent` and a
+worker profile's `agent` do not accept `"agy"`: the file is refused when it is read, with
+the reason ("agy cannot be a member of a Brigade") and the products they do take. An
+agy session opened as a Brigade member by any other path is refused too ("agy cannot join
+a brigade"), so no agy session is wired to `banto _mcp`. `[agent_binaries]` takes an `agy`
+entry for solo sessions, like the other two. "The `agents` setting" says what agy is.
+
 The flat spellings are still read. `worker_model`,
 `worker_effort`, `worker_permission_mode`, `goinkyo_model`, `goinkyo_effort`,
 `goinkyo_permission_mode` and `goinkyo_disallowed_tools` mean the same names under

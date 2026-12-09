@@ -74,6 +74,11 @@ pub struct PaneModes {
     /// What the program last reported about its own state (OSC 7501, see
     /// [`crate::program_state`]); `None` before any report and after `clear`.
     reported: Option<ReportedState>,
+    /// A report that a prompt was taken (see [`crate::agy_bind::prompt_was_taken`])
+    /// arrived since this was last taken. `reported` keeps only the last report of
+    /// a chunk, so a pane that said `working` and `idle` in one read shows `idle`
+    /// and nothing of the first.
+    prompt_taken: bool,
 }
 
 impl vt100::Callbacks for PaneModes {
@@ -89,6 +94,7 @@ impl vt100::Callbacks for PaneModes {
                 id: None,
                 report: StateReport::State(state),
             }) => {
+                self.prompt_taken |= crate::agy_bind::prompt_was_taken(state);
                 self.reported = Some(state);
             }
             Some(Report {
@@ -149,6 +155,14 @@ impl Screen {
     /// process. `None` before the first report and after a `clear`.
     pub fn reported_state(&self) -> Option<ReportedState> {
         self.parser.callbacks().reported
+    }
+
+    /// Take whether a report that a prompt was taken (`working`, `blocked` or
+    /// `done`) arrived since the previous call, one-shot like the bell. Only the
+    /// binding of a new agy pane reads it; [`Self::reported_state`] stays what
+    /// the pane's state is judged by.
+    pub fn take_prompt_taken(&mut self) -> bool {
+        std::mem::take(&mut self.parser.callbacks_mut().prompt_taken)
     }
 
     /// Whether the child is part-way through a frame it asked not to be shown
@@ -1129,5 +1143,26 @@ mod floor_tests {
         );
         assert!(screen.resize(30, 100));
         assert_eq!(screen.size(), (30, 100));
+    }
+
+    #[test]
+    fn a_prompt_report_is_latched_until_taken_whatever_follows_it() {
+        let mut screen = Screen::new(24, 80);
+        assert!(!screen.take_prompt_taken());
+        screen.process(b"\x1b]7501;state=idle:app=antigravity\x07");
+        assert!(!screen.take_prompt_taken(), "idle is no prompt");
+        screen.process(
+            b"\x1b]7501;state=working:app=antigravity\x07\x1b]7501;state=idle:app=antigravity\x07",
+        );
+        assert_eq!(screen.reported_state(), Some(ReportedState::Idle));
+        assert!(screen.take_prompt_taken());
+        assert!(!screen.take_prompt_taken(), "one-shot");
+        for state in ["blocked", "done"] {
+            screen.process(format!("\x1b]7501;state={state}:app=antigravity\x07").as_bytes());
+            assert!(screen.take_prompt_taken(), "{state}");
+        }
+        // A sub-record's report says nothing of the pane's own.
+        screen.process(b"\x1b]7501;id=sub:state=working:app=antigravity\x07");
+        assert!(!screen.take_prompt_taken());
     }
 }

@@ -14,7 +14,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::app::{Reveal, is_listed};
-use crate::model::SessionRow;
+use crate::listing::unreadable_notice;
+use crate::model::{ProductUnreadable, SessionRow};
 
 /// The one argument that means "read the ids from standard input".
 pub const STDIN_MARK: &str = "-";
@@ -94,8 +95,11 @@ pub fn unlisted(ids: &[String], rows: &[SessionRow], hidden: &HashSet<String>) -
 }
 
 /// The words for a call that named ids the list does not show. Nothing was
-/// written. `command` is what the operator typed.
-pub fn refuse_unlisted(command: &str, ids: &[String]) -> String {
+/// written. `command` is what the operator typed. `unreadable` are the products
+/// whose sessions could not be read in this call: an id of theirs is missing from
+/// the list for that reason, and the words say so instead of leaving the operator
+/// to think the id is wrong.
+pub fn refuse_unlisted(command: &str, ids: &[String], unreadable: &[ProductUnreadable]) -> String {
     let mut message = format!(
         "{command}: {} not in the session list, so nothing was changed:",
         if ids.len() == 1 {
@@ -112,6 +116,10 @@ pub fn refuse_unlisted(command: &str, ids: &[String]) -> String {
         "\nTake the ids from `banto list --json`. A session of a brigade's Worker, Goinkyo or \
          Planner is never in it.",
     );
+    if !unreadable.is_empty() {
+        message.push_str("\nAn id may be missing only because its product could not be read:\n");
+        message.push_str(&unreadable_notice(command, unreadable));
+    }
     message
 }
 
@@ -231,14 +239,32 @@ mod tests {
 
     #[test]
     fn the_unlisted_message_names_every_id_and_says_nothing_was_changed() {
-        let one = refuse_unlisted("banto archive", &strings(&["x"]));
+        let one = refuse_unlisted("banto archive", &strings(&["x"]), &[]);
         assert!(one.contains("this id is not in the session list"));
         assert!(one.contains("\n  x\n"));
-        let two = refuse_unlisted("banto unarchive", &strings(&["x", "y"]));
+        let two = refuse_unlisted("banto unarchive", &strings(&["x", "y"]), &[]);
         assert!(two.starts_with("banto unarchive: these ids are not"));
         assert!(two.contains("\n  x\n  y\n"));
         assert!(two.contains("nothing was changed"));
         assert!(!two.contains("--db-path"));
+        assert!(!two.contains("could not be read"));
+    }
+
+    #[test]
+    fn the_unlisted_message_names_a_product_that_could_not_be_read() {
+        let unreadable = [ProductUnreadable {
+            agent: AgentKind::Agy,
+            reason: "agy's conversation index could not be read: database is locked".to_string(),
+        }];
+        let message = refuse_unlisted("banto archive", &strings(&["x"]), &unreadable);
+        assert!(message.contains("\n  x\n"));
+        assert!(
+            message.ends_with(
+                "banto archive: agy: sessions could not be read — agy's conversation index \
+                 could not be read: database is locked"
+            ),
+            "{message}"
+        );
     }
 
     #[test]

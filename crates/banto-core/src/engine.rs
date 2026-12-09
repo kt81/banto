@@ -18,7 +18,7 @@
 //! read that used to block the handler into "ask the shell, wait for the
 //! fact" — see the `StoreIntent`/`Event` variants below.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,8 @@ use crate::model::Activity;
 use crate::model::{
     AgentKind, BANTO_SENDER, BrigadeId, BrigadeRole, DIRECTOR_TOKEN, GOINKYO_TOKEN,
     InterruptOutcome, InterruptWhy, MemberGlance, MemberToken, MessageGlance, PLANNER_TOKEN,
-    PtyExitReason, Quiescence, SessionRow, SessionToOpen, StoredLayout, UnseenBatch,
+    ProductUnreadable, PtyExitReason, Quiescence, SessionRow, SessionToOpen, StoredLayout,
+    UnseenBatch,
 };
 use crate::pane_log::PaneFacts;
 use crate::plan::{PlanApprovalReport, PlanCloseCause, PlanCloseReport, PlanGlance};
@@ -1120,6 +1121,29 @@ impl StatusReminder {
     }
 }
 
+/// Record which products could not be read and queue a notice for each one not
+/// already told. A product that read this time is forgotten, so a later failure
+/// of it is told again.
+fn update_products_unreadable(
+    state: &mut EmporiumState,
+    unreadable: Vec<ProductUnreadable>,
+    now: Instant,
+) {
+    state.unreadable_products = unreadable.iter().map(|product| product.agent).collect();
+    let still = &state.unreadable_products;
+    state.unreadable_told.retain(|agent| still.contains(agent));
+    for product in unreadable {
+        if state.unreadable_told.insert(product.agent) {
+            state.startup_notices.push_back(format!(
+                "{}: sessions could not be read — {}",
+                product.agent.label(),
+                product.reason
+            ));
+        }
+    }
+    show_next_startup_notice(state, now);
+}
+
 /// Put the next startup notice on the status line, if one is waiting and the
 /// line is free.
 fn show_next_startup_notice(state: &mut EmporiumState, now: Instant) {
@@ -1500,14 +1524,28 @@ pub struct EmporiumState {
     pub screens: HashMap<SessionKey, crate::screen::Screen>,
     /// The product actually launched, available before session discovery.
     launch_agents: HashMap<SessionKey, AgentKind>,
+    /// The agy panes started with no conversation, until the one each made is
+    /// found ([`crate::agy_bind`]) or the pane is gone. Pruned to the panes that
+    /// still have a screen at the end of every update.
+    agy_binders: HashMap<SessionKey, crate::agy_bind::AgyBinder>,
     pub stage: Stage,
     pub focus: Focus,
     pub status: Option<String>,
     status_set_at: Option<Instant>,
-    /// Notices the shell found at startup and has not shown yet (see
-    /// [`Event::StartupNotices`]); the next goes up whenever the status line is
-    /// free, so two never overwrite each other unseen.
+    /// Notices not shown yet: the ones the shell found at startup (see
+    /// [`Event::StartupNotices`]) and the ones for a product that could not be
+    /// read ([`Event::ProductsUnreadable`]). The next goes up whenever the status
+    /// line is free, so two never overwrite each other unseen.
     startup_notices: VecDeque<String>,
+    /// The products whose sessions the latest read could not give
+    /// ([`Event::ProductsUnreadable`]). [`Event::RowsLoaded`] keeps their listed
+    /// rows instead of dropping them with the read that failed.
+    unreadable_products: BTreeSet<AgentKind>,
+    /// The products the operator has already been told about and that have not
+    /// read cleanly since: told once per spell of failing, so a product that
+    /// stays unreadable through every reload does not repeat itself, and one
+    /// that recovers and fails again is told again.
+    unreadable_told: BTreeSet<AgentKind>,
     /// When `Cmd::SweepDataDir` is next due. `None` until the first tick, which
     /// starts the clock without sweeping: a sweep is never the first thing a
     /// freshly started emporium does.
@@ -1939,7 +1977,7 @@ pub struct EmporiumState {
     request_answered: HashMap<BrigadeId, i64>,
     /// Brigades whose next quiet point a request has spent ([`apply_request_fact`]).
     request_spent: HashSet<BrigadeId>,
-    /// Panes whose wait (a waiting session, a Codex pane reporting `blocked`, a
+    /// Panes whose wait (a waiting session, a Codex or agy pane reporting `blocked`, a
     /// BEL) has rung through a row while they were not on stage, and is still
     /// standing: a member's through its Director's row, a session in no brigade's
     /// BEL through its own. Staging the pane moves the mark onto its tile but must
@@ -2114,11 +2152,14 @@ impl EmporiumState {
         Self {
             screens: HashMap::new(),
             launch_agents: HashMap::new(),
+            agy_binders: HashMap::new(),
             stage: Stage::Empty,
             focus: Focus::Sidebar,
             status: None,
             status_set_at: None,
             startup_notices: VecDeque::new(),
+            unreadable_products: BTreeSet::new(),
+            unreadable_told: BTreeSet::new(),
             relay_states: HashMap::new(),
             member_wakes: HashMap::new(),
             interrupt_decided: HashMap::new(),
@@ -2265,6 +2306,8 @@ impl EmporiumState {
         if let Some(agent) = self.launch_agents.remove(old_key) {
             self.launch_agents.insert(new_key.clone(), agent);
         }
+        // Whatever the new key is, it is not waiting to be found.
+        self.agy_binders.remove(old_key);
         match &mut self.stage {
             Stage::Solo(key) if key == old_key => *key = new_key.clone(),
             Stage::Brigade {
@@ -3444,31 +3487,41 @@ impl EmporiumState {
             }
             known = Some(agent);
         }
-        known == Some(AgentKind::Codex)
+        match known {
+            Some(AgentKind::Codex) => true,
+            Some(AgentKind::ClaudeCode | AgentKind::Agy) | None => false,
+        }
     }
 
-    /// What a hosted Codex pane has told banto about its own state (OSC 7501,
-    /// [`crate::program_state`]), since its process started. `None` for a pane
-    /// that is not known to be Codex now — one of another product, or one nobody
-    /// can place — however it came to say something, and for one that has said
-    /// nothing or has said `clear`. What the pane said is kept while it is not
-    /// known to be Codex, and counts again if it becomes so. Asks the report
+    /// What a hosted Codex or agy pane has told banto about its own state (OSC
+    /// 7501, [`crate::program_state`]), since its process started. `None` for a
+    /// pane that is not known to be one of the two now — a Claude pane, or one
+    /// nobody can place — however it came to say something, and for one that has
+    /// said nothing or has said `clear`. What the pane said is kept while it is
+    /// not known to be either, and counts again if it becomes so. Asks the report
     /// first: most panes have none, and placing one scans the session list.
-    fn codex_report(&self, app: &App, key: &SessionKey) -> Option<ReportedState> {
+    ///
+    /// A Claude pane is left out, as it was before agy: its state comes from its
+    /// live file. agy is in because its report is the only thing banto reads of
+    /// the pane's state.
+    fn pane_report(&self, app: &App, key: &SessionKey) -> Option<ReportedState> {
         let report = self.screens.get(key)?.reported_state()?;
-        (self.pane_agent(app, key) == Some(AgentKind::Codex)).then_some(report)
+        match self.pane_agent(app, key) {
+            Some(AgentKind::Codex | AgentKind::Agy) => Some(report),
+            Some(AgentKind::ClaudeCode) | None => None,
+        }
     }
 
-    /// The activity a hosted Codex pane's own report gives it: blocked is Waiting,
-    /// working is Busy, anything else (idle, done, error, nothing reported, not
-    /// known to be Codex) is `None` and leaves the row's activity, if any, to
+    /// The activity a hosted Codex or agy pane's own report gives it: blocked is
+    /// Waiting, working is Busy, anything else (idle, done, error, nothing
+    /// reported, not known to be either) is `None` and leaves the row's activity, if any, to
     /// say. The one decision behind every surface that shows a pane's activity:
     /// the list rows and the mark set get it laid over as an overlay
     /// ([`sync_reported_activity`]), and a tile's word takes its waiting from it
     /// ([`Self::pane_word`]) and its busy and idle from the same report through
     /// [`Self::quiescence_of`], so a pane without a row shows the same.
     pub fn reported_activity(&self, app: &App, key: &SessionKey) -> Option<Activity> {
-        match self.codex_report(app, key)? {
+        match self.pane_report(app, key)? {
             report if report.is_blocked() => Some(Activity::Waiting),
             ReportedState::Working => Some(Activity::Busy),
             _ => None,
@@ -3476,7 +3529,7 @@ impl EmporiumState {
     }
 
     /// The activity every surface shows for `key`'s pane, `None` when nothing is
-    /// known: a hosted Codex pane's believed report, else the session list's row,
+    /// known: a hosted Codex or agy pane's believed report, else the session list's row,
     /// else what the member's live file said this tick (a Claude Worker that has
     /// not run a turn has a live file and no row). The one decision behind the
     /// marks, the count and the bell edge, and the first of the two a tile's
@@ -3501,7 +3554,7 @@ impl EmporiumState {
     /// hosts is never "no live process" and "alive" is a word in contrast to
     /// "dead", so neither is said of it: the word is decided from what banto has
     /// read of the pane, by the same decision the quit question uses
-    /// ([`Self::quiescence_of`]: a Codex pane's own report, else the shell's
+    /// ([`Self::quiescence_of`]: a Codex or agy pane's own report, else the shell's
     /// sample of the live file or the rollout), plus what waits on the operator.
     /// Waiting is [`Self::displayed_activity`]'s, the decision the marks read, and
     /// also what the member's live file said in this very tick: a row is only as
@@ -3562,10 +3615,11 @@ impl EmporiumState {
     /// that is decided, for the quit question and the quiet bell alike. A
     /// Codex pane that has reported its state is believed — it is the only signal
     /// that sees work left running after a turn and a prompt waiting for the
-    /// operator, which the rollout the shell samples sees neither of — and
-    /// otherwise the shell's sample decides. The relay does not read this.
+    /// operator, which the rollout the shell samples sees neither of — and so is
+    /// an agy pane's, which has no sample at all; otherwise the shell's sample
+    /// decides. The relay does not read this.
     fn quiescence_of(&self, app: &App, key: &SessionKey) -> Quiescence {
-        match self.codex_report(app, key) {
+        match self.pane_report(app, key) {
             Some(report) => report.quiescence(),
             None => self
                 .quiescence
@@ -4979,7 +5033,7 @@ pub enum BellCause {
     /// [`Self::OffStageMemberBell`], which speaks through a Director's row).
     OffStagePaneBell { pane: SessionKey, others: usize },
     /// A hosted member that is not on stage began waiting on the operator
-    /// (a waiting session, or a Codex pane reporting `blocked`), announced
+    /// (a waiting session, or a Codex or agy pane reporting `blocked`), announced
     /// through its Director's row.
     OffStageMemberWait {
         member: SessionKey,
@@ -5087,9 +5141,9 @@ pub enum SpawnRefusal {
     AlreadyRunning,
     /// The brigade's MCP channel config could not be written.
     ChannelWiring,
-    /// The launch was refused before anything was written or started, for a reason
-    /// the operator can change: a Planner's product (Claude or Codex, whichever its
-    /// row names) is no longer enabled in `agents`.
+    /// The launch was refused before anything was written or started: a Planner's
+    /// product (Claude or Codex, whichever its row names) is no longer enabled in
+    /// `agents`, or a brigade member's product cannot join a brigade.
     Refused,
 }
 
@@ -5187,6 +5241,18 @@ pub enum Event {
         rows: Vec<SessionRow>,
         hidden: HashSet<String>,
         directors: HashSet<String>,
+    },
+    /// Which products' sessions the read that produced the next
+    /// [`Event::RowsLoaded`] (or the first list, at startup) could not give, and
+    /// why. Sent on every read, an empty list included: that is how a product
+    /// that reads again stops being unreadable. Sent *before* the `RowsLoaded`
+    /// of the same read, which keeps the listed rows of these products.
+    ///
+    /// The operator is told once per product per spell of failing, on the same
+    /// one-line-at-a-time queue as [`Event::StartupNotices`]. A stream recorded
+    /// before this event existed has none, and every product reads as readable.
+    ProductsUnreadable {
+        unreadable: Vec<ProductUnreadable>,
     },
     DiscoveryResult {
         key: SessionKey,
@@ -5546,6 +5612,25 @@ pub enum Event {
     WindowFocusChanged {
         focused: bool,
     },
+    /// One read of agy's index for the panes that were started with no
+    /// conversation and have none yet (`panes`), with the rows in their folders
+    /// and the id of every conversation the index holds, in any folder, hidden or
+    /// not (`ids`, sorted; [`crate::agy_bind`]). Sent when what was read differs
+    /// from the last one sent, and for a pane the first time, so a stream holds a
+    /// handful of them, not one a second. A stream recorded before this event
+    /// existed has none, and such a pane stays under its placeholder.
+    AgyIndexRead {
+        panes: Vec<SessionKey>,
+        rows: Vec<crate::agy_bind::AgySeen>,
+        ids: Vec<String>,
+    },
+    /// agy's index is there and could not be read, at a time `panes` were waiting
+    /// for their conversation. Sent once per stretch of failures and for a pane
+    /// the first time: what was missed in between is what a pane that has not
+    /// taken its prompt yet can no longer know ([`crate::agy_bind`]).
+    AgyIndexUnreadable {
+        panes: Vec<SessionKey>,
+    },
 }
 
 /// The core: a pure function from one [`Event`] to state mutations and
@@ -5557,7 +5642,7 @@ pub fn update(
     ev: Event,
     now: Instant,
 ) -> Vec<Cmd> {
-    // What the Codex panes reported is laid over the list at the end of every
+    // What the Codex and agy panes reported is laid over the list at the end of every
     // update, recomputed from the current rows and facts. Output is the one event
     // that cannot change what it is computed from except through the pane's own
     // report, and it is the hot path, so only an output chunk that changed its
@@ -5579,6 +5664,16 @@ pub fn update(
                 let reported = screen.reported_state();
                 screen.process(&chunk);
                 overlay_may_have_changed = screen.reported_state() != reported;
+                // Read off the screen and not through `pane_report`, which places
+                // a pane by its row or its member and finds neither for a pane
+                // that has no id yet. The latch and not the state the chunk ended
+                // on: a chunk may carry `working` and `idle` both, and only the
+                // first is the prompt.
+                if screen.take_prompt_taken()
+                    && let Some(binder) = state.agy_binders.get_mut(&key)
+                {
+                    binder.fix();
+                }
                 rang = screen.take_audible_bell();
                 // Drained right after the chunk that staged it is processed
                 // (Screen::take_clipboard's own doc: it's one-shot, so the
@@ -5637,9 +5732,24 @@ pub fn update(
             hidden,
             directors,
         } => {
-            app.replace_rows(rows);
+            app.replace_rows_keeping(rows, &state.unreadable_products);
             app.set_hidden_member_ids(hidden);
             app.set_directors(directors);
+            Vec::new()
+        }
+        Event::ProductsUnreadable { unreadable } => {
+            update_products_unreadable(state, unreadable, now);
+            Vec::new()
+        }
+        Event::AgyIndexRead { panes, rows, ids } => {
+            update_agy_index_read(state, &panes, &rows, &ids, now)
+        }
+        Event::AgyIndexUnreadable { panes } => {
+            for key in &panes {
+                if let Some(binder) = state.agy_binders.get_mut(key) {
+                    binder.note_unreadable();
+                }
+            }
             Vec::new()
         }
         Event::DiscoveryResult {
@@ -5962,12 +6072,46 @@ pub fn update(
             Vec::new()
         }
     };
+    // Every open of a brigade member leaves through here, whichever route built it
+    // (a re-stage, a Director's `add_workers`, a restart, a tick's Goinkyo or
+    // Planner), so this is the one place that can promise none is of a product
+    // that cannot join a brigade (`AgentKind::joins_a_brigade`). A stored row can
+    // name one (an older or hand-edited database) and the routes read the row's
+    // product as they find it. The shell refuses such an open too
+    // (`build_open_launch`), but only as "already running elsewhere", after the
+    // core has recorded a pending open; this answers the same failure the way any
+    // refused open is, in words and with the bookkeeping cleared.
+    let mut not_members = Vec::new();
+    cmds.retain(|cmd| {
+        if let Cmd::OpenEmbedded {
+            key,
+            target,
+            brigade: Some(_),
+            ..
+        } = cmd
+            && !target.agent.joins_a_brigade()
+        {
+            not_members.push((key.clone(), target.agent));
+            return false;
+        }
+        true
+    });
+    for (key, agent) in not_members {
+        cmds.extend(update_spawn_failed(
+            state,
+            app,
+            key,
+            format!("{} cannot join a brigade", agent.label()),
+            SpawnRefusal::Refused,
+            now,
+        ));
+    }
     if !state.unresolved_codex.is_empty() || !state.lost_output_waiting_for_exit.is_empty() {
         let mut blocked = Vec::new();
         cmds.retain(|cmd| {
             if let Cmd::OpenEmbedded { key, target, .. } = cmd
                 && !target.id.is_empty()
-                && ((target.agent == AgentKind::Codex && !state.unresolved_codex.is_empty())
+                && ((target.agent.may_launch_unidentified() && !state.unresolved_codex.is_empty())
                     || state.lost_output_waiting_for_exit.contains(key))
             {
                 blocked.push(key.clone());
@@ -6004,9 +6148,12 @@ pub fn update(
         }
     }
     settle_identification_refusal(state, app, now);
+    state
+        .agy_binders
+        .retain(|key, _| state.screens.contains_key(key));
     for cmd in &cmds {
         if let Cmd::OpenEmbedded { key, target, .. } = cmd
-            && target.agent == AgentKind::Codex
+            && target.agent.may_launch_unidentified()
             && target.id.is_empty()
         {
             state.unresolved_codex.insert(key.clone());
@@ -6741,12 +6888,12 @@ pub fn build_host_notification(body: &str) -> Vec<u8> {
 /// The most bytes of body a notification carries.
 const HOST_NOTIFICATION_BODY_BYTES: usize = 255;
 
-/// Lay what hosted Codex panes report about themselves over the session list: a
-/// pane reporting `blocked` shows and counts as Waiting, exactly like a Claude
+/// Lay what hosted Codex and agy panes report about themselves over the session
+/// list: a pane reporting `blocked` shows and counts as Waiting, exactly like a Claude
 /// session whose live file says `waiting`, and one reporting `working` as Busy.
 /// A level, recomputed every update from the panes' current reports, so it holds
 /// for as long as the report does and is gone when the report, the pane or its
-/// being known to be Codex is. Nothing is laid over a pane that has reported
+/// being known to be Codex or agy is. Nothing is laid over a pane that has reported
 /// nothing.
 ///
 /// And the panes this banto hosts are told to the list: a row that says "no live
@@ -7045,7 +7192,7 @@ fn go_to_director(
 /// has no tile, and its row shows no Waiting for a BEL). A brigade wants him when it
 /// went quiet ([`EmporiumState::attention`]; [`update_brigade_quiet`] rings when
 /// it makes the record), or, for a member that is NOT on stage, when that member
-/// is waiting on him (its session file says `waiting`, or the Codex pane reports
+/// is waiting on him (its session file says `waiting`, or the Codex or agy pane reports
 /// `blocked`, or its child rang BEL for him) — an off-stage member has no row of
 /// its own (members are hidden from the list), so the Director's row speaks for
 /// it. What is on stage speaks through its own tile and never also through its
@@ -7158,7 +7305,7 @@ fn sync_brigade_marks(state: &mut EmporiumState, app: &mut App, now: Instant) ->
         if !state.is_live_member(key) {
             // A session in no brigade, off stage, speaks through its own row,
             // as a member does through its Director's. Only a BEL is news
-            // here: a Claude session that is Waiting, or a Codex pane that is
+            // here: a Claude session that is Waiting, or a Codex or agy pane that is
             // blocked, already shows it on its row, and the list's own edge
             // rings for it.
             if latched {
@@ -7243,7 +7390,7 @@ fn sync_brigade_marks(state: &mut EmporiumState, app: &mut App, now: Instant) ->
 
 /// Refresh the one fact behind both attention views: a mark is on screen when
 /// a Waiting row/tile (a Claude session whose live file says waiting, or a
-/// hosted Codex pane reporting blocked) is visible or a staged pane has latched
+/// hosted Codex or agy pane reporting blocked) is visible or a staged pane has latched
 /// BEL. The border reads the staged subset, the sidebar keeps its
 /// list-and-stage count,
 /// and the host bell is the edge where this full visible set gains a member.
@@ -8349,6 +8496,20 @@ fn confirm_worker_agent_modal(state: &mut EmporiumState, app: &mut App) -> Vec<C
         return Vec::new();
     };
     let worker_agent = picker.agent();
+    // The picker offers only products a brigade can hold, so this cannot be
+    // reached by a key. It is the check for a picker opened on anything else,
+    // and the pending addition or formation is left as it was.
+    if !worker_agent.joins_a_brigade() {
+        app.close_modal();
+        state.pending_worker_addition = None;
+        state.pending_brigade_formation = None;
+        state.status = Some(format!(
+            "{} can't be a brigade's Worker: banto briefs and wakes a member through an MCP server and a hook it gives each launch, which {} does not take",
+            worker_agent.label(),
+            worker_agent.label()
+        ));
+        return Vec::new();
+    }
     // Untrimmed: `config::flag_value` is the one place whitespace is decided,
     // and `open_worker` applies it.
     let worker_model = picker.model_input().to_string();
@@ -8373,7 +8534,7 @@ fn confirm_worker_agent_modal(state: &mut EmporiumState, app: &mut App) -> Vec<C
     let Some(formation) = state.pending_brigade_formation.take() else {
         return Vec::new();
     };
-    if formation.director_agent == AgentKind::Codex && !state.unresolved_codex.is_empty() {
+    if formation.director_agent.may_launch_unidentified() && !state.unresolved_codex.is_empty() {
         state.refuse_for_unidentified_codex();
         return Vec::new();
     }
@@ -8512,7 +8673,7 @@ fn update_new_session_cwd_checked(
     let agent = app.modal_new_session_agent();
     app.close_modal();
     let key = state.mint_plain_key(&cwd);
-    if agent == AgentKind::Codex {
+    if agent.may_launch_unidentified() {
         state.unresolved_codex.insert(key.clone());
     }
     state.pending_opens.insert(key.clone(), PendingOpen::Solo);
@@ -8971,7 +9132,8 @@ fn update_membership_resolved(
                 if state.screens.contains_key(&key) {
                     let title = row.sentence_name();
                     app.open_confirm_kill_modal(key.as_str().to_string(), title, None);
-                } else if row.agent == AgentKind::Codex && !state.unresolved_codex.is_empty() {
+                } else if row.agent.may_launch_unidentified() && !state.unresolved_codex.is_empty()
+                {
                     // Not "no open pane": a new Codex pane that banto has not
                     // identified may well be this row's, and it has no way to say.
                     state.refuse_for_unidentified_codex();
@@ -9010,7 +9172,16 @@ fn update_membership_resolved(
             // pane is about to restart anyway would be the wrong order. See
             // `confirm_director_reopen_modal`/`update_pty_exited` for the
             // other half of this round trip.
-            None if row.agent == AgentKind::Codex && !state.unresolved_codex.is_empty() => {
+            // Before anything that touches the pane: a product that cannot join a
+            // Brigade must not even be asked to restart for one.
+            None if !row.agent.joins_a_brigade() => {
+                state.status = Some(format!(
+                    "{} can't lead a brigade (alpha: banto gives it no MCP server or hook)",
+                    row.agent.label()
+                ));
+                Vec::new()
+            }
+            None if row.agent.may_launch_unidentified() && !state.unresolved_codex.is_empty() => {
                 state.refuse_for_unidentified_codex();
                 Vec::new()
             }
@@ -9041,7 +9212,11 @@ fn update_membership_resolved(
 /// Workers' product let such a brigade form with its Director silently
 /// unbriefed.
 fn forms_a_codex_member(director: AgentKind, workers: AgentKind) -> bool {
-    director == AgentKind::Codex || workers == AgentKind::Codex
+    let is_codex = |agent| match agent {
+        AgentKind::ClaudeCode | AgentKind::Agy => false,
+        AgentKind::Codex => true,
+    };
+    is_codex(director) || is_codex(workers)
 }
 
 /// The formation decision proper, once nothing needs to reopen first (see
@@ -9059,7 +9234,7 @@ fn begin_brigade_formation(
     brigade: &BrigadeConfig,
     row: &SessionRow,
 ) -> Vec<Cmd> {
-    if row.agent == AgentKind::Codex && !state.unresolved_codex.is_empty() {
+    if row.agent.may_launch_unidentified() && !state.unresolved_codex.is_empty() {
         state.refuse_for_unidentified_codex();
         return Vec::new();
     }
@@ -9073,7 +9248,7 @@ fn begin_brigade_formation(
         });
         app.open_worker_agent_modal(
             WorkerPickerFor::FormBrigade,
-            state.last_worker_agent.unwrap_or(row.agent),
+            picker_start_agent(state.last_worker_agent, row.agent),
             WorkerDefaults::of(brigade),
         );
         return Vec::new();
@@ -9156,7 +9331,7 @@ fn update_codex_trust_checked(
     let Some(formation) = state.pending_codex_trust_formation.take() else {
         return Vec::new();
     };
-    if formation.director_agent == AgentKind::Codex && !state.unresolved_codex.is_empty() {
+    if formation.director_agent.may_launch_unidentified() && !state.unresolved_codex.is_empty() {
         state.refuse_for_unidentified_codex();
         return Vec::new();
     }
@@ -9238,7 +9413,7 @@ fn confirm_director_reopen_modal(state: &mut EmporiumState, app: &mut App) -> Ve
     if !state.unresolved_codex.is_empty()
         && app
             .row_for_id(&director_row_id)
-            .is_none_or(|row| row.agent == AgentKind::Codex)
+            .is_none_or(|row| row.agent.may_launch_unidentified())
     {
         state.refuse_for_unidentified_codex();
         app.close_modal();
@@ -9271,8 +9446,19 @@ fn open_solo(state: &mut EmporiumState, row: &SessionRow) -> Vec<Cmd> {
         state.status = Some("waiting for the previous process to exit before resuming".to_string());
         return Vec::new();
     }
-    if row.agent == AgentKind::Codex && !state.unresolved_codex.is_empty() {
+    if row.agent.may_launch_unidentified() && !state.unresolved_codex.is_empty() {
         state.refuse_for_unidentified_codex();
+        return Vec::new();
+    }
+    // An agy conversation is only ever resumed where it was made: `agy
+    // --conversation` in another folder opens it under a different workspace
+    // (and its trust question), and the list has nowhere else to take it from.
+    // A Claude or Codex row with no folder falls back to `.`, as it always has.
+    if row.agent == AgentKind::Agy && row.cwd.is_none() {
+        state.status = Some(
+            "agy did not record where this conversation was made, so it is not opened elsewhere"
+                .to_string(),
+        );
         return Vec::new();
     }
     state.pending_opens.insert(key.clone(), PendingOpen::Solo);
@@ -9350,6 +9536,14 @@ struct RoleLaunch {
 
 impl RoleLaunch {
     fn of(role: BrigadeRole, agent: AgentKind, brigade: &BrigadeConfig) -> Self {
+        // A Codex launch is handed the Claude-only flags and drops them in the
+        // shell (`build_open_launch`), and tests pin that arrival. A product
+        // that is no member at all is handed neither, so a restored row of one
+        // can never carry Claude's flags toward a launch.
+        let claude_flags = match agent {
+            AgentKind::ClaudeCode | AgentKind::Codex => true,
+            AgentKind::Agy => false,
+        };
         Self {
             autocompact: (role == BrigadeRole::Worker)
                 .then(|| brigade.worker_autocompact_for(agent))
@@ -9360,15 +9554,17 @@ impl RoleLaunch {
                 BrigadeRole::Planner => brigade.planner_permission_mode(),
                 BrigadeRole::Director => None,
             }
+            .filter(|_| claude_flags)
             .map(str::to_string),
             disallowed_tools: (role == BrigadeRole::Goinkyo)
                 .then(|| brigade.goinkyo_disallowed_tools())
                 .flatten()
+                .filter(|_| claude_flags)
                 .map(str::to_string),
-            built_in_model: (agent == AgentKind::Codex)
-                .then(|| brigade.built_in_codex_model(role))
-                .flatten()
-                .map(str::to_string),
+            built_in_model: match agent {
+                AgentKind::ClaudeCode | AgentKind::Agy => None,
+                AgentKind::Codex => brigade.built_in_codex_model(role).map(str::to_string),
+            },
         }
     }
 }
@@ -9577,6 +9773,25 @@ fn stage_brigade(
         ));
         return Vec::new();
     }
+    // A stored Director of a product that cannot lead a brigade: none of its
+    // members is opened or adopted, and the Workers it would have inherited a
+    // product for are not made. Said before the live panes are looked at, since
+    // those are adopted on the member's word and not on the product's.
+    if let Some(agent) = members
+        .iter()
+        .find(|(_, role, _)| *role == BrigadeRole::Director)
+        .and_then(|(_, _, sid)| sid.as_deref())
+        .and_then(|sid| app.row_for_id(sid))
+        .map(|row| row.agent)
+        .filter(|agent| !agent.joins_a_brigade())
+    {
+        let name = state.brigade_name(app, brigade_id);
+        state.status = Some(format!(
+            "{name} cannot be opened \u{2014} its Director is {}, which cannot lead a brigade",
+            agent.label()
+        ));
+        return Vec::new();
+    }
     if members.iter().any(|(_, _, id)| {
         id.as_deref().is_some_and(|id| {
             state
@@ -9595,7 +9810,7 @@ fn stage_brigade(
                     .as_deref()
                     .and_then(|id| app.row_for_id(id))
                     .is_some_and(|row| {
-                        row.agent == AgentKind::Codex
+                        row.agent.may_launch_unidentified()
                             && !state.screens.contains_key(&SessionKey::from_id(&row.id))
                     })
         })
@@ -9633,6 +9848,11 @@ fn stage_brigade(
     let mut cmds = Vec::new();
     let mut missing = 0;
     let mut duplicates = 0;
+    // Members of a product that cannot join a brigade (`AgentKind::
+    // joins_a_brigade`): a stored row can name one — an older database, a
+    // hand-edited one — and none is opened, since banto briefs and wakes a
+    // member through an MCP server and a hook that product does not take.
+    let mut refused: Vec<AgentKind> = Vec::new();
     // Members whose resume is already in flight: not issued again, and they
     // arrive as ordinary spawns.
     let mut opening = 0;
@@ -9673,6 +9893,7 @@ fn stage_brigade(
         }
         let resolved_row = session_id.as_deref().and_then(|sid| app.row_for_id(sid));
         match resolved_row {
+            Some(row) if !row.agent.joins_a_brigade() => refused.push(row.agent),
             Some(row) => {
                 let key = SessionKey::from_id(&row.id);
                 // The same resume already issued and not yet answered: not
@@ -9761,6 +9982,10 @@ fn stage_brigade(
                     // defaults.
                     let row = read.worker_rows.iter().find(|row| row.token == *token);
                     let agent = row.and_then(|row| row.agent).unwrap_or(fresh_worker_agent);
+                    if !agent.joins_a_brigade() {
+                        refused.push(agent);
+                        continue;
+                    }
                     let model = row
                         .and_then(|row| row.model.clone())
                         .or_else(|| brigade.worker_model_for(agent).map(str::to_string))
@@ -9888,8 +10113,18 @@ fn stage_brigade(
             None => missing += 1,
         }
     }
+    let refusal = refused.first().map(|agent| {
+        format!(
+            "{} member(s) not opened: {} cannot join a brigade",
+            refused.len(),
+            agent.label()
+        )
+    });
     if panes.is_empty() && cmds.is_empty() && opening == 0 {
-        state.status = Some("no brigade members could be opened".to_string());
+        state.status = Some(match refusal {
+            Some(said) => format!("no brigade members could be opened; {said}"),
+            None => "no brigade members could be opened".to_string(),
+        });
         return Vec::new();
     }
     state.stage = Stage::Brigade {
@@ -9901,6 +10136,12 @@ fn stage_brigade(
     state.focus = Focus::Pane;
     if missing > 0 {
         state.status = Some(format!("brigade staged ({missing} member(s) not found)"));
+    }
+    if let Some(said) = refusal {
+        state.status = Some(match state.status.take() {
+            Some(earlier) => format!("{earlier}; {said}"),
+            None => said,
+        });
     }
     if duplicates > 0 {
         let said = format!(
@@ -9915,7 +10156,12 @@ fn stage_brigade(
     // Known resumes precede fresh creations in one staging batch, so the
     // shell's unresolved-creation guard sees only children that already
     // existed when the batch was decided.
-    cmds.sort_by_key(|cmd| !matches!(cmd, Cmd::OpenEmbedded { target, .. } if target.agent == AgentKind::Codex && !target.id.is_empty()));
+    cmds.sort_by_key(|cmd| match cmd {
+        Cmd::OpenEmbedded { target, .. } => {
+            !(target.agent.may_launch_unidentified() && !target.id.is_empty())
+        }
+        _ => true,
+    });
     cmds
 }
 
@@ -9956,13 +10202,22 @@ fn add_worker(state: &mut EmporiumState, app: &mut App, brigade: &BrigadeConfig)
         state.pending_worker_addition = Some(PendingWorkerAddition { brigade_id, cwd });
         app.open_worker_agent_modal(
             WorkerPickerFor::AddWorker,
-            state.last_worker_agent.unwrap_or(director_agent),
+            picker_start_agent(state.last_worker_agent, director_agent),
             WorkerDefaults::of(brigade),
         );
         return Vec::new();
     }
 
     let worker_agent = resolve_worker_agent(brigade.worker_agent, director_agent);
+    // `inherit` takes the Director's product, which a stored Director can have
+    // that cannot join a brigade: no row is written for a Worker nobody can start.
+    if !worker_agent.joins_a_brigade() {
+        state.status = Some(format!(
+            "no worker added: {} cannot join a brigade",
+            worker_agent.label()
+        ));
+        return Vec::new();
+    }
     let worker_model = brigade
         .worker_model_for(worker_agent)
         .unwrap_or("")
@@ -11158,6 +11413,14 @@ fn update_spawned(
     if let Some(agent) = agent {
         state.launch_agents.insert(key.clone(), agent);
     }
+    // A new agy conversation has no id to be told by: the pane is matched to the
+    // one it makes afterwards. A resume has the id in its key.
+    state.agy_binders.remove(&key);
+    if agent == Some(AgentKind::Agy) && key.is_synthetic() {
+        state
+            .agy_binders
+            .insert(key.clone(), crate::agy_bind::AgyBinder::new());
+    }
     // A kill that never produced an exit — the child was already gone — would
     // otherwise leave its record behind to suppress the first genuine crash
     // of whatever opens under this key next.
@@ -11344,6 +11607,19 @@ fn update_spawned(
 /// call sites gets an already-decided `AgentKind` before this function ever
 /// runs) is separate, not-yet-landed work; until it does, falling back to
 /// `Inherit`'s behavior is the least-surprising default.
+/// The product the Worker picker opens on: the one last confirmed, else the
+/// Director's own. The stored value is whatever a past or hand-edited
+/// database holds, so one a brigade cannot hold is passed over, and the
+/// first product that can be is the last resort.
+fn picker_start_agent(remembered: Option<AgentKind>, director_agent: AgentKind) -> AgentKind {
+    remembered
+        .into_iter()
+        .chain([director_agent])
+        .chain(AgentKind::brigade_members())
+        .find(|agent| agent.joins_a_brigade())
+        .unwrap_or(AgentKind::ClaudeCode)
+}
+
 fn resolve_worker_agent(setting: WorkerAgentSetting, director_agent: AgentKind) -> AgentKind {
     match setting {
         WorkerAgentSetting::Inherit | WorkerAgentSetting::Select => director_agent,
@@ -11418,7 +11694,10 @@ fn open_worker(
         key.clone(),
         PendingOpen::BrigadeMember {
             brigade_id,
-            first_turn: (agent == AgentKind::Codex).then_some(agent),
+            first_turn: match agent {
+                AgentKind::ClaudeCode | AgentKind::Agy => None,
+                AgentKind::Codex => Some(agent),
+            },
         },
     );
     let (model, effort) = (
@@ -11439,11 +11718,18 @@ fn open_worker(
         permission_mode: launch.permission_mode,
         disallowed_tools: launch.disallowed_tools,
         autocompact: launch.autocompact,
-        first_prompt: (agent == AgentKind::Codex).then(|| CODEX_WORKER_FIRST_PROMPT.to_string()),
+        first_prompt: match agent {
+            AgentKind::ClaudeCode | AgentKind::Agy => None,
+            AgentKind::Codex => Some(CODEX_WORKER_FIRST_PROMPT.to_string()),
+        },
     };
-    if agent == AgentKind::Codex && !model.is_empty() {
-        let built_in = launch.built_in_model.as_deref() == Some(model);
-        return hold_for_catalog(state, open, built_in);
+    match agent {
+        AgentKind::ClaudeCode | AgentKind::Agy => {}
+        AgentKind::Codex if model.is_empty() => {}
+        AgentKind::Codex => {
+            let built_in = launch.built_in_model.as_deref() == Some(model);
+            return hold_for_catalog(state, open, built_in);
+        }
     }
     vec![open]
 }
@@ -12148,7 +12434,7 @@ fn relaunch_member(
     // (invariant 4). The Worker's tile is emptied as for any relaunch and the
     // reopen waits ([`hold_relaunch`]); the cooldown is stamped when it is made,
     // not now, since nothing was tried.
-    let held = row.agent == AgentKind::Codex && !state.unresolved_codex.is_empty();
+    let held = row.agent.may_launch_unidentified() && !state.unresolved_codex.is_empty();
     if !held {
         state.last_relaunch.insert(key.clone(), now);
     }
@@ -12665,7 +12951,10 @@ fn update_discovery_result(
     if state
         .first_turn_watch
         .get(&new_key)
-        .is_some_and(|watch| watch.agent == AgentKind::Codex)
+        .is_some_and(|watch| match watch.agent {
+            AgentKind::ClaudeCode | AgentKind::Agy => false,
+            AgentKind::Codex => true,
+        })
     {
         state.first_turn_watch.remove(&new_key);
     }
@@ -12683,6 +12972,49 @@ fn update_discovery_result(
             token,
             session_id,
         }));
+    }
+    cmds
+}
+
+impl EmporiumState {
+    /// Whether the presence of agy's conversation `id` could matter to the new agy
+    /// pane `pane` ([`crate::agy_bind::AgyBinder::wants_presence`]). The shell asks
+    /// before it opens a lock file for the answer.
+    pub fn agy_wants_presence(&self, pane: &SessionKey, id: &str) -> bool {
+        self.agy_binders
+            .get(pane)
+            .is_some_and(|binder| binder.wants_presence(id))
+    }
+}
+
+/// A read of agy's index for the panes still waiting for their conversation
+/// ([`crate::agy_bind`]): every one it covered takes in what it saw, and those
+/// that are fixed and have exactly one row to themselves are bound, by the same
+/// move a discovered Codex session makes ([`update_discovery_result`]).
+fn update_agy_index_read(
+    state: &mut EmporiumState,
+    panes: &[SessionKey],
+    rows: &[crate::agy_bind::AgySeen],
+    ids: &[String],
+    now: Instant,
+) -> Vec<Cmd> {
+    for key in panes {
+        if let Some(binder) = state.agy_binders.get_mut(key) {
+            binder.note_read(ids, state.last_given_input.contains_key(key));
+        }
+    }
+    let bound = crate::agy_bind::settle(
+        &state.agy_binders,
+        rows,
+        |id| conversation_is_held(state, &SessionKey::from_id(id), false),
+        // Any key or paste counts, whatever it was: a pane nobody typed into
+        // cannot have made a conversation.
+        |pane| state.last_given_input.contains_key(pane),
+    );
+    let mut cmds = Vec::new();
+    for (key, id) in bound {
+        state.agy_binders.remove(&key);
+        cmds.extend(update_discovery_result(state, key, id, None, now));
     }
     cmds
 }
@@ -12886,7 +13218,7 @@ fn update_brigade_formed(
     if !state.unresolved_codex.is_empty()
         && app
             .row_for_id(&director_row_id)
-            .is_none_or(|row| row.agent == AgentKind::Codex)
+            .is_none_or(|row| row.agent.may_launch_unidentified())
     {
         // The brigade is saved and stays so, and the line starts by saying it.
         state.refuse_for_unidentified_codex();
@@ -13560,7 +13892,8 @@ fn judge_interrupt(
     match obs.agent {
         Some(AgentKind::Codex) => (Out::Codex, None),
         Some(AgentKind::ClaudeCode) => (Out::Armed, None),
-        None => (Out::NoPane, Some(Why::Starting)),
+        // Not a Brigade product, so no member's pane is ever agy's.
+        Some(AgentKind::Agy) | None => (Out::NoPane, Some(Why::Starting)),
     }
 }
 
@@ -13858,9 +14191,15 @@ fn update_tick(
                 continue;
             }
             // Codex wakes use its queue.
-            if obs.agent == Some(AgentKind::Codex) {
-                wake_codex_member(state, app, &obs, now, &mut cmds);
-                continue;
+            match obs.agent {
+                Some(AgentKind::Codex) => {
+                    wake_codex_member(state, app, &obs, now, &mut cmds);
+                    continue;
+                }
+                Some(AgentKind::ClaudeCode) | None => {}
+                // Not a Brigade product: no member is agy, and typing a wake
+                // into its pane is Claude's way.
+                Some(AgentKind::Agy) => continue,
             }
             let member = (obs.brigade_id, obs.token.clone());
             let idle_this_tick = if state.first_turn_watch.contains_key(&obs.key) {
@@ -14291,8 +14630,9 @@ fn say_unbriefed_codex_members(
     let mut latch = Vec::new();
     let mut unbriefed: Vec<(SessionKey, Option<BrigadeId>, MemberToken)> = Vec::new();
     for observation in relay {
-        if observation.agent != Some(AgentKind::Codex) {
-            continue;
+        match observation.agent {
+            Some(AgentKind::Codex) => {}
+            Some(AgentKind::ClaudeCode | AgentKind::Agy) | None => continue,
         }
         let Some(screen) = state.screens.get(&observation.key) else {
             continue;
@@ -14375,6 +14715,8 @@ fn update_first_turn_watch(
                     confirmed.push(key.clone());
                 }
             }
+            // Only a Brigade Worker's first turn is watched, and agy is not one.
+            AgentKind::Agy => {}
             AgentKind::Codex => {
                 if state.screens.get(key).is_some_and(|screen| {
                     matches!(
@@ -14411,7 +14753,10 @@ fn update_first_turn_watch(
         // is the only thing `working` is read for: it never ends the watch,
         // because it is reported while Codex starts up too.
         if !turn_ran
-            && watch.agent == AgentKind::Codex
+            && match watch.agent {
+                AgentKind::ClaudeCode | AgentKind::Agy => false,
+                AgentKind::Codex => true,
+            }
             && state
                 .screens
                 .get(key)
@@ -14612,7 +14957,10 @@ fn update_planner_observed(
     // `permission_mode` is a Claude flag: a Codex Planner is held read-only by its
     // launch flags instead. The model and the effort are each product's own words.
     let model = brigade.planner_model_for(agent).map(str::to_string);
-    let held = agent == AgentKind::Codex && model.is_some();
+    let held = match agent {
+        AgentKind::ClaudeCode | AgentKind::Agy => false,
+        AgentKind::Codex => model.is_some(),
+    };
     let built_in = brigade.built_in_codex_model(BrigadeRole::Planner) == model.as_deref();
     let open = Cmd::OpenEmbedded {
         key,
@@ -14631,7 +14979,10 @@ fn update_planner_observed(
         effort: brigade.planner_effort_for(agent).map(str::to_string),
         permission_mode: brigade
             .planner_permission_mode()
-            .filter(|_| agent == AgentKind::ClaudeCode)
+            .filter(|_| match agent {
+                AgentKind::ClaudeCode => true,
+                AgentKind::Codex | AgentKind::Agy => false,
+            })
             .map(str::to_string),
         disallowed_tools: None,
         autocompact: None,
@@ -15134,11 +15485,17 @@ fn update_goinkyo_awaiting_spawn(
     // words, so each product reads its own key and never the other's.
     let claude_only = |value: Option<&str>| {
         value
-            .filter(|_| agent == AgentKind::ClaudeCode)
+            .filter(|_| match agent {
+                AgentKind::ClaudeCode => true,
+                AgentKind::Codex | AgentKind::Agy => false,
+            })
             .map(str::to_string)
     };
     let model = brigade.goinkyo_model_for(agent).map(str::to_string);
-    let held = agent == AgentKind::Codex && model.is_some();
+    let held = match agent {
+        AgentKind::ClaudeCode | AgentKind::Agy => false,
+        AgentKind::Codex => model.is_some(),
+    };
     let built_in = brigade.built_in_codex_model(BrigadeRole::Goinkyo) == model.as_deref();
     let open = Cmd::OpenEmbedded {
         key,
@@ -15190,6 +15547,12 @@ mod interrupt_tests;
 
 #[cfg(test)]
 mod startup_notice_tests;
+
+#[cfg(test)]
+mod products_unreadable_tests;
+
+#[cfg(test)]
+mod agy_new_session_tests;
 
 #[cfg(test)]
 mod quiescence_tests;
@@ -15288,6 +15651,102 @@ mod tests {
         assert!(
             begin_brigade_formation(&mut state, &mut app, &brigade_config(), &target).is_empty()
         );
+    }
+
+    #[test]
+    fn an_agy_row_is_opened_in_the_folder_it_has_and_as_a_resume_of_its_own_id() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut target = row("conv-1");
+        target.agent = AgentKind::Agy;
+        let cmds = open_solo(&mut state, &target);
+        let [
+            Cmd::OpenEmbedded {
+                target: opened,
+                brigade: None,
+                model: None,
+                effort: None,
+                first_prompt: None,
+                ..
+            },
+        ] = cmds.as_slice()
+        else {
+            panic!("one plain resume expected: {cmds:?}");
+        };
+        assert_eq!(opened.id, "conv-1");
+        assert_eq!(opened.agent, AgentKind::Agy);
+        assert_eq!(opened.cwd, PathBuf::from("/work/alpha"));
+    }
+
+    #[test]
+    fn an_agy_row_with_no_folder_is_not_opened_anywhere_and_says_why() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut target = row("conv-1");
+        target.agent = AgentKind::Agy;
+        target.cwd = None;
+        assert!(open_solo(&mut state, &target).is_empty());
+        assert!(
+            state.pending_opens.is_empty(),
+            "nothing is waiting on a spawn"
+        );
+        let status = state.status.as_deref().expect("the operator is told");
+        assert!(status.contains("agy"), "{status}");
+        // A Claude or Codex row with no folder keeps the fallback it always had.
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let mut target = row("other");
+            target.agent = agent;
+            target.cwd = None;
+            let cmds = open_solo(&mut state, &target);
+            assert!(
+                matches!(
+                    cmds.as_slice(),
+                    [Cmd::OpenEmbedded { target, .. }] if target.cwd.as_path() == std::path::Path::new(".")
+                ),
+                "{agent:?}: {cmds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_of_a_product_that_cannot_join_a_brigade_is_refused_before_anything_restarts() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut target = row("agy-session");
+        target.agent = AgentKind::Agy;
+        // A running pane would otherwise be asked about restarting for the formation.
+        state
+            .screens
+            .insert(SessionKey::from_id(&target.id), Screen::new(24, 80));
+        let mut app = app_with(vec![target.clone()]);
+        state.pending_membership = Some((PendingMembership::BrigadeKey, target.id.clone()));
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            Event::MembershipResolved {
+                session_id: target.id.clone(),
+                membership: None,
+                members: None,
+                layout: None,
+                names: Vec::new(),
+                worker_rows: Vec::new(),
+            },
+            test_instant(),
+        );
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(app.modal().is_none());
+        assert!(
+            state
+                .status
+                .as_deref()
+                .is_some_and(|text| text.contains("agy can't lead a brigade")),
+            "{:?}",
+            state.status
+        );
+        // One line on the status bar: a string continued across source lines with
+        // its indentation inside the quotes once left a run of spaces in this text.
+        let text = state.status.as_deref().unwrap_or_default();
+        assert!(!text.contains("  "), "{text:?}");
+        assert!(text.chars().count() <= 80, "{text:?}");
     }
 
     #[test]
@@ -16716,6 +17175,176 @@ mod tests {
                 .iter()
                 .any(|(id, _, tools)| id == "g1" && tools.as_deref() == Some("Bash")),
             "a resumed Goinkyo must carry the configured goinkyo_disallowed_tools: {modes:?}"
+        );
+    }
+
+    #[test]
+    fn a_product_that_cannot_join_a_brigade_is_given_no_claude_only_flag_for_any_role() {
+        let brigade = BrigadeConfig {
+            worker_permission_mode: "acceptEdits".to_string(),
+            goinkyo_permission_mode: "bypassPermissions".to_string(),
+            goinkyo_disallowed_tools: "Bash".to_string(),
+            ..BrigadeConfig::default()
+        };
+        for role in [
+            BrigadeRole::Worker,
+            BrigadeRole::Goinkyo,
+            BrigadeRole::Planner,
+        ] {
+            let launch = RoleLaunch::of(role, AgentKind::Agy, &brigade);
+            assert_eq!(launch.permission_mode, None, "{role:?}");
+            assert_eq!(launch.disallowed_tools, None, "{role:?}");
+        }
+        // The same configuration does reach Claude, so the test is not passing
+        // on an empty setting.
+        let claude = RoleLaunch::of(BrigadeRole::Goinkyo, AgentKind::ClaudeCode, &brigade);
+        assert_eq!(claude.permission_mode.as_deref(), Some("bypassPermissions"));
+        assert_eq!(claude.disallowed_tools.as_deref(), Some("Bash"));
+    }
+
+    #[test]
+    fn staging_a_brigade_opens_no_stored_member_of_a_product_that_cannot_join_one() {
+        let brigade = BrigadeConfig {
+            worker_permission_mode: "acceptEdits".to_string(),
+            ..BrigadeConfig::default()
+        };
+        let opened: Vec<String> = staged_trio_cmds(&brigade, AgentKind::Agy)
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::OpenEmbedded { target, .. } => Some(target.id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !opened.iter().any(|id| id == "w1"),
+            "an agy member row is not opened: {opened:?}"
+        );
+        // The rest of the roster is staged as ever.
+        assert!(opened.iter().any(|id| id == "dir"), "{opened:?}");
+        assert!(opened.iter().any(|id| id == "g1"), "{opened:?}");
+    }
+
+    /// What a tick's reading of each of the three routes that create a member
+    /// without the operator (a Goinkyo, a Planner, a Director's `add_workers`)
+    /// opens when the stored row names `agent`. The Director's own product is
+    /// `agent` too, so a Worker row that records none inherits it.
+    fn tick_routes_open(agent: AgentKind) -> Vec<(&'static str, Vec<Cmd>, EmporiumState)> {
+        let brigade = brigade_config();
+        let mut routes = Vec::new();
+        let goinkyo = Event::GoinkyoAwaitingSpawn {
+            observation: GoinkyoObservation::AwaitingSpawn(GoinkyoSpawnCandidate {
+                agent: Some(agent),
+                ..goinkyo_candidate(7)
+            }),
+        };
+        let planner = Event::PlannerObserved {
+            observation: PlannerObservation::AwaitingSpawn(PlannerSpawnCandidate {
+                brigade_id: 7,
+                cwd: PathBuf::from("/work/alpha"),
+                roster: Vec::new(),
+                agent: Some(agent),
+            }),
+        };
+        let workers = Event::WorkersObserved {
+            observation: WorkersObservation {
+                brigade_id: 7,
+                director_hosted: true,
+                cwd: PathBuf::from("/work/alpha"),
+                director_agent: Some(agent),
+                rows: vec![WorkerRowFact {
+                    token: "worker-1".to_string(),
+                    has_session: false,
+                    agent: None,
+                    model: None,
+                    effort: None,
+                }],
+                roster: Vec::new(),
+                layout: None,
+            },
+        };
+        for (route, event) in [
+            ("goinkyo", goinkyo),
+            ("planner", planner),
+            ("workers", workers),
+        ] {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let mut app = app_with(vec![]);
+            let cmds = update(&mut state, &mut app, &brigade, event, test_instant());
+            routes.push((route, cmds, state));
+        }
+        routes
+    }
+
+    #[test]
+    fn no_route_opens_a_brigade_member_of_a_product_that_cannot_join_one() {
+        // The control: a Claude row opens through every route, so the cases below
+        // are not passing on a route that never opens anything.
+        for (route, cmds, _) in tick_routes_open(AgentKind::ClaudeCode) {
+            assert_eq!(
+                cmds.iter()
+                    .filter(|cmd| matches!(cmd, Cmd::OpenEmbedded { .. }))
+                    .count(),
+                1,
+                "{route}: {cmds:?}"
+            );
+        }
+        for (route, cmds, state) in tick_routes_open(AgentKind::Agy) {
+            assert!(
+                !cmds
+                    .iter()
+                    .any(|cmd| matches!(cmd, Cmd::OpenEmbedded { .. })),
+                "{route}: {cmds:?}"
+            );
+            assert!(state.pending_opens.is_empty(), "{route}");
+            assert!(
+                state
+                    .status
+                    .as_deref()
+                    .is_some_and(|text| text.contains("agy cannot join a brigade")),
+                "{route}: {:?}",
+                state.status
+            );
+        }
+    }
+
+    #[test]
+    fn staging_a_brigade_whose_stored_director_cannot_lead_one_opens_and_adopts_nothing() {
+        let brigade = brigade_config();
+        // Not even the members that could join: the Director's product also decides
+        // what its Workers inherit.
+        let cmds = staged_trio_cmds_of(&brigade, AgentKind::Agy, AgentKind::ClaudeCode);
+        assert!(cmds.is_empty(), "{cmds:?}");
+    }
+
+    #[test]
+    fn b_adds_no_worker_when_the_stored_director_is_a_product_that_cannot_join_a_brigade() {
+        let brigade = brigade_config();
+        assert_eq!(brigade.worker_agent, WorkerAgentSetting::Inherit);
+        let add = |director_agent: AgentKind| {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let mut app = app_with(vec![SessionRow {
+                agent: director_agent,
+                ..row("dir")
+            }]);
+            state.stage = Stage::Brigade {
+                id: 7,
+                director: Some(SessionKey::from_id("dir")),
+                panes: vec![SessionKey::from_id("dir")],
+                focused: 0,
+            };
+            let cmds = add_worker(&mut state, &mut app, &brigade);
+            (cmds, state.status)
+        };
+        let (cmds, _) = add(AgentKind::ClaudeCode);
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::Store(StoreIntent::AddWorker { .. })]),
+            "{cmds:?}"
+        );
+        let (cmds, status) = add(AgentKind::Agy);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(
+            status.is_some_and(|text| text.contains("agy cannot join a brigade")),
+            "the operator is told why nothing was added"
         );
     }
 

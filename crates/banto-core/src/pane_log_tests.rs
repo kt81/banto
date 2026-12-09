@@ -128,6 +128,26 @@ fn every_text_carrying_variant_leaves_its_marker_out() {
         Event::StartupNotices {
             notices: vec![MARKER.to_string()],
         },
+        // A conversation's id is the product's own text.
+        Event::AgyIndexRead {
+            panes: vec![SessionKey::from_id(MARKER)],
+            rows: vec![crate::agy_bind::AgySeen {
+                id: MARKER.to_string(),
+                open: true,
+                panes: vec![SessionKey::from_id(MARKER)],
+            }],
+            ids: vec![MARKER.to_string()],
+        },
+        Event::AgyIndexUnreadable {
+            panes: vec![SessionKey::from_id(MARKER)],
+        },
+        // A reason can carry a path or an error message of the product's own.
+        Event::ProductsUnreadable {
+            unreadable: vec![crate::model::ProductUnreadable {
+                agent: AgentKind::Agy,
+                reason: MARKER.to_string(),
+            }],
+        },
     ];
     let mut written = Vec::new();
     for ev in &text_events {

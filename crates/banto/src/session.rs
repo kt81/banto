@@ -13,12 +13,15 @@ use banto_core::config::ActivityConfig;
 use banto_core::consultation;
 use banto_core::listing;
 pub use banto_core::model::SessionRow;
-use banto_core::model::{Activity, AgentKind, SessionMeta};
+use banto_core::model::{Activity, AgentKind, ProductUnreadable, SessionMeta};
 use banto_core::status::{AgeThresholds, age_bucket};
+use banto_io::agy_home::AgyHome;
+use banto_io::agy_presence::{FileLockPresence, PresenceProbe, read_presence};
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_home::CodexHome;
 use banto_io::codex_liveness::live_candidate_thread_ids;
 use banto_io::codex_trust::HookTrustState;
+use banto_io::provider::agy::AgyProvider;
 use banto_io::provider::cache::MetaCache;
 use banto_io::provider::claude_code::ClaudeCodeProvider;
 use banto_io::provider::codex::CodexProvider;
@@ -101,29 +104,45 @@ pub fn codex_trust_notice(
     )
 }
 
-/// Discover sessions under `claude_home` (and `codex_home`, when resolved
-/// and enabled), classify their activity, and return them sorted by mtime
-/// descending (newest first), with session id as a deterministic
+/// What a read of the sessions gave: the rows, and the products whose sessions
+/// could not be read (and so are not among the rows).
+pub struct Loaded {
+    pub rows: Vec<SessionRow>,
+    pub unreadable: Vec<ProductUnreadable>,
+}
+
+/// Discover sessions under `claude_home` (and `codex_home` and `agy_home`, when
+/// resolved and enabled), classify their activity, and return them sorted by
+/// mtime descending (newest first), with session id as a deterministic
 /// tie-breaker. A thin wrapper — [`discover_all`], then [`rows_from_metas`]
 /// — kept for callers that only want rows and have no reason to run a
 /// second discovery pass of their own.
 ///
 /// Read-only: this reads `<claude_home>/projects`, `<claude_home>/sessions`,
-/// and `codex_home`'s `threads` database, and never writes anywhere.
+/// `codex_home`'s `threads` database and `agy_home`'s conversation index and
+/// presence files, and never writes anywhere.
 pub fn load_rows(
     claude_home: &ClaudeHome,
     codex_home: Option<&CodexHome>,
+    agy_home: Option<&AgyHome>,
     thresholds: &AgeThresholds,
     enabled: &BTreeSet<AgentKind>,
-) -> Result<Vec<SessionRow>, ProviderError> {
+) -> Loaded {
     // No cache: every caller of this wrapper walks once and exits (`banto
     // list`), and a memo nothing consults twice is only a copy of the answer.
-    let metas = discover_all(claude_home, codex_home, enabled, None)?;
-    Ok(rows_from_metas(metas, claude_home, codex_home, thresholds))
+    let Discovery { metas, unreadable } =
+        discover_all(claude_home, codex_home, agy_home, enabled, None);
+    Loaded {
+        rows: rows_from_metas(metas, claude_home, codex_home, agy_home, thresholds),
+        unreadable,
+    }
 }
 
 /// Every session every *enabled* provider knows about, merged (not
-/// deduplicated: the two products never share a session id).
+/// deduplicated: the products never share a session id), and the products that
+/// could not be read. One product failing does not take the others' sessions
+/// with it: before this, Claude's or Codex's failure was an error for the whole
+/// read, which at startup refused to start and on a reload emptied the list.
 ///
 /// `enabled` (resolved from `Config::agents` by
 /// `banto_core::config::resolve_agents`) gates which provider *runs at
@@ -140,27 +159,75 @@ pub fn load_rows(
 /// Codex is additionally skipped whenever `codex_home` is `None` — an
 /// absent Codex home degrades to "no Codex sessions", not an error, the
 /// same way a missing `threads` database inside [`CodexProvider::discover`]
-/// does — independent of whether Codex is enabled.
+/// does — independent of whether Codex is enabled. agy is skipped the same way
+/// when `agy_home` is `None`, which is what it is on every platform but Windows
+/// (`crate::startup::Resolved::agy_home`).
 pub fn discover_all(
     claude_home: &ClaudeHome,
     codex_home: Option<&CodexHome>,
+    agy_home: Option<&AgyHome>,
     enabled: &BTreeSet<AgentKind>,
     cache: Option<&MetaCache>,
-) -> Result<Vec<SessionMeta>, ProviderError> {
-    let mut metas = Vec::new();
+) -> Discovery {
+    let mut found = Discovery {
+        metas: Vec::new(),
+        unreadable: Vec::new(),
+    };
     if enabled.contains(&AgentKind::ClaudeCode) {
         let provider = ClaudeCodeProvider::new(claude_home.clone());
-        metas.extend(match cache {
-            Some(cache) => provider.discover_cached(cache)?,
-            None => provider.discover()?,
-        });
+        found.settle(
+            AgentKind::ClaudeCode,
+            match cache {
+                Some(cache) => provider.discover_cached(cache),
+                None => provider.discover(),
+            },
+        );
     }
     if enabled.contains(&AgentKind::Codex)
         && let Some(codex_home) = codex_home
     {
-        metas.extend(CodexProvider::new(codex_home.clone()).discover()?);
+        found.settle(
+            AgentKind::Codex,
+            CodexProvider::new(codex_home.clone()).discover(),
+        );
     }
-    Ok(metas)
+    if enabled.contains(&AgentKind::Agy)
+        && let Some(agy_home) = agy_home
+    {
+        found.settle(
+            AgentKind::Agy,
+            AgyProvider::new(agy_home.clone()).discover(),
+        );
+    }
+    found
+}
+
+/// What [`discover_all`] found: the sessions of every product that could be
+/// read, and the products that could not.
+pub struct Discovery {
+    pub metas: Vec<SessionMeta>,
+    pub unreadable: Vec<ProductUnreadable>,
+}
+
+impl Discovery {
+    /// Take one product's answer. A failure is that product's alone: the others'
+    /// sessions are still here, and the caller decides what the failed one's
+    /// absence means (the list keeps the rows it had).
+    fn settle(&mut self, agent: AgentKind, result: Result<Vec<SessionMeta>, ProviderError>) {
+        match result {
+            Ok(metas) => self.metas.extend(metas),
+            Err(error) => self.unreadable.push(ProductUnreadable {
+                agent,
+                // One line: it goes on the status line and into a command's
+                // standard error, and an error's own text may carry a newline.
+                reason: error
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            }),
+        }
+    }
 }
 
 /// The pids of `live` whose process is still the session that wrote its file:
@@ -180,9 +247,28 @@ pub(crate) fn alive_claude_pids(live: &[banto_io::status::LiveSession]) -> HashS
 /// live-status read and activity classification, neither of which discovery
 /// itself touches.
 pub fn rows_from_metas(
+    metas: Vec<SessionMeta>,
+    claude_home: &ClaudeHome,
+    codex_home: Option<&CodexHome>,
+    agy_home: Option<&AgyHome>,
+    thresholds: &AgeThresholds,
+) -> Vec<SessionRow> {
+    rows_from_metas_probing(
+        metas,
+        claude_home,
+        codex_home,
+        agy_home.map(|home| (home, &FileLockPresence as &dyn PresenceProbe)),
+        thresholds,
+    )
+}
+
+/// [`rows_from_metas`] with agy's presence probe given, so a test can say what
+/// each conversation's lock reads as.
+pub(crate) fn rows_from_metas_probing(
     mut metas: Vec<SessionMeta>,
     claude_home: &ClaudeHome,
     codex_home: Option<&CodexHome>,
+    agy: Option<(&AgyHome, &dyn PresenceProbe)>,
     thresholds: &AgeThresholds,
 ) -> Vec<SessionRow> {
     metas.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.id.0.cmp(&b.id.0)));
@@ -199,11 +285,22 @@ pub fn rows_from_metas(
     let live_codex = codex_home.map_or_else(BTreeSet::new, |home| {
         live_candidate_thread_ids(
             home,
-            metas
-                .iter()
-                .filter(|meta| meta.agent == AgentKind::Codex)
-                .map(|meta| meta.id.0.clone()),
+            metas.iter().filter_map(|meta| match meta.agent {
+                AgentKind::ClaudeCode | AgentKind::Agy => None,
+                AgentKind::Codex => Some(meta.id.0.clone()),
+            }),
         )
+    });
+    // agy's list activity is alive-or-aged too, and the answer is the
+    // conversation's presence lock: a positive reading of "open" is alive, and
+    // anything else, a probe that could not tell included, is shown by age.
+    let live_agy: BTreeSet<String> = agy.map_or_else(BTreeSet::new, |(home, probe)| {
+        metas
+            .iter()
+            .filter(|meta| meta.agent == AgentKind::Agy)
+            .filter(|meta| read_presence(home, &meta.id.0, probe).is_open())
+            .map(|meta| meta.id.0.clone())
+            .collect()
     });
     let live_claude = alive_claude_pids(&live);
     let now = SystemTime::now();
@@ -216,6 +313,7 @@ pub fn rows_from_metas(
                 &live,
                 &live_claude,
                 &live_codex,
+                &live_agy,
                 now,
                 thresholds,
             );
@@ -223,8 +321,12 @@ pub fn rows_from_metas(
             // gave the activity: the list still draws such a row Waiting, and
             // the bell leaves it out.
             let dialog_open = activity == Activity::Waiting
-                && meta.agent == AgentKind::ClaudeCode
-                && status::waiting_on_a_dialog(&live, &meta.id.0, &live_claude);
+                && match meta.agent {
+                    AgentKind::ClaudeCode => {
+                        status::waiting_on_a_dialog(&live, &meta.id.0, &live_claude)
+                    }
+                    AgentKind::Codex | AgentKind::Agy => false,
+                };
             SessionRow {
                 id: meta.id.0,
                 agent: meta.agent,
@@ -251,6 +353,7 @@ fn activity_from_observations(
     live_claude: &[banto_io::status::LiveSession],
     alive_claude: &HashSet<u32>,
     live_codex: &BTreeSet<String>,
+    live_agy: &BTreeSet<String>,
     now: SystemTime,
     thresholds: &AgeThresholds,
 ) -> Activity {
@@ -260,6 +363,8 @@ fn activity_from_observations(
         }
         AgentKind::Codex if live_codex.contains(&meta.id.0) => Activity::Alive,
         AgentKind::Codex => Activity::Idle(age_bucket(meta.mtime, now, thresholds)),
+        AgentKind::Agy if live_agy.contains(&meta.id.0) => Activity::Alive,
+        AgentKind::Agy => Activity::Idle(age_bucket(meta.mtime, now, thresholds)),
     }
 }
 
@@ -356,6 +461,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use banto_core::model::{AgeBucket, AgentKind, SessionId};
+    use banto_io::agy_presence::PresenceReading;
 
     use super::*;
 
@@ -555,7 +661,14 @@ mod tests {
         filetime_set(&projects.join("new.jsonl"), newer);
 
         let claude_home = ClaudeHome::new(dir.path().to_path_buf());
-        let rows = load_rows(&claude_home, None, &AgeThresholds::default(), &all_agents()).unwrap();
+        let rows = load_rows(
+            &claude_home,
+            None,
+            None,
+            &AgeThresholds::default(),
+            &all_agents(),
+        )
+        .rows;
         let titles: Vec<_> = rows.iter().map(SessionRow::sentence_name).collect();
         assert_eq!(titles, vec!["New".to_string(), "Old".to_string()]);
     }
@@ -612,7 +725,7 @@ mod tests {
         drop(conn); // clean close: no -wal left behind for discover() to open around
 
         let claude_home = ClaudeHome::new(claude_root);
-        let metas = discover_all(&claude_home, Some(&codex_home), &all_agents(), None).unwrap();
+        let metas = discover_all(&claude_home, Some(&codex_home), None, &all_agents(), None).metas;
         let mut ids: Vec<_> = metas.iter().map(|m| m.id.0.clone()).collect();
         ids.sort();
         assert_eq!(ids, vec!["claude-1".to_string(), "codex-1".to_string()]);
@@ -645,7 +758,7 @@ mod tests {
 
         let claude_home = ClaudeHome::new(claude_root);
         let enabled = BTreeSet::from([AgentKind::ClaudeCode]);
-        let metas = discover_all(&claude_home, Some(&codex_home), &enabled, None).unwrap();
+        let metas = discover_all(&claude_home, Some(&codex_home), None, &enabled, None).metas;
         let ids: Vec<_> = metas.iter().map(|m| m.id.0.clone()).collect();
         assert_eq!(ids, vec!["claude-1".to_string()]);
     }
@@ -679,7 +792,7 @@ mod tests {
 
         let claude_home = ClaudeHome::new(claude_root);
         let enabled = BTreeSet::from([AgentKind::Codex]);
-        let metas = discover_all(&claude_home, Some(&codex_home), &enabled, None).unwrap();
+        let metas = discover_all(&claude_home, Some(&codex_home), None, &enabled, None).metas;
         let ids: Vec<_> = metas.iter().map(|m| m.id.0.clone()).collect();
         assert_eq!(ids, vec!["codex-1".to_string()]);
     }
@@ -688,7 +801,7 @@ mod tests {
     fn discover_all_skips_codex_entirely_when_its_home_is_none() {
         let dir = tempfile::tempdir().unwrap();
         let claude_home = ClaudeHome::new(dir.path().to_path_buf());
-        let metas = discover_all(&claude_home, None, &all_agents(), None).unwrap();
+        let metas = discover_all(&claude_home, None, None, &all_agents(), None).metas;
         assert!(metas.is_empty());
     }
 
@@ -704,7 +817,7 @@ mod tests {
         let metas = vec![meta("old", older), meta("new", newer)];
 
         let claude_home = ClaudeHome::new(dir.path().to_path_buf());
-        let rows = rows_from_metas(metas, &claude_home, None, &AgeThresholds::default());
+        let rows = rows_from_metas(metas, &claude_home, None, None, &AgeThresholds::default());
 
         let ids: Vec<_> = rows.iter().map(|r| r.id.clone()).collect();
         assert_eq!(ids, vec!["new".to_string(), "old".to_string()]);
@@ -765,6 +878,7 @@ mod tests {
                 vec![meta("sess", when)],
                 &claude_home,
                 None,
+                None,
                 &AgeThresholds::default(),
             );
             assert_eq!(
@@ -800,6 +914,7 @@ mod tests {
                 vec![meta("sess", when)],
                 &claude_home,
                 None,
+                None,
                 &AgeThresholds::default(),
             );
             (alive.contains(&pid), rows[0].activity)
@@ -826,6 +941,7 @@ mod tests {
                 &[],
                 &HashSet::new(),
                 &live_codex,
+                &BTreeSet::new(),
                 now,
                 &AgeThresholds::default(),
             ),
@@ -1040,5 +1156,192 @@ mod tests {
         let marked = mark_archived(rows, &store);
         assert_eq!(marked.len(), 1);
         assert!(marked[0].archived);
+    }
+
+    /// A session of Claude in `claude_home`, as small as the provider accepts.
+    fn write_claude_session(claude_home: &ClaudeHome, id: &str) {
+        let dir = claude_home.projects_dir().join("proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{id}.jsonl")),
+            "{\"type\":\"custom-title\",\"customTitle\":\"T\"}\n",
+        )
+        .unwrap();
+    }
+
+    /// An agy index with one listable conversation, `id`.
+    fn write_agy_index(home: &AgyHome, id: &str, last_modified: &str) {
+        std::fs::create_dir_all(home.root()).unwrap();
+        let conn = rusqlite::Connection::open(home.index_db_path()).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, \
+             preview TEXT, step_count INTEGER, last_modified_time TEXT, workspace_uris TEXT, \
+             parent_conversation_id TEXT, nesting_depth INTEGER);
+             INSERT INTO conversation_summaries VALUES \
+             ('{id}', 'Agy title', 'hi', 3, '{last_modified}', '[]', NULL, 0);"
+        ))
+        .unwrap();
+    }
+
+    /// What each presence lock reads as, by conversation id; anything not named
+    /// reads as not open.
+    struct FakePresence(Vec<(&'static str, PresenceReading)>);
+
+    impl PresenceProbe for FakePresence {
+        fn read(&self, lock_path: &Path) -> PresenceReading {
+            let name = lock_path.file_stem().unwrap().to_string_lossy().to_string();
+            self.0
+                .iter()
+                .find(|(id, _)| *id == name)
+                .map_or(PresenceReading::NotOpen, |(_, reading)| *reading)
+        }
+    }
+
+    fn agy_meta(id: &str, mtime: SystemTime) -> SessionMeta {
+        SessionMeta {
+            agent: AgentKind::Agy,
+            ..meta(id, mtime)
+        }
+    }
+
+    #[test]
+    fn an_agy_row_is_alive_only_when_its_presence_lock_reads_open_and_is_aged_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_home = ClaudeHome::new(dir.path().join("claude"));
+        let agy_home = AgyHome::new(dir.path().join("agy"));
+        let old = SystemTime::now() - Duration::from_secs(SECS_PER_DAY * 30);
+        let probe = FakePresence(vec![
+            ("open", PresenceReading::Open),
+            ("unclear", PresenceReading::Undeterminable),
+        ]);
+
+        let rows = rows_from_metas_probing(
+            vec![
+                agy_meta("open", old),
+                agy_meta("closed", old),
+                agy_meta("unclear", old),
+            ],
+            &claude_home,
+            None,
+            Some((&agy_home, &probe)),
+            &AgeThresholds::default(),
+        );
+
+        let activity = |id: &str| rows.iter().find(|row| row.id == id).unwrap().activity;
+        assert_eq!(activity("open"), Activity::Alive);
+        assert_eq!(activity("closed"), Activity::Idle(AgeBucket::Older));
+        assert_eq!(
+            activity("unclear"),
+            Activity::Idle(AgeBucket::Older),
+            "a lock that could not be read is not a positive reading of open"
+        );
+    }
+
+    #[test]
+    fn an_agy_row_with_no_agy_home_is_aged_whatever_a_probe_would_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_home = ClaudeHome::new(dir.path().join("claude"));
+        let old = SystemTime::now() - Duration::from_secs(SECS_PER_DAY * 30);
+        let rows = rows_from_metas_probing(
+            vec![agy_meta("open", old)],
+            &claude_home,
+            None,
+            None,
+            &AgeThresholds::default(),
+        );
+        assert_eq!(rows[0].activity, Activity::Idle(AgeBucket::Older));
+    }
+
+    #[test]
+    fn an_agy_that_cannot_be_read_leaves_the_other_products_listed_and_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_home = ClaudeHome::new(dir.path().join("claude"));
+        write_claude_session(&claude_home, "claude-1");
+        let agy_home = AgyHome::new(dir.path().join("agy"));
+        std::fs::create_dir_all(agy_home.root()).unwrap();
+        std::fs::write(agy_home.index_db_path(), "this is not a database").unwrap();
+
+        let found = discover_all(&claude_home, None, Some(&agy_home), &all_agents(), None);
+
+        let ids: Vec<_> = found.metas.iter().map(|meta| meta.id.0.as_str()).collect();
+        assert_eq!(ids, vec!["claude-1"]);
+        assert_eq!(found.unreadable.len(), 1);
+        assert_eq!(found.unreadable[0].agent, AgentKind::Agy);
+        assert!(
+            !found.unreadable[0].reason.contains('\n') && !found.unreadable[0].reason.is_empty(),
+            "{:?}",
+            found.unreadable[0].reason
+        );
+    }
+
+    #[test]
+    fn a_codex_that_cannot_be_read_no_longer_fails_the_whole_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_home = ClaudeHome::new(dir.path().join("claude"));
+        write_claude_session(&claude_home, "claude-1");
+        let codex_home = CodexHome::new(dir.path().join("codex"));
+        std::fs::create_dir_all(codex_home.root()).unwrap();
+        std::fs::write(codex_home.threads_db_path(), "this is not a database").unwrap();
+        let agy_home = AgyHome::new(dir.path().join("agy"));
+        write_agy_index(&agy_home, "agy-1", "2026-12-08 01:02:03.1234567+00:00");
+
+        let found = discover_all(
+            &claude_home,
+            Some(&codex_home),
+            Some(&agy_home),
+            &all_agents(),
+            None,
+        );
+
+        let mut ids: Vec<_> = found.metas.iter().map(|meta| meta.id.0.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["agy-1", "claude-1"]);
+        let products: Vec<_> = found.unreadable.iter().map(|p| p.agent).collect();
+        assert_eq!(products, vec![AgentKind::Codex]);
+    }
+
+    #[test]
+    fn a_product_that_is_switched_off_or_has_no_home_is_not_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_home = ClaudeHome::new(dir.path().join("claude"));
+        let agy_home = AgyHome::new(dir.path().join("agy"));
+        std::fs::create_dir_all(agy_home.root()).unwrap();
+        std::fs::write(agy_home.index_db_path(), "this is not a database").unwrap();
+
+        let off = BTreeSet::from([AgentKind::ClaudeCode]);
+        assert!(
+            discover_all(&claude_home, None, Some(&agy_home), &off, None)
+                .unreadable
+                .is_empty(),
+            "a product switched off is never opened"
+        );
+        assert!(
+            discover_all(&claude_home, None, None, &all_agents(), None)
+                .unreadable
+                .is_empty(),
+            "a product with no home is not a failure"
+        );
+    }
+
+    #[test]
+    fn load_rows_gives_the_readable_rows_and_the_unreadable_products_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_home = ClaudeHome::new(dir.path().join("claude"));
+        write_claude_session(&claude_home, "claude-1");
+        let agy_home = AgyHome::new(dir.path().join("agy"));
+        std::fs::create_dir_all(agy_home.root()).unwrap();
+        std::fs::write(agy_home.index_db_path(), "this is not a database").unwrap();
+
+        let loaded = load_rows(
+            &claude_home,
+            None,
+            Some(&agy_home),
+            &AgeThresholds::default(),
+            &all_agents(),
+        );
+
+        assert_eq!(loaded.rows.len(), 1);
+        assert_eq!(loaded.rows[0].id, "claude-1");
+        assert_eq!(loaded.unreadable.len(), 1);
     }
 }

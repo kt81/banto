@@ -131,6 +131,7 @@ impl World {
             cli_config: cli.config.clone(),
             cli_claude_home: cli.claude_home.clone(),
             cli_codex_home: cli.codex_home.clone(),
+            cli_gemini_home: cli.gemini_home.clone(),
             cli_db_path: cli.db_path.clone(),
             cli_data_dir: cli.data_dir.clone(),
             parent_config: cli.parent_config.clone(),
@@ -283,6 +284,11 @@ fn assert_agrees(label: &str, parent: &Resolved, child: &Resolved, homes: bool) 
             "Codex home",
             format!("{:?}", parent.codex_home),
             format!("{:?}", child.codex_home),
+        );
+        check(
+            "agy home",
+            format!("{:?}", parent.gemini_home),
+            format!("{:?}", child.gemini_home),
         );
     }
     assert!(
@@ -501,6 +507,7 @@ fn awkward_paths_come_through_every_builder_and_back_unchanged() {
         db_path: Some(awkward("banto.db")),
         claude_home: Some(awkward("claude home")),
         codex_home: Some(awkward("codex home")),
+        gemini_home: Some(awkward("gemini home")),
         data_dir: Some(awkward("data dir")),
     };
     let invocations = invocations(&parent);
@@ -512,6 +519,7 @@ fn awkward_paths_come_through_every_builder_and_back_unchanged() {
             awkward("banto.db"),
             awkward("claude home"),
             awkward("codex home"),
+            awkward("gemini home"),
         ] {
             let text = path.display().to_string();
             assert!(args.contains(&text), "{text:?} in {args:?}");
