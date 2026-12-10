@@ -267,8 +267,9 @@ launch, every member, every worktree.
 Two things follow for banto, and they are constraints, not observations:
 
 - **The injected `-c hooks.…` TOML must not vary by one byte between
-  launches**, and there must be exactly one of them. Set `timeout_sec` and
-  `matcher` explicitly rather than letting them default — a future Codex
+  launches**, and there must be exactly one of them. Set `timeout` and
+  `matcher` explicitly (the spike spelled it `timeout_sec`; Codex 0.175.0 refuses
+  that name as an unknown field) rather than letting them default — a future Codex
   changing the default would silently move the hash, and a hash that no longer
   matches produces no error, just a hook that stops running.
 - **Per-member identity cannot ride in the command string**, since that is

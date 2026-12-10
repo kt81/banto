@@ -357,10 +357,12 @@ pub(crate) fn hook_command_is_launchable(exe: &str) -> bool {
 /// this exact command string (measured 2026-07-28): one differing byte
 /// between two members, or between two launches of the same member, drops
 /// that member back to untrusted, and an untrusted hook is skipped with no
-/// warning at all — not an error, not a log line. `matcher`/`timeout_sec`
+/// warning at all — not an error, not a log line. `matcher`/`timeout`
 /// are spelled out explicitly rather than left to Codex's own defaults for
 /// the same reason: a future default change would shift the hash under us
-/// with no visible cause either.
+/// with no visible cause either. The field is `timeout`, not `timeout_sec`:
+/// measured on Codex 0.175.0, a `-c` override naming `timeout_sec` is refused as
+/// an unknown configuration field and `codex` exits 1 before it draws anything.
 ///
 /// `exe` is embedded bare, with no quoting at all, unlike an earlier
 /// version of this function that wrapped it in literal `"` characters to
@@ -380,7 +382,7 @@ pub(crate) fn hook_command_is_launchable(exe: &str) -> bool {
 pub(crate) fn session_start_hook_override(exe: &str) -> String {
     let command = toml_basic_string(&format!("{exe} _hook"));
     format!(
-        "hooks.SessionStart=[{{matcher=\"\",hooks=[{{type=\"command\",timeout_sec=600,command=\"{command}\"}}]}}]"
+        "hooks.SessionStart=[{{matcher=\"\",hooks=[{{type=\"command\",timeout=600,command=\"{command}\"}}]}}]"
     )
 }
 
@@ -1679,7 +1681,7 @@ mod tests {
                 "-c",
                 "tui.notification_condition=\"always\"",
                 "-c",
-                "hooks.SessionStart=[{matcher=\"\",hooks=[{type=\"command\",timeout_sec=600,command=\"/opt/banto/banto _hook\"}]}]",
+                "hooks.SessionStart=[{matcher=\"\",hooks=[{type=\"command\",timeout=600,command=\"/opt/banto/banto _hook\"}]}]",
                 "-c",
                 "mcp_servers.banto.command=\"/opt/banto/banto\"",
                 "-c",
@@ -1719,7 +1721,7 @@ mod tests {
         for expected in [
             "mcp_servers.banto.default_tools_approval_mode=\"approve\"",
             "mcp_servers.banto.args=[\"_mcp\",\"--brigade\",\"1\",\"--member\",\"goinkyo\",\"--role\",\"goinkyo\"]",
-            "hooks.SessionStart=[{matcher=\"\",hooks=[{type=\"command\",timeout_sec=600,command=\"/opt/banto/banto _hook\"}]}]",
+            "hooks.SessionStart=[{matcher=\"\",hooks=[{type=\"command\",timeout=600,command=\"/opt/banto/banto _hook\"}]}]",
         ] {
             assert!(
                 argv.contains(&expected.to_string()),
@@ -1870,7 +1872,7 @@ mod tests {
         let overrides = brigade.overrides();
         assert_eq!(
             overrides[0],
-            r#"hooks.SessionStart=[{matcher="",hooks=[{type="command",timeout_sec=600,command="C:/Users/kt81/banto-dogfood/banto.exe _hook"}]}]"#
+            r#"hooks.SessionStart=[{matcher="",hooks=[{type="command",timeout=600,command="C:/Users/kt81/banto-dogfood/banto.exe _hook"}]}]"#
         );
         assert_eq!(
             overrides[1],
