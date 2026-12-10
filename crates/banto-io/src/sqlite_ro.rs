@@ -178,4 +178,82 @@ mod tests {
             "no sidecar, and no byte moved"
         );
     }
+
+    /// [`contents`] without the `-shm`, which is not read at all: a writer that is
+    /// alive has it mapped, and what the named exception changes is in it.
+    fn contents_except_shm(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (!name.ends_with("-shm")).then(|| (name, std::fs::read(entry.path()).unwrap()))
+            })
+            .collect()
+    }
+
+    /// A database in WAL mode with `rows` in it, the last of them only in the `-wal`,
+    /// and the writer still open so that the sidecars are there.
+    fn live_database(dir: &Path) -> (PathBuf, Connection) {
+        let db = dir.join("synthetic.db");
+        let writer = Connection::open(&db).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer
+            .execute_batch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1);")
+            .unwrap();
+        writer
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO t VALUES (2);")
+            .unwrap();
+        (db, writer)
+    }
+
+    #[test]
+    fn a_mode_ro_read_leaves_everything_but_the_shm_identical_by_content() {
+        // By content and not by name, size and mtime: what `mode=ro` writes into the
+        // `-shm` is invisible to those, and the module doc is about not trusting
+        // them. The main file and the `-wal` are the agent's data; they must not move.
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _writer) = live_database(dir.path());
+        assert!(wal_sidecar_path(&db).exists());
+        let before = contents_except_shm(dir.path());
+        assert!(before.keys().any(|name| name.ends_with("-wal")));
+
+        for _ in 0..2 {
+            let conn = open_read_only(&db).unwrap();
+            assert_eq!(count(&conn), 2);
+            drop(conn);
+            assert_eq!(contents_except_shm(dir.path()), before);
+        }
+    }
+
+    #[test]
+    fn a_wal_with_no_shm_is_read_and_only_the_shm_is_made() {
+        // What a killed agent leaves: the main file and the `-wal`, the row in the
+        // `-wal` alone. Reading it is not refused (a refusal bought no read-only
+        // promise: the common residue has an `-shm` and a read writes into that), and
+        // what it adds is the `-shm`, the one named exception.
+        let live = tempfile::tempdir().unwrap();
+        let (db, writer) = live_database(live.path());
+        let residue = tempfile::tempdir().unwrap();
+        let copy = residue.path().join("synthetic.db");
+        std::fs::copy(&db, &copy).unwrap();
+        std::fs::copy(wal_sidecar_path(&db), wal_sidecar_path(&copy)).unwrap();
+        drop(writer);
+        assert!(!residue.path().join("synthetic.db-shm").exists());
+        let before = contents(residue.path());
+
+        let conn = open_read_only(&copy).unwrap();
+        assert_eq!(count(&conn), 2, "the row only the -wal holds");
+        drop(conn);
+
+        let after = contents(residue.path());
+        assert!(after.contains_key("synthetic.db-shm"));
+        let without_shm = |map: &BTreeMap<String, Vec<u8>>| {
+            map.iter()
+                .filter(|(name, _)| !name.ends_with("-shm"))
+                .map(|(name, bytes)| (name.clone(), bytes.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(without_shm(&after), without_shm(&before));
+    }
 }
