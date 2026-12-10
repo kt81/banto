@@ -276,3 +276,139 @@ mod hook_cmd {
         assert_eq!(answer(&output), json!({}));
     }
 }
+
+/// The plugin's `hook.sh` itself, run as agy runs it: `/bin/sh scripts/hook.sh` from
+/// the plugin directory (the real `sh` of the machine: dash on a Linux CI runner,
+/// bash 3.2 on a Mac). Under `cfg(unix)` and not only on macOS, so that the script is
+/// held to POSIX `sh` where it is cheap to; the text is checked everywhere in
+/// `banto_core::agy_hook`.
+#[cfg(unix)]
+mod hook_sh {
+    use super::*;
+    use banto_core::agy_hook::{ENV_AGY_HOOK, HOOK_SH};
+    use common::{awkward_dir, executable, without_banto_variables};
+
+    struct Plugin {
+        _dir: tempfile::TempDir,
+        /// The plugin directory, which is the working directory of the hook.
+        plugin: PathBuf,
+        /// The directory the stand-ins for banto live in: the awkward name.
+        bin: PathBuf,
+    }
+
+    impl Plugin {
+        fn new() -> Plugin {
+            let dir = tempfile::tempdir().unwrap();
+            let plugin = dir.path().join("a plugin");
+            std::fs::create_dir_all(plugin.join("scripts")).unwrap();
+            std::fs::write(plugin.join("scripts").join("hook.sh"), HOOK_SH).unwrap();
+            let bin = awkward_dir(dir.path());
+            Plugin {
+                _dir: dir,
+                plugin,
+                bin,
+            }
+        }
+
+        /// `/bin/sh scripts/hook.sh` with `variable` as `BANTO_AGY_HOOK` (none: absent).
+        fn run(&self, variable: Option<&Path>, stdin: &str) -> Output {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("scripts/hook.sh").current_dir(&self.plugin);
+            without_banto_variables(&mut cmd);
+            if let Some(variable) = variable {
+                cmd.env(ENV_AGY_HOOK, variable);
+            }
+            super::run(cmd, stdin)
+        }
+    }
+
+    use std::path::Path;
+
+    #[test]
+    fn without_its_variable_it_reads_stdin_and_answers_an_empty_object() {
+        let plugin = Plugin::new();
+        let output = plugin.run(None, &stdin_of("PreInvocation", CONVERSATION));
+        assert_eq!(answer(&output), json!({}));
+        assert!(output.stderr.is_empty());
+        // An empty variable is as good as none.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("scripts/hook.sh").current_dir(&plugin.plugin);
+        without_banto_variables(&mut cmd);
+        cmd.env(ENV_AGY_HOOK, "");
+        assert_eq!(answer(&super::run(cmd, "{}")), json!({}));
+    }
+
+    #[test]
+    fn the_executable_the_variable_names_is_run_with_the_subcommand_and_what_it_prints_passes() {
+        let plugin = Plugin::new();
+        let stub = plugin.bin.join("banto stub");
+        executable(
+            &stub,
+            "#!/bin/sh\nprintf '%s' \"$*\" > \"$0.args\"\ncat > \"$0.stdin\"\n\
+             echo '{\"decision\":\"continue\",\"reason\":\"from the stub\"}'\n",
+        );
+        let stdin = stdin_of("Stop", CONVERSATION);
+        let output = plugin.run(Some(&stub), &stdin);
+        // The stub's one line, and nothing added after it.
+        assert_eq!(
+            answer(&output),
+            json!({"decision": "continue", "reason": "from the stub"})
+        );
+        assert!(output.stderr.is_empty());
+        let args =
+            |suffix: &str| std::fs::read_to_string(format!("{}.{suffix}", stub.display())).unwrap();
+        assert_eq!(args("args"), "_agy_hook");
+        assert_eq!(args("stdin"), stdin);
+    }
+
+    #[test]
+    fn a_command_that_cannot_be_started_answers_an_empty_object_and_says_nothing_else() {
+        let plugin = Plugin::new();
+        let stdin = stdin_of("PreInvocation", CONVERSATION);
+        // Gone; not executable; a directory.
+        let not_executable = plugin.bin.join("not executable");
+        std::fs::write(&not_executable, "#!/bin/sh\necho '{\"no\":1}'\n").unwrap();
+        for variable in [
+            plugin.bin.join("banto-is-gone"),
+            not_executable,
+            plugin.bin.clone(),
+        ] {
+            let output = plugin.run(Some(&variable), &stdin);
+            assert_eq!(answer(&output), json!({}), "{variable:?}");
+            // `sh`'s own complaint would be on stderr, in a shell's own words.
+            assert!(
+                output.stderr.is_empty(),
+                "{variable:?}: {:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_fails_answers_an_empty_object_whatever_its_exit_code() {
+        let plugin = Plugin::new();
+        for code in [1, 3, 127, 255] {
+            let failing = plugin.bin.join(format!("exit {code}"));
+            executable(
+                &failing,
+                &format!("#!/bin/sh\ncat >/dev/null\necho 'oops' >&2\nexit {code}\n"),
+            );
+            let output = plugin.run(Some(&failing), &stdin_of("PreInvocation", CONVERSATION));
+            assert_eq!(answer(&output), json!({}), "exit {code}");
+            // The command's own stderr is dropped: agy shows a hook's stderr.
+            assert!(output.stderr.is_empty(), "exit {code}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_answers_is_not_answered_for() {
+        // The real hook with stdin it cannot use: it prints its one `{}` and the
+        // script adds none.
+        let plugin = Plugin::new();
+        let exe = Path::new(env!("CARGO_BIN_EXE_banto"));
+        for stdin in ["not json", "", "{}"] {
+            let output = plugin.run(Some(exe), stdin);
+            assert_eq!(answer(&output), json!({}), "{stdin:?}");
+        }
+    }
+}
