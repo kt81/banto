@@ -231,3 +231,65 @@ fn the_processes_agy_starts_write_nothing_in_agys_home() {
     home.banto(&["agy", "check"]).output().unwrap();
     assert_eq!(home.snapshot(), before, "check wrote in agy's home");
 }
+
+/// The registration's `/bin/sh -c <script>` itself, started as agy starts a
+/// registered MCP server: the command directly, with no shell between. Under
+/// `cfg(unix)` so that the script is held to POSIX `sh` on every runner.
+#[cfg(unix)]
+mod mcp_sh {
+    use super::*;
+    use banto_core::agy_hook::ENV_AGY_MCP;
+    use banto_core::agy_install::{mcp_args_for, mcp_command};
+    use common::{awkward_dir, executable, without_banto_variables};
+
+    fn registered(variable: Option<&Path>, dir: &Path) -> Command {
+        // What `mcp_config.json` holds, read back as agy would run it.
+        let mut cmd = Command::new(mcp_command(AgyShell::Sh));
+        cmd.args(mcp_args_for(AgyShell::Sh)).current_dir(dir);
+        without_banto_variables(&mut cmd);
+        if let Some(variable) = variable {
+            cmd.env(ENV_AGY_MCP, variable);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    #[test]
+    fn with_no_variable_it_ends_at_once_cleanly_and_says_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = registered(None, dir.path()).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        let output = registered(Some(Path::new("")), dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+
+    #[test]
+    fn with_the_variable_it_becomes_that_executable_with_the_subcommand() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = awkward_dir(dir.path()).join("banto stub");
+        executable(&stub, "#!/bin/sh\nprintf '%s|%s|%s' \"$$\" \"$#\" \"$1\"\n");
+        let child = registered(Some(&stub), dir.path()).spawn().unwrap();
+        let pid = child.id();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        // The same process (`exec`, so agy's child is banto itself and a closed
+        // stdin ends it), one argument, and it is the subcommand.
+        assert_eq!(text(&output.stdout), format!("{pid}|1|_agy_mcp"));
+        assert!(output.stderr.is_empty());
+    }
+
+    #[test]
+    fn a_variable_that_cannot_be_run_ends_the_server_and_runs_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("banto-is-gone");
+        let output = registered(Some(&gone), dir.path()).output().unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty());
+    }
+}

@@ -175,3 +175,32 @@ pub fn refusal(output: &Output, code: i32) -> String {
     );
     String::from_utf8(output.stderr.clone()).unwrap()
 }
+
+/// A directory whose name holds every character a shell treats as its own: a
+/// space, `$`, a backtick and both quotes. What a pane's variable must carry
+/// intact to `sh` is a path like this one; a script run from it and an
+/// executable inside it are what the process tests of the `sh` shape use.
+#[cfg(unix)]
+pub fn awkward_dir(parent: &std::path::Path) -> PathBuf {
+    let dir = parent.join("a b $HOME `x` 'y' \"z\"");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A file with `body` and the execute bit.
+#[cfg(unix)]
+pub fn executable(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Every `BANTO_*` variable of the operator's own environment dropped from `cmd`.
+#[cfg(unix)]
+pub fn without_banto_variables(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("BANTO_") {
+            cmd.env_remove(key);
+        }
+    }
+}
