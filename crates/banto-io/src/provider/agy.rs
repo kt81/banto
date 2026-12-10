@@ -7,8 +7,8 @@
 //! What is listed. A conversation agy made for a sub-agent is not a session the
 //! operator started, and a row with no step has had no input (agy's stub rows);
 //! neither is returned. An absent index is an empty answer, like Codex before it
-//! ran. An index that is there and cannot be used (a `-wal` with no `-shm`, a
-//! file that is not a database, a locked one) is an error, so the caller can tell
+//! ran. An index that is there and cannot be used (a file that is not a
+//! database, a locked one, a table without the columns) is an error, so the caller can tell
 //! the operator instead of letting every agy row vanish as if agy had none.
 //!
 //! Whether a row is *running* is not decided here: the index says nothing of it.
@@ -170,28 +170,6 @@ mod tests {
             ProviderError::Agy(AgyIndexError::Unreadable(_))
         ));
         assert!(error.to_string().contains("could not be read"), "{error}");
-    }
-
-    #[test]
-    fn a_wal_without_its_shm_is_an_error_and_creates_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = AgyHome::new(dir.path().to_path_buf());
-        let conn = rusqlite::Connection::open(home.index_db_path()).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, \
-             step_count INTEGER, last_modified_time TEXT, workspace_uris TEXT, \
-             parent_conversation_id TEXT, nesting_depth INTEGER)",
-        )
-        .unwrap();
-        drop(conn);
-        let wal = dir.path().join("conversation_summaries.db-wal");
-        std::fs::write(&wal, b"").unwrap();
-        let error = AgyProvider::new(home).discover().unwrap_err();
-        assert!(matches!(
-            error,
-            ProviderError::Agy(AgyIndexError::WalWithoutShm)
-        ));
-        assert!(!dir.path().join("conversation_summaries.db-shm").exists());
     }
 
     #[test]

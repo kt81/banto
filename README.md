@@ -276,18 +276,20 @@ values. Commands resolve their own flags and environment; a relative `data_dir` 
 `db_path` inside a config is resolved from the command's working directory and can select
 another database. Check `db_path` in the output.
 
-There is one named exception to reading without writing. Reading a Codex sqlite database (`state_5.sqlite` for the
-session index, `logs_2.sqlite` for liveness) while Codex might be writing it uses
-SQLite's own read-only machinery: `mode=ro` when a `-wal` file exists, `immutable=1`
-when it does not. Crash residue, a `-wal` left behind without its `-shm`, is the one
-case that is not free: the first `mode=ro` open recreates a fresh `-shm`, a single
-~32KB write. It is SQLite's own coordination index, not banto's data, and Codex's
-next run would create it anyway. It is named here because "banto never writes"
-should mean what it says everywhere. agy's index is read the same way except for that
-case: a `-wal` without its `-shm` is not opened at all, so nothing is written under
-`~/.gemini`; a narrow race between the check and the open remains, and is written up in
-`docs/DISCIPLINE.md`, Appendix A. agy's presence files are opened with full sharing
-and one byte read, and never locked.
+There is one named exception to reading without writing. Reading a sqlite database while
+its agent might be writing it (Codex's `state_5.sqlite` for the session index and
+`logs_2.sqlite` for liveness, and agy's `conversation_summaries.db`) uses SQLite's own
+read-only machinery: `mode=ro` when a `-wal` file exists, `immutable=1` when it does not.
+`immutable=1` writes nothing. `mode=ro` writes into the `-shm` beside the `-wal`: the
+contents change on the first read, whether or not the agent is running, because every
+reader records where it is reading in that file; and when only the `-wal` was left behind
+(crash residue), the first read makes a fresh `-shm`, about 32KB. It is SQLite's own
+coordination index, not banto's data, and the agent's next run rewrites it anyway. It is
+named here because "banto never writes" should mean what it says everywhere. (It was
+measured on macOS by comparing the file's hash; comparing names, sizes and modification
+times, as earlier checks did, does not see it, and Windows has not been compared that
+way.) agy's presence files are opened with full sharing and one byte read, and never
+locked.
 
 The UI, the agent hooks and `banto agy check` write nothing under any agent's home. What
 `install` and `uninstall` write and remove is listed in `docs/DISCIPLINE.md`, Appendix A.

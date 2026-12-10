@@ -50,20 +50,29 @@ size and mtime say nothing about a conversation having moved; a row's
 returned every row. With agy running and a `-wal` present, a `mode=ro` read
 returned the same rows, in three runs. In both cases the whole of `~/.gemini`
 was identical before and after (names, sizes, mtimes: 428 files in the running
-case, 422 in the stopped case), so reading adds and changes nothing there.
+case, 422 in the stopped case), so reading added and changed nothing there **as far
+as names, sizes and mtimes show**. Those comparisons cannot see a change to the
+*contents* of the `-shm`, which a `mode=ro` open writes (the reader records its read
+position there). On macOS, compared by hash, the first `mode=ro` read changed the
+`-shm` while its mtime did not always move
+(`agy-data-sources-observed-macos-2026-12-10.md`); on Windows no comparison by
+content was made, so whether it did there is not measured.
 
-**The check and the open are separate steps.** banto looks for `-wal` and `-shm`
-and then opens the file in the way that fits. If agy exits between the look and the
-open, a `mode=ro` open can create the `-shm` under `~/.gemini`. Measured around
-that: a reader that decided on `-wal` alone and polled every 200 ms created `-shm`
-and `-wal` at an agy exit once. At exit agy writes the `-wal`, then the main file,
-then deletes `-shm` (3 ms before the `-wal` in one exit, 121 ms in the other), and
-then the `-wal`. banto decides on `-shm`, so the only instant left is the one
-between its check and its open. That instant has not been seen to happen.
+**The check and the open are separate steps.** banto looks for the `-wal` and then
+opens the file in the way that fits (`mode=ro` when it is there, `immutable=1` when it
+is not), as for Codex. If agy exits between the look and the open, a `mode=ro` open
+can create the `-shm` under `~/.gemini`; and a `mode=ro` open writes into an `-shm`
+that exists. Measured around that: a reader that decided on `-wal` alone and polled
+every 200 ms created `-shm` and `-wal` at an agy exit once. At exit agy writes the
+`-wal`, then the main file, then deletes `-shm` (3 ms before the `-wal` in one exit,
+121 ms in the other), and then the `-wal`. Until 2026-12-10 banto decided on `-shm`,
+declined a `-wal` with no `-shm` and so left only the instant between its check and
+its open; it no longer does, because the macOS residue has both sidecars and reading it
+writes the `-shm` regardless.
 
 **Not measured:** a `-wal` without its `-shm` after an abnormal exit (the one state in
 which a `mode=ro` read is expected to create a `-shm`, as the Codex reader's note
-says; banto's reader declines to read it); a read that overlaps a commit; how stale
+says; banto's reader now reads it and so creates one); a read that overlaps a commit; how stale
 an `immutable=1` read can be while agy writes.
 
 **Columns banto reads** of `conversation_summaries` (21 columns in all):
@@ -415,13 +424,12 @@ each where they are.
 - **Alive.** A row is alive only when its presence lock reads as open. Otherwise
   it is shown by age like any other. A lock that cannot be read counts as not open
   for the list; the launch rule is a separate matter.
-- **When the index cannot be read** (the `-wal` without its `-shm`, or any read
-  error): the rows agy had at the last good read stay in the list, and the
-  operator is told once, in one line, that agy's sessions could not be read and
-  why. When it reads again the notice is forgotten, so a later failure is told
-  again. `-wal` without `-shm` also appears for the instant of a normal exit
-  (the `-shm` is deleted first), so one such line can be a real exit and nothing
-  to repair; the next reload clears it.
+- **When the index cannot be read** (any read error): the rows agy had at the last
+  good read stay in the list, and the operator is told once, in one line, that
+  agy's sessions could not be read and why. When it reads again the notice is
+  forgotten, so a later failure is told again. (Until 2026-12-10 a `-wal` without
+  its `-shm`, which also appears for the instant of a normal exit, was one such
+  failure; it is read now.)
 - **What the watch reacts to.** The `antigravity-cli` directory, not recursively,
   and only a change to exactly `conversation_summaries.db` or
   `conversation_summaries.db-wal`. `-shm` is excluded: it is created and removed
