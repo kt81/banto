@@ -270,9 +270,11 @@ macOS shares. Decided on 2026-12-10.
 
 - **agy is listed on macOS** (`banto_io::agy_presence::READABLE_HERE`, which is true
   on Windows and macOS and false elsewhere). Resuming and starting an agy session
-  work as on Windows. Being the Director of a Brigade does not: that refusal says
-  "Windows only" and is unchanged, so a macOS row is listed and resumable and cannot
-  be made a Director. Linux stays unlisted: `F_GETLK` may not report an `flock`
+  work as on Windows. Being the Director of a Brigade did not at this stage: that
+  refusal said "Windows only", so a macOS row was listed and resumable and could not
+  be made a Director. The `sh` form of `banto agy install` lifted it
+  (`docs/requirements/the-agents-setting.md`, "Setting agy up for a Director"; the
+  refusal now says "Windows and macOS only"). Linux stays unlisted: `F_GETLK` may not report an `flock`
   there, and a reading that always said "not open" would show a running conversation
   as stopped.
 - **Alive is the presence lock.** `FileLockPresence` opens the file read-only and

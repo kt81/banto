@@ -20,7 +20,7 @@
 
 左の一覧は**帳場**（chōba、「店の勘定台」の意）です。全セッションを並べたもので、Claude Code が `~/.claude` の下に書くセッションファイルと、Codex が `~/.codex` の下に持つセッション索引から、読み取り専用で作ります。検索、ピン留め、アーカイブ、Group への振り分けができます。新しいセッションは、選ぶか入力したディレクトリで始められます。セッションを選べば、id を知らなくても再開できます。再開したセッションは右のペイン（大店、*emporium*）で開き、Vim のバッファのように切り替えながら、バックグラウンドで生かしておけます。すでに開いているセッションを選ぶとそのペインに切り替わり、banto の外のどこか（別の banto や素の `claude`）で動いているセッションは、メッセージを出して拒み、二重には起動しません。動いているセッションをもう一度再開すると、履歴がフォークするからです。
 
-agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、Windows のみ、設定をすませたあとなら Director になれますが、それ以外にはなれません（[Director としての agy](#director-としての-agyアルファ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。
+agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、Windows と macOS で、設定をすませたあとなら Director になれますが、それ以外にはなれません（[Director としての agy](#director-としての-agyアルファ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。
 
 ### Director/Worker の Brigade
 
@@ -49,7 +49,7 @@ Planner は複数の用事にまたがり、かつ範囲や完了条件があな
 
 ### Director としての agy（アルファ）
 
-Windows のみです。agy のセッションは Brigade の **Director** になれますが、それ以外にはなれません。`worker_agent`、`goinkyo_agent`、`planner_agent`、プロファイルの `agent` は `agy` を受け付けません。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
+Windows と macOS のみです。agy のセッションは Brigade の **Director** になれますが、それ以外にはなれません。`worker_agent`、`goinkyo_agent`、`planner_agent`、プロファイルの `agent` は `agy` を受け付けません。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
 
 ```sh
 banto agy install        # close agy first
@@ -57,7 +57,7 @@ banto agy check          # says what is in place; writes nothing, exits 1 if any
 banto agy uninstall
 ```
 
-`install` は `agy mcp add banto ...` を実行し、小さなプラグインを `~/.gemini/config/plugins/banto/` に書きます。どちらも banto の実行ファイルを名指しせず、banto が起動した agy の環境に、それらが呼ぶ変数がなければ何もしません。これを実行するまでは、agy のセッションを Director にしようとしても、`banto agy install` を示す一文で断られます。この 2 つのコマンドが、banto が `~/.gemini` の下に行う唯一の書き込みです。そこに `banto` のエントリやプラグインのフォルダがあって、それが banto のものでないときは、何も変えずに止まります。
+`install` は `agy mcp add banto ...` を実行し、小さなプラグインを `~/.gemini/config/plugins/banto/` に書きます。Windows では `cmd` を通し、macOS では `/bin/sh` を通します（プラグインの `scripts/hook.sh` を実行します）。どちらも banto の実行ファイルを名指しせず、banto が起動した agy の環境に、それらが呼ぶ変数がなければ何もしません。これを実行するまでは、agy のセッションを Director にしようとしても、`banto agy install` を示す一文で断られます。この 2 つのコマンドが、banto が `~/.gemini` の下に行う唯一の書き込みです。そこに `banto` のエントリやプラグインのフォルダがあって、それが banto のものでないときは、何も変えずに止まります。
 
 実行する前に知っておくこと:
 
@@ -85,7 +85,7 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
-banto agy install        # Windows: set agy up as a Director; also `uninstall` and `check`
+banto agy install        # Windows, macOS: set agy up as a Director; also `uninstall` and `check`
 ```
 
 スクリプトやエージェントがセッションをアーカイブするときは、`banto list --json` で一覧を読み、`jq` か `ConvertFrom-Json` で自分で絞り込み、ids を `banto archive -` に渡します。`archive` と `unarchive` はどちらも JSON を 1 行で出力します。その `changed` の ids を逆のコマンドに渡せば、呼び出しを取り消せます。`banto --help` には、そのバイナリをビルドした OS のシェルの例（Windows は PowerShell、それ以外は bash と `jq`）があり、JSON の形、終了コード、各コマンドが拒否する条件は `banto list --help`、`banto archive --help`、`banto unarchive --help` にそれぞれ載っています。実行中の UI は、次に一覧を再読み込みしたときに変更を表示します。
@@ -267,7 +267,7 @@ db_path = "..."                        # 上書き（任意）。空にすると
 data_dir = "D:/banto-data"
 
 # "all"（既定）| "claude"、"codex"、"agy" のカンマ区切りの一覧: banto が索引するプロダクト。
-# agy は Windows と macOS で一覧に載り、Brigade では Director（Windows のみ）にだけなれます。
+# agy は Windows と macOS で一覧に載り、Brigade では Director（Windows と macOS）にだけなれます。
 # worker_agent、goinkyo_agent、planner_agent、プロファイルの agent は agy を受け付けません。
 agents = "all"
 

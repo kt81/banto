@@ -396,7 +396,8 @@ does): not the UI, `_mcp`, `_hook`, `_agy_hook`, `_agy_mcp`,
 `banto agy check`, `list`, `archive` or `unarchive` (`check` and the Brigade's
 own question whether agy is set up only read: `read_facts`). What banto itself
 writes or removes is `config/plugins/banto/` (`install` writes `hooks.json` and
-`scripts/hook.cmd`, then `plugin.json` through a temporary file renamed into
+`scripts/hook.cmd` on Windows or `scripts/hook.sh` on macOS (no execute bit; the hook
+runs as `/bin/sh scripts/hook.sh`), then `plugin.json` through a temporary file renamed into
 place, so that a stop halfway leaves a directory without the manifest that says
 it is banto's; `uninstall` removes the directory, and `config/plugins/` after it
 if that left it empty) and, on `uninstall`, the two directories agy makes for

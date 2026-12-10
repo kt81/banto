@@ -39,7 +39,7 @@ agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows and macOS, 
 the conversation index agy keeps under `~/.gemini`. Its conversations are listed and
 resumed like the other two, and a new one can be started from the new-session dialog
 (which offers only the products `agents` enables). In a Brigade it can be the Director
-and nothing else, on Windows only, once you have set it up
+and nothing else, on Windows and macOS, once you have set it up
 ([agy as a Director](#agy-as-a-director-alpha)); what was measured, and what was not,
 is in [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)
 (Windows) and [on macOS](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md).
@@ -128,7 +128,7 @@ trusted.
 
 ### agy as a Director (alpha)
 
-Windows only. An agy session can be a Brigade's **Director** and nothing else:
+Windows and macOS only. An agy session can be a Brigade's **Director** and nothing else:
 `worker_agent`, `goinkyo_agent`, `planner_agent` and a profile's `agent` do not take
 `agy`. agy reads MCP servers and hooks from its own home, so banto's side is put there
 once, by you:
@@ -140,8 +140,10 @@ banto agy uninstall
 ```
 
 `install` runs `agy mcp add banto ...` and writes a small plugin into
-`~/.gemini/config/plugins/banto/`. Neither names banto's executable: both do nothing
-unless the environment of an agy that banto started carries the variables they call.
+`~/.gemini/config/plugins/banto/`. On Windows they go through `cmd`; on macOS through
+`/bin/sh`, which runs the plugin's `scripts/hook.sh`. Neither names banto's executable:
+both do nothing unless the environment of an agy that banto started carries the
+variables they call.
 Until it has run, making an agy session a Director is refused with a sentence that names
 `banto agy install`. These two commands are the only writes banto makes under `~/.gemini`.
 They stop without changing anything when a `banto` entry or plugin folder is there and
@@ -193,7 +195,7 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
-banto agy install        # Windows: set agy up as a Director; also `uninstall` and `check`
+banto agy install        # Windows, macOS: set agy up as a Director; also `uninstall` and `check`
 ```
 
 A script or an agent archives sessions by reading `banto list --json`, narrowing the
@@ -537,7 +539,7 @@ data_dir = "D:/banto-data"
 
 # "all" (default) | a comma-separated list of "claude", "codex" and "agy": which products
 # banto indexes. agy is listed on Windows and macOS, and can be a Brigade's Director
-# (Windows only), never anything else: worker_agent, goinkyo_agent, planner_agent and a
+# (Windows and macOS), never anything else: worker_agent, goinkyo_agent, planner_agent and a
 # profile's agent do not take it.
 agents = "all"
 
