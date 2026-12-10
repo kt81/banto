@@ -1,24 +1,33 @@
 //! Whether agy has a conversation open, read from its presence file
-//! (`docs/requirements/agy-data-sources-observed-2026-12-08.md`).
+//! (`docs/requirements/agy-data-sources-observed-2026-12-08.md` for Windows,
+//! `docs/requirements/agy-data-sources-observed-macos-2026-12-10.md` for macOS).
 //!
 //! agy holds `presence/<conversation id>.lock` open for as long as it has that
-//! conversation, with a byte-range lock on the first byte. Reading that byte
-//! from another handle fails with `ERROR_LOCK_VIOLATION` (33) while agy holds
-//! it and succeeds, with zero bytes, when it does not.
+//! conversation, with a lock. On Windows it is a byte-range lock on the first
+//! byte: reading that byte from another handle fails with
+//! `ERROR_LOCK_VIOLATION` (33) while agy holds it and succeeds, with zero bytes,
+//! when it does not. On macOS it is a lock on the whole file that
+//! `fcntl(F_GETLK)` reports with a pid of -1, which is how `flock(2)` and
+//! open-file-description locks look and a POSIX `fcntl` lock does not (measured
+//! on agy 1.5.28, Darwin 27.2.0). Which of the two it is cannot be told from
+//! outside, and the probe does not need to know.
 //!
-//! The probe takes **no lock of its own and opens without restricting anyone**:
-//! it asks for full sharing (read, write, delete) and reads one byte. A probe
-//! that held the file, or a lock, even for an instant could make a launching
-//! agy fail to take its own lock, and agy then runs without one for the rest of
-//! its life. That is why this is not a `LockFileEx` attempt, and why it is
-//! `ReadFile` rather than a try-lock.
+//! The probe takes **no lock of its own and opens without restricting anyone**.
+//! On Windows it asks for full sharing (read, write, delete) and reads one byte;
+//! on macOS it opens the file read-only and asks `F_GETLK` whether a write lock
+//! over the whole file would be blocked. A probe that held the file, or a lock,
+//! even for an instant could make a launching agy fail to take its own lock, and
+//! agy then runs without one for the rest of its life. That is why neither is a
+//! try-lock (`LockFileEx`, `flock(LOCK_NB)`, `F_SETLK`): on Windows a reader that
+//! took a shared lock made agy warn and take none; on macOS only `F_GETLK` was run
+//! across launches, so a try-lock there is untested and kept out.
 //!
 //! The answer leans the way [`crate::codex_liveness`] does and for the same
 //! reason (invariant 4 refuses a resume only on a positive "open"): anything the
 //! probe cannot decide is [`PresenceReading::Undeterminable`], and
 //! [`PresenceReading::is_open`] is false for it.
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 use std::io;
 use std::path::Path;
 
@@ -57,10 +66,12 @@ pub trait PresenceProbe {
 }
 
 /// The probe against the real file. On Windows it opens with full sharing and
-/// reads one byte. Elsewhere it reads nothing and answers
-/// [`PresenceReading::Undeterminable`]: agy's range lock is not observable
-/// through a plain read there (not measured), and a plain read would answer
-/// `NotOpen` for a conversation that is open.
+/// reads one byte; on macOS it asks `fcntl(F_GETLK)` about the whole file.
+/// Elsewhere it reads nothing and answers [`PresenceReading::Undeterminable`]:
+/// agy's lock is not measured there, and a plain read would answer `NotOpen` for
+/// a conversation that is open. It is not `cfg(unix)`: on Linux `F_GETLK` does
+/// not report an `flock(2)` lock (not measured), so the same code would answer
+/// `NotOpen` for an open conversation, which is worse than not answering.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FileLockPresence;
 
@@ -70,7 +81,11 @@ impl PresenceProbe for FileLockPresence {
         {
             presence_from_read(read_first_byte(lock_path))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            presence_from_blocked(write_lock_is_blocked(lock_path))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = lock_path;
             PresenceReading::Undeterminable
@@ -105,6 +120,53 @@ fn presence_from_read(outcome: io::Result<usize>) -> PresenceReading {
         Err(error) if error.kind() == io::ErrorKind::NotFound => PresenceReading::NotOpen,
         Err(_) => PresenceReading::Undeterminable,
     }
+}
+
+/// The meaning of the answer to "would a write lock over the whole file be
+/// blocked". Kept apart from the `fcntl` call, and from the numbers `l_type` takes
+/// (they differ between operating systems), so it is tested on every platform.
+#[cfg(any(target_os = "macos", test))]
+fn presence_from_blocked(outcome: io::Result<bool>) -> PresenceReading {
+    match outcome {
+        Ok(true) => PresenceReading::Open,
+        Ok(false) => PresenceReading::NotOpen,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => PresenceReading::NotOpen,
+        Err(_) => PresenceReading::Undeterminable,
+    }
+}
+
+/// Open `path` read-only and ask `fcntl(F_GETLK)` whether an exclusive lock over
+/// the whole file (`l_start` 0, `l_len` 0) would be blocked by a lock somebody
+/// holds. Takes no lock. `true` for any holder, which is all the caller needs:
+/// the pid of a `flock(2)` or open-file-description holder is -1, so who holds it
+/// is not asked.
+///
+/// The whole file and a write lock, because that is the only question that sees
+/// every kind: asked for a read lock, a shared holder is not in the way, and
+/// asked for byte 0 alone, it is not the question a whole-file holder blocks.
+/// agy's lock answered the same to byte 0, 1, 5 and the whole file.
+///
+/// Closing the descriptor here would drop a POSIX lock this process held on the
+/// same file; banto takes none on a presence file.
+#[cfg(target_os = "macos")]
+fn write_lock_is_blocked(path: &Path) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    let file = std::fs::File::open(path)?;
+    let mut query = libc::flock {
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+        l_type: libc::F_WRLCK,
+        l_whence: libc::SEEK_SET as libc::c_short,
+    };
+    // SAFETY: the descriptor is open for the call, and `query` is the plain
+    // struct `F_GETLK` reads and fills in; nothing is retained.
+    let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut query) };
+    if status == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(query.l_type != libc::F_UNLCK)
 }
 
 /// Open `path` and read its first byte. std opens a file with all three sharing
@@ -161,6 +223,26 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_write_lock_decides_the_reading() {
+        assert_eq!(presence_from_blocked(Ok(true)), PresenceReading::Open);
+        assert_eq!(presence_from_blocked(Ok(false)), PresenceReading::NotOpen);
+        assert_eq!(
+            presence_from_blocked(Err(io::Error::from(io::ErrorKind::NotFound))),
+            PresenceReading::NotOpen
+        );
+        // Anything else the call said is not an answer: a permission error, a
+        // failed `fcntl`.
+        assert_eq!(
+            presence_from_blocked(Err(io::Error::from(io::ErrorKind::PermissionDenied))),
+            PresenceReading::Undeterminable
+        );
+        assert_eq!(
+            presence_from_blocked(Err(io::Error::from_raw_os_error(22))),
+            PresenceReading::Undeterminable
+        );
+    }
+
+    #[test]
     fn only_a_positive_reading_is_open() {
         assert!(PresenceReading::Open.is_open());
         assert!(!PresenceReading::NotOpen.is_open());
@@ -198,9 +280,9 @@ mod tests {
         assert!(probe.asked.borrow().is_empty());
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
-    fn off_windows_the_real_probe_does_not_decide() {
+    fn where_agys_lock_is_not_measured_the_real_probe_does_not_decide() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.lock");
         std::fs::write(&path, b"").unwrap();
@@ -208,6 +290,87 @@ mod tests {
             FileLockPresence.read(&path),
             PresenceReading::Undeterminable
         );
+    }
+
+    /// The real probe against a real lock, taken in this process with
+    /// `flock(2)`, which is what agy's lock reports as (a whole-file write lock
+    /// with a pid of -1).
+    ///
+    /// The fixture is `flock`, and `fcntl(F_SETLK)` would be wrong: a POSIX lock is
+    /// per process, so `F_GETLK` never reports this process's own lock back to it,
+    /// and a fixture built that way reads `NotOpen` whatever it holds. `flock` is
+    /// per open file description, so a second descriptor in this process sees it.
+    /// std's `File::lock` is not used: it promises "a lock", not `flock(2)`.
+    #[cfg(target_os = "macos")]
+    mod macos_lock {
+        use super::*;
+        use std::os::fd::AsRawFd;
+
+        fn flock(file: &std::fs::File, operation: libc::c_int) -> bool {
+            // SAFETY: the descriptor is open for the call.
+            unsafe { libc::flock(file.as_raw_fd(), operation) == 0 }
+        }
+
+        #[test]
+        fn a_held_lock_reads_open_and_a_released_one_does_not() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("synthetic.lock");
+            let holder = std::fs::File::create(&path).unwrap();
+            assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
+
+            assert!(flock(&holder, libc::LOCK_EX | libc::LOCK_NB));
+            assert_eq!(FileLockPresence.read(&path), PresenceReading::Open);
+            // Asking again changes nothing: the probe holds nothing it would have
+            // to give back.
+            assert_eq!(FileLockPresence.read(&path), PresenceReading::Open);
+
+            assert!(flock(&holder, libc::LOCK_UN));
+            assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
+        }
+
+        #[test]
+        fn a_lock_whose_holder_closed_reads_not_open() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("synthetic.lock");
+            let holder = std::fs::File::create(&path).unwrap();
+            assert!(flock(&holder, libc::LOCK_EX | libc::LOCK_NB));
+            assert_eq!(FileLockPresence.read(&path), PresenceReading::Open);
+
+            drop(holder);
+            assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
+        }
+
+        #[test]
+        fn a_shared_lock_reads_open_too() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("synthetic.lock");
+            let holder = std::fs::File::create(&path).unwrap();
+            assert!(flock(&holder, libc::LOCK_SH | libc::LOCK_NB));
+            // A read-lock question would call this free; the write-lock one does not.
+            assert_eq!(FileLockPresence.read(&path), PresenceReading::Open);
+        }
+
+        #[test]
+        fn the_probe_leaves_nothing_held_behind() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("synthetic.lock");
+            let file = std::fs::File::create(&path).unwrap();
+            assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
+            // A lock taken, on a new descriptor, after the probe succeeds at once,
+            // as agy's would.
+            let later = std::fs::File::open(&path).unwrap();
+            assert!(flock(&later, libc::LOCK_EX | libc::LOCK_NB));
+            drop(file);
+        }
+
+        #[test]
+        fn a_missing_file_is_not_open() {
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(
+                FileLockPresence.read(&dir.path().join("absent.lock")),
+                PresenceReading::NotOpen
+            );
+        }
     }
 
     /// The real probe against a real range lock, taken the way agy takes its
