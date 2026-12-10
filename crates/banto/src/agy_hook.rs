@@ -208,9 +208,14 @@ pub(crate) fn fire(
         return json!({});
     }
     // The model is being called, so no `Stop` of this member is waiting any more:
-    // moving the generation ends a waiter this call did not wait for, which is one
-    // of an agy that was interrupted and whose hook process outlived the turn
-    // (measured: it orphans, and is cleaned up only after agy exits).
+    // moving the generation ends a waiter this call did not wait for. That is one
+    // of an agy that was interrupted and whose hook process outlived the turn: on
+    // Windows an Esc or a `timeout` leaves the waiter running until agy exits. On
+    // macOS the same two kill the hook's whole process group with SIGKILL (no trap
+    // runs), so the waiter is gone and what stays is the armed mark; only a
+    // `kill -9` of agy leaves a live orphan there
+    // (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`, "A Stop
+    // hook that waits"). Either way this is what ends the mark.
     if outcome.end_hold {
         let _ = store.end_hold(brigade_id, token);
     }

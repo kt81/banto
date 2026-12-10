@@ -18,10 +18,14 @@
 //!
 //! Two products speak it to banto: Codex and agy (`app=antigravity`). The parser
 //! does not look at `app`; which panes are believed is the engine's decision
-//! (`EmporiumState::pane_report`). agy was seen to send `idle`, `working` and
-//! `done`, and never `blocked` or `error`
+//! (`EmporiumState::pane_report`). On Windows agy was seen to send `idle`,
+//! `working` and `done`, and never `blocked` or `error`
 //! (`docs/requirements/agy-data-sources-observed-2026-12-08.md`, "What a pane
-//! reports").
+//! reports"). On macOS it also sends `blocked`: with `kind=auth` at every start (at
+//! +0.14 to +0.47 s, then `idle` about 0.05 s later) and with `kind=permission` when
+//! its approval screen shows; `error` was not seen
+//! (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`, "What the
+//! pane reports").
 //!
 //! What the mapping to idle and not idle relies on: `done` and `error` are what
 //! Codex leaves after a turn, and it reverts them to `idle` only when the operator

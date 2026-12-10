@@ -402,6 +402,11 @@ place, so that a stop halfway leaves a directory without the manifest that says
 it is banto's; `uninstall` removes the directory, and `config/plugins/` after it
 if that left it empty) and, on `uninstall`, the two directories agy makes for
 banto's names, `antigravity-cli/mcp/banto/` and `antigravity-cli/plugin_data/banto`.
+agy writes the first itself (a copy of each lazy tool's description, `<tool>.json`, which
+`agy mcp remove` does not delete; seen on Windows 1.5.27 and on macOS 1.5.28) and the second appeared on macOS after a
+plugin's hooks had run, and was no longer there at the end of that measurement (when it
+went and what removed it were not looked at), so `uninstall` may find either one gone and
+reports only what it removed (`remove_made_by_agy`).
 It never writes `config/mcp_config.json`, which the Antigravity IDE shares and
 agy formats itself: the entry is added and removed by running `agy mcp add banto
 ...` and `agy mcp remove banto`, and `uninstall` leaves the file as agy leaves

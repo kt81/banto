@@ -3,14 +3,14 @@
 What the Antigravity CLI (`agy`) keeps on disk and does around a conversation on
 macOS, as far as it was measured, set beside the Windows measurements in
 `agy-data-sources-observed-2026-12-08.md`. Everything here was observed on one
-machine on one evening: agy 1.5.28 on Apple silicon (Darwin 27.2.0), driven in a
+machine on one day: agy 1.5.28 on Apple silicon (Darwin 27.2.0), driven in a
 PTY by `crates/banto/examples/ptydrv`, with the default model and a `~/.gemini`
 created that same day. Counts are given where they matter; most facts rest on
 one to a dozen runs and say so. Nothing here was measured on Linux, on Windows
-with this agy version, with a signed-in paid plan, or with an agy other than
-1.5.28. Only these questions were asked (where things are, the index,
-presence, watching); how an MCP server, a hook or a plugin behaves on macOS is
-not in this file.
+with this agy version, or with an agy other than 1.5.28. The first four sections
+(where things are, the index, presence, watching) are the first stage; "Hooks, an
+MCP server and a Stop that waits" is the second, and says under which plan each
+was run.
 
 "Verified" below means seen in a run on that machine. "Not measured" means no run
 looked. A sentence that says "reads as" or "should" is an inference and is marked.
@@ -21,7 +21,7 @@ conversation and 19 resumes) and 5 resumes in a second pass (two for the file
 watch, three for the `kill -9` read). **One** input called the model (a one-word
 reply, in the new conversation). A resume with no input does not call the model.
 The machine's `~/.gemini` held one conversation that already existed (no steps)
-and the one the measurement made.
+and the one the measurement made. The second stage's counts are in its own section.
 
 ## Where things are
 
@@ -303,6 +303,199 @@ macOS shares. Decided on 2026-12-10.
 - **Windows has no such tick.** A kill was not measured there, and an exit there always
   wrote the index.
 
+## Hooks, an MCP server and a Stop that waits (second stage)
+
+Measured on 2026-12-10 on the same machine, with the same driver, under agy 1.5.28.
+Every plugin, hook script and MCP server was a stand-in made for the measurement
+(a Python waiter, a probe server that answers `initialize` and one tool); no
+banto binary was run against agy. "Verified" means seen in a run; a sentence that
+says "reads as" is an inference. No conversation content, account name or email
+is recorded here, and conversation ids are cut to their first 8 characters.
+
+**Which plan.** The first stage (20 launches, one model input) has no record of the
+banner's plan label in its report, so this file cannot say which plan it ran
+under; the second stage's report cites a note that it was a free account, which is
+second-hand and not an observation of the banner. **All 15 model inputs of the
+second stage ran under a paid plan**: the banner showed a paid-plan label on every
+launch of it, from the first. (The cap on inputs was lifted during the long-wait run,
+after the account became a paid one; the runs after it stayed at the planned 15.) No `503` was seen in the second stage, so what agy does on a `503` is
+known from the Windows file only, and from neither plan here. The model was the
+default throughout (the status line read `auto · Gemini 4 Hydrogen · low`); `/model`
+was never used.
+
+**Inputs.** 15 model inputs, counted from the driver's own input log (`/mcp` and
+`/exit` are not counted), no retry and no typo: 4 in the hook and MCP shape runs, 2
+in the resume run, 2 in the long wait, 1 and 1 in the two Esc runs, 1 in the
+timeout run, 2 in the pane-close run, 1 in the `kill -9` run and 1 in the control
+that shows the approval screen.
+
+### MCP registration
+
+- **The command is `agy mcp add [flags] <name> <command> [args...]`, flags before the
+  name.** `--` is not needed for a command that starts `/bin/sh -c '…'`: it is
+  accepted without it and stored identically, and with it `--` is accepted and not
+  stored. The entry is stored as `command` plus an `args` array.
+- **agy expands nothing.** Not when the server is added (a variable set in the
+  `add` environment is stored as the literal `$NAME`) and not when it starts: a
+  command `"$VAR"` ended as `✗ "$VAR" is not installed or not on PATH`, and an
+  argument `$VAR` arrives as the literal text. A command given as one string with
+  spaces (`"a b c"`) is run as one file name (`fork/exec …: no such file`): agy
+  starts no shell of its own.
+- **The shape that works** is `/bin/sh -c 'if [ -n "${VAR-}" ]; then exec "$VAR"
+  _agy_mcp; fi'`, with the path to the program in an environment variable agy
+  inherits. It ran with a plain path and with a path containing a space, `$`, a
+  backtick, `'` and `"`. With the variable unset `/mcp` shows `✗ … connection
+  closed: calling "initialize": EOF` and nothing crashes; with it pointing at a file
+  that is not there it shows `✗ … /bin/sh: <path>: …`. The `sh` is replaced by the
+  program (`exec`), so the server's parent is agy.
+- **The server's process.** Parent agy; its process group is agy's own; its working
+  directory is the workspace's real path; the variables of the environment pass.
+  It was started about 3 s after agy started, and **started again when `/mcp` was
+  opened** (the old one saw its stdin close).
+
+### Hooks
+
+- **A hook command is run through `sh -c`**, from the plugin's folder
+  (`~/.gemini/config/plugins/<name>`), not from the workspace (the workspace is in
+  the hook's stdin: `cwd` and `workspacePaths`). All of these ran:
+  `scripts/hook.sh`, `./scripts/hook.sh`, an absolute path, `sh scripts/hook.sh` and
+  `/bin/sh scripts/hook.sh` (the first run was nine plugin variants of three firings
+  each).
+- **The execute bit.** A bare `scripts/hook.sh` needs it: mode 0755 without a shebang
+  ran; mode 0644 with a shebang and mode 0644 without one both failed with
+  `sh: scripts/hook.sh: Permission denied`, exit 126, and the hook did not run. A
+  shebang is not needed (`sh -c` reads the file). `sh scripts/hook.sh` and
+  `/bin/sh scripts/hook.sh` need neither (mode 0644, no shebang, ran).
+- **A hook that fails shows nothing on the screen**; the turn goes on. The record is
+  `~/.gemini/antigravity-cli/log/cli-*.log` (`command_hook_executor.go` with the
+  stderr, and `provider.go` with `… failed … exit status 126`). Output of `{}` is
+  accepted as no decision, and a failing stand-in falls through harmlessly.
+- **Events and stdin.** `PreInvocation` (11 keys in stdin) once per model call, so
+  twice in a turn that calls a tool; `Stop` (the 14 keys of the Windows file);
+  `SessionStart` (9 keys) only in a **new** conversation, together with its first
+  `PreInvocation`, at the first user input and not at launch. Hooks of one event run
+  one after another (about 0.1 to 0.3 s each). Key names only were recorded.
+- **The hook's process.** Its parent is agy. It is **its own process group leader**
+  (group id equal to its pid), unlike the MCP server. Its stdin and stdout are pipes.
+  Its environment is agy's (every variable passes) plus `ANTIGRAVITY_CONVERSATION_ID`.
+  Arguments with quotes arrive with the quotes removed by the shell and nothing
+  expanded.
+- **After a resume** (`--conversation <id>`): no hook fired in 20 s before any input and
+  `SessionStart` did not fire on the resume; after the first input both `PreInvocation`
+  and `Stop` arrived, with the same conversation id. The resumed screen showed the
+  earlier exchange. So a resumed pane that has taken no input gives no hook signal.
+  (A new conversation has no presence lock until its first input, as in the first
+  stage.)
+
+### `--settings`
+
+- `agy --settings '{"permissions":{"allow":["mcp(<server>/*)"]}}'` started with **no
+  approval screen**; the status line read "Auto mode: edits & safe commands
+  auto-approved", and an MCP tool call ran unattended.
+- Without it (one input) agy showed a per-call screen, "Allow calling this tool?",
+  with six choices (yes; yes, always in this conversation; yes, always, persisted to
+  `settings.json`; and the three "no"), and reported `blocked` with
+  `kind=permission`. It was cancelled with Esc; nothing was persisted (agy's
+  `config:*` files were identical by hash).
+
+### A Stop hook that waits
+
+The waiter was `agy → sh → a Python waiter → sleep`, with the hook and the `sleep` in
+the `sh`'s process group and the MCP server in agy's. `timeout` in `hooks.json` was
+86400 unless a row says otherwise.
+
+- **A long wait is not cut.** 330.0 s with a beat every 30 s, and it ended only when
+  released.
+- **What is typed is queued.** The screen showed `▸ <text> (alt+m to send immediately)`
+  and "Press up to edit queued messages". No `PreInvocation` came while the hook ran,
+  and right after the release the line ran as a new turn (one model input).
+- **Esc during the wait killed the whole process group of the hook with `SIGKILL`**: the
+  `sh`, the waiter, the `sleep`, and a subshell in the same group that had traps for
+  HUP INT QUIT ABRT USR1 USR2 PIPE ALRM TERM were all gone within 2 s, and **no trap
+  line was written, no handler ran**. The MCP server was untouched. agy's log:
+  `Cancelling in-progress response … CancelCascadeInvocation …
+  (killBackgroundTasks=false)`. (Two runs.) A waiter that is to clear its own mark
+  on a signal cannot do so.
+- **The `timeout` running out** (set to 25 s) did the same: by 28 s the `sh`, the
+  child in its group and the `sleep` were gone, no trap line, and the turn ended
+  normally.
+- **Closing the pane in the middle of a wait:** agy exited 0 within about 1.9 s, its
+  presence lock was free at +1.1 s, and the `sh`, the waiter and the MCP server were
+  gone within 1 to 3 s with no handler trace. A resume of the same conversation
+  afterwards worked, and its first input gave `PreInvocation` and `Stop`.
+- **`kill -9` of agy in the middle of a wait:** the presence lock was free at +1.0 s
+  with no holder. The MCP server died with agy within 1 s, but **the hook's group
+  survived as an orphan** (its `sh` with parent 1, the waiter, the `sleep`), kept
+  running and finished its 90 s wait on its own; its later write to stdout got
+  `BrokenPipe`.
+- **Who holds the presence lock while a hook waits:** `F_GETLK` reported a whole-file
+  write lock (`type 3 (write), start 0, len 0, pid -1`) and `lsof` showed **agy
+  alone** holding the file open: not the hook, not its children, not the MCP
+  server. So after a `kill -9` the lock is free at once although the children live.
+- **A hold mark file** the waiter wrote stayed after Esc, the pane close and
+  `kill -9` (nothing could remove it). The presence lock, not a mark, said agy was gone.
+- **Windows differs:** the Windows file records that after Esc and after a `timeout` the
+  waiter's process was left running (42 minutes after an Esc, 180 s after a
+  timeout). On macOS the same two were killed with the group. The kill of agy was
+  not measured on Windows.
+- **Not tested:** a hook that moves a child out of its group (`setsid`) or a
+  double-forked daemon, so whether such a child survives the kill is not known; and
+  the default `timeout` when `hooks.json` gives none (every run set one).
+
+### What the pane reports (OSC 7501)
+
+Read from the raw output of the runs above, with `AGY_CLI_OSC7501=on` and
+`AGY_CLI_OSC7501_MESSAGES=brief` (no input of its own).
+
+- agy did **not** send the `?` query in that case; it sent reports. In every run:
+  `blocked` with `kind=auth` at +0.14 to +0.47 s after launch (the `msg` base64, 24
+  bytes), then `idle` about 0.05 s later. Then `working` at an input, `done` (with a
+  `msg`, 20 bytes) when the turn ends, `blocked` with `kind=permission` when the
+  approval screen shows, and `idle` twice a few seconds later.
+- **During the 330 s wait there was no report**: the state stayed `working` until `done`,
+  after the release. On Esc in the wait, `done` came at the Esc instant and `idle`
+  later. On closing the pane, `idle` at the hang-up instant.
+- Control with neither variable and no plugin or MCP server (`--no-defaults`, 0
+  inputs): agy wrote `ESC ] 7501 ; ?` at +0.144 s and nothing else, so the query is
+  how it asks whether to report.
+- Why `blocked kind=auth` comes first at every start is not known. agy's log says
+  `Not reloading plugin MCP servers: cannot get the signed-in user: … not logged into
+  Antigravity`, although model calls worked. Whether it changes when logged out was
+  not tried.
+- The Windows file says agy was seen to send `idle`, `working` and `done` and never
+  `blocked`. On macOS `blocked` was seen, with both kinds above.
+
+### `~/.gemini` before and after
+
+A snapshot (name, size, mtime and sha256 of every file under `config/`; the top
+level of `antigravity-cli` with sha256 for non-database files; one level down names
+and sizes; no file named for authentication was opened) before the second stage and
+after it.
+
+- **`config/`:** only `mcp_config.json` differed, in bytes only: 0 B to 23 B
+  (`{"mcpServers": {}}`), and the same by meaning (no servers). `config/plugins/`
+  did not exist before; the measurement made it, removed every plugin it placed, and
+  then the directory. No file under `config/` carries the key `trustedWorkspaces`
+  (a `grep` count of 0, none changed): it did not grow there; whether it lives
+  elsewhere under `~/.gemini` was not searched.
+- **agy's own writing:** 12 new conversations (`conversations/<id>.db`, `brain/`,
+  `annotations/`, an empty `presence/<id>.lock`), and growth in `history.jsonl`,
+  `jetbox_summaries_proto.pb`, `cache/conversation_metadata.json` and
+  `conversation_summaries.db`. agy **removed**, itself and at its start, the first
+  stage's `crashes/crash_<pid>_*.log`, the `-shm` and `-wal` of a conversation and of
+  `conversation_summaries.db`, and 31 old `log/cli-*.log` (54 new ones were made).
+- **What agy left that is not its working state:** after `agy mcp remove`, a copy of
+  the tool's description stayed at `antigravity-cli/mcp/<server>/<tool>.json` (114
+  bytes each, three servers; the model listed one in a turn as an explored file).
+  Empty `antigravity-cli/plugin_data/<plugin>` directories appeared after the first
+  hook runs and were not there at the end (`plugin_data/` was empty); when they went,
+  and what removed them, was not looked at. The measurement then deleted the three
+  copies with their directories and the two parent directories, which were empty
+  by then (approved), after confirming that agy
+  was not running and that neither `mcp/` nor `plugin_data/` had existed in the
+  first snapshot; nothing else was deleted. `banto agy uninstall` removes the first
+  kind for banto's own name (`docs/DISCIPLINE.md`, Appendix A).
+
 ## Not measured
 
 - **`F_GETLK` called from Rust against a real agy.** The reading above is
@@ -335,6 +528,11 @@ macOS shares. Decided on 2026-12-10.
   `nesting_depth`, and `status` of a running conversation (none looked at).
 - A network volume or a home directory shared between users, and a second macOS
   user running agy.
-- MCP servers, hooks, plugins, `--settings`, the `agents` setting and the
-  Brigade's Director on macOS.
-- Any agy version but 1.5.28, a paid plan, and Intel Macs.
+- The `agents` setting, and banto's own `_agy_hook` and `_agy_mcp` against a real agy
+  on macOS (the second stage used stand-ins), so a Brigade's Director as a whole.
+- Several lines queued during a wait (their order) and `alt+m`; a hook command with a
+  shell operator (`&&`, a redirection); a shebang naming an interpreter that is not
+  there.
+- A `503`, and anything that differs between a free and a paid plan: the first
+  stage's plan is not recorded and the second stage ran under a paid one throughout.
+- Any agy version but 1.5.28, a Windows run of the second stage, and Intel Macs.

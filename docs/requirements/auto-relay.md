@@ -43,8 +43,11 @@ Brigade is closing, when the Director's pane exits, and when the operator's Ente
 forwarded to the armed pane (a plain Enter submits; Shift+Enter and other keys do not).
 The last resort is the waiter's own deadline, measured on a clock from the hook's start
 and set a minute short of the Stop hook's `timeout` in the plugin (`STOP_TIMEOUT_SECS`); there is no check on the parent
-process and no detection of Esc, because an Esc leaves the hook child orphaned until agy
-exits and the generation rules make it harmless. After any end (deadline, Esc, the cap of
+process and no detection of Esc, because the generation rules make what an Esc leaves
+harmless. On Windows an Esc (and a `timeout`) leaves the hook child running until agy
+exits; on macOS both kill the hook's whole process group with SIGKILL (no trap runs), so
+no waiter is left and the armed mark is, and a `kill -9` of agy leaves a live orphan
+(`agy-data-sources-observed-macos-2026-12-10.md`, "A Stop hook that waits"). After any end (deadline, Esc, the cap of
 10, manual relay) the Director falls back to the notice above. A stale armed mark left by
 a crash is cleared when the Director's pane is next spawned.
 
