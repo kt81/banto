@@ -613,6 +613,21 @@ mod tests {
             ("file:///C:/Users/テスト", Some("C:/Users/テスト")),
             ("file:///C:/with%20space/a%23b", Some("C:/with space/a#b")),
             ("file:///home/synthetic/work", Some("/home/synthetic/work")),
+            // The Mac form agy 1.5.28 wrote for a folder with a space and
+            // Japanese in its name under the temporary directory: the real path
+            // (`/private/var`), a space as `%20`, UTF-8 in upper-case hex, `/` as is.
+            (
+                "file:///private/var/folders/xx/yyyy/T/agy%20mac%20%E8%A8%88%E6%B8%AC/ws1",
+                Some("/private/var/folders/xx/yyyy/T/agy mac 計測/ws1"),
+            ),
+            // A kana with a voiced-sound mark, in the composed form (`ガ`) and in the
+            // decomposed one (`カ` and a combining mark). The decoding keeps them
+            // apart: whether two spellings are one folder is for the caller.
+            ("file:///tmp/%E3%82%AC", Some("/tmp/\u{30AC}")),
+            (
+                "file:///tmp/%E3%82%AB%E3%82%99",
+                Some("/tmp/\u{30AB}\u{3099}"),
+            ),
             ("file://localhost/home/synthetic", Some("/home/synthetic")),
             ("file:///", Some("/")),
             ("file:///Cx/dir", Some("/Cx/dir")),

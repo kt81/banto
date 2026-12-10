@@ -23,9 +23,10 @@ thiserror = "2.0.19"
 toml = "0.9.8"
 
 [target.'cfg(unix)'.dependencies]
-# Only for `killpg(SIGHUP)` in `pty::Hangup` — a Unix pty hangs up when the
-# *last* fd on its master closes, which dropping banto's own copies cannot
-# guarantee (see that trait's doc).
+# `killpg` in `pty::Hangup` — a Unix pty hangs up when the *last* fd on its
+# master closes, which dropping banto's own copies cannot guarantee (see that
+# trait's doc); `proc_pidinfo` in `status::probe` (macOS); and `fcntl(F_GETLK)`
+# in `agy_presence` (macOS).
 libc = "0.2.186"
 
 [target.'cfg(windows)'.dependencies]

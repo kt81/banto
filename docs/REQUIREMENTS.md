@@ -104,6 +104,7 @@ What it does not hold
 - [Data sources (measured 2026-07-19, Claude Code 2.1.215)](requirements/data-sources-measured-2026-07-19-claude-code-2-1-215.md): Where Claude Code keeps sessions, titles and live state on disk, what each file means, and how banto reads and identifies them.
 - [Codex data sources (observed 2026-07-26, this machine's installed Codex CLI)](requirements/codex-data-sources-observed-2026-07-26.md): Where Codex keeps threads, rollouts and live state, how banto discovers and watches them, and what the pane's own report (OSC 7501) says.
 - [agy data sources (observed 2026-12-08 and 2026-12-09, agy 1.5.26 and 1.5.27, Windows 11)](requirements/agy-data-sources-observed-2026-12-08.md): Where the Antigravity CLI keeps its conversation index and presence locks, how each can be read without changing agy, how a conversation is resumed or started, when an MCP server is declared, how a hook that waits and the input typed meanwhile behave, and what was not measured.
+- [agy data sources on macOS (observed 2026-12-10, agy 1.5.28, Darwin 27.2.0, Apple silicon)](requirements/agy-data-sources-observed-macos-2026-12-10.md): The macOS side of the same questions, stage 1 only: where agy keeps its files, how its index sidecars come and go (they do not follow "agy is running"), which read of the index wrote under `~/.gemini`, what the presence lock is and how `F_GETLK` reads it, how a file watch sees agy start, exit and be killed, and what was not measured.
 
 ### How it is built
 
