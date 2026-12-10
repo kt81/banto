@@ -48,7 +48,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::SessionKey;
-use crate::program_state::ReportedState;
+use crate::program_state::{BlockedKind, ReportedState};
 
 /// One conversation of agy's index, as the shell saw it in the folder of at
 /// least one pane waiting to be bound. Every row there is sent, the ones the list
@@ -79,11 +79,20 @@ enum Phase {
 /// that carried the whole of a short turn ends on `done`, and the `working` in it
 /// would be missed. `idle` is what agy says before any prompt, and an error says
 /// nothing of one.
+///
+/// Nor `blocked` for `kind=auth`: on macOS agy 1.5.28 sends it at every start, 0.14
+/// to 0.47 s after launch and before any prompt, and `idle` about 0.05 s after
+/// (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`, "What the
+/// pane reports"). Counted, it would fix a pane's `known` at its start and not at
+/// its first prompt, which is the protection of rule 1 above. `permission` and
+/// `question` are asked of a turn that is running, and a `blocked` that names no
+/// kind is as it was, a prompt.
 pub fn prompt_was_taken(report: ReportedState) -> bool {
-    matches!(
-        report,
-        ReportedState::Working | ReportedState::Blocked(_) | ReportedState::Done
-    )
+    match report {
+        ReportedState::Working | ReportedState::Done => true,
+        ReportedState::Blocked(kind) => kind != Some(BlockedKind::Auth),
+        ReportedState::Idle | ReportedState::Error => false,
+    }
 }
 
 /// What one new agy pane is waiting to find out.
@@ -525,6 +534,19 @@ mod tests {
         assert!(prompt_was_taken(ReportedState::Working));
         assert!(prompt_was_taken(ReportedState::Blocked(None)));
         assert!(prompt_was_taken(ReportedState::Done));
+    }
+
+    #[test]
+    fn a_blocked_report_is_a_prompt_unless_it_is_the_auth_agy_sends_at_every_start() {
+        assert!(prompt_was_taken(ReportedState::Blocked(Some(
+            BlockedKind::Permission
+        ))));
+        assert!(prompt_was_taken(ReportedState::Blocked(Some(
+            BlockedKind::Question
+        ))));
+        assert!(!prompt_was_taken(ReportedState::Blocked(Some(
+            BlockedKind::Auth
+        ))));
     }
 
     #[test]

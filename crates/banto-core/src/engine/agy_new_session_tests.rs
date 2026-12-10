@@ -17,6 +17,11 @@ use super::*;
 
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=antigravity\x07";
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=antigravity\x07";
+/// What agy 1.5.28 on macOS says at every start, 0.14 to 0.47 s after launch, with
+/// `IDLE` about 0.05 s later and no prompt taken.
+const BLOCKED_AUTH: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=auth\x07";
+const BLOCKED_PERMISSION: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=permission\x07";
+const BLOCKED_QUESTION: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=question\x07";
 
 #[allow(clippy::disallowed_methods)]
 fn now() -> Instant {
@@ -409,6 +414,48 @@ fn a_pane_that_is_gone_stops_waiting() {
     // A read that still names it does nothing.
     let cmds = read(&mut state, &mut app, &[&pane], Vec::new(), at);
     assert!(cmds.is_empty());
+}
+
+#[test]
+fn the_auth_agy_reports_at_every_start_on_macos_does_not_fix_the_pane() {
+    let (mut state, mut app, at) = fixture();
+    let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    read(&mut state, &mut app, &[&pane], Vec::new(), at);
+    said(&mut state, &mut app, &pane, BLOCKED_AUTH, at);
+    said(&mut state, &mut app, &pane, IDLE, at);
+    assert!(!state.agy_binders[&pane].is_fixed());
+    // Another agy's conversation that opens in the folder before the operator has
+    // typed is still collected into `known`, and is never this pane's.
+    read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![seen("other", true, &[&pane])],
+        at,
+    );
+    // The first prompt fixes it, and its own row, made after it, is taken.
+    said(&mut state, &mut app, &pane, WORKING, at);
+    assert!(state.agy_binders[&pane].is_fixed());
+    let cmds = read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![seen("other", true, &[&pane]), seen("made", true, &[&pane])],
+        at,
+    );
+    assert_eq!(rekeys(&cmds).len(), 1);
+    assert_eq!(rekeys(&cmds)[0].1, "made");
+}
+
+#[test]
+fn a_permission_or_a_question_asked_of_a_turn_still_fixes_the_pane() {
+    for report in [BLOCKED_PERMISSION, BLOCKED_QUESTION] {
+        let (mut state, mut app, at) = fixture();
+        let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+        read(&mut state, &mut app, &[&pane], Vec::new(), at);
+        said(&mut state, &mut app, &pane, report, at);
+        assert!(state.agy_binders[&pane].is_fixed());
+    }
 }
 
 #[test]
