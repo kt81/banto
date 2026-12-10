@@ -3,9 +3,10 @@
 //!
 //! The decisions are `banto_core::agy_install`; the files and the `agy` process are
 //! `banto_io::agy_install`. This is the order they are used in and the words the
-//! operator reads. `run` takes whether the platform is supported and the agy it
-//! found as arguments, so a test drives every path against a synthetic home and a
-//! fake agy, and the one `cfg!` is at the call in `main`.
+//! operator reads. `run` takes the shell the platform runs agy's commands with (none
+//! where banto starts no agy members) and the agy it found as arguments, so a test
+//! drives every path against a synthetic home and a fake agy, and the one `cfg!` is
+//! at the call in `main`.
 //!
 //! Every refusal is decided before the first change, and a command that stops
 //! halfway can be run again: each step changes only what is not already as wanted.
@@ -17,6 +18,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use banto_core::agy_hook::AgyShell;
 use banto_core::agy_install::{
     Facts, PluginState, Refusal, Registration, mcp_add_command, mcp_remove_command, plan_install,
     plan_uninstall,
@@ -103,21 +105,22 @@ fn is_batch_shim(path: &Path) -> bool {
 pub(crate) struct FilesProbe {
     /// `None` where no home directory is known: nothing is installed in it.
     layout: Option<Layout>,
-    /// This platform starts agy members. The caller passes `cfg!(windows)`.
-    supported: bool,
+    /// The shell this platform runs agy's commands with, or `None` where it starts
+    /// no agy members. The caller passes `agy_shell_here()`.
+    shell: Option<AgyShell>,
 }
 
 impl FilesProbe {
-    pub(crate) fn new(layout: Option<Layout>, supported: bool) -> Self {
-        Self { layout, supported }
+    pub(crate) fn new(layout: Option<Layout>, shell: Option<AgyShell>) -> Self {
+        Self { layout, shell }
     }
 }
 
 impl crate::agy_launch::AgyInstallProbe for FilesProbe {
     fn read(&self) -> banto_core::config::AgyInstall {
         match &self.layout {
-            Some(layout) => read_facts(layout, self.supported, true).install(),
-            None if self.supported => banto_core::config::AgyInstall::NotInstalled,
+            Some(layout) => read_facts(layout, self.shell, true).install(),
+            None if self.shell.is_some() => banto_core::config::AgyInstall::NotInstalled,
             None => banto_core::config::AgyInstall::Unsupported,
         }
     }
@@ -128,7 +131,7 @@ const RESTART_NOTE: &str = "If an agy is running, close it and start it again: w
 
 pub(crate) fn run(
     action: Action,
-    supported: bool,
+    shell: Option<AgyShell>,
     gemini_home: Option<&Path>,
     agy: Option<Agy<'_>>,
 ) -> Report {
@@ -138,23 +141,23 @@ pub(crate) fn run(
         Action::Check => "check",
     };
     // Before anything is read: on another platform there is nothing to look at.
-    if !supported {
+    let Some(shell) = shell else {
         return Report::failed(format!(
             "banto agy {name}: {}\n",
             Refusal::UnsupportedHere.sentence()
         ));
-    }
+    };
     let Some(gemini_home) = gemini_home else {
         return Report::failed(format!(
             "banto agy {name}: banto found no home directory, so it does not know where agy keeps its files\n"
         ));
     };
     let layout = Layout::new(gemini_home);
-    let facts = read_facts(&layout, supported, agy.is_some());
+    let facts = read_facts(&layout, Some(shell), agy.is_some());
     match action {
         Action::Check => check(&layout, &facts, agy.as_ref()),
-        Action::Install => install(&layout, &facts, agy.as_ref()),
-        Action::Uninstall => uninstall(&layout, &facts, agy.as_ref()),
+        Action::Install => install(&layout, shell, &facts, agy.as_ref()),
+        Action::Uninstall => uninstall(&layout, shell, &facts, agy.as_ref()),
     }
 }
 
@@ -171,6 +174,9 @@ fn check(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
         Registration::Banto { disabled: false } => "banto's MCP server is registered".to_string(),
         Registration::Banto { disabled: true } => {
             "banto's MCP server is registered but disabled".into()
+        }
+        Registration::BantoOtherShape => {
+            "banto's MCP server is registered the way banto does on another platform".into()
         }
         Registration::Absent => "no MCP server named banto".into(),
         Registration::Foreign => "an MCP server named banto that is not banto's".into(),
@@ -210,7 +216,7 @@ fn check(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
 // install
 // ---------------------------------------------------------------------------
 
-fn install(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
+fn install(layout: &Layout, shell: AgyShell, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
     let plan = match plan_install(facts) {
         Ok(plan) => plan,
         Err(refusal) => return refused("install", refusal, layout),
@@ -233,10 +239,10 @@ fn install(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
     let mut text = String::new();
     if plan.register {
         let agy = agy.expect("checked above");
-        match agy.runner.run(&mcp_add_command()) {
+        match agy.runner.run(&mcp_add_command(shell)) {
             Ok(said) => text.push_str(&format!(
                 "registered:   agy {}{}\n",
-                mcp_add_command().join(" "),
+                mcp_add_command(shell).join(" "),
                 if said.is_empty() {
                     String::new()
                 } else {
@@ -251,7 +257,7 @@ fn install(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
         }
         // agy is the one that writes the file, so its answer is read back rather
         // than taken on its word.
-        if read_registration(layout) != (Registration::Banto { disabled: false }) {
+        if read_registration(layout, shell) != (Registration::Banto { disabled: false }) {
             return Report::failed(format!(
                 "banto agy install: `agy mcp add` said it succeeded, but {} does not show \
                  banto's entry as banto registers it. Not writing the plugin.\n",
@@ -262,7 +268,7 @@ fn install(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
         text.push_str("registered:   already in place\n");
     }
     if plan.write_plugin {
-        if let Err(error) = write_plugin(layout) {
+        if let Err(error) = write_plugin(layout, shell) {
             return Report::failed(format!(
                 "banto agy install: could not write {}: {error}\nThe registration is in place; run it again.\n",
                 layout.plugin_dir().display()
@@ -288,7 +294,7 @@ fn install(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
 // uninstall
 // ---------------------------------------------------------------------------
 
-fn uninstall(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
+fn uninstall(layout: &Layout, shell: AgyShell, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
     let plan = match plan_uninstall(facts) {
         Ok(plan) => plan,
         Err(refusal) => return refused("uninstall", refusal, layout),
@@ -304,7 +310,7 @@ fn uninstall(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
                 "banto agy uninstall: {error}\nNothing else was removed. Run it again once agy works.\n"
             ));
         }
-        if read_registration(layout) != Registration::Absent {
+        if read_registration(layout, shell) != Registration::Absent {
             return Report::failed(format!(
                 "banto agy uninstall: `agy mcp remove` said it succeeded, but {} still has an \
                  entry named banto. Nothing else was removed.\n",
@@ -409,6 +415,8 @@ fn refused(name: &str, refusal: Refusal, layout: &Layout) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agy_launch::AgyInstallProbe;
+    use banto_core::config::AgyInstall;
     use serde_json::{Value, json};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -550,10 +558,14 @@ mod tests {
     }
 
     fn go(action: Action, gemini: &Path, fake: &FakeAgy) -> Report {
+        go_as(AgyShell::Cmd, action, gemini, fake)
+    }
+
+    fn go_as(shell: AgyShell, action: Action, gemini: &Path, fake: &FakeAgy) -> Report {
         let path = PathBuf::from("agy.exe");
         run(
             action,
-            true,
+            Some(shell),
             Some(gemini),
             Some(Agy {
                 path: &path,
@@ -563,7 +575,7 @@ mod tests {
     }
 
     fn go_without_agy(action: Action, gemini: &Path) -> Report {
-        run(action, true, Some(gemini), None)
+        run(action, Some(AgyShell::Cmd), Some(gemini), None)
     }
 
     #[test]
@@ -805,7 +817,7 @@ mod tests {
         let setup = {
             // Register through a clean copy of the logic: the fake, not agy.
             registered
-                .run(&mcp_add_command())
+                .run(&mcp_add_command(AgyShell::Cmd))
                 .expect("the fake registers");
             snapshot(&gemini)
         };
@@ -874,7 +886,7 @@ mod tests {
     #[test]
     fn uninstall_with_no_registration_needs_no_agy() {
         let (_keep, gemini, layout) = home();
-        write_plugin(&layout).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
         let said = go_without_agy(Action::Uninstall, &gemini);
         assert_eq!(said.code, 0, "{said:?}");
         assert!(!layout.plugin_dir().exists());
@@ -927,7 +939,7 @@ mod tests {
         let path = PathBuf::from(r"C:\npm\agy.CMD");
         let said = run(
             Action::Install,
-            true,
+            Some(AgyShell::Cmd),
             Some(&gemini),
             Some(Agy {
                 path: &path,
@@ -952,7 +964,7 @@ mod tests {
         for action in [Action::Install, Action::Uninstall, Action::Check] {
             let said = run(
                 action,
-                false,
+                None,
                 Some(&gemini),
                 Some(Agy {
                     path: &path,
@@ -960,8 +972,8 @@ mod tests {
                 }),
             );
             assert_eq!(said.code, 1, "{action:?}");
-            assert!(said.stderr.contains("Windows only"), "{said:?}");
-            let said = run(action, true, None, None);
+            assert!(said.stderr.contains("Windows and macOS only"), "{said:?}");
+            let said = run(action, Some(AgyShell::Cmd), None, None);
             assert_eq!(said.code, 1, "{action:?}");
             assert!(said.stderr.contains("no home directory"), "{said:?}");
         }
@@ -975,13 +987,16 @@ mod tests {
         let fake = FakeAgy::new(&layout);
         use banto_core::config::AgyInstall;
         assert_eq!(
-            read_facts(&layout, true, true).install(),
+            read_facts(&layout, Some(AgyShell::Cmd), true).install(),
             AgyInstall::NotInstalled
         );
         go(Action::Install, &gemini, &fake);
-        assert_eq!(read_facts(&layout, true, true).install(), AgyInstall::Ready);
         assert_eq!(
-            read_facts(&layout, false, true).install(),
+            read_facts(&layout, Some(AgyShell::Cmd), true).install(),
+            AgyInstall::Ready
+        );
+        assert_eq!(
+            read_facts(&layout, None, true).install(),
             AgyInstall::Unsupported
         );
     }
@@ -991,7 +1006,7 @@ mod tests {
         use crate::agy_launch::AgyInstallProbe;
         use banto_core::config::AgyInstall;
         let (_keep, gemini, layout) = home();
-        let probe = FilesProbe::new(Some(layout.clone()), true);
+        let probe = FilesProbe::new(Some(layout.clone()), Some(AgyShell::Cmd));
         assert_eq!(probe.read(), AgyInstall::NotInstalled);
         let fake = FakeAgy::new(&layout);
         go(Action::Install, &gemini, &fake);
@@ -999,11 +1014,14 @@ mod tests {
         std::fs::remove_dir_all(layout.plugin_dir()).unwrap();
         assert_eq!(probe.read(), AgyInstall::NotInstalled);
         assert_eq!(
-            FilesProbe::new(Some(layout), false).read(),
+            FilesProbe::new(Some(layout), None).read(),
             AgyInstall::Unsupported
         );
-        assert_eq!(FilesProbe::new(None, true).read(), AgyInstall::NotInstalled);
-        assert_eq!(FilesProbe::new(None, false).read(), AgyInstall::Unsupported);
+        assert_eq!(
+            FilesProbe::new(None, Some(AgyShell::Cmd)).read(),
+            AgyInstall::NotInstalled
+        );
+        assert_eq!(FilesProbe::new(None, None).read(), AgyInstall::Unsupported);
     }
 
     #[test]
@@ -1027,5 +1045,127 @@ mod tests {
             locate(dir.path().join("gone.exe").to_str().unwrap(), None, None),
             None
         );
+    }
+
+    // ---- the `sh` shape ------------------------------------------------------
+
+    #[test]
+    fn install_with_sh_registers_a_bin_sh_c_script_and_writes_the_sh_plugin() {
+        let (_keep, gemini, layout) = home();
+        let fake = FakeAgy::new(&layout);
+
+        let said = go_as(AgyShell::Sh, Action::Install, &gemini, &fake);
+        assert_eq!(said.code, 0, "{said:?}");
+        assert!(
+            said.stdout
+                .contains("registered:   agy mcp add banto /bin/sh -c if [ -n"),
+            "{said:?}"
+        );
+        assert_eq!(
+            fake.calls.borrow().as_slice(),
+            [mcp_add_command(AgyShell::Sh)]
+        );
+        let scripts = layout.plugin_dir().join("scripts");
+        assert_eq!(
+            std::fs::read(scripts.join("hook.sh")).unwrap(),
+            banto_core::agy_hook::HOOK_SH.as_bytes()
+        );
+        assert!(!scripts.join("hook.cmd").exists());
+
+        // What it wrote is what check and a second install call ready and done.
+        let said = go_as(AgyShell::Sh, Action::Check, &gemini, &fake);
+        assert_eq!(said.code, 0, "{said:?}");
+        assert!(said.stdout.contains("Ready:"), "{said:?}");
+        let calls = fake.calls();
+        let said = go_as(AgyShell::Sh, Action::Install, &gemini, &fake);
+        assert!(said.stdout.contains("Nothing changed."), "{said:?}");
+        assert_eq!(fake.calls(), calls);
+
+        let said = go_as(AgyShell::Sh, Action::Uninstall, &gemini, &fake);
+        assert_eq!(said.code, 0, "{said:?}");
+        assert!(!layout.plugin_dir().exists());
+    }
+
+    #[test]
+    fn a_home_set_up_for_the_other_shell_is_registered_again_and_not_refused() {
+        let (_keep, gemini, layout) = home();
+        let fake = FakeAgy::new(&layout);
+        // As a Windows banto left it, on a `~/.gemini` that came here by sync.
+        assert_eq!(go(Action::Install, &gemini, &fake).code, 0);
+
+        let said = go_as(AgyShell::Sh, Action::Check, &gemini, &fake);
+        assert_eq!(said.code, 1, "{said:?}");
+        assert!(
+            said.stdout
+                .contains("the way banto does on another platform"),
+            "{said:?}"
+        );
+        assert!(
+            said.stdout.contains("differs from this banto's"),
+            "{said:?}"
+        );
+
+        let said = go_as(AgyShell::Sh, Action::Install, &gemini, &fake);
+        assert_eq!(said.code, 0, "{said:?}");
+        assert_eq!(
+            fake.calls.borrow().last().unwrap(),
+            &mcp_add_command(AgyShell::Sh)
+        );
+        let said = go_as(AgyShell::Sh, Action::Check, &gemini, &fake);
+        assert_eq!(said.code, 0, "{said:?}");
+        // The Windows script is still there: banto's name, left for its own banto.
+        assert!(
+            layout
+                .plugin_dir()
+                .join("scripts")
+                .join("hook.cmd")
+                .exists()
+        );
+
+        // And the way back.
+        let said = go_as(AgyShell::Cmd, Action::Install, &gemini, &fake);
+        assert_eq!(said.code, 0, "{said:?}");
+        assert_eq!(go(Action::Check, &gemini, &fake).code, 0);
+    }
+
+    #[test]
+    fn uninstall_takes_out_a_registration_made_in_the_other_shape() {
+        let (_keep, gemini, layout) = home();
+        let fake = FakeAgy::new(&layout);
+        assert_eq!(go(Action::Install, &gemini, &fake).code, 0);
+        let said = go_as(AgyShell::Sh, Action::Uninstall, &gemini, &fake);
+        assert_eq!(said.code, 0, "{said:?}");
+        assert!(said.stdout.contains("registration: removed"), "{said:?}");
+        assert!(!layout.plugin_dir().exists());
+    }
+
+    #[test]
+    fn with_no_shell_the_probe_and_the_commands_decline_on_every_os() {
+        let (_keep, gemini, layout) = home();
+        let fake = FakeAgy::new(&layout);
+        assert_eq!(go(Action::Install, &gemini, &fake).code, 0);
+        let before = snapshot(&gemini);
+        let calls = fake.calls();
+        // Whatever is installed, a platform with no shell reads as unsupported.
+        assert_eq!(
+            FilesProbe::new(Some(layout), None).read(),
+            AgyInstall::Unsupported
+        );
+        let path = PathBuf::from("agy");
+        for action in [Action::Install, Action::Uninstall, Action::Check] {
+            let said = run(
+                action,
+                None,
+                Some(&gemini),
+                Some(Agy {
+                    path: &path,
+                    runner: &fake,
+                }),
+            );
+            assert_eq!(said.code, 1, "{action:?}");
+            assert!(said.stderr.contains("Windows and macOS only"), "{said:?}");
+        }
+        assert_eq!(fake.calls(), calls);
+        assert_eq!(snapshot(&gemini), before);
     }
 }

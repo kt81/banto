@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use banto_core::agy_hook::{HOOK_CMD, HOOKS_JSON, MCP_SERVER_NAME, PLUGIN_JSON, PLUGIN_NAME};
+use banto_core::agy_hook::{AgyShell, MCP_SERVER_NAME, PLUGIN_JSON, PLUGIN_NAME};
 use banto_core::agy_install::{PluginDir, Registration, classify_registration};
 
 /// Where agy keeps what banto installs, under the resolved gemini home
@@ -79,19 +79,21 @@ impl Layout {
 /// Banto's entry in `mcp_config.json`. A file that is not there is no entry; one
 /// that cannot be read is [`Registration::Unreadable`], never "no entry", so a
 /// permission error cannot be taken for a clean home.
-pub fn read_registration(layout: &Layout) -> Registration {
+pub fn read_registration(layout: &Layout, shell: AgyShell) -> Registration {
     match std::fs::read(layout.mcp_config()) {
         Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => classify_registration(Some(&text)),
+            Ok(text) => classify_registration(shell, Some(&text)),
             Err(_) => Registration::Unreadable,
         },
-        Err(err) if err.kind() == ErrorKind::NotFound => classify_registration(None),
+        Err(err) if err.kind() == ErrorKind::NotFound => classify_registration(shell, None),
         Err(_) => Registration::Unreadable,
     }
 }
 
-/// What is at `plugins/banto/`, read without following a link out of it.
-pub fn read_plugin_dir(layout: &Layout) -> PluginDir {
+/// What is at `plugins/banto/`, read without following a link out of it. The hook
+/// script read is `shell`'s; a script of the other shell is not read (it is only
+/// one of banto's names, [`only_banto_names`]).
+pub fn read_plugin_dir(layout: &Layout, shell: AgyShell) -> PluginDir {
     let dir = layout.plugin_dir();
     let Ok(meta) = std::fs::symlink_metadata(&dir) else {
         return PluginDir::default();
@@ -127,7 +129,7 @@ pub fn read_plugin_dir(layout: &Layout) -> PluginDir {
         ),
         plugin_json: read("plugin.json"),
         hooks_json: read("hooks.json"),
-        hook_cmd: read("scripts/hook.cmd"),
+        hook_script: read(&format!("scripts/{}", shell.hook_script_name())),
     }
 }
 
@@ -135,12 +137,15 @@ pub fn read_plugin_dir(layout: &Layout) -> PluginDir {
 const PLUGIN_JSON_TMP: &str = "plugin.json.tmp";
 
 /// What `install` writes into the plugin directory, and whether each is a directory.
-const PLUGIN_ENTRIES: [(&str, bool); 5] = [
+/// Both shells' scripts: a directory written on another platform is banto's, and
+/// its script is checked as a link or a directory all the same.
+const PLUGIN_ENTRIES: [(&str, bool); 6] = [
     ("plugin.json", false),
     (PLUGIN_JSON_TMP, false),
     ("hooks.json", false),
     ("scripts", true),
     ("scripts/hook.cmd", false),
+    ("scripts/hook.sh", false),
 ];
 
 /// An entry that is not there is fine (a stop halfway leaves some out); one that is
@@ -177,24 +182,40 @@ fn only_banto_names(dir: &Path) -> bool {
         return false;
     }
     !top.iter().any(|name| name == "scripts")
-        || names(&dir.join("scripts")).is_some_and(|inner| inner.iter().all(|n| n == "hook.cmd"))
+        || names(&dir.join("scripts"))
+            .is_some_and(|inner| inner.iter().all(|n| n == "hook.cmd" || n == "hook.sh"))
 }
 
-/// Both halves, read in one go: five small files at most, no process.
+/// Both halves, read in one go: five small files at most, no process. Where there
+/// is no shell (`None`) nothing is read: every command declines there before it
+/// looks, and a file under `~/.gemini` that nothing needs is not opened.
 pub fn read_facts(
     layout: &Layout,
-    supported: bool,
+    shell: Option<AgyShell>,
     agy_found: bool,
 ) -> banto_core::agy_install::Facts {
+    let (registration, plugin) = match shell {
+        Some(shell) => (
+            read_registration(layout, shell),
+            banto_core::agy_install::classify_plugin(shell, &read_plugin_dir(layout, shell)),
+        ),
+        None => (
+            Registration::Absent,
+            banto_core::agy_install::PluginState::Absent,
+        ),
+    };
     banto_core::agy_install::Facts {
-        supported,
+        shell,
         agy_found,
-        registration: read_registration(layout),
-        plugin: banto_core::agy_install::classify_plugin(&read_plugin_dir(layout)),
+        registration,
+        plugin,
     }
 }
 
-/// Write the plugin's three files. Safe to repeat: each is replaced whole.
+/// Write the plugin's three files, for `shell`. Safe to repeat: each is replaced
+/// whole. A script of the other shell that is already there is left alone: it is
+/// banto's name, `uninstall` removes the directory as a whole, and what the other
+/// platform's banto does with a directory kept in sync is its own check's to say.
 ///
 /// `plugin.json` goes last, to a temporary file that is renamed into place. It is
 /// the file that says the directory is banto's, so a stop at any earlier point
@@ -203,12 +224,17 @@ pub fn read_facts(
 /// ([`banto_core::agy_install::PluginState::Stale`]); a manifest that was half
 /// written would read as someone else's directory and could be neither mended nor
 /// removed.
-pub fn write_plugin(layout: &Layout) -> std::io::Result<()> {
+pub fn write_plugin(layout: &Layout, shell: AgyShell) -> std::io::Result<()> {
     let dir = layout.plugin_dir();
     std::fs::create_dir_all(dir.join("scripts"))?;
-    // The bytes as they are: `fs::write` translates nothing, and the script is CRLF.
-    std::fs::write(dir.join("hooks.json"), HOOKS_JSON)?;
-    std::fs::write(dir.join("scripts").join("hook.cmd"), HOOK_CMD)?;
+    // The bytes as they are: `fs::write` translates nothing, so a batch file stays
+    // CRLF and a shell script LF. No execute bit is set: the hook is run as
+    // `sh scripts/hook.sh`, and `check` does not ask for one.
+    std::fs::write(dir.join("hooks.json"), shell.hooks_json())?;
+    std::fs::write(
+        dir.join("scripts").join(shell.hook_script_name()),
+        shell.hook_script(),
+    )?;
     let temporary = dir.join(PLUGIN_JSON_TMP);
     std::fs::write(&temporary, PLUGIN_JSON)?;
     std::fs::rename(temporary, dir.join("plugin.json"))
@@ -415,6 +441,7 @@ fn run_command(mut command: Command, shown: &str, timeout: Duration) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use banto_core::agy_hook::{HOOK_CMD, HOOK_SH, HOOKS_JSON_SH};
     use banto_core::agy_install::PluginState;
 
     fn layout() -> (tempfile::TempDir, Layout) {
@@ -457,7 +484,7 @@ mod tests {
     #[test]
     fn an_empty_home_reads_as_nothing_installed() {
         let (_keep, layout) = layout();
-        let facts = read_facts(&layout, true, true);
+        let facts = read_facts(&layout, Some(AgyShell::Cmd), true);
         assert_eq!(facts.registration, Registration::Absent);
         assert_eq!(facts.plugin, PluginState::Absent);
     }
@@ -465,9 +492,12 @@ mod tests {
     #[test]
     fn what_write_plugin_writes_reads_back_as_current_and_byte_for_byte() {
         let (_keep, layout) = layout();
-        write_plugin(&layout).unwrap();
-        write_plugin(&layout).unwrap();
-        assert_eq!(read_facts(&layout, true, true).plugin, PluginState::Current);
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Current
+        );
         let script = std::fs::read(layout.plugin_dir().join("scripts").join("hook.cmd")).unwrap();
         assert_eq!(script, HOOK_CMD.as_bytes());
         assert!(script.windows(2).any(|pair| pair == b"\r\n"));
@@ -480,10 +510,16 @@ mod tests {
         // A directory where the file should be: reading it fails, and not with
         // "not found".
         std::fs::create_dir(layout.mcp_config()).unwrap();
-        assert_eq!(read_registration(&layout), Registration::Unreadable);
+        assert_eq!(
+            read_registration(&layout, AgyShell::Cmd),
+            Registration::Unreadable
+        );
         std::fs::remove_dir(layout.mcp_config()).unwrap();
         std::fs::write(layout.mcp_config(), [0xff, 0xfe, 0x00]).unwrap();
-        assert_eq!(read_registration(&layout), Registration::Unreadable);
+        assert_eq!(
+            read_registration(&layout, AgyShell::Cmd),
+            Registration::Unreadable
+        );
     }
 
     #[test]
@@ -491,37 +527,55 @@ mod tests {
         let (_keep, layout) = layout();
         std::fs::create_dir_all(layout.plugin_dir().parent().unwrap()).unwrap();
         std::fs::write(layout.plugin_dir(), "x").unwrap();
-        assert_eq!(read_facts(&layout, true, true).plugin, PluginState::Foreign);
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Foreign
+        );
     }
 
     #[test]
     fn writing_leaves_no_temporary_file_and_the_manifest_is_the_last_thing_in() {
         let (_keep, layout) = layout();
-        write_plugin(&layout).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
         assert!(!layout.plugin_dir().join(PLUGIN_JSON_TMP).exists());
         // What a stop before the rename leaves: banto's names, no manifest.
         std::fs::remove_file(layout.plugin_dir().join("plugin.json")).unwrap();
-        let read = read_plugin_dir(&layout);
+        let read = read_plugin_dir(&layout, AgyShell::Cmd);
         assert!(read.only_banto_names && !read.not_plain_inside);
-        assert_eq!(read_facts(&layout, true, true).plugin, PluginState::Stale);
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Stale
+        );
         std::fs::write(layout.plugin_dir().join(PLUGIN_JSON_TMP), "{\"na").unwrap();
-        assert_eq!(read_facts(&layout, true, true).plugin, PluginState::Stale);
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Stale
+        );
         // ...and writing again mends it, the leftover included.
-        write_plugin(&layout).unwrap();
-        assert_eq!(read_facts(&layout, true, true).plugin, PluginState::Current);
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Current
+        );
         assert!(!layout.plugin_dir().join(PLUGIN_JSON_TMP).exists());
     }
 
     #[test]
     fn a_directory_with_a_name_banto_never_writes_and_no_manifest_is_not_banto_s() {
         let (_keep, layout) = layout();
-        write_plugin(&layout).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
         std::fs::remove_file(layout.plugin_dir().join("plugin.json")).unwrap();
         std::fs::write(layout.plugin_dir().join("README.md"), "mine").unwrap();
-        assert_eq!(read_facts(&layout, true, true).plugin, PluginState::Foreign);
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Foreign
+        );
         std::fs::remove_file(layout.plugin_dir().join("README.md")).unwrap();
         std::fs::write(layout.plugin_dir().join("scripts").join("other.cmd"), "x").unwrap();
-        assert_eq!(read_facts(&layout, true, true).plugin, PluginState::Foreign);
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Foreign
+        );
     }
 
     #[cfg(any(unix, windows))]
@@ -547,7 +601,7 @@ mod tests {
             PLUGIN_JSON_TMP,
         ] {
             let (keep, layout) = layout();
-            write_plugin(&layout).unwrap();
+            write_plugin(&layout, AgyShell::Cmd).unwrap();
             let elsewhere = keep.path().join("elsewhere");
             std::fs::write(&elsewhere, "not banto's").unwrap();
             let inside = layout.plugin_dir().join(name);
@@ -555,10 +609,10 @@ mod tests {
             if !link_file(&elsewhere, &inside) {
                 return;
             }
-            let read = read_plugin_dir(&layout);
+            let read = read_plugin_dir(&layout, AgyShell::Cmd);
             assert!(read.not_plain_inside, "{name}");
             assert_eq!(
-                read_facts(&layout, true, true).plugin,
+                read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
                 PluginState::Foreign,
                 "{name}"
             );
@@ -581,22 +635,25 @@ mod tests {
         ];
         for (what, bytes) in cases {
             let (_keep, layout) = layout();
-            write_plugin(&layout).unwrap();
+            write_plugin(&layout, AgyShell::Cmd).unwrap();
             std::fs::write(manifest(&layout), bytes).unwrap();
-            let read = read_plugin_dir(&layout);
+            let read = read_plugin_dir(&layout, AgyShell::Cmd);
             assert!(!read.manifest_missing && read.only_banto_names, "{what}");
             assert_eq!(
-                read_facts(&layout, true, true).plugin,
+                read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
                 PluginState::Foreign,
                 "{what}"
             );
         }
         // Missing, with banto's names only: banto's own leftover.
         let (_keep, layout) = layout();
-        write_plugin(&layout).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
         std::fs::remove_file(manifest(&layout)).unwrap();
-        assert!(read_plugin_dir(&layout).manifest_missing);
-        assert_eq!(read_facts(&layout, true, true).plugin, PluginState::Stale);
+        assert!(read_plugin_dir(&layout, AgyShell::Cmd).manifest_missing);
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Stale
+        );
     }
 
     #[test]
@@ -610,12 +667,12 @@ mod tests {
             }
             removed
         };
-        write_plugin(&layout).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
         assert!(remove(&layout));
         assert!(!plugins.exists(), "the removal left it empty, so it goes");
 
         // Someone else's plugin beside it: it stays, and so does the directory.
-        write_plugin(&layout).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
         std::fs::create_dir(plugins.join("other")).unwrap();
         assert!(remove(&layout));
         assert!(plugins.join("other").is_dir());
@@ -644,7 +701,7 @@ mod tests {
         if made.is_err() {
             return;
         }
-        write_plugin(&layout).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
         assert!(remove_plugin(&layout).unwrap());
         remove_plugins_dir_if_empty(&layout).unwrap();
         assert!(
@@ -659,7 +716,7 @@ mod tests {
     #[test]
     fn removing_takes_what_is_there_and_does_not_mind_what_is_not() {
         let (_keep, layout) = layout();
-        write_plugin(&layout).unwrap();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
         std::fs::create_dir_all(layout.tool_copy_dir()).unwrap();
         std::fs::write(layout.tool_copy_dir().join("tools.json"), "{}").unwrap();
         assert!(remove_plugin(&layout).unwrap());
@@ -756,5 +813,92 @@ mod tests {
         assert!(err.contains("--no-such-option"), "{err}");
         let missing = run_captured(Path::new("no-such-agy-here"), &[], Duration::from_secs(1));
         assert!(missing.unwrap_err().starts_with("could not run"));
+    }
+
+    #[test]
+    fn what_write_plugin_writes_for_sh_reads_back_as_current_in_lf_bytes_and_sets_no_mode() {
+        let (_keep, layout) = layout();
+        write_plugin(&layout, AgyShell::Sh).unwrap();
+        write_plugin(&layout, AgyShell::Sh).unwrap();
+        let sh = Some(AgyShell::Sh);
+        assert_eq!(read_facts(&layout, sh, true).plugin, PluginState::Current);
+        let scripts = layout.plugin_dir().join("scripts");
+        let script = std::fs::read(scripts.join("hook.sh")).unwrap();
+        assert_eq!(script, HOOK_SH.as_bytes());
+        assert!(!script.contains(&b'\r'));
+        assert_eq!(
+            std::fs::read(layout.plugin_dir().join("hooks.json")).unwrap(),
+            HOOKS_JSON_SH.as_bytes()
+        );
+        // The other shell's script is not written, and the same plugin is stale for it.
+        assert!(!scripts.join("hook.cmd").exists());
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Stale
+        );
+        // The hook runs through `sh`, so `check` must not need an execute bit.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(scripts.join("hook.sh"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0, "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_of_one_shell_is_banto_s_to_the_other_and_is_rewritten_not_refused() {
+        let (_keep, layout) = layout();
+        write_plugin(&layout, AgyShell::Cmd).unwrap();
+        let sh = Some(AgyShell::Sh);
+        // Stale and not foreign: the directory holds only banto's names.
+        assert_eq!(read_facts(&layout, sh, true).plugin, PluginState::Stale);
+        write_plugin(&layout, AgyShell::Sh).unwrap();
+        assert_eq!(read_facts(&layout, sh, true).plugin, PluginState::Current);
+        // Both scripts side by side are both banto's names.
+        assert_eq!(
+            std::fs::read(layout.plugin_dir().join("scripts").join("hook.cmd")).unwrap(),
+            HOOK_CMD.as_bytes()
+        );
+        assert_eq!(
+            read_facts(&layout, Some(AgyShell::Cmd), true).plugin,
+            PluginState::Stale
+        );
+    }
+
+    #[test]
+    fn a_registration_in_the_other_shape_reads_as_banto_s_in_both_directions() {
+        let (_keep, layout) = layout();
+        let config = layout.mcp_config();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        for form in [AgyShell::Cmd, AgyShell::Sh] {
+            let entry = serde_json::json!({"mcpServers": {"banto": {
+                "args": banto_core::agy_install::mcp_args_for(form),
+                "command": banto_core::agy_install::mcp_command(form),
+                "disabled": false}}});
+            std::fs::write(&config, entry.to_string()).unwrap();
+            for read_as in [AgyShell::Cmd, AgyShell::Sh] {
+                let expected = if read_as == form {
+                    Registration::Banto { disabled: false }
+                } else {
+                    Registration::BantoOtherShape
+                };
+                assert_eq!(read_registration(&layout, read_as), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn with_no_shell_nothing_is_read_from_the_home() {
+        let (_keep, layout) = layout();
+        // Not even a file that would otherwise be refused as unreadable.
+        std::fs::create_dir_all(layout.mcp_config().parent().unwrap()).unwrap();
+        std::fs::write(layout.mcp_config(), [0xff, 0xfe]).unwrap();
+        let facts = read_facts(&layout, None, true);
+        assert_eq!(facts.shell, None);
+        assert_eq!(facts.registration, Registration::Absent);
+        assert_eq!(facts.plugin, PluginState::Absent);
     }
 }

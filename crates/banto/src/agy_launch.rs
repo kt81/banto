@@ -25,7 +25,7 @@ use std::thread::{self, JoinHandle};
 
 use banto_core::engine::Event;
 
-use banto_core::agy_hook::pane_env;
+use banto_core::agy_hook::{AgyShell, pane_env};
 use banto_core::config::{AgyInstall, CodexHookFacts, MemberRefusal, member_refusal};
 use banto_core::model::{AgentKind, BrigadeRole};
 
@@ -51,6 +51,25 @@ pub(crate) trait AgyInstallSource {
     fn answers(&self) -> Vec<Event>;
     /// The newest reading, `None` before the first.
     fn last(&self) -> Option<AgyInstall>;
+    /// The shell this platform runs agy's commands with, `None` where banto starts
+    /// no agy members. Asked here and not read from `cfg!` at the launch so that a
+    /// test sets it, and so that the launch uses the same one the reading did.
+    fn shell(&self) -> Option<AgyShell>;
+}
+
+/// The shell agy's commands are run with on this operating system: `cmd` on
+/// Windows, `sh` on macOS, and none elsewhere (agy is not listed there, and a
+/// Director is refused). The one `cfg!` that decides the shape of everything banto
+/// installs for agy; the rest take it as an argument so that both shapes are
+/// tested on every OS.
+pub(crate) fn agy_shell_here() -> Option<AgyShell> {
+    if cfg!(windows) {
+        Some(AgyShell::Cmd)
+    } else if cfg!(target_os = "macos") {
+        Some(AgyShell::Sh)
+    } else {
+        None
+    }
 }
 
 /// [`AgyInstallSource`] over one thread that takes each reading in turn.
@@ -58,13 +77,14 @@ pub(crate) struct AgyInstallWorker {
     jobs: Sender<()>,
     answers: Receiver<Event>,
     last: Arc<Mutex<Option<AgyInstall>>>,
+    shell: Option<AgyShell>,
     // Never joined: a reading is bounded by the probe, and the loop must not wait
     // for it on the way out.
     _thread: JoinHandle<()>,
 }
 
 impl AgyInstallWorker {
-    pub(crate) fn spawn(probe: Box<dyn AgyInstallProbe + Send>) -> Self {
+    pub(crate) fn spawn(probe: Box<dyn AgyInstallProbe + Send>, shell: Option<AgyShell>) -> Self {
         let (jobs, requests) = channel::<()>();
         let (replies, answers) = channel::<Event>();
         let last = Arc::new(Mutex::new(None));
@@ -92,6 +112,7 @@ impl AgyInstallWorker {
             jobs,
             answers,
             last,
+            shell,
             _thread: thread,
         }
     }
@@ -119,6 +140,19 @@ impl AgyInstallSource for AgyInstallWorker {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn shell(&self) -> Option<AgyShell> {
+        self.shell
+    }
+}
+
+/// What the pane is started on, bundled to keep [`director`] under clippy's
+/// `too_many_arguments`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PaneStart<'a> {
+    pub exe: &'a Path,
+    pub conversation: Option<&'a str>,
+    pub launched_at_ms: i64,
 }
 
 /// What to start an agy member of `role` with, or the sentence that says why not.
@@ -127,15 +161,21 @@ impl AgyInstallSource for AgyInstallWorker {
 /// a launch with none is refused, since the hooks compare it with the one agy
 /// sends on their stdin and would answer nothing. `launched_at_ms` is when the
 /// pane is started, read from the clock by the caller (the shell is the edge).
+/// `shell` is [`AgyShell`] of the platform: with none, nothing is started, whatever
+/// the install says.
 pub(crate) fn director(
     role: BrigadeRole,
     enabled: &BTreeSet<AgentKind>,
     home_resolved: bool,
     install: AgyInstall,
-    exe: &Path,
-    conversation: Option<&str>,
-    launched_at_ms: i64,
+    shell: Option<AgyShell>,
+    pane: PaneStart<'_>,
 ) -> Result<AgyDirector, String> {
+    let PaneStart {
+        exe,
+        conversation,
+        launched_at_ms,
+    } = pane;
     if let Some(why) = AgentKind::Agy.role_refusal(role) {
         return Err(why);
     }
@@ -149,16 +189,28 @@ pub(crate) fn director(
     ) {
         return Err(refusal_sentence(refusal));
     }
+    let Some(shell) = shell else {
+        return Err(refusal_sentence(MemberRefusal::AgyUnsupportedHere));
+    };
     let Some(conversation) = conversation.filter(|id| !id.is_empty()) else {
         return Err("an agy Director is started on a conversation, and this one has no id".into());
     };
-    match pane_env(exe, conversation, launched_at_ms) {
+    match pane_env(shell, exe, conversation, launched_at_ms) {
         Some(env) => Ok(AgyDirector { env }),
-        None => Err(format!(
-            "banto's path ({}) or the conversation id cannot be carried in an agy \
-             variable; move banto to a path without a quote in it",
-            exe.display()
-        )),
+        None => Err(match shell {
+            AgyShell::Cmd => format!(
+                "banto's path ({}) or the conversation id cannot be carried in an agy \
+                 variable; move banto to a path without a quote in it",
+                exe.display()
+            ),
+            // `sh` is handed the path as it is, so only one that is empty or not
+            // UTF-8 (a variable holds text) cannot be carried.
+            AgyShell::Sh => format!(
+                "banto's path ({}) or the conversation id cannot be carried in an agy \
+                 variable; the path must be valid UTF-8",
+                exe.display()
+            ),
+        }),
     }
 }
 
@@ -212,6 +264,12 @@ impl AgyInstallSource for StubInstall {
     fn last(&self) -> Option<AgyInstall> {
         Some(self.0)
     }
+
+    /// The Windows shape on every OS: the tests that look at the variables expect
+    /// one form, and both are tested where they are made.
+    fn shell(&self) -> Option<AgyShell> {
+        Some(AgyShell::Cmd)
+    }
 }
 
 #[cfg(test)]
@@ -229,9 +287,12 @@ mod tests {
             &all(),
             true,
             install,
-            &PathBuf::from(r"C:\Program Files\banto\banto.exe"),
-            conversation,
-            1_765_000_000_123,
+            Some(AgyShell::Cmd),
+            PaneStart {
+                exe: &PathBuf::from(r"C:\Program Files\banto\banto.exe"),
+                conversation,
+                launched_at_ms: 1_765_000_000_123,
+            },
         )
     }
 
@@ -261,7 +322,7 @@ mod tests {
         let said = start(AgyInstall::NotInstalled, Some("conv-7")).unwrap_err();
         assert!(said.contains("`banto agy install`"), "{said}");
         let said = start(AgyInstall::Unsupported, Some("conv-7")).unwrap_err();
-        assert!(said.contains("Windows only"), "{said}");
+        assert!(said.contains("Windows and macOS only"), "{said}");
     }
 
     /// A probe that answers its readings in turn, the last one for good.
@@ -291,10 +352,13 @@ mod tests {
 
     #[test]
     fn each_ask_takes_a_new_reading_and_the_newest_is_kept() {
-        let worker = AgyInstallWorker::spawn(Box::new(Sequence(Mutex::new(vec![
-            AgyInstall::NotInstalled,
-            AgyInstall::Ready,
-        ]))));
+        let worker = AgyInstallWorker::spawn(
+            Box::new(Sequence(Mutex::new(vec![
+                AgyInstall::NotInstalled,
+                AgyInstall::Ready,
+            ]))),
+            Some(AgyShell::Cmd),
+        );
         assert_eq!(worker.last(), None);
         assert!(worker.ask().is_empty(), "the answer comes later");
         assert_eq!(
@@ -333,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_probe_that_panics_still_answers_and_the_thread_goes_on() {
-        let worker = AgyInstallWorker::spawn(Box::new(PanicsOnce(Mutex::new(true))));
+        let worker = AgyInstallWorker::spawn(Box::new(PanicsOnce(Mutex::new(true))), None);
         assert!(worker.ask().is_empty());
         assert_eq!(
             answer_of(&worker),
@@ -373,9 +437,12 @@ mod tests {
                 &all(),
                 true,
                 AgyInstall::Ready,
-                Path::new("banto"),
-                Some("conv-7"),
-                1,
+                Some(AgyShell::Cmd),
+                PaneStart {
+                    exe: Path::new("banto"),
+                    conversation: Some("conv-7"),
+                    launched_at_ms: 1,
+                },
             )
             .unwrap_err();
             assert!(said.contains("can only be a Brigade's Director"), "{said}");
@@ -393,9 +460,12 @@ mod tests {
             &all(),
             true,
             AgyInstall::Ready,
-            Path::new(r#"C:\bad"name\banto.exe"#),
-            Some("conv-7"),
-            1,
+            Some(AgyShell::Cmd),
+            PaneStart {
+                exe: Path::new(r#"C:\bad"name\banto.exe"#),
+                conversation: Some("conv-7"),
+                launched_at_ms: 1,
+            },
         )
         .unwrap_err();
         assert!(said.contains("cannot be carried"), "{said}");
@@ -409,9 +479,12 @@ mod tests {
             &only_claude,
             true,
             AgyInstall::NotInstalled,
-            Path::new("banto"),
-            Some("conv-7"),
-            1,
+            Some(AgyShell::Cmd),
+            PaneStart {
+                exe: Path::new("banto"),
+                conversation: Some("conv-7"),
+                launched_at_ms: 1,
+            },
         )
         .unwrap_err();
         assert!(said.contains("`agents`"), "{said}");
@@ -420,11 +493,105 @@ mod tests {
             &all(),
             false,
             AgyInstall::NotInstalled,
-            Path::new("banto"),
-            Some("conv-7"),
-            1,
+            Some(AgyShell::Cmd),
+            PaneStart {
+                exe: Path::new("banto"),
+                conversation: Some("conv-7"),
+                launched_at_ms: 1,
+            },
         )
         .unwrap_err();
         assert!(said.contains("no agy home"), "{said}");
+    }
+
+    fn start_as(
+        shell: Option<AgyShell>,
+        install: AgyInstall,
+        exe: &Path,
+        conversation: Option<&str>,
+    ) -> Result<AgyDirector, String> {
+        director(
+            BrigadeRole::Director,
+            &all(),
+            true,
+            install,
+            shell,
+            PaneStart {
+                exe,
+                conversation,
+                launched_at_ms: 1_765_000_000_123,
+            },
+        )
+    }
+
+    #[test]
+    fn a_director_for_sh_is_given_the_bare_path_whatever_is_in_it() {
+        let exe = Path::new("/Users/a b/it's \"x\" $HOME `y`/banto");
+        let env = start_as(Some(AgyShell::Sh), AgyInstall::Ready, exe, Some("conv-7"))
+            .unwrap()
+            .env;
+        let path = exe.to_str().unwrap();
+        assert_eq!(
+            env,
+            [
+                ("BANTO_AGY_HOOK", path),
+                ("BANTO_AGY_MCP", path),
+                ("BANTO_AGY_CONVERSATION", "conv-7"),
+                ("BANTO_AGY_LAUNCHED_AT_MS", "1765000000123"),
+            ]
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_carried_is_said_in_the_words_of_the_shell() {
+        let cmd = start_as(
+            Some(AgyShell::Cmd),
+            AgyInstall::Ready,
+            Path::new("/tmp/a\"b/banto"),
+            Some("conv-7"),
+        )
+        .unwrap_err();
+        assert!(cmd.contains("without a quote in it"), "{cmd}");
+        // The same path is fine for `sh`, and what it cannot carry is not a quote.
+        assert!(
+            start_as(
+                Some(AgyShell::Sh),
+                AgyInstall::Ready,
+                Path::new("/tmp/a\"b/banto"),
+                Some("conv-7")
+            )
+            .is_ok()
+        );
+        let sh = start_as(
+            Some(AgyShell::Sh),
+            AgyInstall::Ready,
+            Path::new(""),
+            Some("conv-7"),
+        )
+        .unwrap_err();
+        assert!(sh.contains("valid UTF-8"), "{sh}");
+        assert!(!sh.contains("quote"), "{sh}");
+    }
+
+    #[test]
+    fn where_there_is_no_shell_a_director_is_refused_whatever_the_install_says() {
+        let said =
+            start_as(None, AgyInstall::Ready, Path::new("banto"), Some("conv-7")).unwrap_err();
+        assert!(said.contains("Windows and macOS only"), "{said}");
+    }
+
+    #[test]
+    fn the_shell_of_this_os_is_cmd_on_windows_sh_on_macos_and_none_elsewhere() {
+        let expected = if cfg!(windows) {
+            Some(AgyShell::Cmd)
+        } else if cfg!(target_os = "macos") {
+            Some(AgyShell::Sh)
+        } else {
+            None
+        };
+        assert_eq!(agy_shell_here(), expected);
+        let worker = AgyInstallWorker::spawn(Box::new(StubInstall(AgyInstall::Ready)), expected);
+        assert_eq!(AgyInstallSource::shell(&worker), expected);
     }
 }

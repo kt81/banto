@@ -320,7 +320,7 @@ pub enum MemberRefusal {
     /// `banto agy install` has not been run, and an agy without them fails
     /// silently (its `/mcp` shows a cross and nothing else).
     AgyNotInstalled,
-    /// banto starts an agy Director on Windows only.
+    /// banto starts an agy Director on Windows and macOS only.
     AgyUnsupportedHere,
 }
 
@@ -335,7 +335,7 @@ impl MemberRefusal {
                  then try again",
             ),
             Self::AgyUnsupportedHere => {
-                Some("agy can be a Brigade's Director on Windows only for now")
+                Some("agy can be a Brigade's Director on Windows and macOS only for now")
             }
             Self::NotForRole(..)
             | Self::NotEnabled(_)
@@ -2855,7 +2855,7 @@ goinkyo_agent = 5
     }
 
     #[test]
-    fn an_agy_director_is_refused_until_its_side_is_installed_and_only_on_windows() {
+    fn an_agy_director_is_refused_until_its_side_is_installed_and_only_where_there_is_a_shell() {
         const DIRECTOR: BrigadeRole = BrigadeRole::Director;
         let both: BTreeSet<AgentKind> = AgentKind::ALL.into_iter().collect();
         let refusal = |enabled: &BTreeSet<AgentKind>, home: bool, install| {
@@ -2906,7 +2906,7 @@ goinkyo_agent = 5
         let said = MemberRefusal::AgyNotInstalled.agy_sentence().unwrap();
         assert!(said.contains("`banto agy install`"), "{said}");
         let said = MemberRefusal::AgyUnsupportedHere.agy_sentence().unwrap();
-        assert!(said.contains("Windows"), "{said}");
+        assert!(said.contains("Windows and macOS"), "{said}");
         assert_eq!(MemberRefusal::CodexHookNotPrimed.agy_sentence(), None);
     }
 

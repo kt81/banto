@@ -4,18 +4,21 @@
 //!
 //! agy is given no executable of banto's. The MCP server and the hooks are
 //! installed once, in agy's own home (`banto agy install`), as two fixed commands
-//! that call a variable and do nothing without it:
+//! that call a variable and do nothing without it. Which shell runs them is the
+//! platform's ([`AgyShell`]); on Windows:
 //!
 //! - the MCP server: `cmd /d /c if defined BANTO_AGY_MCP %BANTO_AGY_MCP%`;
 //! - the hooks: the plugin's `scripts\hook.cmd`, which calls `%BANTO_AGY_HOOK%`.
 //!
-//! banto puts the two variables into the environment of the agy panes it starts,
-//! each holding a whole command line, `"<exe>" <hidden subcommand>`
+//! banto puts the two variables into the environment of the agy panes it starts
 //! ([`pane_env`]). The registration therefore never names banto's executable: it
 //! survives the executable moving or this build changing what the subcommands
-//! do, and what runs through `cmd` is one quoted path. An agy that banto did not
-//! start (a terminal of the operator's own, the Antigravity IDE) has neither
-//! variable, and both commands end at once having done nothing.
+//! do. On Windows each variable holds a whole command line, `"<exe>" <hidden
+//! subcommand>`, and what runs through `cmd` is one quoted path; with `sh` each
+//! holds the path alone, and the script that reads it carries the subcommand and
+//! the quoting. An agy that banto did not start (a terminal of the operator's own,
+//! the Antigravity IDE) has neither variable, and both commands end at once having
+//! done nothing.
 //!
 //! The variables belong to the pane's process, not to a conversation, and the
 //! hooks also run inside sub-agents and after the pane has moved to another
@@ -93,6 +96,69 @@ pub const SUBCOMMAND_HOOK: &str = "_agy_hook";
 /// registered command can carry none.
 pub const SUBCOMMAND_MCP: &str = "_agy_mcp";
 
+/// The shell that runs banto's two fixed commands, which agy starts without one of
+/// its own (measured: the registered server's parent is agy itself, and a hook's
+/// command line is read by the shell the platform has). It decides every text banto
+/// writes into agy's home, so each is a function of it and both are tested on every
+/// platform: gating the I/O, not the logic (`AGENTS.md`, invariant 5).
+///
+/// A registration or a plugin banto wrote in one form is still banto's when it is
+/// read in the other (a `~/.gemini` kept in sync between a Windows and a macOS
+/// machine), and is only not current there
+/// ([`crate::agy_install::classify_registration`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgyShell {
+    /// `cmd.exe`. Every text for it is the one the first Windows release wrote.
+    Cmd,
+    /// POSIX `sh`: `/bin/sh -c '...'` for the MCP server and `/bin/sh
+    /// scripts/hook.sh` for the hooks. The hook is run through `sh` and not by its
+    /// own name so that nothing depends on an execute bit or a shebang, which a
+    /// sync or a backup tool can drop.
+    Sh,
+}
+
+impl AgyShell {
+    /// The hook script's file name under the plugin's `scripts/`.
+    pub fn hook_script_name(self) -> &'static str {
+        match self {
+            AgyShell::Cmd => "hook.cmd",
+            AgyShell::Sh => "hook.sh",
+        }
+    }
+
+    /// The hook script's content.
+    pub fn hook_script(self) -> &'static str {
+        match self {
+            AgyShell::Cmd => HOOK_CMD,
+            AgyShell::Sh => HOOK_SH,
+        }
+    }
+
+    /// `hooks.json`'s content.
+    pub fn hooks_json(self) -> &'static str {
+        match self {
+            AgyShell::Cmd => HOOKS_JSON,
+            AgyShell::Sh => HOOKS_JSON_SH,
+        }
+    }
+
+    /// The value of a pane variable that runs `subcommand` of the executable at
+    /// `exe`, or `None` for a path that cannot be carried. With `cmd` it is the
+    /// whole command line ([`command_line`]); with `sh` the path alone, because the
+    /// scripts name the subcommand and quote the variable, and nothing is ever
+    /// evaluated, so the only paths refused are the empty one and one that is not
+    /// UTF-8 (an environment variable of banto's is text).
+    pub fn variable_value(self, exe: &Path, subcommand: &str) -> Option<String> {
+        match self {
+            AgyShell::Cmd => command_line(exe, subcommand),
+            AgyShell::Sh => exe
+                .to_str()
+                .filter(|exe| !exe.is_empty())
+                .map(str::to_string),
+        }
+    }
+}
+
 /// `"<exe>" <subcommand>`, the value of a pane variable. `None` for an executable
 /// path that cannot be carried through `cmd`: not UTF-8, or holding a double quote
 /// or a control character, which no Windows path does and which would end the
@@ -113,11 +179,12 @@ pub fn command_line(exe: &Path, subcommand: &str) -> Option<String> {
 }
 
 /// The variables an agy pane is started with so its MCP server and hooks find
-/// banto: the two command lines, the conversation it opens and when it was
-/// started. `None` when the executable cannot be carried ([`command_line`]) or
+/// banto: the two commands ([`AgyShell::variable_value`]), the conversation it opens and when it was
+/// started. `None` when the executable cannot be carried or
 /// there is no conversation id to name, in which case the pane gets none of them
 /// and agy's hooks and MCP do nothing.
 pub fn pane_env(
+    shell: AgyShell,
     exe: &Path,
     conversation: &str,
     launched_at_ms: i64,
@@ -128,9 +195,12 @@ pub fn pane_env(
     Some(vec![
         (
             ENV_AGY_HOOK.to_string(),
-            command_line(exe, SUBCOMMAND_HOOK)?,
+            shell.variable_value(exe, SUBCOMMAND_HOOK)?,
         ),
-        (ENV_AGY_MCP.to_string(), command_line(exe, SUBCOMMAND_MCP)?),
+        (
+            ENV_AGY_MCP.to_string(),
+            shell.variable_value(exe, SUBCOMMAND_MCP)?,
+        ),
         (ENV_AGY_CONVERSATION.to_string(), conversation.to_string()),
         (
             ENV_AGY_LAUNCHED_AT_MS.to_string(),
@@ -222,6 +292,40 @@ pub const HOOK_CMD: &str = concat!(
     "%BANTO_AGY_HOOK% 2>nul\r\n",
     "if not \"%errorlevel%\"==\"0\" echo {}\r\n",
     "exit /b 0\r\n",
+);
+
+/// `hooks.json` for `sh`: the same two events and the same `timeout`, and the
+/// command is `/bin/sh scripts/hook.sh`, relative to the plugin's directory, which
+/// is the hook's working directory (measured on macOS with agy 1.5.28; `sh` itself
+/// is not looked up on a `PATH`).
+pub const HOOKS_JSON_SH: &str = r#"{
+  "banto": {
+    "PreInvocation": [{"type": "command", "command": "/bin/sh scripts/hook.sh"}],
+    "Stop": [{"type": "command", "command": "/bin/sh scripts/hook.sh", "timeout": 86400}]
+  }
+}
+"#;
+
+/// `scripts/hook.sh`, LF, POSIX `sh` only. The counterpart of [`HOOK_CMD`] with the
+/// same promise: without [`ENV_AGY_HOOK`] it reads and drops the stdin agy sent
+/// and answers `{}` with exit code 0; with it, it runs the executable the variable
+/// holds, which reads the stdin and answers, and when that cannot be started, or
+/// does not succeed, the answer is `{}` and 0 all the same, so a banto that was
+/// removed does not break the operator's agy.
+///
+/// Not `exec`: when banto cannot be started or dies, something has to be left to
+/// say `{}`. The variable is quoted and never evaluated, so a path with a space, a
+/// quote or a `$` is only a path. `2>/dev/null`, as for the batch file: a complaint
+/// from `sh` about a missing executable must not reach agy's log.
+pub const HOOK_SH: &str = concat!(
+    "#!/bin/sh\n",
+    "# Written by `banto agy install`; does nothing in an agy that banto did not start.\n",
+    "if [ -n \"${BANTO_AGY_HOOK-}\" ]; then\n",
+    "  \"$BANTO_AGY_HOOK\" _agy_hook 2>/dev/null && exit 0\n",
+    "fi\n",
+    "cat >/dev/null 2>&1\n",
+    "echo '{}'\n",
+    "exit 0\n",
 );
 
 /// Whether `plugin_json` is the manifest of banto's own plugin: this name, and a
@@ -630,14 +734,20 @@ mod tests {
             assert_eq!(command_line(Path::new(bad), "_agy_mcp"), None, "{bad:?}");
         }
         assert_eq!(
-            pane_env(Path::new("C:\\a\"b"), CONVERSATION, LAUNCHED),
+            pane_env(AgyShell::Cmd, Path::new("C:\\a\"b"), CONVERSATION, LAUNCHED),
             None
         );
     }
 
     #[test]
     fn a_pane_gets_both_command_lines_its_conversation_and_its_launch_time() {
-        let env = pane_env(&PathBuf::from(r"C:\b anto\banto.exe"), CONVERSATION, 1234).unwrap();
+        let env = pane_env(
+            AgyShell::Cmd,
+            &PathBuf::from(r"C:\b anto\banto.exe"),
+            CONVERSATION,
+            1234,
+        )
+        .unwrap();
         assert_eq!(
             env,
             vec![
@@ -660,13 +770,19 @@ mod tests {
 
     #[test]
     fn a_pane_with_no_conversation_to_name_gets_nothing() {
-        assert_eq!(pane_env(Path::new("banto"), "", LAUNCHED), None);
-        assert_eq!(pane_env(Path::new("banto"), "a\nb", LAUNCHED), None);
+        assert_eq!(
+            pane_env(AgyShell::Cmd, Path::new("banto"), "", LAUNCHED),
+            None
+        );
+        assert_eq!(
+            pane_env(AgyShell::Cmd, Path::new("banto"), "a\nb", LAUNCHED),
+            None
+        );
     }
 
     #[test]
     fn the_pane_environment_is_read_back_from_what_pane_env_sets() {
-        let env = pane_env(Path::new("banto"), CONVERSATION, 77).unwrap();
+        let env = pane_env(AgyShell::Cmd, Path::new("banto"), CONVERSATION, 77).unwrap();
         let read = PaneEnv::read(|key| {
             env.iter()
                 .find(|(name, _)| name == key)
@@ -872,6 +988,123 @@ mod tests {
             hooks["banto"]["PreInvocation"][0].get("timeout").is_none(),
             "a model call must not be given hours"
         );
+    }
+
+    #[test]
+    fn the_sh_hooks_json_has_the_same_events_and_timeout_and_runs_the_script_through_sh() {
+        let hooks: Value = serde_json::from_str(HOOKS_JSON_SH).unwrap();
+        let events: Vec<&String> = hooks["banto"].as_object().unwrap().keys().collect();
+        assert_eq!(events, ["PreInvocation", "Stop"]);
+        for event in ["PreInvocation", "Stop"] {
+            // Through `sh`, so no execute bit and no shebang is needed.
+            assert_eq!(
+                hooks["banto"][event][0]["command"], "/bin/sh scripts/hook.sh",
+                "{event}"
+            );
+            assert_eq!(hooks["banto"][event][0]["type"], "command");
+        }
+        assert_eq!(hooks["banto"]["Stop"][0]["timeout"], STOP_TIMEOUT_SECS);
+        assert!(hooks["banto"]["PreInvocation"][0].get("timeout").is_none());
+    }
+
+    #[test]
+    fn the_sh_hook_script_is_lf_posix_sh_that_never_fails_and_never_execs() {
+        assert!(!HOOK_SH.contains('\r'), "a CR");
+        assert!(HOOK_SH.starts_with("#!/bin/sh\n"));
+        assert!(HOOK_SH.ends_with("exit 0\n"));
+        // The variable is quoted where it is run, and tested with `-n`, not read bare.
+        assert!(HOOK_SH.contains("[ -n \"${BANTO_AGY_HOOK-}\" ]"));
+        assert!(HOOK_SH.contains("\"$BANTO_AGY_HOOK\" _agy_hook 2>/dev/null && exit 0"));
+        assert!(HOOK_SH.contains("echo '{}'"));
+        assert!(HOOK_SH.contains("cat >/dev/null"));
+        // Something has to be left to say `{}` when banto cannot be started.
+        assert!(!HOOK_SH.contains("exec "));
+        // Nothing evaluated.
+        assert!(!HOOK_SH.contains("eval"));
+        // The names it reads and the subcommand it runs are the constants'.
+        assert!(HOOK_SH.contains(ENV_AGY_HOOK));
+        assert!(HOOK_SH.contains(SUBCOMMAND_HOOK));
+    }
+
+    #[test]
+    fn each_shell_names_its_own_script_and_files() {
+        assert_eq!(AgyShell::Cmd.hook_script_name(), "hook.cmd");
+        assert_eq!(AgyShell::Sh.hook_script_name(), "hook.sh");
+        assert_eq!(AgyShell::Cmd.hook_script(), HOOK_CMD);
+        assert_eq!(AgyShell::Sh.hook_script(), HOOK_SH);
+        assert_eq!(AgyShell::Cmd.hooks_json(), HOOKS_JSON);
+        assert_eq!(AgyShell::Sh.hooks_json(), HOOKS_JSON_SH);
+        assert_ne!(HOOKS_JSON, HOOKS_JSON_SH);
+        // Each hooks.json names the script of its own shell.
+        assert!(HOOKS_JSON.contains("hook.cmd") && !HOOKS_JSON.contains("hook.sh"));
+        assert!(HOOKS_JSON_SH.contains("hook.sh") && !HOOKS_JSON_SH.contains("hook.cmd"));
+    }
+
+    #[test]
+    fn a_variable_for_sh_is_the_bare_path_whatever_is_in_it() {
+        for exe in [
+            "/usr/local/bin/banto",
+            "/Users/some one/ban to/banto",
+            "/tmp/a$b`c'd\"e/banto",
+            "/tmp/(x)&y;z/banto",
+            "/tmp/new\nline/banto",
+        ] {
+            assert_eq!(
+                AgyShell::Sh.variable_value(Path::new(exe), SUBCOMMAND_HOOK),
+                Some(exe.to_string()),
+                "{exe:?}"
+            );
+        }
+        // The same path `cmd` cannot carry: a quote would end its quoting early.
+        assert_eq!(
+            AgyShell::Cmd.variable_value(Path::new("/tmp/a\"b/banto"), SUBCOMMAND_HOOK),
+            None
+        );
+    }
+
+    #[test]
+    fn a_variable_for_sh_is_refused_only_when_empty_or_not_utf_8() {
+        assert_eq!(
+            AgyShell::Sh.variable_value(Path::new(""), SUBCOMMAND_HOOK),
+            None
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let bytes = std::ffi::OsStr::from_bytes(b"/tmp/\xff/banto");
+            assert_eq!(
+                AgyShell::Sh.variable_value(Path::new(bytes), SUBCOMMAND_MCP),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_pane_for_sh_gets_the_path_in_both_variables_and_the_same_other_two() {
+        let env = pane_env(
+            AgyShell::Sh,
+            Path::new("/Users/a b/banto"),
+            CONVERSATION,
+            1234,
+        )
+        .unwrap();
+        assert_eq!(
+            env,
+            vec![
+                ("BANTO_AGY_HOOK".to_string(), "/Users/a b/banto".to_string()),
+                ("BANTO_AGY_MCP".to_string(), "/Users/a b/banto".to_string()),
+                (
+                    "BANTO_AGY_CONVERSATION".to_string(),
+                    CONVERSATION.to_string()
+                ),
+                ("BANTO_AGY_LAUNCHED_AT_MS".to_string(), "1234".to_string()),
+            ]
+        );
+        // A conversation id that cannot be carried is refused in either shape.
+        for shell in [AgyShell::Cmd, AgyShell::Sh] {
+            assert_eq!(pane_env(shell, Path::new("/banto"), "", LAUNCHED), None);
+            assert_eq!(pane_env(shell, Path::new("/banto"), "a\nb", LAUNCHED), None);
+        }
     }
 
     #[test]
