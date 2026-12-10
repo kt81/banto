@@ -7628,6 +7628,45 @@ fn an_agy_panes_tile_word_and_list_activity_follow_its_report() {
     }
 }
 
+/// What agy 1.5.28 on macOS says at every start, with no input given: `blocked` for
+/// `auth` 0.14 to 0.47 s after launch and `idle` about 0.05 s later
+/// (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`, "What the pane
+/// reports"). Whether the two arrive in one read of the pty is not known.
+const AGY_BLOCKED_AUTH: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=auth\x07";
+
+/// Pins what happens today at the start of every agy pane on macOS, not what
+/// should: the pane is shown as waiting, counted, marked and rung for, for the 50 ms
+/// until its `idle`, when the two reports arrive as separate chunks.
+#[test]
+fn the_auth_report_at_an_agy_start_on_macos_shows_waiting_and_rings_for_one_chunk() {
+    let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
+    let cmds = said(&mut state, &mut app, &pane, AGY_BLOCKED_AUTH, at + SECOND);
+    assert_eq!(waiting_marks(&state, &app, &pane), (true, true, 1));
+    assert_eq!(row_activity(&app, "ag"), crate::model::Activity::Waiting);
+    assert_eq!(
+        state.pane_word(&app, &pane),
+        Some(crate::model::Activity::Waiting)
+    );
+    assert!(rang(&cmds), "the host bell rings");
+
+    let cmds = said(&mut state, &mut app, &pane, AGY_IDLE, at + SECOND + 50 * MS);
+    assert_eq!(waiting_marks(&state, &app, &pane), (false, false, 0));
+    assert_eq!(row_activity(&app, "ag"), crate::model::Activity::Alive);
+    assert!(!rang(&cmds));
+}
+
+/// The same two reports in one chunk, which is what a read that held both would
+/// give: only the last is the pane's state, and nothing shows or rings.
+#[test]
+fn the_auth_report_at_an_agy_start_on_macos_in_one_chunk_with_idle_shows_nothing() {
+    let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
+    let one_chunk = [AGY_BLOCKED_AUTH, AGY_IDLE].concat();
+    let cmds = said(&mut state, &mut app, &pane, &one_chunk, at + SECOND);
+    assert_eq!(waiting_marks(&state, &app, &pane), (false, false, 0));
+    assert_eq!(row_activity(&app, "ag"), crate::model::Activity::Alive);
+    assert!(!rang(&cmds));
+}
+
 #[test]
 fn an_agy_report_from_a_claude_pane_is_still_not_read() {
     // The seam between products: reading agy's report must not have opened the
