@@ -19,7 +19,7 @@ crates/
 │  ├─ claude_home.rs    # the Claude Code home root + its projects/sessions subdirs
 │  ├─ codex_home.rs     # the Codex home root + its threads/logs db paths and rollout tree
 │  ├─ codex_catalog.rs  # the model catalog compiled into the installed Codex: `codex debug models --bundled` behind a trait, bounded by a timeout
-│  ├─ agy_home.rs, agy_index.rs, agy_presence.rs  # the Antigravity CLI: its home's paths, the conversation index read without writing to it (and the `file://` URI → path conversion), and whether a conversation is open, read from its presence file without taking a lock; `provider/agy.rs` turns the index into the list's rows (Windows only)
+│  ├─ agy_home.rs, agy_index.rs, agy_presence.rs  # the Antigravity CLI: its home's paths, the conversation index read without writing to it (and the `file://` URI → path conversion), and whether a conversation is open, read from its presence file without taking a lock; `provider/agy.rs` turns the index into the list's rows (Windows and macOS)
 │  ├─ agy_install.rs    # the files and the process behind `banto agy install`, `uninstall` and `check`: the one place banto writes inside an agent's home (invariant 1's exception), and never `mcp_config.json`, which goes through `agy mcp add`
 │  ├─ pty.rs            # PTY host abstraction (portable-pty)
 │  └─ config.rs         # config.toml: loading it, and where it is looked for (--config/BANTO_CONFIG/XDG/~/.config/dirs::config_dir)

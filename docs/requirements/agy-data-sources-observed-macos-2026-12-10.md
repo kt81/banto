@@ -8,7 +8,7 @@ PTY by `crates/banto/examples/ptydrv`, with the default model and a `~/.gemini`
 created that same day. Counts are given where they matter; most facts rest on
 one to a dozen runs and say so. Nothing here was measured on Linux, on Windows
 with this agy version, with a signed-in paid plan, or with an agy other than
-1.5.28. Only the stage-1 questions were asked (where things are, the index,
+1.5.28. Only these questions were asked (where things are, the index,
 presence, watching); how an MCP server, a hook or a plugin behaves on macOS is
 not in this file.
 
@@ -264,21 +264,42 @@ written again after).
 
 ## What banto does with it
 
-Not written yet. How banto should read the index on macOS (which open to choose
-when both sidecars are present and no agy runs, and what the sidecars may be taken
-to mean) is open, and this file records only what was measured.
+The rules are the code's; the measurements behind each are the ones above, and the
+Windows file ("What the list does with it") has the rest of the list's rules, which
+macOS shares. Decided on 2026-12-10.
 
-Where a rule written from the Windows measurements meets a different macOS
-observation:
-
-- The index is opened `mode=ro` whenever a `-wal` exists (a `-wal` without a `-shm`
-  was refused until banto's agy reader took Codex's open rule, 2026-12-10). On macOS
-  both sidecars can remain with no agy (after `kill -9` or a long idle exit), and the
-  first `mode=ro` read of that state wrote the `-shm`.
-- A `-wal` is not a sign that agy runs, and neither is its absence: it was absent
-  for the second half of one run in which agy ran and held its lock.
-- A presence lock that disappears is not watched (Windows document); on macOS the
-  `kill -9` case was measured: no event for the index or the `-wal`.
+- **agy is listed on macOS** (`banto_io::agy_presence::READABLE_HERE`, which is true
+  on Windows and macOS and false elsewhere). Resuming and starting an agy session
+  work as on Windows. Being the Director of a Brigade does not: that refusal says
+  "Windows only" and is unchanged, so a macOS row is listed and resumable and cannot
+  be made a Director. Linux stays unlisted: `F_GETLK` may not report an `flock`
+  there, and a reading that always said "not open" would show a running conversation
+  as stopped.
+- **Alive is the presence lock.** `FileLockPresence` opens the file read-only and
+  asks `fcntl(F_GETLK)` for a whole-file write lock; a conflict is *open*, no
+  conflict or no file is *not open*, anything else *cannot tell*. Only *open* makes a
+  row alive; the rest are shown by age. A reader that only asks did not change agy
+  (counts above), and takes nothing a later agy would find.
+- **The index is read as Codex's databases are:** `mode=ro` when a `-wal` exists,
+  `immutable=1` when it does not (`banto_io::sqlite_ro::open_read_only`). The
+  `mode=ro` read writes the `-shm`'s contents, which was measured here by hash on
+  agy's own residue (4 of 4) and with a live writer on a scratch database; the
+  operator accepted it as a named exception, as for Codex (`AGENTS.md`, invariant 1).
+  The older rule, to refuse a `-wal` with no `-shm`, was removed on every platform: it
+  protected nothing, because the residue has both sidecars.
+- **The sidecars are not read as "agy runs".** `-wal` and `-shm` were gone for agy's
+  last 50 s or so of one 110 s run in which agy ran and held its lock, and were left
+  behind after a clean exit (after about 90 s idle) and after `kill -9`. Only the lock says it.
+- **A closed conversation is noticed by reading the lock again.** `kill -9` and a
+  clean exit after about 90 s idle write neither the index nor the `-wal`, so the
+  watch sees nothing (above). On the one-second tick banto reads the presence of each
+  agy row the list last read as alive (about 17 microseconds a row) and, when one no
+  longer reads as open, reloads the list once
+  (`embedded/agy_presence_watch.rs`). A row is asked about once while it stays
+  closed. Opening is not polled: a resume's open arrives by an event, and the
+  resume guard reads the lock again just before it spawns.
+- **Windows has no such tick.** A kill was not measured there, and an exit there always
+  wrote the index.
 
 ## Not measured
 
@@ -286,6 +307,10 @@ observation:
   Python's (`fcntl.fcntl`). banto's reader, `banto_io::agy_presence`, has been run
   only against a holder process of known lock kinds (all six kinds read as held
   while held and free after) and not against agy.
+- **banto's list, resume and presence watch against a real agy on macOS.** The
+  reader, the gate and the watch are tested with synthetic files and a fake probe; the
+  list was not run beside a real agy after they were written, and the watch's
+  one-second tick was not timed against a real `kill -9` or idle exit.
 - **Two agy on one conversation, A exiting first** (and whether the survivor, or B,
   takes a lock afterwards). Only B exiting first was run.
 - **A working folder reached through the `/tmp` symbolic link** (`/tmp` is

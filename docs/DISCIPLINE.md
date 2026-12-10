@@ -366,7 +366,7 @@ refuses databases with a WAL but no shared-memory sidecar, and rejects a
 replaced log file, rather than creating sidecars or trusting a changed source.
 These bounds apply to log rows and retained associations, not necessarily the
 number or cost of candidate-session queries.
-agy (Windows only; added on 2026-12-09 by reading the code, not by repeating the
+agy (Windows and macOS; added on 2026-12-09 by reading the code, not by repeating the
 sweep; measurements in "agy data sources", `docs/REQUIREMENTS.md`) reads two things
 under `~/.gemini/antigravity-cli`. *The conversation index*
 (`conversation_summaries.db`) is opened through `banto_io::sqlite_ro::open_read_only`,

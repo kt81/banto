@@ -1346,5 +1346,8 @@ fn agy_is_listed_from_the_antigravity_directory_of_the_gemini_home_only_where_th
 fn the_resolved_agy_home_follows_the_platform() {
     let m = Machine::new();
     let (_, resolved) = resolve(&m.inputs(), Strictness::Strict).unwrap();
-    assert_eq!(resolved.agy_home().is_some(), cfg!(windows));
+    assert_eq!(
+        resolved.agy_home().is_some(),
+        banto_io::agy_presence::READABLE_HERE
+    );
 }

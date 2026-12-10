@@ -5,9 +5,10 @@ as far as it was measured. Everything here was observed on one machine: agy
 1.5.26 on Windows 11 (2026-12-08), and 1.5.27 for what a section marks "1.5.27"
 (2026-12-09 and 2026-12-10), driven in a ConPTY, free tier, default model, a handful of
 conversations. Counts are given where they matter; most facts rest on one to
-three runs and say so. Nothing here was measured on macOS or Linux, and nothing
-was measured with a signed-in paid plan. The readers are `banto_io::agy_home`,
-`banto_io::agy_index` and `banto_io::agy_presence`. The list uses them on Windows
+three runs and say so. Nothing here was measured on Linux (macOS has its own file,
+`agy-data-sources-observed-macos-2026-12-10.md`, which is the one to read where the
+two disagree), and nothing was measured with a signed-in paid plan. The readers are `banto_io::agy_home`,
+`banto_io::agy_index` and `banto_io::agy_presence`. The list uses them on Windows and macOS
 (see "What the list does with it"), and so do a resume and a new session; the facts
 about MCP servers, hooks and the pane's reports are what a Brigade's Director
 rests on ("The `agents` setting", "Brigade, Director and Worker cells").
@@ -412,10 +413,12 @@ OSCs are dropped).
 
 ## What the list does with it
 
-Only on Windows, the one OS this was measured on; elsewhere agy is not listed and
-nothing under `~/.gemini` is read or watched. The rules that follow are the code's;
-the measurements behind them are the ones in this file and are said to be one run
-each where they are.
+On Windows and macOS, the two OSes the presence lock was measured on
+(`banto_io::agy_presence::READABLE_HERE`); elsewhere agy is not listed and nothing
+under `~/.gemini` is read or watched. The rules that follow are the code's; the
+measurements behind them are the ones in this file (and, for macOS, in
+`agy-data-sources-observed-macos-2026-12-10.md`) and are said to be one run each
+where they are.
 
 - **Rows.** One per conversation in the index that is not a sub-agent (it has a
   parent or a nesting depth) and has at least one step. The modification time is
@@ -448,15 +451,18 @@ each where they are.
   agy's exit; in the second the end of the turn was reported. The cause is not
   determined. There is no periodic fallback, so a turn's final row can be absent
   from the list until the next change or the exit.
-- **A presence lock that disappears is not watched.** The list learns that a
-  conversation closed from the reload that the exit's change to the index causes
-  (an exit writes the `-wal` and the index, above). An agy that dies without
+- **A presence lock that disappears is not watched, on Windows.** The list learns
+  that a conversation closed from the reload that the exit's change to the index
+  causes (an exit writes the `-wal` and the index, above). An agy that dies without
   either write would keep its row alive until some other reload; that case was not
-  measured.
+  measured here. On macOS it was: a `kill -9`, and a clean exit after about 90 s
+  idle, write neither, and there banto re-reads the presence of the rows it shows as
+  alive on a one-second tick and reloads when one has closed (the macOS file, "What
+  banto does with it"). Windows has no such tick, because it is unmeasured.
 
 ## Not covered
 
-macOS and Linux; a paid plan; any agy version but 1.5.26 and 1.5.27 (and 1.5.27 only
+Linux (macOS: its own file); a paid plan; any agy version but 1.5.26 and 1.5.27 (and 1.5.27 only
 where a section says so); whether a running agy reads again a server or a plugin
 that was added after it started; a hook that waits for the full 86400 s; `/exit`
 typed during a hook's wait; a real report's steps being followed after a

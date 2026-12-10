@@ -167,7 +167,7 @@ fn an_agy_conversation_is_listed_where_agy_is_listed_and_nowhere_else() {
         .iter()
         .map(|s| s["id"].as_str().unwrap())
         .collect();
-    if cfg!(windows) {
+    if banto_io::agy_presence::READABLE_HERE {
         assert_eq!(ids, BTreeSet::from(["plain", "agy-1"]));
         let agy = json["sessions"]
             .as_array()
@@ -194,7 +194,7 @@ fn an_unreadable_agy_gives_the_readable_rows_the_reason_on_stderr_and_exit_5() {
 
     let output = world.run();
 
-    if cfg!(windows) {
+    if banto_io::agy_presence::READABLE_HERE {
         assert_eq!(output.status.code(), Some(5), "{output:?}");
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["sessions"].as_array().unwrap().len(), 1);
@@ -222,7 +222,7 @@ fn the_plain_list_answers_an_unreadable_agy_the_same_way() {
 
     let stdout = String::from_utf8(output.stdout.clone()).unwrap();
     assert!(stdout.contains("plain"), "{stdout}");
-    if cfg!(windows) {
+    if banto_io::agy_presence::READABLE_HERE {
         assert_eq!(output.status.code(), Some(5), "{output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(

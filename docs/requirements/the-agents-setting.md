@@ -54,8 +54,8 @@ list. Today no state is unreadable on purpose: agy's index once declined a `-wal
 without its `-shm` (the instant of a normal agy exit), and reads it now, as Codex's
 does; the reason and the measurement are in "agy data sources".
 
-**agy.** Listed on Windows only, and only as sessions: `agents` accepts the name on
-every platform, and elsewhere it finds nothing. It is an alpha. What banto does with
+**agy.** Listed on Windows and macOS, and only as sessions: `agents` accepts the name on
+every platform, and elsewhere it finds nothing (`banto_io::agy_presence::READABLE_HERE`). It is an alpha. What banto does with
 it and what it does not:
 - A conversation is a row; it reads *alive* while agy holds its presence lock and is
   shown by age otherwise. It is never *busy* or *waiting* from the list's side; an
@@ -199,7 +199,7 @@ conversation by watching agy's index while the pane waits:
 
 **The new-session dialog follows `agents`.** It offers only the products `agents`
 enables whose sessions this machine can list (Claude Code, Codex, agy, in that order;
-agy on Windows only), and starts on the first of them. With `agents = "codex"` the dialog
+agy on Windows and macOS), and starts on the first of them. With `agents = "codex"` the dialog
 offers Codex alone, and its starting product is Codex rather than Claude. This changes
 Claude's and Codex's behaviour too: before, the dialog always offered both. When that
 leaves nothing (`agents = "agy"` where agy cannot be listed) the dialog offers Claude
