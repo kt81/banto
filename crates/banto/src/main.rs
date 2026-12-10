@@ -604,7 +604,7 @@ fn run_agy(
             AgyAction::Uninstall => agy_cli::Action::Uninstall,
             AgyAction::Check => agy_cli::Action::Check,
         },
-        cfg!(windows),
+        agy_launch::agy_shell_here(),
         resolved.gemini_home.as_deref(),
         agy,
     )

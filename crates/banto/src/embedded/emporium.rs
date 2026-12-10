@@ -506,11 +506,14 @@ pub fn run(
         .collect();
 
     let codex_queue = CodexQueueWorker::spawn(Box::new(CodexQueueCli));
-    let agy_install =
-        crate::agy_launch::AgyInstallWorker::spawn(Box::new(crate::agy_cli::FilesProbe::new(
+    let agy_shell = crate::agy_launch::agy_shell_here();
+    let agy_install = crate::agy_launch::AgyInstallWorker::spawn(
+        Box::new(crate::agy_cli::FilesProbe::new(
             agy_home.and_then(banto_io::agy_install::Layout::of_agy_home),
-            cfg!(windows),
-        )));
+            agy_shell,
+        )),
+        agy_shell,
+    );
     let deps = Deps {
         claude_home,
         codex_home,
@@ -1985,9 +1988,12 @@ fn execute_open_embedded(
                         deps.enabled_agents,
                         deps.agy_home.is_some(),
                         install,
-                        exe,
-                        known_id,
-                        unix_millis_now()?,
+                        deps.agy_install.shell(),
+                        crate::agy_launch::PaneStart {
+                            exe,
+                            conversation: known_id,
+                            launched_at_ms: unix_millis_now()?,
+                        },
                     )
                 });
             match wiring {
@@ -20658,7 +20664,7 @@ mod tests {
                 BrigadeRole::Director,
                 "conv-9",
                 AgyInstall::Unsupported,
-                "Windows only",
+                "Windows and macOS only",
             ),
             (BrigadeRole::Director, "", AgyInstall::Ready, "no id"),
             (
@@ -20691,6 +20697,9 @@ mod tests {
                 Vec::new()
             }
             fn last(&self) -> Option<banto_core::config::AgyInstall> {
+                None
+            }
+            fn shell(&self) -> Option<banto_core::agy_hook::AgyShell> {
                 None
             }
         }
@@ -22324,9 +22333,12 @@ second line"
         // The worker's answer is an event of its own kind, and nothing but the
         // loop's collection brings it in: without it an agy Director's attempt
         // would stay held for the rest of the run.
-        let worker = crate::agy_launch::AgyInstallWorker::spawn(Box::new(
-            crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
-        ));
+        let worker = crate::agy_launch::AgyInstallWorker::spawn(
+            Box::new(crate::agy_launch::StubInstall(
+                banto_core::config::AgyInstall::Ready,
+            )),
+            Some(banto_core::agy_hook::AgyShell::Cmd),
+        );
         let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
         let deps = Deps {
             agy_install: &worker,

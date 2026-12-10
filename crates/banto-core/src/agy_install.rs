@@ -14,15 +14,30 @@
 
 use serde_json::Value;
 
-use crate::agy_hook::{
-    ENV_AGY_MCP, HOOK_CMD, HOOKS_JSON, MCP_SERVER_NAME, PLUGIN_JSON, is_banto_manifest,
-};
+use crate::agy_hook::{AgyShell, ENV_AGY_MCP, MCP_SERVER_NAME, PLUGIN_JSON, is_banto_manifest};
 use crate::config::AgyInstall;
 
-/// The `command` of banto's registration. agy starts a registered MCP server
-/// without a shell (measured: the server's parent is `agy.exe` itself), so the
-/// shell that expands `%BANTO_AGY_MCP%` is `cmd`, named here.
+/// The `command` of banto's registration for [`AgyShell::Cmd`]. agy starts a
+/// registered MCP server without a shell (measured: the server's parent is
+/// `agy.exe` itself), so the shell that expands `%BANTO_AGY_MCP%` is `cmd`, named
+/// here.
 pub const MCP_COMMAND: &str = "cmd";
+
+/// The `command` of banto's registration for [`AgyShell::Sh`]. agy starts the
+/// command directly there too (measured on macOS, agy 1.5.28, with a command of
+/// several words in one string, which failed to start), and does not expand `$VAR`
+/// in `command` or `args`, at `agy mcp add` or at start. So the shell that reads
+/// the variable is `sh`, named here, and it takes its script as one `-c` argument.
+pub const MCP_COMMAND_SH: &str = "/bin/sh";
+
+/// The script of [`AgyShell::Sh`]'s registration: run the executable the variable
+/// holds as the MCP server, and with no variable do nothing, which agy shows as
+/// `/mcp` with a cross and nothing else. The variable is quoted and `exec`ed, never
+/// evaluated, so what it holds is only a path (measured with names holding a space,
+/// `$`, a backtick and both kinds of quote). Written out as a literal;
+/// a test holds it to [`ENV_AGY_MCP`] and the subcommand.
+pub const MCP_SH_SCRIPT: &str =
+    r#"if [ -n "${BANTO_AGY_MCP-}" ]; then exec "$BANTO_AGY_MCP" _agy_mcp; fi"#;
 
 /// The `args` of banto's registration: `cmd /d /c if defined BANTO_AGY_MCP
 /// %BANTO_AGY_MCP%`. The command line itself is in the variable, set only in a pane
@@ -37,12 +52,30 @@ pub fn mcp_args() -> Vec<String> {
         .collect()
 }
 
+/// The `command` banto registers under `shell`.
+pub fn mcp_command(shell: AgyShell) -> &'static str {
+    match shell {
+        AgyShell::Cmd => MCP_COMMAND,
+        AgyShell::Sh => MCP_COMMAND_SH,
+    }
+}
+
+/// The `args` banto registers under `shell`. For `sh` they are `-c` and the
+/// script, and no `--` before them: agy stores one that is given, but only the
+/// arguments after it (measured), and takes `-c` as the command's own without it.
+pub fn mcp_args_for(shell: AgyShell) -> Vec<String> {
+    match shell {
+        AgyShell::Cmd => mcp_args(),
+        AgyShell::Sh => vec!["-c".to_string(), MCP_SH_SCRIPT.to_string()],
+    }
+}
+
 /// The arguments of `agy` that register banto's MCP server.
-pub fn mcp_add_command() -> Vec<String> {
-    ["mcp", "add", MCP_SERVER_NAME, MCP_COMMAND]
+pub fn mcp_add_command(shell: AgyShell) -> Vec<String> {
+    ["mcp", "add", MCP_SERVER_NAME, mcp_command(shell)]
         .into_iter()
         .map(str::to_string)
-        .chain(mcp_args())
+        .chain(mcp_args_for(shell))
         .collect()
 }
 
@@ -64,9 +97,15 @@ pub enum Registration {
     /// No entry (a missing or empty file included: agy reads an empty one as "no
     /// servers").
     Absent,
-    /// An entry with banto's `command` and `args`. `disabled` is agy's own flag,
-    /// which `agy mcp disable` sets and which keeps the server from starting.
+    /// An entry with the `command` and `args` banto registers on this platform.
+    /// `disabled` is agy's own flag, which `agy mcp disable` sets and which keeps
+    /// the server from starting.
     Banto { disabled: bool },
+    /// An entry with the `command` and `args` banto registers on another platform
+    /// (a `~/.gemini` kept in sync between machines, or one banto wrote when it
+    /// registered in another form): banto's, and not one that works here. `install`
+    /// registers again and `uninstall` removes it, as for a disabled one.
+    BantoOtherShape,
     /// An entry of that name that is not banto's.
     Foreign,
     /// The file could not be read or is not the JSON object agy writes, so what it
@@ -74,10 +113,13 @@ pub enum Registration {
     Unreadable,
 }
 
-/// Read banto's entry out of the text of `mcp_config.json`; `None` is a file that
-/// is not there. Only `command` and `args` decide: agy adds `disabled` and an
-/// operator may add `tools` or `env`, and neither makes the entry someone else's.
-pub fn classify_registration(mcp_config: Option<&str>) -> Registration {
+/// Read banto's entry out of the text of `mcp_config.json` as `shell` registers it;
+/// `None` is a file that is not there. Only `command` and `args` decide: agy adds
+/// `disabled` and an operator may add `tools` or `env`, and neither makes the entry
+/// someone else's. An entry in the form of the other shell is
+/// [`Registration::BantoOtherShape`]: every form banto has written is banto's, so
+/// that a registration made elsewhere is replaced and not refused as foreign.
+pub fn classify_registration(shell: AgyShell, mcp_config: Option<&str>) -> Registration {
     let Some(text) = mcp_config.filter(|text| !text.trim().is_empty()) else {
         return Registration::Absent;
     };
@@ -92,19 +134,23 @@ pub fn classify_registration(mcp_config: Option<&str>) -> Registration {
     let Some(entry) = servers.get(MCP_SERVER_NAME) else {
         return Registration::Absent;
     };
-    let is_banto = entry.get("command").and_then(Value::as_str) == Some(MCP_COMMAND)
-        && entry
-            .get("args")
-            .and_then(Value::as_array)
-            .is_some_and(|args| {
-                args.iter()
-                    .map(Value::as_str)
-                    .eq(mcp_args().iter().map(|arg| Some(arg.as_str())))
-            });
-    if is_banto {
+    let is_form = |form: AgyShell| {
+        entry.get("command").and_then(Value::as_str) == Some(mcp_command(form))
+            && entry
+                .get("args")
+                .and_then(Value::as_array)
+                .is_some_and(|args| {
+                    args.iter()
+                        .map(Value::as_str)
+                        .eq(mcp_args_for(form).iter().map(|arg| Some(arg.as_str())))
+                })
+    };
+    if is_form(shell) {
         Registration::Banto {
             disabled: entry.get("disabled").and_then(Value::as_bool) == Some(true),
         }
+    } else if [AgyShell::Cmd, AgyShell::Sh].into_iter().any(is_form) {
+        Registration::BantoOtherShape
     } else {
         Registration::Foreign
     }
@@ -126,8 +172,9 @@ pub struct PluginDir {
     /// file belongs and the other way round.
     pub not_plain_inside: bool,
     /// Every name in it is one `install` writes (`plugin.json`, `hooks.json`,
-    /// `scripts/hook.cmd`, and the temporary file `plugin.json` is renamed from), so
-    /// that it can only be what a banto that stopped halfway left.
+    /// `scripts/hook.cmd` or `scripts/hook.sh`, and the temporary file
+    /// `plugin.json` is renamed from), so that it can only be what a banto that
+    /// stopped halfway left.
     pub only_banto_names: bool,
     /// `plugin.json` is not there. Apart from `plugin_json` being `None`, which is
     /// also what a file that cannot be read gives: a manifest that is there and
@@ -136,7 +183,9 @@ pub struct PluginDir {
     pub manifest_missing: bool,
     pub plugin_json: Option<String>,
     pub hooks_json: Option<String>,
-    pub hook_cmd: Option<String>,
+    /// The hook script of the shell this was read for (`scripts/hook.cmd` or
+    /// `scripts/hook.sh`).
+    pub hook_script: Option<String>,
 }
 
 /// Whether `plugins/banto/` is banto's and as banto would write it.
@@ -144,10 +193,12 @@ pub struct PluginDir {
 pub enum PluginState {
     /// Nothing there.
     Absent,
-    /// Banto's manifest, and the three files are byte for byte what `install` writes.
+    /// Banto's manifest, and the three files are byte for byte what `install` writes
+    /// on this platform.
     Current,
     /// Banto's manifest, but a file is missing or differs (an older banto wrote it,
-    /// an install stopped halfway, or someone edited it); or the directory is empty;
+    /// another platform's banto wrote it, an install stopped halfway, or someone
+    /// edited it); or the directory is empty;
     /// or it holds only the names banto writes and no manifest at all (`install`
     /// writes the manifest last, by a rename, so that a stop halfway leaves exactly
     /// this): banto's to rewrite and to remove.
@@ -157,7 +208,7 @@ pub enum PluginState {
     Foreign,
 }
 
-pub fn classify_plugin(dir: &PluginDir) -> PluginState {
+pub fn classify_plugin(shell: AgyShell, dir: &PluginDir) -> PluginState {
     if !dir.exists {
         return PluginState::Absent;
     }
@@ -181,7 +232,9 @@ pub fn classify_plugin(dir: &PluginDir) -> PluginState {
         return PluginState::Foreign;
     };
     let same = |found: &Option<String>, wanted: &str| found.as_deref() == Some(wanted);
-    if manifest == PLUGIN_JSON && same(&dir.hooks_json, HOOKS_JSON) && same(&dir.hook_cmd, HOOK_CMD)
+    if manifest == PLUGIN_JSON
+        && same(&dir.hooks_json, shell.hooks_json())
+        && same(&dir.hook_script, shell.hook_script())
     {
         PluginState::Current
     } else {
@@ -196,9 +249,11 @@ pub fn classify_plugin(dir: &PluginDir) -> PluginState {
 /// Everything the commands decide from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts {
-    /// banto's agy support exists on this operating system (Windows only, today).
-    /// A parameter and not a `cfg!` here so that the rule is tested everywhere.
-    pub supported: bool,
+    /// The shell banto's agy support runs its commands with on this operating
+    /// system, or `None` where banto starts no agy members (Windows has `cmd`, macOS
+    /// has `sh`). A parameter and not a `cfg!` here so that the rule is tested
+    /// everywhere.
+    pub shell: Option<AgyShell>,
     /// An agy executable was found where `[agent_binaries]` and `PATH` say.
     pub agy_found: bool,
     pub registration: Registration,
@@ -211,7 +266,7 @@ impl Facts {
     /// loop. Whether an agy is found is not part of it: a pane that cannot start
     /// its agy says so itself.
     pub fn install(&self) -> AgyInstall {
-        if !self.supported {
+        if self.shell.is_none() {
             AgyInstall::Unsupported
         } else if self.registration == (Registration::Banto { disabled: false })
             && self.plugin == PluginState::Current
@@ -224,7 +279,7 @@ impl Facts {
 
     /// What is missing or wrong, for `check`: empty when all of it is in place.
     pub fn problems(&self) -> Vec<Problem> {
-        if !self.supported {
+        if self.shell.is_none() {
             return vec![Problem::UnsupportedHere];
         }
         let mut problems = Vec::new();
@@ -234,6 +289,7 @@ impl Facts {
         problems.extend(match self.registration {
             Registration::Banto { disabled: false } => None,
             Registration::Banto { disabled: true } => Some(Problem::RegistrationDisabled),
+            Registration::BantoOtherShape => Some(Problem::RegistrationOtherShape),
             Registration::Absent => Some(Problem::NotRegistered),
             Registration::Foreign => Some(Problem::ForeignRegistration),
             Registration::Unreadable => Some(Problem::UnreadableConfig),
@@ -255,6 +311,8 @@ pub enum Problem {
     AgyNotFound,
     NotRegistered,
     RegistrationDisabled,
+    /// Registered the way banto does on another platform.
+    RegistrationOtherShape,
     ForeignRegistration,
     UnreadableConfig,
     PluginMissing,
@@ -267,7 +325,7 @@ impl Problem {
     pub fn sentence(self) -> &'static str {
         match self {
             Problem::UnsupportedHere => {
-                "banto starts agy Brigade members on Windows only, so there is nothing to check here"
+                "banto starts agy Brigade members on Windows and macOS only, so there is nothing to check here"
             }
             Problem::AgyNotFound => {
                 "no agy executable was found; put it on PATH or set `agy` under [agent_binaries] in config.toml"
@@ -277,6 +335,9 @@ impl Problem {
             }
             Problem::RegistrationDisabled => {
                 "agy's MCP server `banto` is disabled; run `banto agy install` to enable it"
+            }
+            Problem::RegistrationOtherShape => {
+                "agy's MCP server `banto` is registered the way banto does on another platform; run `banto agy install` to register it for this one"
             }
             Problem::ForeignRegistration => {
                 "agy's MCP server `banto` is not the one banto registers; `banto agy install` will not replace it"
@@ -363,7 +424,10 @@ pub struct UninstallPlan {
 pub fn plan_uninstall(facts: &Facts) -> Result<UninstallPlan, Refusal> {
     refuse_what_is_not_banto(facts)?;
     let plan = UninstallPlan {
-        remove_registration: matches!(facts.registration, Registration::Banto { .. }),
+        remove_registration: matches!(
+            facts.registration,
+            Registration::Banto { .. } | Registration::BantoOtherShape
+        ),
         remove_plugin: facts.plugin != PluginState::Absent,
     };
     // The registration belongs to agy's own file, which banto does not edit, so
@@ -376,13 +440,13 @@ pub fn plan_uninstall(facts: &Facts) -> Result<UninstallPlan, Refusal> {
 }
 
 fn refuse_what_is_not_banto(facts: &Facts) -> Result<(), Refusal> {
-    if !facts.supported {
+    if facts.shell.is_none() {
         return Err(Refusal::UnsupportedHere);
     }
     match facts.registration {
         Registration::Unreadable => return Err(Refusal::UnreadableConfig),
         Registration::Foreign => return Err(Refusal::ForeignRegistration),
-        Registration::Absent | Registration::Banto { .. } => {}
+        Registration::Absent | Registration::Banto { .. } | Registration::BantoOtherShape => {}
     }
     if facts.plugin == PluginState::Foreign {
         return Err(Refusal::ForeignPlugin);
@@ -393,6 +457,7 @@ fn refuse_what_is_not_banto(facts: &Facts) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agy_hook::{HOOK_CMD, HOOK_SH, HOOKS_JSON, HOOKS_JSON_SH, SUBCOMMAND_MCP};
 
     const CONFIG: &str = r#"{
   "mcpServers": {
@@ -414,13 +479,13 @@ mod tests {
             manifest_missing: false,
             plugin_json: Some(PLUGIN_JSON.to_string()),
             hooks_json: Some(HOOKS_JSON.to_string()),
-            hook_cmd: Some(HOOK_CMD.to_string()),
+            hook_script: Some(HOOK_CMD.to_string()),
         }
     }
 
     fn facts(registration: Registration, plugin: PluginState) -> Facts {
         Facts {
-            supported: true,
+            shell: Some(AgyShell::Cmd),
             agy_found: true,
             registration,
             plugin,
@@ -432,7 +497,7 @@ mod tests {
     #[test]
     fn the_registration_is_the_command_the_lab_measured() {
         assert_eq!(
-            mcp_add_command().join(" "),
+            mcp_add_command(AgyShell::Cmd).join(" "),
             "mcp add banto cmd /d /c if defined BANTO_AGY_MCP %BANTO_AGY_MCP%"
         );
         assert_eq!(mcp_remove_command().join(" "), "mcp remove banto");
@@ -440,10 +505,10 @@ mod tests {
 
     #[test]
     fn what_agy_writes_for_the_registration_is_banto_s() {
-        assert_eq!(classify_registration(Some(CONFIG)), BANTO);
+        assert_eq!(classify_registration(AgyShell::Cmd, Some(CONFIG)), BANTO);
         let disabled = CONFIG.replace("\"disabled\": false", "\"disabled\": true");
         assert_eq!(
-            classify_registration(Some(&disabled)),
+            classify_registration(AgyShell::Cmd, Some(&disabled)),
             Registration::Banto { disabled: true }
         );
         // agy adds nothing else to a plain registration, but an operator may.
@@ -451,7 +516,7 @@ mod tests {
             "\"command\": \"cmd\",",
             "\"command\": \"cmd\", \"tools\": {\"x\": {\"eager\": true}},",
         );
-        assert_eq!(classify_registration(Some(&extra)), BANTO);
+        assert_eq!(classify_registration(AgyShell::Cmd, Some(&extra)), BANTO);
     }
 
     #[test]
@@ -466,7 +531,7 @@ mod tests {
             Some(r#"{"mcpServers": {"other": {"command": "x"}}}"#),
         ] {
             assert_eq!(
-                classify_registration(text),
+                classify_registration(AgyShell::Cmd, text),
                 Registration::Absent,
                 "{text:?}"
             );
@@ -481,7 +546,7 @@ mod tests {
         let extra_arg = CONFIG.replace("\"%BANTO_AGY_MCP%\"", "\"%BANTO_AGY_MCP%\", \"x\"");
         for text in [wrong_args, wrong_command, http.to_string(), extra_arg] {
             assert_eq!(
-                classify_registration(Some(&text)),
+                classify_registration(AgyShell::Cmd, Some(&text)),
                 Registration::Foreign,
                 "{text}"
             );
@@ -498,7 +563,7 @@ mod tests {
             r#"{"mcpServers": "x"}"#,
         ] {
             assert_eq!(
-                classify_registration(Some(text)),
+                classify_registration(AgyShell::Cmd, Some(text)),
                 Registration::Unreadable,
                 "{text}"
             );
@@ -507,16 +572,22 @@ mod tests {
 
     #[test]
     fn a_plugin_directory_is_banto_s_by_its_manifest_and_current_by_its_files() {
-        assert_eq!(classify_plugin(&PluginDir::default()), PluginState::Absent);
-        assert_eq!(classify_plugin(&current_dir()), PluginState::Current);
+        assert_eq!(
+            classify_plugin(AgyShell::Cmd, &PluginDir::default()),
+            PluginState::Absent
+        );
+        assert_eq!(
+            classify_plugin(AgyShell::Cmd, &current_dir()),
+            PluginState::Current
+        );
 
         let mut older = current_dir();
-        older.hook_cmd = Some(HOOK_CMD.replace("exit /b 0", "exit /b 1"));
-        assert_eq!(classify_plugin(&older), PluginState::Stale);
+        older.hook_script = Some(HOOK_CMD.replace("exit /b 0", "exit /b 1"));
+        assert_eq!(classify_plugin(AgyShell::Cmd, &older), PluginState::Stale);
 
         let mut halfway = current_dir();
-        halfway.hook_cmd = None;
-        assert_eq!(classify_plugin(&halfway), PluginState::Stale);
+        halfway.hook_script = None;
+        assert_eq!(classify_plugin(AgyShell::Cmd, &halfway), PluginState::Stale);
 
         let mut empty = PluginDir {
             exists: true,
@@ -524,9 +595,9 @@ mod tests {
             empty: true,
             ..PluginDir::default()
         };
-        assert_eq!(classify_plugin(&empty), PluginState::Stale);
+        assert_eq!(classify_plugin(AgyShell::Cmd, &empty), PluginState::Stale);
         empty.empty = false;
-        assert_eq!(classify_plugin(&empty), PluginState::Foreign);
+        assert_eq!(classify_plugin(AgyShell::Cmd, &empty), PluginState::Foreign);
     }
 
     #[test]
@@ -535,10 +606,13 @@ mod tests {
         let mut halfway = current_dir();
         halfway.plugin_json = None;
         halfway.manifest_missing = true;
-        assert_eq!(classify_plugin(&halfway), PluginState::Stale);
+        assert_eq!(classify_plugin(AgyShell::Cmd, &halfway), PluginState::Stale);
         // The same with a name banto never writes: someone else's directory.
         halfway.only_banto_names = false;
-        assert_eq!(classify_plugin(&halfway), PluginState::Foreign);
+        assert_eq!(
+            classify_plugin(AgyShell::Cmd, &halfway),
+            PluginState::Foreign
+        );
         // A manifest that is there and cannot be read, or reads as cut short, is
         // someone else's however plain the names are: banto's own is renamed into
         // place whole, so it never leaves one.
@@ -551,7 +625,7 @@ mod tests {
             let mut theirs = current_dir();
             theirs.plugin_json = plugin_json.clone();
             assert_eq!(
-                classify_plugin(&theirs),
+                classify_plugin(AgyShell::Cmd, &theirs),
                 PluginState::Foreign,
                 "{plugin_json:?}"
             );
@@ -560,14 +634,17 @@ mod tests {
         // names are.
         let mut other = current_dir();
         other.plugin_json = Some(r#"{"name":"banto","description":"mine"}"#.into());
-        assert_eq!(classify_plugin(&other), PluginState::Foreign);
+        assert_eq!(classify_plugin(AgyShell::Cmd, &other), PluginState::Foreign);
     }
 
     #[test]
     fn a_link_inside_makes_the_directory_not_banto_s_to_write_into() {
         let mut linked = current_dir();
         linked.not_plain_inside = true;
-        assert_eq!(classify_plugin(&linked), PluginState::Foreign);
+        assert_eq!(
+            classify_plugin(AgyShell::Cmd, &linked),
+            PluginState::Foreign
+        );
         let mut empty = PluginDir {
             exists: true,
             plain: true,
@@ -575,29 +652,35 @@ mod tests {
             ..PluginDir::default()
         };
         empty.not_plain_inside = true;
-        assert_eq!(classify_plugin(&empty), PluginState::Foreign);
+        assert_eq!(classify_plugin(AgyShell::Cmd, &empty), PluginState::Foreign);
     }
 
     #[test]
     fn a_banto_directory_without_banto_s_mark_is_foreign() {
         let mut other = current_dir();
         other.plugin_json = Some(r#"{"name":"banto","version":"2","description":"mine"}"#.into());
-        assert_eq!(classify_plugin(&other), PluginState::Foreign);
+        assert_eq!(classify_plugin(AgyShell::Cmd, &other), PluginState::Foreign);
 
         let mut wrong_name = current_dir();
         wrong_name.plugin_json = Some(PLUGIN_JSON.replace("\"name\":\"banto\"", "\"name\":\"x\""));
-        assert_eq!(classify_plugin(&wrong_name), PluginState::Foreign);
+        assert_eq!(
+            classify_plugin(AgyShell::Cmd, &wrong_name),
+            PluginState::Foreign
+        );
 
         let mut not_a_directory = current_dir();
         not_a_directory.plain = false;
-        assert_eq!(classify_plugin(&not_a_directory), PluginState::Foreign);
+        assert_eq!(
+            classify_plugin(AgyShell::Cmd, &not_a_directory),
+            PluginState::Foreign
+        );
     }
 
     #[test]
     fn the_manifest_mark_with_another_version_is_still_banto_s_to_rewrite() {
         let mut newer = current_dir();
         newer.plugin_json = Some(PLUGIN_JSON.replace("1.0.0", "9.9.9"));
-        assert_eq!(classify_plugin(&newer), PluginState::Stale);
+        assert_eq!(classify_plugin(AgyShell::Cmd, &newer), PluginState::Stale);
     }
 
     #[test]
@@ -622,7 +705,7 @@ mod tests {
             );
         }
         let mut elsewhere = facts(BANTO, PluginState::Current);
-        elsewhere.supported = false;
+        elsewhere.shell = None;
         assert_eq!(elsewhere.install(), AgyInstall::Unsupported);
         // An agy that is not found does not change what is installed.
         let mut no_agy = facts(BANTO, PluginState::Current);
@@ -648,7 +731,7 @@ mod tests {
             ]
         );
         let mut elsewhere = facts(BANTO, PluginState::Current);
-        elsewhere.supported = false;
+        elsewhere.shell = None;
         assert_eq!(elsewhere.problems(), vec![Problem::UnsupportedHere]);
         for problem in [
             Problem::UnsupportedHere,
@@ -713,7 +796,7 @@ mod tests {
             Err(Refusal::UnreadableConfig)
         );
         let mut elsewhere = facts(Registration::Absent, PluginState::Absent);
-        elsewhere.supported = false;
+        elsewhere.shell = None;
         assert_eq!(plan_install(&elsewhere), Err(Refusal::UnsupportedHere));
     }
 
@@ -776,5 +859,187 @@ mod tests {
         let mut none = facts(Registration::Absent, PluginState::Current);
         none.agy_found = false;
         assert!(plan_uninstall(&none).is_ok());
+    }
+
+    // ---- the `sh` form -------------------------------------------------------
+
+    const SH_CONFIG: &str = r#"{
+  "mcpServers": {
+    "banto": {
+      "args": ["-c", "if [ -n \"${BANTO_AGY_MCP-}\" ]; then exec \"$BANTO_AGY_MCP\" _agy_mcp; fi"],
+      "command": "/bin/sh",
+      "disabled": false
+    }
+  }
+}"#;
+
+    fn sh_facts(registration: Registration, plugin: PluginState) -> Facts {
+        Facts {
+            shell: Some(AgyShell::Sh),
+            ..facts(registration, plugin)
+        }
+    }
+
+    fn sh_dir() -> PluginDir {
+        PluginDir {
+            hooks_json: Some(HOOKS_JSON_SH.to_string()),
+            hook_script: Some(HOOK_SH.to_string()),
+            ..current_dir()
+        }
+    }
+
+    #[test]
+    fn the_sh_registration_is_a_bin_sh_c_script_with_no_double_dash() {
+        assert_eq!(
+            mcp_add_command(AgyShell::Sh),
+            [
+                "mcp",
+                "add",
+                "banto",
+                "/bin/sh",
+                "-c",
+                r#"if [ -n "${BANTO_AGY_MCP-}" ]; then exec "$BANTO_AGY_MCP" _agy_mcp; fi"#
+            ]
+        );
+        assert!(!mcp_add_command(AgyShell::Sh).contains(&"--".to_string()));
+        assert_eq!(mcp_remove_command().join(" "), "mcp remove banto");
+    }
+
+    #[test]
+    fn the_sh_script_reads_the_variable_and_runs_the_subcommand_the_constants_name() {
+        assert_eq!(
+            MCP_SH_SCRIPT,
+            format!(
+                "if [ -n \"${{{ENV_AGY_MCP}-}}\" ]; then exec \"${ENV_AGY_MCP}\" {SUBCOMMAND_MCP}; fi"
+            )
+        );
+    }
+
+    #[test]
+    fn what_agy_writes_for_each_form_is_banto_s_and_current_only_in_the_forms_own_shell() {
+        // Each form is current under its own shell.
+        assert_eq!(classify_registration(AgyShell::Sh, Some(SH_CONFIG)), BANTO);
+        assert_eq!(classify_registration(AgyShell::Cmd, Some(CONFIG)), BANTO);
+        // Under the other it is banto's and to be registered again, not foreign.
+        assert_eq!(
+            classify_registration(AgyShell::Sh, Some(CONFIG)),
+            Registration::BantoOtherShape
+        );
+        assert_eq!(
+            classify_registration(AgyShell::Cmd, Some(SH_CONFIG)),
+            Registration::BantoOtherShape
+        );
+        // `disabled` and an operator's extra keys do not change that.
+        let disabled = SH_CONFIG.replace("\"disabled\": false", "\"disabled\": true");
+        assert_eq!(
+            classify_registration(AgyShell::Sh, Some(&disabled)),
+            Registration::Banto { disabled: true }
+        );
+        // A mix of the two forms is neither.
+        let mixed = SH_CONFIG.replace("/bin/sh", "cmd");
+        let altered = SH_CONFIG.replace("exec ", "exec -a x ");
+        for text in [mixed, altered] {
+            for shell in [AgyShell::Cmd, AgyShell::Sh] {
+                assert_eq!(
+                    classify_registration(shell, Some(&text)),
+                    Registration::Foreign,
+                    "{shell:?} {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_plugin_is_current_only_in_the_files_of_its_own_shell() {
+        assert_eq!(
+            classify_plugin(AgyShell::Sh, &sh_dir()),
+            PluginState::Current
+        );
+        assert_eq!(
+            classify_plugin(AgyShell::Cmd, &current_dir()),
+            PluginState::Current
+        );
+        // One written for the other shell is banto's, so stale and not foreign.
+        assert_eq!(
+            classify_plugin(AgyShell::Sh, &current_dir()),
+            PluginState::Stale
+        );
+        assert_eq!(
+            classify_plugin(AgyShell::Cmd, &sh_dir()),
+            PluginState::Stale
+        );
+        // hooks.json right and the script missing or edited is stale too.
+        let mut edited = sh_dir();
+        edited.hook_script = Some(HOOK_SH.replace("exit 0", "exit 1"));
+        assert_eq!(classify_plugin(AgyShell::Sh, &edited), PluginState::Stale);
+        edited.hook_script = None;
+        assert_eq!(classify_plugin(AgyShell::Sh, &edited), PluginState::Stale);
+    }
+
+    #[test]
+    fn a_registration_in_the_other_shape_is_banto_s_to_replace_and_to_remove() {
+        let other = Registration::BantoOtherShape;
+        assert_eq!(
+            sh_facts(other, PluginState::Current).install(),
+            AgyInstall::NotInstalled
+        );
+        assert_eq!(
+            sh_facts(other, PluginState::Current).problems(),
+            vec![Problem::RegistrationOtherShape]
+        );
+        assert_eq!(
+            plan_install(&sh_facts(other, PluginState::Current)),
+            Ok(InstallPlan {
+                register: true,
+                write_plugin: false
+            })
+        );
+        assert_eq!(
+            plan_uninstall(&sh_facts(other, PluginState::Current)),
+            Ok(UninstallPlan {
+                remove_registration: true,
+                remove_plugin: true
+            })
+        );
+        // Registering needs an agy, as for a disabled one.
+        let mut no_agy = sh_facts(other, PluginState::Current);
+        no_agy.agy_found = false;
+        assert_eq!(plan_install(&no_agy), Err(Refusal::AgyNotFound));
+        assert!(!Problem::RegistrationOtherShape.sentence().is_empty());
+    }
+
+    #[test]
+    fn with_sh_a_current_install_is_ready_and_a_second_run_does_nothing() {
+        let ready = sh_facts(BANTO, PluginState::Current);
+        assert_eq!(ready.install(), AgyInstall::Ready);
+        assert!(ready.problems().is_empty());
+        assert_eq!(
+            plan_install(&ready),
+            Ok(InstallPlan {
+                register: false,
+                write_plugin: false
+            })
+        );
+    }
+
+    #[test]
+    fn where_there_is_no_shell_every_command_declines_before_looking_at_anything() {
+        // Linux, today. Whatever the files say, none of the three goes on.
+        for (registration, plugin) in [
+            (Registration::Absent, PluginState::Absent),
+            (BANTO, PluginState::Current),
+            (Registration::Foreign, PluginState::Foreign),
+            (Registration::Unreadable, PluginState::Stale),
+        ] {
+            let nowhere = Facts {
+                shell: None,
+                ..facts(registration, plugin)
+            };
+            assert_eq!(nowhere.install(), AgyInstall::Unsupported);
+            assert_eq!(nowhere.problems(), vec![Problem::UnsupportedHere]);
+            assert_eq!(plan_install(&nowhere), Err(Refusal::UnsupportedHere));
+            assert_eq!(plan_uninstall(&nowhere), Err(Refusal::UnsupportedHere));
+        }
+        assert!(Problem::UnsupportedHere.sentence().contains("macOS"));
     }
 }

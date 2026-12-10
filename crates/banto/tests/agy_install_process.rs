@@ -10,8 +10,22 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use banto_core::agy_hook::AgyShell;
+
 mod common;
 use common::isolated_command;
+
+/// The shell banto runs agy's commands with on this OS, as the binary decides it:
+/// `cmd` on Windows, `sh` on macOS, none elsewhere, where nothing is looked at.
+fn shell_here() -> Option<AgyShell> {
+    if cfg!(windows) {
+        Some(AgyShell::Cmd)
+    } else if cfg!(target_os = "macos") {
+        Some(AgyShell::Sh)
+    } else {
+        None
+    }
+}
 
 struct Home {
     _dir: tempfile::TempDir,
@@ -111,7 +125,7 @@ fn check_says_what_is_missing_exits_nonzero_and_writes_nothing() {
     let before = home.snapshot();
     let output = home.banto(&["agy", "check"]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    if cfg!(windows) {
+    if shell_here().is_some() {
         let said = text(&output.stdout);
         assert!(said.contains("agy:          not found"), "{said}");
         assert!(said.contains("no MCP server named banto"), "{said}");
@@ -119,7 +133,7 @@ fn check_says_what_is_missing_exits_nonzero_and_writes_nothing() {
         assert!(said.contains("Not ready:"), "{said}");
     } else {
         // Nothing is looked at where banto does not start agy members.
-        assert!(text(&output.stderr).contains("Windows only"));
+        assert!(text(&output.stderr).contains("Windows and macOS only"));
     }
     assert_eq!(home.snapshot(), before);
 }
@@ -132,11 +146,11 @@ fn install_with_no_agy_changes_nothing_and_says_why() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
     let said = text(&output.stderr);
-    if cfg!(windows) {
+    if shell_here().is_some() {
         assert!(said.contains("no agy executable was found"), "{said}");
         assert!(said.contains("Nothing was changed."), "{said}");
     } else {
-        assert!(said.contains("Windows only"), "{said}");
+        assert!(said.contains("Windows and macOS only"), "{said}");
     }
     assert_eq!(home.snapshot(), before);
 }
@@ -146,7 +160,7 @@ fn uninstall_of_what_was_never_installed_needs_no_agy_and_changes_nothing() {
     let home = Home::new();
     let before = home.snapshot();
     let output = home.banto(&["agy", "uninstall"]).output().unwrap();
-    if cfg!(windows) {
+    if shell_here().is_some() {
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert!(text(&output.stdout).contains("Nothing to remove."));
     } else {
@@ -174,9 +188,15 @@ fn the_processes_agy_starts_write_nothing_in_agys_home() {
     let home = Home::new();
     // As much of an install as the files go: the plugin and an entry in the shape
     // agy writes for it.
-    banto_io::agy_install::write_plugin(&banto_io::agy_install::Layout::new(&home.gemini)).unwrap();
+    // The shell of this OS, or the Windows one where banto starts no agy: the
+    // processes below do not depend on it, and the files only have to be there.
+    let shell = shell_here().unwrap_or(AgyShell::Cmd);
+    banto_io::agy_install::write_plugin(&banto_io::agy_install::Layout::new(&home.gemini), shell)
+        .unwrap();
     let entry = serde_json::json!({"mcpServers": {"banto": {
-        "args": banto_core::agy_install::mcp_args(), "command": "cmd", "disabled": false}}});
+        "args": banto_core::agy_install::mcp_args_for(shell),
+        "command": banto_core::agy_install::mcp_command(shell),
+        "disabled": false}}});
     std::fs::write(
         home.gemini.join("config").join("mcp_config.json"),
         entry.to_string(),

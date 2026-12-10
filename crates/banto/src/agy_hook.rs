@@ -7,14 +7,14 @@
 //! Not `_hook`. That one is Codex's, takes no argument forever because Codex
 //! trusts a hook by hashing its command string, and records its briefing against
 //! a `session_id` agy does not send. This one is reached through the plugin's
-//! `hook.cmd` (`%BANTO_AGY_HOOK%`), which is a fixed text, so nothing here is held
-//! to an unchanging command line.
+//! `hook.cmd` (`%BANTO_AGY_HOOK%`) or `hook.sh` (`"$BANTO_AGY_HOOK"`), which are
+//! fixed texts, so nothing here is held to an unchanging command line.
 //!
 //! Like `_hook` it runs inside the operator's own agy on every model call, so
 //! nothing here may fail the turn: every failure (no variable, a store that will
 //! not open, a record that cannot be kept, stdin that is not JSON) answers `{}`,
 //! which agy reads as "nothing to add". A process that dies without answering is
-//! caught by `hook.cmd`, which prints `{}` itself.
+//! caught by `hook.cmd` or `hook.sh`, which prints `{}` itself.
 //!
 //! It reads first and writes only when something changed: a write takes the
 //! database's write lock, which another process can hold for up to the 5 seconds
