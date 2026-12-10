@@ -2330,6 +2330,18 @@ impl App {
         self.refilter_keeping_selected(selected_id);
     }
 
+    /// The ids of the agy rows the last list read found alive, which is what the
+    /// presence watch re-reads to learn that one closed. From `base_rows`, not
+    /// `rows`: a pane's own report can lay a different activity over a row, and
+    /// the question is what the lock said when the list was read.
+    pub fn agy_ids_read_alive(&self) -> Vec<String> {
+        self.base_rows
+            .iter()
+            .filter(|row| row.agent == AgentKind::Agy && row.activity == Activity::Alive)
+            .map(|row| row.id.clone())
+            .collect()
+    }
+
     /// Rebuild `rows` from `base_rows` sorted pinned-first, and `haystacks`
     /// to match. The sort is stable and `base_rows` is already
     /// mtime-descending, so each group (pinned / not) keeps that relative
@@ -5982,5 +5994,27 @@ mod tests {
             panic!("expected an open group-join modal");
         };
         assert_eq!(state.rows(), vec![V::Group("alpha"), V::Group("zeta")]);
+    }
+
+    #[test]
+    fn the_agy_ids_read_alive_are_the_agy_rows_the_list_read_as_alive() {
+        let live_agy = |id: &str, agent, activity| SessionRow {
+            agent,
+            activity,
+            ..row(id, "", "")
+        };
+        let mut app = App::new(vec![
+            live_agy("agy-live", AgentKind::Agy, Activity::Alive),
+            live_agy("agy-aged", AgentKind::Agy, Activity::Idle(AgeBucket::Today)),
+            live_agy("claude-live", AgentKind::ClaudeCode, Activity::Alive),
+            live_agy("codex-live", AgentKind::Codex, Activity::Alive),
+        ]);
+        assert_eq!(app.agy_ids_read_alive(), vec!["agy-live".to_string()]);
+        // A pane's own report is laid over the row and is not the lock's word.
+        app.set_reported_activity(
+            HashMap::from([("agy-aged".to_string(), Activity::Busy)]),
+            HashSet::new(),
+        );
+        assert_eq!(app.agy_ids_read_alive(), vec!["agy-live".to_string()]);
     }
 }

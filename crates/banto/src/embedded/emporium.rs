@@ -105,6 +105,7 @@ use crate::launch;
 use crate::session;
 use banto_io::watch::LiveWatch;
 
+use super::agy_presence_watch;
 use super::agy_watch;
 use super::convert;
 use super::link_merge::LinkMergeBackend;
@@ -664,6 +665,7 @@ fn event_loop(
     let mut handles: HashMap<SessionKey, PtyHandle> = HashMap::new();
     let mut discovery: Vec<DiscoveryTracker> = Vec::new();
     let mut agy_index = agy_watch::AgyIndexWatch::default();
+    let mut agy_presence = agy_presence_watch::AgyPresenceWatch::default();
     let mut watch = LiveWatch::new(
         deps.claude_home,
         deps.codex_home
@@ -887,10 +889,27 @@ fn event_loop(
                 |pane, id| state.agy_wants_presence(pane, id),
             ));
         }
+        // A row the list shows as alive whose conversation has closed without a
+        // write to agy's index is only noticed by reading the lock again.
+        let mut agy_presence_closed = false;
+        if agy_presence_watch::WATCHES_PRESENCE
+            && let Some(home) = deps.agy_home
+        {
+            let tick_due = last_tick.is_none_or(|tick| now.duration_since(tick) >= TICK_INTERVAL);
+            agy_presence_closed = agy_presence.poll(tick_due, &app.agy_ids_read_alive(), |id| {
+                banto_io::agy_presence::read_presence(
+                    home,
+                    id,
+                    &banto_io::agy_presence::FileLockPresence,
+                )
+                .is_open()
+            });
+        }
         let discovery_dur = discovery_start.elapsed();
 
         let reload_start = Instant::now();
-        if watch.poll_ready(SystemTime::now()) {
+        let watch_ready = watch.poll_ready(SystemTime::now());
+        if watch_ready || agy_presence_closed {
             events.extend(gather_reload(deps));
         }
         let reload_dur = reload_start.elapsed();
