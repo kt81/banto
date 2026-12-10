@@ -63,7 +63,7 @@ it and what it does not:
 - It can be a Brigade's Director and nothing else: `worker_agent`, `goinkyo_agent`,
   `planner_agent` and a worker profile's `agent` refuse `"agy"` when the file is read,
   with the reason and the products they do take. A Director is started only where agy's
-  side of a Brigade is installed (`banto agy install`) and only on Windows, and is
+  side of a Brigade is installed (`banto agy install`) and only on Windows and macOS, and is
   refused with a sentence otherwise ("Brigade, Director and Worker cells").
 - Its binary comes from `[agent_binaries]` `agy`, as for the other two; `banto agy
   install`, `uninstall` and `check` find it the same way.
@@ -88,11 +88,26 @@ it and what it does not:
 
 **Setting agy up for a Director (`banto agy install`).** agy reads MCP servers and hooks
 from its own home and from nowhere banto can hand it per launch, so a Director needs them
-installed there once, by an operator, on Windows:
+installed there once, by an operator, on Windows or macOS. agy starts both commands
+without a shell, so each form names its own (`banto_core::agy_hook::AgyShell`):
 - `banto agy install` runs `agy mcp add banto cmd /d /c if defined BANTO_AGY_MCP
-  %BANTO_AGY_MCP%` (so it is agy that writes `mcp_config.json`; banto never does) and
-  writes a plugin into `~/.gemini/config/plugins/banto/`: `hooks.json`,
-  `scripts/hook.cmd`, and `plugin.json` last. Neither names banto's executable.
+  %BANTO_AGY_MCP%` on Windows, and `agy mcp add banto /bin/sh -c 'if [ -n
+  "${BANTO_AGY_MCP-}" ]; then exec "$BANTO_AGY_MCP" _agy_mcp; fi'` on macOS (no `--`:
+  agy keeps only what follows it; and agy expands no `$VAR` in `command` or `args`, at
+  `add` or at start, measured on macOS, agy 1.5.28) (so it is agy that writes
+  `mcp_config.json`; banto never does) and writes a plugin into
+  `~/.gemini/config/plugins/banto/`: `hooks.json`, the script (`scripts/hook.cmd`, or
+  `scripts/hook.sh` run as `/bin/sh scripts/hook.sh`, which needs neither a shebang nor
+  an execute bit), and `plugin.json` last. Neither names banto's executable. On
+  Windows each variable holds the whole command line; on macOS it holds the path alone
+  and is quoted and run, never evaluated, so a path with a space, `$`, a quote or a
+  backtick is carried as it is (the script, or the registration, holds the
+  subcommand). `hook.sh` prints `{}` and exits 0 whenever the variable is unset, the
+  executable is missing or it fails.
+  A registration banto wrote in the other form (a `~/.gemini` kept in sync between a
+  Windows and a macOS machine) is banto's, not foreign: `install` registers again in
+  the form of this platform, `uninstall` removes it, and `check` says it is not ready.
+  On a platform with neither shell (Linux) every one of the three commands declines.
   The panes banto starts carry the variables the two commands call (`BANTO_AGY_MCP`,
   `BANTO_AGY_HOOK`, and the pane's conversation and launch time); an agy banto did not
   start has none of them, and both commands end at once having done nothing. The
@@ -121,7 +136,7 @@ What an operator who sets agy up should be told, and where it is said (`README.m
 3. After `uninstall` the file is `{"mcpServers": {}}`, not empty and not deleted.
 4. Whether a running agy reads the registration again after install or uninstall was not
    measured: close agy first.
-5. Every agy on the machine runs the plugin's `hook.cmd`, banto's or not: before each
+5. Every agy on the machine runs the plugin's `hook.cmd` (macOS: `hook.sh`), banto's or not: before each
    model call (`PreInvocation`) and before each turn ends (`Stop`). Without the variable
    it reads its stdin, prints `{}` and ends. What that costs a turn was not measured.
 6. An agy started from an agy Director's own shell inherits the environment, and with it
