@@ -157,7 +157,7 @@ fn an_id_missing_because_a_product_could_not_be_read_names_the_product() {
     let message = refusal(&world.run_args(&["archive", "plain", "agy-1"]), 4);
 
     assert!(message.contains("\n  agy-1\n"), "{message}");
-    if cfg!(windows) {
+    if banto_io::agy_presence::READABLE_HERE {
         assert!(
             message.contains("archive: agy: sessions could not be read"),
             "{message}"

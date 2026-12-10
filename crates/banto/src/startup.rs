@@ -122,11 +122,11 @@ impl Env {
 }
 
 /// agy's directory under the resolved gemini home, where banto lists agy at all.
-/// `listed_here` is whether this platform lists agy (Windows only: agy's presence
-/// lock has been measured there and nowhere else, so on another platform a row
-/// could not be told running from stopped). Kept apart from the `cfg!` that
-/// supplies it so that the rule is tested on every platform: gating the I/O,
-/// not the logic.
+/// `listed_here` is whether this platform lists agy (Windows and macOS: agy's
+/// presence lock has been measured there and nowhere else, so on another platform
+/// a row could not be told running from stopped; `READABLE_HERE`). Kept apart from
+/// the constant that supplies it so that the rule is tested on every platform:
+/// gating the I/O, not the logic.
 pub(crate) fn agy_home_in(gemini_home: Option<&Path>, listed_here: bool) -> Option<AgyHome> {
     gemini_home
         .filter(|_| listed_here)
@@ -248,7 +248,10 @@ impl Resolved {
     /// Where agy's sessions are read from, or `None` where banto does not list
     /// agy (see [`agy_home_in`]).
     pub fn agy_home(&self) -> Option<AgyHome> {
-        agy_home_in(self.gemini_home.as_deref(), cfg!(windows))
+        agy_home_in(
+            self.gemini_home.as_deref(),
+            banto_io::agy_presence::READABLE_HERE,
+        )
     }
 
     /// The data directory, from which the MCP configs, the consultation requests

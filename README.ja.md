@@ -20,7 +20,7 @@
 
 左の一覧は**帳場**（chōba、「店の勘定台」の意）です。全セッションを並べたもので、Claude Code が `~/.claude` の下に書くセッションファイルと、Codex が `~/.codex` の下に持つセッション索引から、読み取り専用で作ります。検索、ピン留め、アーカイブ、Group への振り分けができます。新しいセッションは、選ぶか入力したディレクトリで始められます。セッションを選べば、id を知らなくても再開できます。再開したセッションは右のペイン（大店、*emporium*）で開き、Vim のバッファのように切り替えながら、バックグラウンドで生かしておけます。すでに開いているセッションを選ぶとそのペインに切り替わり、banto の外のどこか（別の banto や素の `claude`）で動いているセッションは、メッセージを出して拒み、二重には起動しません。動いているセッションをもう一度再開すると、履歴がフォークするからです。
 
-agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows のみ、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、設定をすませたあとなら Director になれますが、それ以外にはなれません（[Director としての agy](#director-としての-agyアルファ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md) にあります。
+agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、Windows のみ、設定をすませたあとなら Director になれますが、それ以外にはなれません（[Director としての agy](#director-としての-agyアルファ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。
 
 ### Director/Worker の Brigade
 
@@ -127,7 +127,7 @@ UI、エージェントのフック、`banto agy check` は、どのエージェ
 
 ## インストールとアップグレード
 
-`PATH` 上に `claude`（Claude Code）、`codex`、`agy`（Antigravity CLI、Windows のみ）のうち使うものが必要です。banto は本物の CLI をホストするもので、同梱はしません。どちらかが別の場所にある場合は、`config.toml` で場所を指定してください。
+`PATH` 上に `claude`（Claude Code）、`codex`、`agy`（Antigravity CLI、Windows と macOS）のうち使うものが必要です。banto は本物の CLI をホストするもので、同梱はしません。どちらかが別の場所にある場合は、`config.toml` で場所を指定してください。
 
 ```toml
 [agent_binaries]
@@ -267,8 +267,8 @@ db_path = "..."                        # 上書き（任意）。空にすると
 data_dir = "D:/banto-data"
 
 # "all"（既定）| "claude"、"codex"、"agy" のカンマ区切りの一覧: banto が索引するプロダクト。
-# agy は Windows のみで、Brigade では Director にだけなれます。worker_agent、goinkyo_agent、
-# planner_agent、プロファイルの agent は agy を受け付けません。
+# agy は Windows と macOS で一覧に載り、Brigade では Director（Windows のみ）にだけなれます。
+# worker_agent、goinkyo_agent、planner_agent、プロファイルの agent は agy を受け付けません。
 agents = "all"
 
 [agent_binaries]      # プロダクトのバイナリが PATH にないときの場所

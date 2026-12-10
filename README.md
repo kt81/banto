@@ -35,13 +35,14 @@ buffers and kept alive in the background. One already open is switched to. One
 running anywhere else (another banto, a bare `claude`) is refused with a message and
 never started twice, since resuming a running session forks its history.
 
-agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows only, read from
+agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows and macOS, read from
 the conversation index agy keeps under `~/.gemini`. Its conversations are listed and
 resumed like the other two, and a new one can be started from the new-session dialog
 (which offers only the products `agents` enables). In a Brigade it can be the Director
-and nothing else, once you have set it up ([agy as a Director](#agy-as-a-director-alpha));
-what was measured, and what was not, is in
-[agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md).
+and nothing else, on Windows only, once you have set it up
+([agy as a Director](#agy-as-a-director-alpha)); what was measured, and what was not,
+is in [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)
+(Windows) and [on macOS](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md).
 
 ### Director/Worker brigades
 
@@ -297,7 +298,7 @@ The UI, the agent hooks and `banto agy check` write nothing under any agent's ho
 ## Install & upgrade
 
 You need `claude` (Claude Code), `codex` and/or `agy` (the Antigravity CLI, Windows
-only) on your `PATH`. banto
+and macOS) on your `PATH`. banto
 hosts the real CLIs and does not bundle them. If either lives somewhere else,
 name it in `config.toml`:
 
@@ -535,8 +536,9 @@ db_path = "..."                        # optional override; an empty value is a 
 data_dir = "D:/banto-data"
 
 # "all" (default) | a comma-separated list of "claude", "codex" and "agy": which products
-# banto indexes. agy is Windows only and can be a Brigade's Director, never anything
-# else: worker_agent, goinkyo_agent, planner_agent and a profile's agent do not take it.
+# banto indexes. agy is listed on Windows and macOS, and can be a Brigade's Director
+# (Windows only), never anything else: worker_agent, goinkyo_agent, planner_agent and a
+# profile's agent do not take it.
 agents = "all"
 
 [agent_binaries]      # a product's binary, when it is not on the PATH

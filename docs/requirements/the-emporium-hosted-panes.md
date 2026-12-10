@@ -434,7 +434,7 @@ be typed in either spelling there.
 - **Which product starts.** The dialog's agent key cycles through the products the
   `agents` setting enables and whose sessions this machine can list: Claude Code,
   Codex, then agy, in that order, so `agents = "codex"` offers Codex alone and agy
-  appears on Windows only. A product the operator turned off, or one whose sessions
+  appears on Windows and macOS. A product the operator turned off, or one whose sessions
   could never be listed afterwards (a tile the operator could not find again), is not
   offered. The dialog starts on the first of them. This narrows Claude Code and Codex
   too; before it they were always offered. When nothing is left (`agents = "agy"`

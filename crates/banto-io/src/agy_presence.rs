@@ -93,6 +93,14 @@ impl PresenceProbe for FileLockPresence {
     }
 }
 
+/// Whether [`FileLockPresence`] can tell an open conversation from a closed one
+/// on this platform: Windows and macOS, where agy's lock was measured. The list
+/// shows agy only where this holds (`startup::agy_home_in`), because on another
+/// platform every row would read by age alone and one running would look stopped.
+/// A test pins it to what the real probe answers, so a platform added to the
+/// probe cannot stay unlisted, nor the reverse.
+pub const READABLE_HERE: bool = cfg!(any(windows, target_os = "macos"));
+
 /// Whether `conversation_id` is open, through `probe`. An id that is not one
 /// path component is [`PresenceReading::Undeterminable`] without probing.
 pub fn read_presence(
@@ -278,6 +286,19 @@ mod tests {
             PresenceReading::Undeterminable
         );
         assert!(probe.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_platform_gate_is_whether_the_real_probe_gives_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unlocked.lock");
+        std::fs::write(&path, b"").unwrap();
+        // A file nobody holds: where the lock is read this is `NotOpen`, and
+        // where it is not read, `Undeterminable`.
+        assert_eq!(
+            FileLockPresence.read(&path) != PresenceReading::Undeterminable,
+            READABLE_HERE
+        );
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
