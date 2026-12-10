@@ -25,6 +25,7 @@ use std::time::SystemTime;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, params};
 
+use banto_core::agy_hook::{HookMarks, MarkWrite};
 use banto_core::display_text::display_safe;
 use banto_core::member_name;
 use banto_core::model::{
@@ -1046,6 +1047,65 @@ impl Store {
         Ok(())
     }
 
+    /// What an agy Director's hooks have recorded for `token`: `None` when the row
+    /// is gone, and a [`HookMarks`] with every field `None` for a member nothing was
+    /// recorded for. Read before writing, so that a hook that finds nothing to
+    /// change takes no write lock.
+    pub fn hook_marks(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+    ) -> Result<Option<HookMarks>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT briefed_at_ms, briefed_session_id, briefing_hash, nudged_id
+                 FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2",
+                params![brigade_id, token],
+                |row| {
+                    Ok(HookMarks {
+                        briefed_at_ms: row.get(0)?,
+                        conversation: row.get(1)?,
+                        briefing_hash: row.get(2)?,
+                        nudged_id: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Records what one hook firing said, in a single UPDATE: the three briefing
+    /// columns together (`briefed_at_ms`, `briefed_session_id`, `briefing_hash`)
+    /// and `nudged_id`, each left as it was when `write` does not carry it. The
+    /// cursor only moves forward: a lower `nudged_id` than the one stored (two hook
+    /// processes of one member that read the same marks and wrote in the other
+    /// order) leaves the stored one. `false` when the row is gone.
+    pub fn write_hook_marks(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        write: &MarkWrite,
+    ) -> Result<bool, StoreError> {
+        let briefing = write.briefing.as_ref();
+        let changed = self.conn.execute(
+            "UPDATE brigade_members SET
+                 briefed_at_ms = COALESCE(?1, briefed_at_ms),
+                 briefed_session_id = COALESCE(?2, briefed_session_id),
+                 briefing_hash = COALESCE(?3, briefing_hash),
+                 nudged_id = COALESCE(MAX(nudged_id, ?4), ?4, nudged_id)
+             WHERE brigade_id = ?5 AND member_token = ?6",
+            params![
+                briefing.map(|mark| mark.at_ms),
+                briefing.map(|mark| mark.conversation.as_str()),
+                briefing.map(|mark| mark.hash.as_str()),
+                write.nudged_id,
+                brigade_id,
+                token,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Returns the brigade a session belongs to, its token, and its
     /// role there, if any. If the session is (unusually) linked from more
     /// than one member, returns the lowest brigade id, deterministically.
@@ -1769,15 +1829,21 @@ impl Store {
     }
 
     /// `None` means this waiter has been superseded or its member removed.
+    ///
+    /// `&self` so that a hook, which holds the store by shared reference, can poll;
+    /// the transaction is the same immediate one, and `new_unchecked` only gives up
+    /// the compile-time check that no other transaction is open on this connection,
+    /// which nothing here opens.
     pub fn poll_wake(
-        &mut self,
+        &self,
         brigade_id: BrigadeId,
         member: &str,
         generation: i64,
     ) -> Result<Option<bool>, StoreError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let row: Option<(i64, i64, i64, String)> = tx.query_row(
             "SELECT wake_waiter, wake_issued, wake_received, role FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2",
             params![brigade_id, member], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -1798,6 +1864,70 @@ impl Store {
         }
         tx.commit()?;
         Ok(Some(unread))
+    }
+
+    /// [`Self::arm_wake`] for a waiter that holds a turn open instead of ending
+    /// when it is woken: also records the generation as the one holding
+    /// ([`Self::hold_armed`]). Written in one UPDATE, so no reader sees the newest
+    /// generation without its hold or the hold without its generation.
+    pub fn arm_hold(&self, brigade_id: BrigadeId, member: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE brigade_members
+             SET wake_waiter = wake_waiter + 1, hold_generation = wake_waiter + 1
+             WHERE brigade_id = ?1 AND member_token = ?2 RETURNING wake_waiter",
+                params![brigade_id, member],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Whether the newest waiter is one that holds a hook open: the member's
+    /// generation is the one [`Self::arm_hold`] recorded. A waiter that answered, was
+    /// superseded or was ended ([`Self::end_hold`]) is not, and neither is a member
+    /// that has never had one.
+    pub fn hold_armed(&self, brigade_id: BrigadeId, member: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT hold_generation > 0 AND hold_generation = wake_waiter
+                 FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2",
+                params![brigade_id, member],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Ends the hold the newest waiter has, if it has one, by moving the
+    /// generation past it: the waiter sees it is superseded on its next poll and
+    /// ends. `false` when nothing was holding, which is not a failure: the several
+    /// parties that may end a hold (the UI, the next turn's hook, the waiter
+    /// itself) do not know which of them was first.
+    pub fn end_hold(&self, brigade_id: BrigadeId, member: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE brigade_members SET wake_waiter = wake_waiter + 1
+             WHERE brigade_id = ?1 AND member_token = ?2
+               AND hold_generation > 0 AND hold_generation = wake_waiter",
+            params![brigade_id, member],
+        )? != 0)
+    }
+
+    /// [`Self::end_hold`] for the waiter that armed `generation`, which ends only its
+    /// own: a newer waiter's hold is not its to end.
+    pub fn end_own_hold(
+        &self,
+        brigade_id: BrigadeId,
+        member: &str,
+        generation: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE brigade_members SET wake_waiter = wake_waiter + 1
+             WHERE brigade_id = ?1 AND member_token = ?2
+               AND hold_generation = ?3 AND wake_waiter = ?3",
+            params![brigade_id, member, generation],
+        )? != 0)
     }
 }
 
@@ -3550,6 +3680,109 @@ mod tests {
 
         // A token this brigade doesn't have: not an error, nothing to record.
         store.record_briefing(br, "nobody", &sid("w1"), at).unwrap();
+    }
+
+    #[test]
+    fn hook_marks_are_written_together_and_a_write_leaves_what_it_does_not_carry() {
+        use banto_core::agy_hook::BriefingMark;
+
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "director", BrigadeRole::Director, None)
+            .unwrap();
+
+        // A member nothing was recorded for reads as no record; a gone one as none.
+        assert_eq!(
+            store.hook_marks(br, "director").unwrap(),
+            Some(HookMarks::default())
+        );
+        assert_eq!(store.hook_marks(br, "nobody").unwrap(), None);
+
+        let briefing = BriefingMark {
+            conversation: "conv-1".to_string(),
+            hash: "abc".to_string(),
+            at_ms: 1000,
+        };
+        assert!(
+            store
+                .write_hook_marks(
+                    br,
+                    "director",
+                    &MarkWrite {
+                        briefing: Some(briefing),
+                        nudged_id: None,
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            store.hook_marks(br, "director").unwrap().unwrap(),
+            HookMarks {
+                briefed_at_ms: Some(1000),
+                conversation: Some("conv-1".to_string()),
+                briefing_hash: Some("abc".to_string()),
+                nudged_id: None,
+            }
+        );
+        // The briefing's three columns are the ones `briefed_at` reads too.
+        let member = store.brigade_member(br, "director").unwrap().unwrap();
+        assert_eq!(
+            member.briefed_at,
+            Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(1000))
+        );
+        assert_eq!(member.briefed_session_id, Some(sid("conv-1")));
+
+        // A write that carries only the cursor leaves the briefing as it was.
+        assert!(
+            store
+                .write_hook_marks(
+                    br,
+                    "director",
+                    &MarkWrite {
+                        briefing: None,
+                        nudged_id: Some(12),
+                    },
+                )
+                .unwrap()
+        );
+        let marks = store.hook_marks(br, "director").unwrap().unwrap();
+        assert_eq!(marks.nudged_id, Some(12));
+        assert_eq!(marks.briefing_hash.as_deref(), Some("abc"));
+        assert_eq!(marks.briefed_at_ms, Some(1000));
+
+        // The cursor only moves forward: an older write after a newer one, from a
+        // hook process that read the marks before the other wrote, changes nothing.
+        for (said, kept) in [(Some(5), 12), (Some(12), 12), (None, 12), (Some(13), 13)] {
+            assert!(
+                store
+                    .write_hook_marks(
+                        br,
+                        "director",
+                        &MarkWrite {
+                            briefing: None,
+                            nudged_id: said,
+                        },
+                    )
+                    .unwrap()
+            );
+            let marks = store.hook_marks(br, "director").unwrap().unwrap();
+            assert_eq!(marks.nudged_id, Some(kept), "after writing {said:?}");
+        }
+
+        // A row that is gone: nothing written, and the caller is told.
+        assert!(
+            !store
+                .write_hook_marks(
+                    br,
+                    "nobody",
+                    &MarkWrite {
+                        briefing: None,
+                        nudged_id: Some(1),
+                    },
+                )
+                .unwrap()
+        );
     }
 
     #[test]
@@ -6496,6 +6729,52 @@ mod tests {
             store.poll_wake(br, "worker-1", second).unwrap(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn a_hold_is_armed_by_the_newest_waiter_and_ended_by_a_step_of_the_generation() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "director", BrigadeRole::Director, None)
+            .unwrap();
+        assert!(!store.hold_armed(br, "director").unwrap(), "never armed");
+        assert!(!store.hold_armed(br, "nobody").unwrap());
+        assert_eq!(store.arm_hold(br, "nobody").unwrap(), None);
+
+        let first = store.arm_hold(br, "director").unwrap().unwrap();
+        assert!(store.hold_armed(br, "director").unwrap());
+        // The waiter polls with the generation it was given, and is woken by the
+        // same wake an ordinary waiter is.
+        store
+            .enqueue_brigade_message(br, "worker-1", BrigadeRole::Director, None, "done")
+            .unwrap();
+        store.issue_wake(br, "director").unwrap();
+        assert_eq!(store.poll_wake(br, "director", first).unwrap(), Some(true));
+
+        // Ended by anyone: the generation moves past the hold, the waiter is
+        // superseded, and a second end finds nothing to end.
+        assert!(store.end_hold(br, "director").unwrap());
+        assert!(!store.hold_armed(br, "director").unwrap());
+        assert!(!store.end_hold(br, "director").unwrap());
+        assert_eq!(store.poll_wake(br, "director", first).unwrap(), None);
+
+        // A newer waiter's hold is not ended by the one it superseded.
+        let second = store.arm_hold(br, "director").unwrap().unwrap();
+        assert!(second > first);
+        assert!(!store.end_own_hold(br, "director", first).unwrap());
+        assert!(store.hold_armed(br, "director").unwrap());
+        assert!(store.end_own_hold(br, "director", second).unwrap());
+        assert!(!store.hold_armed(br, "director").unwrap());
+        assert!(!store.end_own_hold(br, "director", second).unwrap());
+
+        // An ordinary waiter's generation is not a hold, and it ends one.
+        let third = store.arm_hold(br, "director").unwrap().unwrap();
+        assert!(store.hold_armed(br, "director").unwrap());
+        let ordinary = store.arm_wake(br, "director").unwrap().unwrap();
+        assert!(ordinary > third);
+        assert!(!store.hold_armed(br, "director").unwrap());
+        assert!(!store.end_hold(br, "director").unwrap());
     }
 
     #[test]

@@ -467,6 +467,24 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE brigade_members ADD COLUMN model TEXT;
     ALTER TABLE brigade_members ADD COLUMN effort TEXT;
     ALTER TABLE brigade_members ADD COLUMN profile TEXT;",
+    // v27: what an agy Director's hooks have said, so that a hook process, which
+    // lives for one call, can say a thing once. Today only the agy hooks write
+    // them; the names carry no product on purpose (v12 turned claude_session_id
+    // back into session_id for the same reason). NULL is "no record", every row
+    // from before this version included. `briefing_hash` is what banto said, not
+    // proof that the conversation still holds it: whether a `systemMessage`
+    // survives agy's compaction has not been measured. `nudged_id` is the newest
+    // unread message the member was last told about, a cursor that only moves
+    // forward and belongs to the member, not to a conversation. The conversation
+    // the briefing was said into is the existing `briefed_session_id`, written with
+    // `briefed_at_ms` in the same UPDATE. `hold_generation` is the `wake_waiter`
+    // generation of a waiter that is holding a hook open and has not answered; 0
+    // is none. The generation is armed when `wake_waiter` equals it, so any later
+    // `arm_wake` or a step of `wake_waiter` ends the hold without this column
+    // being touched: it says which waiters hold, and `wake_waiter` which is newest.
+    "ALTER TABLE brigade_members ADD COLUMN briefing_hash TEXT;
+    ALTER TABLE brigade_members ADD COLUMN nudged_id INTEGER;
+    ALTER TABLE brigade_members ADD COLUMN hold_generation INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The schema version this build migrates to and knows how to read.
@@ -560,7 +578,7 @@ mod tests {
                 INSERT INTO brigades (id, name, created_at_ms) VALUES (1, 'synthetic', 0);
                 INSERT INTO brigade_members (brigade_id, member_token, role) VALUES (1, 'worker-1', 'worker');").unwrap();
         }
-        let mut store = Store::open(&path).unwrap();
+        let store = Store::open(&path).unwrap();
         store
             .enqueue_brigade_message(1, "director", BrigadeRole::Worker, None, "synthetic")
             .unwrap();
@@ -757,7 +775,6 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, MIGRATIONS.len() as i64);
-        assert_eq!(version, 26);
 
         let members = store.brigade_members(1).unwrap();
         assert_eq!(members.len(), 3);
@@ -815,6 +832,70 @@ mod tests {
                 .prepare("SELECT profile FROM brigade_members")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn v26_to_v27_upgrade_adds_the_hook_columns_as_null_and_keeps_the_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("banto.db");
+
+        // A database as v26 code left it: a Director that a Codex hook had briefed.
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            for script in &MIGRATIONS[..26] {
+                conn.execute_batch(script).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO brigades (id, name, created_at_ms, worker_seq) VALUES (1, 'cell', 3000, 0);
+                 INSERT INTO brigade_members
+                     (brigade_id, member_token, role, session_id, agent, briefed_at_ms, briefed_session_id)
+                 VALUES (1, 'director', 'director', 'dir-1', 'codex', 4000, 'codex-session');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 26).unwrap();
+        }
+
+        let store = Store::open(&db).unwrap();
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
+
+        // The Codex record is untouched and the new columns read as "no record".
+        let marks = store.hook_marks(1, "director").unwrap().unwrap();
+        assert_eq!(
+            marks,
+            banto_core::agy_hook::HookMarks {
+                briefed_at_ms: Some(4000),
+                conversation: Some("codex-session".to_string()),
+                briefing_hash: None,
+                nudged_id: None,
+            }
+        );
+
+        // The copy kept before the upgrade is a v26 database without the columns.
+        let before = rusqlite::Connection::open(dir.path().join("banto.db.before-v27")).unwrap();
+        let version: i64 = before
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 26);
+        assert!(
+            before
+                .prepare("SELECT briefing_hash FROM brigade_members")
+                .is_err()
+        );
+        assert!(
+            before
+                .prepare("SELECT nudged_id FROM brigade_members")
+                .is_err()
+        );
+        assert!(
+            before
+                .prepare("SELECT hold_generation FROM brigade_members")
+                .is_err()
+        );
+        assert!(!store.hold_armed(1, "director").unwrap());
     }
 
     /// Proves the bundled rusqlite build ships the FTS5 module.

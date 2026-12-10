@@ -1,0 +1,430 @@
+//! What starting an agy Brigade Director needs from outside the core: whether
+//! agy's side of a Brigade is installed ([`AgyInstallProbe`], reached through
+//! [`AgyInstallSource`]) and the variables the pane is started with
+//! ([`director`]).
+//!
+//! The install is asked twice. The core asks first, before any route that would
+//! start an agy Director does anything (`Cmd::ReadAgyInstall`), so that a refusal
+//! leaves no Brigade, no pane and no settings behind. Every open of a Brigade
+//! member then leaves through `embedded::emporium`'s `execute_open_embedded`,
+//! whichever route asked for it (forming a Brigade from an agy row, staging a
+//! Brigade again, restarting banto, re-opening a Director); that is the last
+//! guard, and it judges by the newest reading ([`AgyInstallSource::last`]) so
+//! that no route can start a Director in a shape another would refuse.
+//!
+//! A reading is taken for each attempt and kept only as the newest: the operator
+//! may run `banto agy install` in another terminal between two attempts, and the
+//! second has to see it without a restart.
+
+use std::collections::BTreeSet;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use banto_core::engine::Event;
+
+use banto_core::agy_hook::pane_env;
+use banto_core::config::{AgyInstall, CodexHookFacts, MemberRefusal, member_refusal};
+use banto_core::model::{AgentKind, BrigadeRole};
+
+use crate::launch::AgyDirector;
+
+/// Reads whether what `banto agy install` puts in agy's home is in place. A
+/// trait because the real reading is files on disk (`agy_cli::FilesProbe`) and the
+/// core is handed only the answer, as a fact ([`member_refusal`]).
+pub(crate) trait AgyInstallProbe {
+    fn read(&self) -> AgyInstall;
+}
+
+/// Where the loop asks for a reading and collects it, as
+/// [`crate::embedded::queue_worker::CodexQueue`] does for `codex queue`: the
+/// reading touches the disk, and the loop is also what draws the screen, so it is
+/// taken on a thread and comes back as an `Event`.
+pub(crate) trait AgyInstallSource {
+    /// Start a reading. Never waits. Returns the events already known: none in
+    /// the ordinary case, and the answer itself when no reading can be started, so
+    /// that what is held for it is never held for good.
+    fn ask(&self) -> Vec<Event>;
+    /// The readings that arrived since the last call. Never waits.
+    fn answers(&self) -> Vec<Event>;
+    /// The newest reading, `None` before the first.
+    fn last(&self) -> Option<AgyInstall>;
+}
+
+/// [`AgyInstallSource`] over one thread that takes each reading in turn.
+pub(crate) struct AgyInstallWorker {
+    jobs: Sender<()>,
+    answers: Receiver<Event>,
+    last: Arc<Mutex<Option<AgyInstall>>>,
+    // Never joined: a reading is bounded by the probe, and the loop must not wait
+    // for it on the way out.
+    _thread: JoinHandle<()>,
+}
+
+impl AgyInstallWorker {
+    pub(crate) fn spawn(probe: Box<dyn AgyInstallProbe + Send>) -> Self {
+        let (jobs, requests) = channel::<()>();
+        let (replies, answers) = channel::<Event>();
+        let last = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&last);
+        let thread = thread::Builder::new()
+            .name("agy-install".to_string())
+            .spawn(move || {
+                for () in requests {
+                    // A probe that panics answers as one that found nothing: the
+                    // thread would end with the request taken and no reply, and
+                    // every later attempt would wait for it.
+                    let install = panic::catch_unwind(AssertUnwindSafe(|| probe.read()))
+                        .unwrap_or(AgyInstall::NotInstalled);
+                    // Before the event is sent, so that the guard at launch, which
+                    // reads it, never sees an older reading than the one that
+                    // released the attempt.
+                    *kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(install);
+                    if replies.send(Event::AgyInstallRead { install }).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("a thread can be spawned");
+        Self {
+            jobs,
+            answers,
+            last,
+            _thread: thread,
+        }
+    }
+}
+
+impl AgyInstallSource for AgyInstallWorker {
+    fn ask(&self) -> Vec<Event> {
+        match self.jobs.send(()) {
+            Ok(()) => Vec::new(),
+            // The thread is gone: said as the one reading that stops an agy
+            // Director, which the attempt held for it is then refused with.
+            Err(_) => vec![Event::AgyInstallRead {
+                install: AgyInstall::NotInstalled,
+            }],
+        }
+    }
+
+    fn answers(&self) -> Vec<Event> {
+        self.answers.try_iter().collect()
+    }
+
+    fn last(&self) -> Option<AgyInstall> {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// What to start an agy member of `role` with, or the sentence that says why not.
+///
+/// `conversation` is the id the pane opens: an agy Director is always resumed, so
+/// a launch with none is refused, since the hooks compare it with the one agy
+/// sends on their stdin and would answer nothing. `launched_at_ms` is when the
+/// pane is started, read from the clock by the caller (the shell is the edge).
+pub(crate) fn director(
+    role: BrigadeRole,
+    enabled: &BTreeSet<AgentKind>,
+    home_resolved: bool,
+    install: AgyInstall,
+    exe: &Path,
+    conversation: Option<&str>,
+    launched_at_ms: i64,
+) -> Result<AgyDirector, String> {
+    if let Some(why) = AgentKind::Agy.role_refusal(role) {
+        return Err(why);
+    }
+    if let Some(refusal) = member_refusal(
+        AgentKind::Agy,
+        role,
+        enabled,
+        home_resolved,
+        CodexHookFacts::NOT_CODEX,
+        install,
+    ) {
+        return Err(refusal_sentence(refusal));
+    }
+    let Some(conversation) = conversation.filter(|id| !id.is_empty()) else {
+        return Err("an agy Director is started on a conversation, and this one has no id".into());
+    };
+    match pane_env(exe, conversation, launched_at_ms) {
+        Some(env) => Ok(AgyDirector { env }),
+        None => Err(format!(
+            "banto's path ({}) or the conversation id cannot be carried in an agy \
+             variable; move banto to a path without a quote in it",
+            exe.display()
+        )),
+    }
+}
+
+/// The words for a refusal of an agy Director.
+fn refusal_sentence(refusal: MemberRefusal) -> String {
+    if let Some(said) = refusal.agy_sentence() {
+        return said.to_string();
+    }
+    match refusal {
+        MemberRefusal::NotEnabled(_) => {
+            "agy is not enabled; add it to `agents` in banto's config.toml".to_string()
+        }
+        MemberRefusal::HomeUnresolved(_) => "banto found no agy home directory".to_string(),
+        // Not asked of an agy Director: the role was answered above, and the
+        // Codex hook is another product's. A sentence anyway, so that a refusal
+        // added later is never shown as an empty one.
+        MemberRefusal::NotForRole(..)
+        | MemberRefusal::CodexHookNotLaunchable
+        | MemberRefusal::CodexHookNotPrimed
+        | MemberRefusal::AgyNotInstalled
+        | MemberRefusal::AgyUnsupportedHere => {
+            "agy cannot be started as a Brigade's Director".to_string()
+        }
+    }
+}
+
+/// A probe that answers one thing, for a test that needs the install to read as
+/// ready or not.
+#[cfg(test)]
+pub(crate) struct StubInstall(pub AgyInstall);
+
+#[cfg(test)]
+impl AgyInstallProbe for StubInstall {
+    fn read(&self) -> AgyInstall {
+        self.0
+    }
+}
+
+/// The reading at once, for a test that runs a `Cmd` and looks at what came back
+/// from it. `last` is always the stub's answer, as if a reading had been taken.
+#[cfg(test)]
+impl AgyInstallSource for StubInstall {
+    fn ask(&self) -> Vec<Event> {
+        vec![Event::AgyInstallRead { install: self.0 }]
+    }
+
+    fn answers(&self) -> Vec<Event> {
+        Vec::new()
+    }
+
+    fn last(&self) -> Option<AgyInstall> {
+        Some(self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn all() -> BTreeSet<AgentKind> {
+        AgentKind::ALL.into_iter().collect()
+    }
+
+    fn start(install: AgyInstall, conversation: Option<&str>) -> Result<AgyDirector, String> {
+        director(
+            BrigadeRole::Director,
+            &all(),
+            true,
+            install,
+            &PathBuf::from(r"C:\Program Files\banto\banto.exe"),
+            conversation,
+            1_765_000_000_123,
+        )
+    }
+
+    #[test]
+    fn a_director_is_given_the_four_variables_with_a_quoted_path() {
+        let env = start(AgyInstall::Ready, Some("conv-7")).unwrap().env;
+        assert_eq!(
+            env,
+            [
+                (
+                    "BANTO_AGY_HOOK",
+                    r#""C:\Program Files\banto\banto.exe" _agy_hook"#
+                ),
+                (
+                    "BANTO_AGY_MCP",
+                    r#""C:\Program Files\banto\banto.exe" _agy_mcp"#
+                ),
+                ("BANTO_AGY_CONVERSATION", "conv-7"),
+                ("BANTO_AGY_LAUNCHED_AT_MS", "1765000000123"),
+            ]
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+        );
+    }
+
+    #[test]
+    fn an_agy_director_is_refused_with_the_command_to_run_until_it_is_installed() {
+        let said = start(AgyInstall::NotInstalled, Some("conv-7")).unwrap_err();
+        assert!(said.contains("`banto agy install`"), "{said}");
+        let said = start(AgyInstall::Unsupported, Some("conv-7")).unwrap_err();
+        assert!(said.contains("Windows only"), "{said}");
+    }
+
+    /// A probe that answers its readings in turn, the last one for good.
+    struct Sequence(Mutex<Vec<AgyInstall>>);
+
+    impl AgyInstallProbe for Sequence {
+        fn read(&self) -> AgyInstall {
+            let mut left = self.0.lock().unwrap();
+            if left.len() > 1 {
+                left.remove(0)
+            } else {
+                left[0]
+            }
+        }
+    }
+
+    fn answer_of(worker: &AgyInstallWorker) -> Event {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(event) = worker.answers().into_iter().next() {
+                return event;
+            }
+            assert!(std::time::Instant::now() < deadline, "no reading arrived");
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn each_ask_takes_a_new_reading_and_the_newest_is_kept() {
+        let worker = AgyInstallWorker::spawn(Box::new(Sequence(Mutex::new(vec![
+            AgyInstall::NotInstalled,
+            AgyInstall::Ready,
+        ]))));
+        assert_eq!(worker.last(), None);
+        assert!(worker.ask().is_empty(), "the answer comes later");
+        assert_eq!(
+            answer_of(&worker),
+            Event::AgyInstallRead {
+                install: AgyInstall::NotInstalled
+            }
+        );
+        assert_eq!(worker.last(), Some(AgyInstall::NotInstalled));
+        // `banto agy install` ran in another terminal: the next ask sees it.
+        assert!(worker.ask().is_empty());
+        assert_eq!(
+            answer_of(&worker),
+            Event::AgyInstallRead {
+                install: AgyInstall::Ready
+            }
+        );
+        assert_eq!(worker.last(), Some(AgyInstall::Ready));
+    }
+
+    /// A probe that panics on its first reading and answers on the next.
+    struct PanicsOnce(Mutex<bool>);
+
+    impl AgyInstallProbe for PanicsOnce {
+        fn read(&self) -> AgyInstall {
+            let mut first = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if std::mem::replace(&mut *first, false) {
+                panic!("a synthetic failure in the probe");
+            }
+            AgyInstall::Ready
+        }
+    }
+
+    #[test]
+    fn a_probe_that_panics_still_answers_and_the_thread_goes_on() {
+        let worker = AgyInstallWorker::spawn(Box::new(PanicsOnce(Mutex::new(true))));
+        assert!(worker.ask().is_empty());
+        assert_eq!(
+            answer_of(&worker),
+            Event::AgyInstallRead {
+                install: AgyInstall::NotInstalled
+            },
+            "an attempt waiting for the reading is released, and refused"
+        );
+        assert_eq!(worker.last(), Some(AgyInstall::NotInstalled));
+        // The thread survived: the next attempt is read.
+        assert!(worker.ask().is_empty());
+        assert_eq!(
+            answer_of(&worker),
+            Event::AgyInstallRead {
+                install: AgyInstall::Ready
+            }
+        );
+    }
+
+    #[test]
+    fn the_refusal_at_launch_is_the_sentence_the_core_says_before_it() {
+        for install in [AgyInstall::NotInstalled, AgyInstall::Unsupported] {
+            let said = start(install, Some("conv-1")).unwrap_err();
+            assert_eq!(Some(said.as_str()), install.refusal());
+        }
+    }
+
+    #[test]
+    fn nothing_but_a_director_is_started() {
+        for role in [
+            BrigadeRole::Worker,
+            BrigadeRole::Goinkyo,
+            BrigadeRole::Planner,
+        ] {
+            let said = director(
+                role,
+                &all(),
+                true,
+                AgyInstall::Ready,
+                Path::new("banto"),
+                Some("conv-7"),
+                1,
+            )
+            .unwrap_err();
+            assert!(said.contains("can only be a Brigade's Director"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_launch_that_cannot_name_its_conversation_or_carry_its_path_is_refused() {
+        for conversation in [None, Some("")] {
+            let said = start(AgyInstall::Ready, conversation).unwrap_err();
+            assert!(said.contains("no id"), "{said}");
+        }
+        let said = director(
+            BrigadeRole::Director,
+            &all(),
+            true,
+            AgyInstall::Ready,
+            Path::new(r#"C:\bad"name\banto.exe"#),
+            Some("conv-7"),
+            1,
+        )
+        .unwrap_err();
+        assert!(said.contains("cannot be carried"), "{said}");
+    }
+
+    #[test]
+    fn agents_and_the_home_are_asked_before_the_install() {
+        let only_claude: BTreeSet<AgentKind> = [AgentKind::ClaudeCode].into();
+        let said = director(
+            BrigadeRole::Director,
+            &only_claude,
+            true,
+            AgyInstall::NotInstalled,
+            Path::new("banto"),
+            Some("conv-7"),
+            1,
+        )
+        .unwrap_err();
+        assert!(said.contains("`agents`"), "{said}");
+        let said = director(
+            BrigadeRole::Director,
+            &all(),
+            false,
+            AgyInstall::NotInstalled,
+            Path::new("banto"),
+            Some("conv-7"),
+            1,
+        )
+        .unwrap_err();
+        assert!(said.contains("no agy home"), "{said}");
+    }
+}

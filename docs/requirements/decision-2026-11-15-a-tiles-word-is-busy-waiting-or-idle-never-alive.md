@@ -8,6 +8,14 @@ marks, the count and the bell, plus the member's own live file for the short win
 before a list reload catches up. The quit question's 3-second recent-input window
 does not move the word.
 
+*Addition:* an agy Director whose report says it is idle or done while mail addressed to
+it is unread reads `waiting` although its own report is not `blocked`: the one
+combination in which the word says waiting and the pane is idle, because the relay
+does not wake it and the operator's next line is what makes it read ("The emporium:
+hosted panes", **Attention**). While its Stop hook is held open for mail the tile reads
+`idle` and not `waiting`: the relay can wake it ("Waking an agy Director", auto-relay). It is a wait of the operator's to answer, so the word
+and the marks take it and the quit question, which reads the pane's state, does not.
+
 *Why:* "alive" is a word in contrast to "dead", and a tile answers whether the
 session is working or idle. The list row's own word did not answer that for a
 hosted Codex pane: it said "idle" when no live process was proven, and the proof

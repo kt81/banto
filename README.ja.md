@@ -20,7 +20,7 @@
 
 左の一覧は**帳場**（chōba、「店の勘定台」の意）です。全セッションを並べたもので、Claude Code が `~/.claude` の下に書くセッションファイルと、Codex が `~/.codex` の下に持つセッション索引から、読み取り専用で作ります。検索、ピン留め、アーカイブ、Group への振り分けができます。新しいセッションは、選ぶか入力したディレクトリで始められます。セッションを選べば、id を知らなくても再開できます。再開したセッションは右のペイン（大店、*emporium*）で開き、Vim のバッファのように切り替えながら、バックグラウンドで生かしておけます。すでに開いているセッションを選ぶとそのペインに切り替わり、banto の外のどこか（別の banto や素の `claude`）で動いているセッションは、メッセージを出して拒み、二重には起動しません。動いているセッションをもう一度再開すると、履歴がフォークするからです。
 
-agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows のみ、agy が `~/.gemini` の下に持つ会話の索引から読み、Brigade には加わりません（Director にも Worker にも Goinkyo にも Planner にもなりません）。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md) にあります。
+agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows のみ、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、設定をすませたあとなら Director になれますが、それ以外にはなれません（[Director としての agy](#director-としての-agyアルファ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md) にあります。
 
 ### Director/Worker の Brigade
 
@@ -47,6 +47,35 @@ Planner は複数の用事にまたがり、かつ範囲や完了条件があな
 
 最初の Codex の Brigade ができる前に、banto は承認用のペインを 1 回だけ開きます。Codex は起動時に banto のフックを信頼してよいか確認しますが、確認は初回だけで、承認すれば以降の Brigade はすでに信頼済みだからです。
 
+### Director としての agy（アルファ）
+
+Windows のみです。agy のセッションは Brigade の **Director** になれますが、それ以外にはなれません。`worker_agent`、`goinkyo_agent`、`planner_agent`、プロファイルの `agent` は `agy` を受け付けません。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
+
+```sh
+banto agy install        # close agy first
+banto agy check          # says what is in place; writes nothing, exits 1 if anything is missing
+banto agy uninstall
+```
+
+`install` は `agy mcp add banto ...` を実行し、小さなプラグインを `~/.gemini/config/plugins/banto/` に書きます。どちらも banto の実行ファイルを名指しせず、banto が起動した agy の環境に、それらが呼ぶ変数がなければ何もしません。これを実行するまでは、agy のセッションを Director にしようとしても、`banto agy install` を示す一文で断られます。この 2 つのコマンドが、banto が `~/.gemini` の下に行う唯一の書き込みです。そこに `banto` のエントリやプラグインのフォルダがあって、それが banto のものでないときは、何も変えずに止まります。
+
+実行する前に知っておくこと:
+
+- `~/.gemini/config/mcp_config.json` はグローバルで、Antigravity IDE も読みます。そのため banto のエントリは IDE にも並びます。banto の変数がなければ何もしません。手で起動した agy では `/mcp` に ✗ 付きで出ます。IDE でどう見えるかは確かめていません。
+- `agy mcp add` はファイル全体を書き直すので、既存の `mcp_config.json` のキーの順序や空白が変わることがあります。
+- `uninstall` のあと、ファイルには `{"mcpServers": {}}` が残ります。空にはならず、削除もされません。
+- `install` と `uninstall` の前に、動いている agy を閉じてください。動いている agy が登録を読み直すかどうかは測っていません。
+- このマシンのすべての agy は、banto のものかどうかを問わず、モデルを呼ぶ前と、ターンが終わる前に、プラグインのフックスクリプトを実行します。banto の変数がなければ `{}` を出して終わります。それがターンにどれだけ響くかは測っていません。
+- agy の Director 自身のシェルから起動した agy は、banto の変数を引き継ぐと見込まれます（環境が agy の子プロセスに届くことからの推論で、試していません）。そのフックは、ペインが開いた会話にだけ答えるので何も答えませんが、MCP サーバーは Director として banto の道具を提供してしまいます。Director のシェルから agy を起動しないでください。
+- banto の MCP サーバーを agy のグローバル設定に入れなければならないあいだは、agy への対応はベータ止まりです。今はアルファです。
+
+Director がチームを待つあいだ（relay が `auto` のとき）、banto は agy の `Stop` フックを開いたままにして、メールで起こせるようにします。時間には上限があります。
+
+- agy のペインには「Generating…」が出たままで、タイルは `idle` と表示されます。
+- メッセージが届くと待ちが終わり、agy はそれを読むターンを始めます。これはあなたの 1 回のターンの中で最大 10 回起こります。10 回を使い切ったとき、またはほかの形で待ちが終わったとき（時間の上限、Esc、relay が `auto` でないとき）、Director は自分では起きなくなり、未読のメールはタイルに `waiting` と出ます。チームのほかのメンバーが静まったときも待ちは終わり、banto は静まった Brigade と同じようにベルを鳴らします。
+- 待っているあいだに打った 1 行は、agy がキューに入れます（`▸ <行> (alt+m to send immediately)`）。Enter を押すと待ちが終わり、その行が次のターンになります（ターンの最初の待ちでだけ測りました）。alt+m では送られず、待ちも終わりません。Enter を使ってください。
+- `/` で始まる行は、その場で動きます。banto は普通の Enter のたびに待ちを終わらせるので、これでも待ちは終わります（コードから読んだことで、実行はしていません）。
+
 ### コマンド
 
 ```sh
@@ -56,6 +85,7 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
+banto agy install        # Windows: set agy up as a Director; also `uninstall` and `check`
 ```
 
 スクリプトやエージェントがセッションをアーカイブするときは、`banto list --json` で一覧を読み、`jq` か `ConvertFrom-Json` で自分で絞り込み、ids を `banto archive -` に渡します。`archive` と `unarchive` はどちらも JSON を 1 行で出力します。その `changed` の ids を逆のコマンドに渡せば、呼び出しを取り消せます。`banto --help` には、そのバイナリをビルドした OS のシェルの例（Windows は PowerShell、それ以外は bash と `jq`）があり、JSON の形、終了コード、各コマンドが拒否する条件は `banto list --help`、`banto archive --help`、`banto unarchive --help` にそれぞれ載っています。実行中の UI は、次に一覧を再読み込みしたときに変更を表示します。
@@ -82,7 +112,7 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 
 ## 読み取り専用の保証
 
-**banto は `~/.claude`、`~/.codex`、`~/.gemini` の下には何も書き込みません**。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベース、agy の会話の索引と presence ファイルは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
+**banto は `~/.claude`、`~/.codex`、`~/.gemini` の下には何も書き込みません**。ただし、あなたが手で実行する 2 つのコマンド、`banto agy install` と `banto agy uninstall` は別です（[Director としての agy](#director-としての-agyアルファ)）。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベース、agy の会話の索引と presence ファイルは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
 
 - 設定: 既定では `dirs::config_dir()/banto/config.toml`（Windows: `%APPDATA%\banto\`）。解決順序は[設定](#設定)を参照してください
 - データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude`、`~/.codex`、`~/.gemini` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive` はエラーで止まり、エージェントのフックは黙ってストアを開きません
@@ -91,7 +121,9 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 
 `banto archive` と `banto unarchive` は、そのデータベースにアーカイブの印を書き込みます。ロックは取らないので、UI と並べて動かせます。データベースを作ることも移行することもなく、データベースがないとき、またはスキーマが違うときは、終了コード 3 で断ります。UI は明示的に指定されたデータと config の場所を、絶対パスの `BANTO_DATA_DIR` と `BANTO_CONFIG` としてペインに渡します。コマンドは自身のフラグと環境から場所を解決します。config 内の相対 `data_dir` や `db_path` はコマンドの作業ディレクトリを基準に解決されるため、別のデータベースを指すことがあります。出力の `db_path` を確認してください。
 
-例外がひとつあり、ここに名指しで書きます。Codex の sqlite データベースは、Codex が書き込み中の可能性があるときに読むので、SQLite 自身の読み取り専用の仕組みを使います。対象はセッション索引の `state_5.sqlite` と、生存確認の `logs_2.sqlite` です。`-wal` ファイルがあれば `mode=ro`、なければ `immutable=1` です。追加の書き込みが避けられないのは、クラッシュの残骸、つまり `-shm` なしに `-wal` が残っているケースだけです。そのとき、最初の `mode=ro` の open が新しい `-shm` を作り直します。約 32KB の一度きりの書き込みです。これは banto のデータではなく SQLite 自身の調整用インデックスで、Codex の次の実行でもどのみち作られます。「banto は書き込まない」という言葉がどの箇所でも文字どおりに成り立つよう、ここに明記します。agy の索引もこの例外を除いて同じ読み方で、`-shm` なしの `-wal` は開かないので、`~/.gemini` の下には何も書かれません。確認と open の間にごく狭い競合が残ることは `docs/DISCIPLINE.md` の Appendix A に書いてあります。agy の presence ファイルは完全な共有で開いて 1 バイトを読むだけで、ロックは取りません。
+読み取りについての例外がひとつあり、ここに名指しで書きます。Codex の sqlite データベースは、Codex が書き込み中の可能性があるときに読むので、SQLite 自身の読み取り専用の仕組みを使います。対象はセッション索引の `state_5.sqlite` と、生存確認の `logs_2.sqlite` です。`-wal` ファイルがあれば `mode=ro`、なければ `immutable=1` です。追加の書き込みが避けられないのは、クラッシュの残骸、つまり `-shm` なしに `-wal` が残っているケースだけです。そのとき、最初の `mode=ro` の open が新しい `-shm` を作り直します。約 32KB の一度きりの書き込みです。これは banto のデータではなく SQLite 自身の調整用インデックスで、Codex の次の実行でもどのみち作られます。「banto は書き込まない」という言葉がどの箇所でも文字どおりに成り立つよう、ここに明記します。agy の索引もこの例外を除いて同じ読み方で、`-shm` なしの `-wal` は開かないので、`~/.gemini` の下には何も書かれません。確認と open の間にごく狭い競合が残ることは `docs/DISCIPLINE.md` の Appendix A に書いてあります。agy の presence ファイルは完全な共有で開いて 1 バイトを読むだけで、ロックは取りません。
+
+UI、エージェントのフック、`banto agy check` は、どのエージェントのホームの下にも何も書き込みません。`install` と `uninstall` が何を書き、何を消すかは、`docs/DISCIPLINE.md` の Appendix A にあります。
 
 ## インストールとアップグレード
 
@@ -185,7 +217,7 @@ banto を終了し、同じインストール行を実行して、banto をま�
 
 ### アンインストール
 
-唯一の `banto` バイナリを削除します（`where.exe banto` / `command -v banto` で見つかります）。banto のデータも消すには、設定ディレクトリとデータディレクトリを削除します。データディレクトリには `banto.db` とそのロックファイル（`banto.db.lock`、`banto.db.lock.pid`）、`banto.db.before-v<N>` のコピー、作業ファイルがあります。`data_dir`、`BANTO_DATA_DIR`、`--data-dir`、`db_path` によって別の場所になっていることもあります。セッションは各エージェントが保管している場所に残ります。Codex が `<codex home>/config.toml` に持つ banto のフックの `trusted_hash` は、残しても害はありません。
+唯一の `banto` バイナリを削除します（`where.exe banto` / `command -v banto` で見つかります）。banto のデータも消すには、設定ディレクトリとデータディレクトリを削除します。データディレクトリには `banto.db` とそのロックファイル（`banto.db.lock`、`banto.db.lock.pid`）、`banto.db.before-v<N>` のコピー、作業ファイルがあります。`data_dir`、`BANTO_DATA_DIR`、`--data-dir`、`db_path` によって別の場所になっていることもあります。セッションは各エージェントが保管している場所に残ります。Codex が `<codex home>/config.toml` に持つ banto のフックの `trusted_hash` は、残しても害はありません。agy を Director としてセットアップした場合は、バイナリを削除する前に、agy を閉じて `banto agy uninstall` を実行してください。
 
 ## キー
 
@@ -235,7 +267,7 @@ db_path = "..."                        # 上書き（任意）。空にすると
 data_dir = "D:/banto-data"
 
 # "all"（既定）| "claude"、"codex"、"agy" のカンマ区切りの一覧: banto が索引するプロダクト。
-# agy は Windows のみで、Brigade のメンバーにはなりません。worker_agent、goinkyo_agent、
+# agy は Windows のみで、Brigade では Director にだけなれます。worker_agent、goinkyo_agent、
 # planner_agent、プロファイルの agent は agy を受け付けません。
 agents = "all"
 

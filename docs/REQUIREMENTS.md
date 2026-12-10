@@ -9,8 +9,10 @@ runs the ones you open in panes it hosts itself. There is one UI:
 - **The list** (the chōba, "the ledger") on the left: every session, read from the
   files Claude Code keeps under `~/.claude`, the index Codex keeps under `~/.codex` and,
   on Windows and as an alpha, the conversation index agy (the Antigravity CLI) keeps
-  under `~/.gemini`. banto never writes to any of them (`AGENTS.md`, invariant 1; how
-  each is opened without writing: `docs/DISCIPLINE.md`, Appendix A). Search, pin, group, archive, start a new session.
+  under `~/.gemini`. banto never writes to any of them, except that an operator can
+  run `banto agy install` and `banto agy uninstall` (`AGENTS.md`, invariant 1; how each
+  is opened without writing, and what those two write: `docs/DISCIPLINE.md`, Appendix A).
+  Search, pin, group, archive, start a new session.
   `banto list --json`, `banto archive` and `banto unarchive` read and change the same
   list from a script.
 - **The panes** (the emporium) on the right: a session you pick is resumed in a pane
@@ -25,7 +27,8 @@ runs the ones you open in panes it hosts itself. There is one UI:
   are read on the reading screen (the "ezu", 絵図, "the plan drawing"; `F5`).
 
 banto writes only to its own config file and data directory (an SQLite database for
-groups, pins, brigades, messages and plans). Windows is the first platform; the same
+groups, pins, brigades, messages and plans), and, when an operator runs `banto agy install`
+or `uninstall`, to what those set up inside `~/.gemini`. Windows is the first platform; the same
 code builds and is tested on Linux and macOS. The invariants every change keeps are in
 `AGENTS.md`; the architecture discipline (Event → State + Cmd, I/O at the edges) is in
 `docs/DISCIPLINE.md`.
@@ -65,7 +68,7 @@ What it does not hold
 - [Auto-relay](requirements/auto-relay.md): When banto wakes an idle Director or Worker to read unread mail, how Claude and Codex are woken, and how a Worker's turn is interrupted.
 - [Activity indicator](requirements/activity-indicator.md): How a session's busy, waiting or idle mark is chosen from the live file, the pane's own report and the transcript, in priority order.
 - [Goinkyo's product: `goinkyo_agent` (2026-11-23)](requirements/goinkyos-product-goinkyo-agent-2026-11-23.md): Which agent product a Goinkyo runs as, how the `goinkyo_agent` key resolves, and what differs for a Codex Goinkyo.
-- [The `agents` setting](requirements/the-agents-setting.md): Which agent products banto discovers sessions for, and how the `agents` config string is read and refused.
+- [The `agents` setting](requirements/the-agents-setting.md): Which agent products banto discovers sessions for, how the `agents` config string is read and refused, what agy is and is not in banto, and what `banto agy install` sets up and warns about.
 - [The session list from a script](requirements/the-session-list-from-a-script.md): What `banto list --json`, `banto archive` and `banto unarchive` print and refuse, how they open the database, and where they stop.
 
 ### Decisions
@@ -100,7 +103,7 @@ What it does not hold
 
 - [Data sources (measured 2026-07-19, Claude Code 2.1.215)](requirements/data-sources-measured-2026-07-19-claude-code-2-1-215.md): Where Claude Code keeps sessions, titles and live state on disk, what each file means, and how banto reads and identifies them.
 - [Codex data sources (observed 2026-07-26, this machine's installed Codex CLI)](requirements/codex-data-sources-observed-2026-07-26.md): Where Codex keeps threads, rollouts and live state, how banto discovers and watches them, and what the pane's own report (OSC 7501) says.
-- [agy data sources (observed 2026-12-08, agy 1.5.26, Windows 11)](requirements/agy-data-sources-observed-2026-12-08.md): Where the Antigravity CLI keeps its conversation index and presence locks, how each can be read without changing agy, how a conversation is resumed or started, and when an MCP server is declared; what was not measured.
+- [agy data sources (observed 2026-12-08 and 2026-12-09, agy 1.5.26 and 1.5.27, Windows 11)](requirements/agy-data-sources-observed-2026-12-08.md): Where the Antigravity CLI keeps its conversation index and presence locks, how each can be read without changing agy, how a conversation is resumed or started, when an MCP server is declared, how a hook that waits and the input typed meanwhile behave, and what was not measured.
 
 ### How it is built
 

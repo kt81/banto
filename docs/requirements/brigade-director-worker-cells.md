@@ -932,12 +932,42 @@ Codex's holds the model and effort of the Worker, the Goinkyo and the Planner.
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
 `[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
-**agy is not a Brigade member.** `worker_agent`, `goinkyo_agent`, `planner_agent` and a
-worker profile's `agent` do not accept `"agy"`: the file is refused when it is read, with
-the reason ("agy cannot be a member of a Brigade") and the products they do take. An
-agy session opened as a Brigade member by any other path is refused too ("agy cannot join
-a brigade"), so no agy session is wired to `banto _mcp`. `[agent_binaries]` takes an `agy`
-entry for solo sessions, like the other two. "The `agents` setting" says what agy is.
+**agy can be a Director and nothing else.** `AgentKind::can_be` is the one table of which
+product holds which role: Claude and Codex hold all four, agy only the Director. Every
+route that starts a Director (forming a brigade from an agy row, staging it again, a banto
+restart, re-opening it) ends in the same open, and the shell starts an agy Director there
+and nowhere else: `agy --settings <allow rule for banto's MCP tools> --conversation <id>`,
+no `-i` and nothing typed into the pane, with the four `BANTO_AGY_*` variables of
+`agy_hook::pane_env` (the launch time is read from the clock at that edge) beside
+`BANTO_BRIGADE`, `BANTO_MEMBER`, `BANTO_ROLE` and the `AGY_CLI_OSC7501` pair. It is refused
+with a sentence, and nothing starts, when agy's side is not installed (`banto agy install`
+is named), off Windows, or when the conversation has no id or banto's own path cannot be
+carried in a variable. Whether it is installed is a fact (`AgyInstall`) that the core
+holds as the newest `Event::AgyInstallRead`, and a route that would start an agy Director
+asks for it first (`Cmd::ReadAgyInstall`, answered from a thread, so that the read does
+not hold the screen): the event that began the route is held, with the status line
+saying agy's install is being checked, until the answer comes and is then replayed with it.
+A read still unanswered after 15 seconds no longer stops the next attempt from asking
+for a new one, and a reading that panics answers "not installed", so that a read that
+went wrong cannot silence every later attempt. The refusal is therefore said before
+anything is done: no Brigade row is written, no pane is killed to be re-opened, no
+Worker is started. A reading is taken again for each attempt and never remembered, so
+`banto agy install` in another terminal is seen by the next attempt without a restart.
+The refusal at launch stays as the last guard, judged by the newest reading, in the
+same words. The reading is `banto agy check`'s: the MCP registration and the plugin's
+files, read at each ask, with no process started. `worker_agent`,
+`goinkyo_agent`, `planner_agent` and a worker profile's `agent` do not accept `"agy"`: the
+file is refused when it is read, with the reason ("agy can only be a Brigade's Director,
+not its Worker") and the products they do take. `inherit` under an agy Director gives the
+Goinkyo and the Planner Claude; if `agents` leaves Claude out the call is refused with a
+sentence naming `goinkyo_agent` or `planner_agent`. A Worker has no Director product to
+follow, so where banto has a screen (forming a brigade, `b`) it asks with the picker, as
+`select` does. Where it has none (the Director's `add_workers` without `profile`,
+re-opening a Worker whose row records no product) `inherit` takes the product the
+Brigade's Workers use now: that of the Worker added most recently, counting every Worker
+row in the roster (a minimized one too, a row with no recorded product not at all). With
+no such Worker it refuses and says to pass a profile or set `worker_agent`. `[agent_binaries]` takes an `agy` entry for solo sessions, like the other
+two. "The `agents` setting" says what agy is.
 
 The flat spellings are still read. `worker_model`,
 `worker_effort`, `worker_permission_mode`, `goinkyo_model`, `goinkyo_effort`,

@@ -320,13 +320,16 @@ impl Resolved {
     }
 }
 
-/// The variables a parent sets for the `_hook` process, which can take no
-/// arguments (see `crate::hook`): what [`Resolved::child_env`] writes and
-/// [`Inputs::apply_parent_env`] reads.
+/// The variables a parent sets for the processes that can take no arguments
+/// (`_hook` and `_agy_mcp`, see `crate::hook`): what [`Resolved::child_env`]
+/// writes and [`Inputs::apply_parent_env`] reads.
 pub const ENV_PARENT_CONFIG: &str = "BANTO_PARENT_CONFIG";
 pub const ENV_PARENT_NO_CONFIG: &str = "BANTO_PARENT_NO_CONFIG";
 pub const ENV_PARENT_DB: &str = "BANTO_PARENT_DB";
 pub const ENV_PARENT_DATA_DIR: &str = "BANTO_PARENT_DATA_DIR";
+pub const ENV_PARENT_CLAUDE_HOME: &str = "BANTO_PARENT_CLAUDE_HOME";
+pub const ENV_PARENT_CODEX_HOME: &str = "BANTO_PARENT_CODEX_HOME";
+pub const ENV_PARENT_GEMINI_HOME: &str = "BANTO_PARENT_GEMINI_HOME";
 
 impl Resolved {
     /// The command-line flags that make a `banto` child resolve what this
@@ -366,14 +369,22 @@ impl Resolved {
     /// command line is hashed by Codex to decide whether to trust it, so it
     /// cannot carry them (and cannot be quoted, so a path in it would break on a
     /// space), but it inherits the environment of the agent that runs it. The
-    /// config file, the database and the data directory: the hook resolves no
-    /// agent home, and the data directory is only for the one file it reads from
-    /// there, a Goinkyo's consultation request. The session's rollout, the other
-    /// file it reads, is named by Codex on the hook's stdin.
+    /// config file, the database, the data directory and the three agent homes.
+    /// The hook needs the data directory only for the one file it reads from
+    /// there, a Goinkyo's consultation request, and the homes only so that its
+    /// check that the database is outside every agent's home has them to check
+    /// against. The session's rollout, the other file it reads, is named by Codex
+    /// on the hook's stdin.
+    ///
+    /// The homes are for agy's `_agy_mcp`, a server started by a registration the
+    /// operator made once, which can carry no flag: handed over by these
+    /// variables, a process finds no home for itself, so without them it would
+    /// have none of the Codex home (an agy Director could not start a Codex
+    /// Worker) or agy's, and not the Claude home the UI was given by flag.
     ///
     /// These reach the environment of every brigade member's pane, Claude ones
-    /// included (`embedded::brigade_env` sets them for any member), and only `_hook`
-    /// reads them.
+    /// included (`embedded::brigade_env` sets them for any member), and only
+    /// `_hook` and `_agy_mcp` read them.
     pub fn child_env(&self) -> Vec<(String, String)> {
         let mut env = Vec::new();
         match &self.config_file {
@@ -387,6 +398,15 @@ impl Resolved {
         }
         if let Some(dir) = &self.data_dir {
             env.push((ENV_PARENT_DATA_DIR.to_string(), dir.display().to_string()));
+        }
+        for (name, home) in [
+            (ENV_PARENT_CLAUDE_HOME, &self.claude_home),
+            (ENV_PARENT_CODEX_HOME, &self.codex_home),
+            (ENV_PARENT_GEMINI_HOME, &self.gemini_home),
+        ] {
+            if let Some(home) = home {
+                env.push((name.to_string(), home.display().to_string()));
+            }
         }
         env
     }
@@ -427,8 +447,9 @@ impl Inputs {
     /// [`Resolved::child_env`]) from `get`. Variables that are absent or empty
     /// change nothing, so a hook started without them resolves for itself. If
     /// both `BANTO_PARENT_CONFIG` and `BANTO_PARENT_NO_CONFIG` are set, "no
-    /// config" wins (banto never sets both). The data directory is read as the
-    /// `--data-dir` flag a handed-over process takes (`data_dir_source`).
+    /// config" wins (banto never sets both). The data directory and the homes are
+    /// read as the flags a handed-over process takes (`data_dir_source`,
+    /// `--claude-home`, `--codex-home`, `--gemini-home`).
     pub fn apply_parent_env(&mut self, get: impl Fn(&str) -> Option<String>) {
         let value = |key: &str| get(key).filter(|value| !value.is_empty());
         if value(ENV_PARENT_NO_CONFIG).is_some() {
@@ -442,6 +463,15 @@ impl Inputs {
         }
         if let Some(path) = value(ENV_PARENT_DATA_DIR) {
             self.cli_data_dir = Some(PathBuf::from(path));
+        }
+        if let Some(path) = value(ENV_PARENT_CLAUDE_HOME) {
+            self.cli_claude_home = Some(PathBuf::from(path));
+        }
+        if let Some(path) = value(ENV_PARENT_CODEX_HOME) {
+            self.cli_codex_home = Some(PathBuf::from(path));
+        }
+        if let Some(path) = value(ENV_PARENT_GEMINI_HOME) {
+            self.cli_gemini_home = Some(PathBuf::from(path));
         }
     }
 }

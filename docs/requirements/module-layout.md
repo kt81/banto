@@ -7,7 +7,7 @@ provider/status/store/config modules once sketched here as
 
 ```
 crates/
-├─ banto-core/          # pure: Event -> State + Cmd (TEA/sans-IO), no I/O — app/engine/model/status/screen/program_state/codex_model (a family word → a Codex slug)/search/replay, listing (the row `list --json` prints, and its refusal texts), agy_bind (which conversation a new agy pane made: the rule that matches it to one row of agy's index, or to none) and archiving (the ids `archive` reads and the line it prints)
+├─ banto-core/          # pure: Event -> State + Cmd (TEA/sans-IO), no I/O — app/engine/model/status/screen/program_state/codex_model (a family word → a Codex slug)/search/replay, listing (the row `list --json` prints, and its refusal texts), agy_bind (which conversation a new agy pane made: the rule that matches it to one row of agy's index, or to none), agy_hook (what an agy Brigade member is handed and what its hooks answer: the variables, the briefing, the "mail is waiting" line, the hold of a `Stop` hook) and agy_install (what `banto agy install`, `uninstall` and `check` decide from text and facts) and archiving (the ids `archive` reads and the line it prints)
 ├─ banto-io/            # the outside world: everything that touches a filesystem, spawns a process, or talks to sqlite
 │  ├─ provider/         # SessionProvider trait + claude_code impl (JSONL) + codex impl (sqlite)
 │  ├─ status/           # live state (sessions/<pid>.json + PID liveness) — Claude Code only so far
@@ -20,6 +20,7 @@ crates/
 │  ├─ codex_home.rs     # the Codex home root + its threads/logs db paths and rollout tree
 │  ├─ codex_catalog.rs  # the model catalog compiled into the installed Codex: `codex debug models --bundled` behind a trait, bounded by a timeout
 │  ├─ agy_home.rs, agy_index.rs, agy_presence.rs  # the Antigravity CLI: its home's paths, the conversation index read without writing to it (and the `file://` URI → path conversion), and whether a conversation is open, read from its presence file without taking a lock; `provider/agy.rs` turns the index into the list's rows (Windows only)
+│  ├─ agy_install.rs    # the files and the process behind `banto agy install`, `uninstall` and `check`: the one place banto writes inside an agent's home (invariant 1's exception), and never `mcp_config.json`, which goes through `agy mcp add`
 │  ├─ pty.rs            # PTY host abstraction (portable-pty)
 │  └─ config.rs         # config.toml: loading it, and where it is looked for (--config/BANTO_CONFIG/XDG/~/.config/dirs::config_dir)
 ├─ banto-tui/           # rendering from &State (ratatui, no terminal backend) — view (session list, summary), paint (vt100 screen → buffer cells), render_modal, strip (title status for tiles and bench rows; the Director’s stage line), hints, text
@@ -33,14 +34,17 @@ crates/
    ├─ launch.rs         # how an agent is started: AgentLaunch argv per product (`SessionStart`: a resume carries no model or effort, a creation may), CodexBrigade's `-c` overrides, [agent_binaries] selection, OpenContext, and `is_live` — the double-resume guard
    ├─ embedded/         # the UI: event loop + executors (emporium.rs), per-pane PTY handling, crossterm conversion, paste synthesis
    ├─ list_json.rs, archive_cli.rs, ledger_cli.rs # `banto list --json`, `banto archive` / `unarchive`, and what they share: opening the existing database and reading the list
-   ├─ help.rs           # the text of the help pages of `banto`, `list`, `archive` and `unarchive`
-   ├─ mcp.rs            # `banto _mcp`, the brigade mediation server
-   ├─ hook.rs           # `banto _hook`, Codex's SessionStart hook (with briefing.rs, the shared role-briefing renderer)
+   ├─ help.rs           # the text of the help pages of `banto`, `list`, `archive`, `unarchive` and `agy`
+   ├─ mcp.rs            # `banto _mcp`, the brigade mediation server, and `banto _agy_mcp`, the same server with its identity taken from the pane's environment
+   ├─ hook.rs           # `banto _hook`, Codex's SessionStart hook (with briefing.rs, the shared role-briefing renderer). agy's hook is not this one: `_agy_hook` is `agy_hook.rs`
+   ├─ agy_cli.rs        # `banto agy install|uninstall|check`: where the agy executable is, running `agy mcp add` / `remove` behind a trait, and what is printed; also the files-only question a Brigade asks before it starts an agy Director
+   ├─ agy_hook.rs       # `banto _agy_hook`: stdin, the environment and the store around `banto_core::agy_hook`'s decisions, and the held `Stop` hook
+   ├─ agy_launch.rs     # what starting an agy Director needs from outside the core: whether agy is installed for a Brigade, and the variables the pane gets
    └─ codex_trust.rs    # the argv of the one-time approval pane for banto's own Codex hook
 ```
 
 **The store's schema** is versioned by `PRAGMA user_version`; `store/migrations.rs`
-holds one script per version (21 today) and the UI's open applies what is pending,
+holds one script per version (27 today) and the UI's open applies what is pending,
 under the write lock, after a copy of the database (see "Upgrading banto"). An older
 build cannot open a database a newer one has migrated: it reports `unsupported database
 schema version <n>` rather than guess, with the way out in the same line. v17 dropped `panes`, the map of a session to
@@ -77,5 +81,15 @@ and the `brigade_progress` table (one row per brigade: `stage`, `tasks` as JSON 
 `off_plan`, a column kept and no longer read since 2026-11-30 (a write sets it to `'[]'`),
 `seq` counting the writes, `updated_at_ms`), deleted with its brigade and left alone when
 a Worker is dismissed ("Decision (2026-11-26): Progress, the decision's question, and the
-reading screen").
+reading screen"). v27 added three columns to `brigade_members`, which today only an
+agy Director's hooks write (the names carry no product on purpose): `briefing_hash`
+(nullable TEXT; what banto said as the briefing, not proof that the conversation still
+holds it), `nudged_id` (nullable INTEGER; the newest unread message the member was last
+told about, a cursor that only moves forward) and `hold_generation` (INTEGER NOT NULL
+DEFAULT 0; the `wake_waiter` generation of a waiter that is holding a `Stop` hook open
+and has not answered, 0 for none). NULL in the first two is "no record", which is every
+row from before v27. The comment above that migration in `store/migrations.rs` is the
+account, and `banto_core::agy_hook`'s module doc says what the hooks do with the marks.
+The other versions this section does not describe (v22 an index, v23 the `wake_*`
+counters, v25 Plans, v26 a member's model, effort and profile) are in that file too.
 

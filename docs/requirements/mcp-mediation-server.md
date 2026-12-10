@@ -84,9 +84,14 @@ refused next to the hand-off flags; the two home flags are refused without one o
 string, and that string cannot be quoted, so it carries no argument, and the
 values travel as environment variables on the member's launch, beside its
 identity — `BANTO_PARENT_CONFIG` (or `BANTO_PARENT_NO_CONFIG`) and
-`BANTO_PARENT_DB` (the hook looks in no agent home and in no file under the data
-directory, so it is not told one; the one other file it reads, a Codex session's
-rollout, is named by Codex on the hook's own stdin, and is only read). A hook without them (one an
+`BANTO_PARENT_DB`, and the parent's three agent homes as `BANTO_PARENT_CLAUDE_HOME`,
+`BANTO_PARENT_CODEX_HOME` and `BANTO_PARENT_GEMINI_HOME` for each it has (the Codex
+hook reads none of them but to refuse a database inside one; the one other file it
+reads, a Codex session's rollout, is named by Codex on the hook's own stdin, and is
+only read). The homes are there for `_agy_mcp`, agy's MCP server, which is started
+by a registration made once and can take no flag: a process handed its answers does
+not look for a home of its own, so without them an agy Director could not start a
+Codex Worker or read a Codex peer's state. A hook without them (one an
 older banto launched) resolves for itself, as does a child started by hand or from
 an MCP config written by an older banto. Only banto's own variables are set; `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the like are never touched —
 where an agent keeps its home is not banto's to decide. banto and its panes use the agent's environment variable or its default home. The UI refuses relative agent-home variables, which would resolve differently in each pane. `list` and `versions` do not open panes and accept them. The removed `claude_home` and `codex_home` config keys are refused, with instructions to set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` before starting banto. The home flags are internal and accepted only with the parent hand-off. A member that is already running keeps

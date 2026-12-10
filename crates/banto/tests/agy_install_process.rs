@@ -1,0 +1,213 @@
+//! `banto agy check` / `install` / `uninstall` as the real binary runs them, and the
+//! processes that must never write in agy's home. The logic of the three commands
+//! is tested in the crate against a fake agy; what only the binary shows is here:
+//! how the flags reach it, what it does without an agy, and that nothing but
+//! `install` and `uninstall` writes under `~/.gemini`. Synthetic data only, and no
+//! real agy is run.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+mod common;
+use common::isolated_command;
+
+struct Home {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    gemini: PathBuf,
+    config: PathBuf,
+}
+
+impl Home {
+    /// A `~/.gemini` as agy leaves one, and a config that says where agy is not.
+    fn new() -> Home {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let gemini = root.join("gemini");
+        for (relative, content) in [
+            ("config/mcp_config.json", ""),
+            ("config/settings.json", "{\"synthetic\": true}\n"),
+            ("antigravity-cli/conversation_summaries.db", "synthetic"),
+            ("antigravity-cli/mcp/other/tools.json", "{}"),
+        ] {
+            let path = gemini.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        for home in ["claude", "codex", "data"] {
+            std::fs::create_dir_all(root.join(home)).unwrap();
+        }
+        let no_agy = root.join("no-such-agy").join("agy.exe");
+        let config = root.join("config.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[agent_binaries]\nagy = \"{}\"\n",
+                no_agy.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        Home {
+            _dir: dir,
+            root,
+            gemini,
+            config,
+        }
+    }
+
+    /// `banto <args>` with every home and the config handed over, as a parent banto
+    /// hands them to its children, so that nothing of the machine's own is read.
+    fn banto(&self, args: &[&str]) -> Command {
+        let mut cmd = isolated_command();
+        // The homes are the hand-off flags of a child, which banto accepts only
+        // beside `--parent-config`: no command of the operator's can move them.
+        cmd.arg("--parent-config")
+            .arg(&self.config)
+            .arg("--claude-home")
+            .arg(self.root.join("claude"))
+            .arg("--codex-home")
+            .arg(self.root.join("codex"))
+            .arg("--gemini-home")
+            .arg(&self.gemini)
+            .arg("--data-dir")
+            .arg(self.root.join("data"))
+            .args(args);
+        cmd
+    }
+
+    /// Every file under agy's home, with its bytes.
+    fn snapshot(&self) -> BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, root: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if path.is_dir() {
+                    into.insert(format!("{name}/"), Vec::new());
+                    walk(&path, root, into);
+                } else {
+                    into.insert(name, std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut all = BTreeMap::new();
+        walk(&self.gemini, &self.gemini, &mut all);
+        all
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+#[test]
+fn check_says_what_is_missing_exits_nonzero_and_writes_nothing() {
+    let home = Home::new();
+    let before = home.snapshot();
+    let output = home.banto(&["agy", "check"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    if cfg!(windows) {
+        let said = text(&output.stdout);
+        assert!(said.contains("agy:          not found"), "{said}");
+        assert!(said.contains("no MCP server named banto"), "{said}");
+        assert!(said.contains("banto's plugin is not installed"), "{said}");
+        assert!(said.contains("Not ready:"), "{said}");
+    } else {
+        // Nothing is looked at where banto does not start agy members.
+        assert!(text(&output.stderr).contains("Windows only"));
+    }
+    assert_eq!(home.snapshot(), before);
+}
+
+#[test]
+fn install_with_no_agy_changes_nothing_and_says_why() {
+    let home = Home::new();
+    let before = home.snapshot();
+    let output = home.banto(&["agy", "install"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    let said = text(&output.stderr);
+    if cfg!(windows) {
+        assert!(said.contains("no agy executable was found"), "{said}");
+        assert!(said.contains("Nothing was changed."), "{said}");
+    } else {
+        assert!(said.contains("Windows only"), "{said}");
+    }
+    assert_eq!(home.snapshot(), before);
+}
+
+#[test]
+fn uninstall_of_what_was_never_installed_needs_no_agy_and_changes_nothing() {
+    let home = Home::new();
+    let before = home.snapshot();
+    let output = home.banto(&["agy", "uninstall"]).output().unwrap();
+    if cfg!(windows) {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(text(&output.stdout).contains("Nothing to remove."));
+    } else {
+        assert_eq!(output.status.code(), Some(1));
+    }
+    assert_eq!(home.snapshot(), before);
+}
+
+#[test]
+fn banto_with_no_agy_subcommand_asks_for_one() {
+    let home = Home::new();
+    let output = home.banto(&["agy"]).output().unwrap();
+    assert!(!output.status.success());
+    let said = text(&output.stderr);
+    for word in ["install", "uninstall", "check"] {
+        assert!(said.contains(word), "{said}");
+    }
+}
+
+/// The hook and the MCP server agy starts, run the way a pane's agy would start
+/// them, over a home that has banto installed. Neither may write anything under
+/// it: `AGENTS.md` allows that to `banto agy install` and `uninstall` only.
+#[test]
+fn the_processes_agy_starts_write_nothing_in_agys_home() {
+    let home = Home::new();
+    // As much of an install as the files go: the plugin and an entry in the shape
+    // agy writes for it.
+    banto_io::agy_install::write_plugin(&banto_io::agy_install::Layout::new(&home.gemini)).unwrap();
+    let entry = serde_json::json!({"mcpServers": {"banto": {
+        "args": banto_core::agy_install::mcp_args(), "command": "cmd", "disabled": false}}});
+    std::fs::write(
+        home.gemini.join("config").join("mcp_config.json"),
+        entry.to_string(),
+    )
+    .unwrap();
+    let before = home.snapshot();
+
+    let mut hook = home.banto(&["_agy_hook"]);
+    hook.env("BANTO_PARENT_GEMINI_HOME", &home.gemini)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = hook.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"hookEventName":"PreInvocation","conversationId":"synthetic-1"}"#)
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(text(&output.stdout).trim(), "{}");
+    assert_eq!(home.snapshot(), before, "_agy_hook wrote in agy's home");
+
+    let mut mcp = home.banto(&["_agy_mcp"]);
+    mcp.env("BANTO_PARENT_GEMINI_HOME", &home.gemini)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    mcp.status().unwrap();
+    assert_eq!(home.snapshot(), before, "_agy_mcp wrote in agy's home");
+
+    home.banto(&["agy", "check"]).output().unwrap();
+    assert_eq!(home.snapshot(), before, "check wrote in agy's home");
+}

@@ -36,26 +36,52 @@ impl AgentKind {
     /// (see `config::resolve_agents`).
     pub const ALL: [AgentKind; 3] = [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy];
 
-    /// The products that can be members of a Brigade (Director, Worker,
-    /// Goinkyo, Planner), in display order. The one definition the config
-    /// check, the Worker picker and the refusal to form a Brigade from a row
-    /// all read; it is [`Self::joins_a_brigade`] over [`Self::ALL`].
-    pub fn brigade_members() -> impl Iterator<Item = AgentKind> {
+    /// The products that can hold `role`, in display order: what the Worker
+    /// picker offers and what a config key that names a product for a role
+    /// accepts, both read through [`Self::can_be`].
+    pub fn for_role(role: BrigadeRole) -> impl Iterator<Item = AgentKind> {
         Self::ALL
             .into_iter()
-            .filter(|agent| agent.joins_a_brigade())
+            .filter(move |agent| agent.can_be(role))
     }
 
-    /// Whether this product can be a member of a Brigade. agy cannot: a member
-    /// is briefed and woken through an MCP server and a hook that banto gives
-    /// the pane at each launch, and agy takes neither per launch (its MCP
-    /// servers are global settings).
-    pub fn joins_a_brigade(self) -> bool {
+    /// Whether this product may hold `role` in a Brigade. A member is briefed
+    /// and woken through an MCP server and a hook that banto gives the pane at
+    /// each launch. Claude and Codex take both per launch, so they hold every
+    /// role. agy takes neither per launch (its MCP servers are global settings
+    /// and its hooks come from a plugin), so banto reaches it through a
+    /// registration the operator makes once and an environment variable that
+    /// carries the role; that wiring is built for a Director only.
+    ///
+    /// Every route asks this: the ones that launch, and the ones that offer or
+    /// accept a product (a picker, a config key). Whether agy's registration has
+    /// been made is a fact about the machine, not about the product, and is
+    /// asked where a launch is about to happen ([`crate::config::member_refusal`]).
+    pub fn can_be(self, role: BrigadeRole) -> bool {
         match self {
-            AgentKind::ClaudeCode => true,
-            AgentKind::Codex => true,
-            AgentKind::Agy => false,
+            AgentKind::ClaudeCode | AgentKind::Codex => true,
+            AgentKind::Agy => matches!(role, BrigadeRole::Director),
         }
+    }
+
+    /// The sentence that says why this product is not started in `role`, or
+    /// `None` when it can be ([`Self::can_be`]). One place, so a status
+    /// line, a tool error and a config error name the same reason.
+    pub fn role_refusal(self, role: BrigadeRole) -> Option<String> {
+        if self.can_be(role) {
+            return None;
+        }
+        let roles: Vec<&str> = BrigadeRole::ALL
+            .into_iter()
+            .filter(|held| self.can_be(*held))
+            .map(BrigadeRole::label)
+            .collect();
+        Some(format!(
+            "{} can only be a Brigade's {}, not its {}",
+            self.label(),
+            roles.join(" or "),
+            role.label()
+        ))
     }
 
     /// Short product name for display (the row list's agent column, the
@@ -110,7 +136,7 @@ impl AgentKind {
 
 #[cfg(test)]
 mod agent_kind_tests {
-    use super::AgentKind;
+    use super::{AgentKind, BrigadeRole, newest_worker_product};
 
     #[test]
     fn durable_agent_tokens_round_trip_and_reject_unknown_values() {
@@ -121,13 +147,72 @@ mod agent_kind_tests {
     }
 
     #[test]
-    fn only_claude_and_codex_join_a_brigade() {
+    fn claude_and_codex_hold_every_role_and_agy_only_the_director() {
+        for role in BrigadeRole::ALL {
+            assert!(AgentKind::ClaudeCode.can_be(role), "{role:?}");
+            assert!(AgentKind::Codex.can_be(role), "{role:?}");
+            assert_eq!(
+                AgentKind::Agy.can_be(role),
+                role == BrigadeRole::Director,
+                "{role:?}"
+            );
+        }
         assert_eq!(
-            AgentKind::brigade_members().collect::<Vec<_>>(),
+            AgentKind::for_role(BrigadeRole::Worker).collect::<Vec<_>>(),
             [AgentKind::ClaudeCode, AgentKind::Codex]
         );
-        assert!(!AgentKind::Agy.joins_a_brigade());
+        assert_eq!(
+            AgentKind::for_role(BrigadeRole::Director).collect::<Vec<_>>(),
+            AgentKind::ALL
+        );
         assert_eq!(AgentKind::Agy.label(), "agy");
+    }
+
+    #[test]
+    fn the_newest_worker_with_a_product_names_the_product_the_workers_use() {
+        use AgentKind::{Agy, ClaudeCode, Codex};
+        use BrigadeRole::{Director, Goinkyo, Worker};
+        let roster =
+            |rows: &[(BrigadeRole, Option<AgentKind>)]| newest_worker_product(rows.to_vec());
+        assert_eq!(roster(&[]), None);
+        assert_eq!(roster(&[(Director, Some(Agy))]), None, "no Worker yet");
+        assert_eq!(
+            roster(&[(Director, Some(Agy)), (Worker, Some(Codex))]),
+            Some(Codex)
+        );
+        // Mixed: the one added last, whatever the others are.
+        assert_eq!(
+            roster(&[(Worker, Some(Codex)), (Worker, Some(ClaudeCode))]),
+            Some(ClaudeCode)
+        );
+        // A Worker with no recorded product, and members of other roles, say
+        // nothing.
+        assert_eq!(
+            roster(&[
+                (Worker, Some(Codex)),
+                (Worker, None),
+                (Goinkyo, Some(ClaudeCode)),
+            ]),
+            Some(Codex)
+        );
+    }
+
+    #[test]
+    fn a_role_is_refused_exactly_where_the_product_cannot_hold_it_and_the_refusal_says_which() {
+        for agent in AgentKind::ALL {
+            for role in BrigadeRole::ALL {
+                assert_eq!(
+                    agent.role_refusal(role).is_none(),
+                    agent.can_be(role),
+                    "{agent:?} {role:?}"
+                );
+            }
+        }
+        assert_eq!(
+            AgentKind::Agy.role_refusal(BrigadeRole::Worker).as_deref(),
+            Some("agy can only be a Brigade's Director, not its Worker")
+        );
+        assert_eq!(AgentKind::Agy.role_refusal(BrigadeRole::Director), None);
     }
 }
 
@@ -549,7 +634,46 @@ pub enum BrigadeRole {
     Planner,
 }
 
+/// The product a Brigade's Workers use now: that of the Worker added most
+/// recently, for a Brigade whose Workers differ. `members` is the roster in the
+/// order the members joined, so the last Worker that records a product wins; a
+/// Worker whose row records none says nothing, and a Brigade with no such Worker
+/// has no answer.
+///
+/// Every Worker row counts, a minimized one too: `minimized` is how the tile is
+/// laid out, not whether the Worker is in the Brigade, and the roster keeps the
+/// row until the Worker is removed.
+pub fn newest_worker_product(
+    members: impl IntoIterator<Item = (BrigadeRole, Option<AgentKind>)>,
+) -> Option<AgentKind> {
+    members
+        .into_iter()
+        .filter(|(role, _)| *role == BrigadeRole::Worker)
+        .filter_map(|(_, agent)| agent)
+        .filter(|agent| agent.can_be(BrigadeRole::Worker))
+        .last()
+}
+
 impl BrigadeRole {
+    /// Every role, in the order a Brigade fills them.
+    pub const ALL: [BrigadeRole; 4] = [
+        BrigadeRole::Director,
+        BrigadeRole::Worker,
+        BrigadeRole::Goinkyo,
+        BrigadeRole::Planner,
+    ];
+
+    /// The role's name as a sentence writes it. The persisted form is
+    /// [`Self::as_token`].
+    pub fn label(self) -> &'static str {
+        match self {
+            BrigadeRole::Director => "Director",
+            BrigadeRole::Worker => "Worker",
+            BrigadeRole::Goinkyo => "Goinkyo",
+            BrigadeRole::Planner => "Planner",
+        }
+    }
+
     /// The token persisted in the `role` column.
     pub fn as_token(self) -> &'static str {
         match self {

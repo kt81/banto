@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{AgentKind, BrigadeRole};
 
@@ -151,11 +151,11 @@ impl WorkerAgentSetting {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inherit" => Some(Self::Inherit),
             "select" => Some(Self::Select),
-            product => brigade_agent_named(product).and_then(Self::naming),
+            product => brigade_agent_named(product, BrigadeRole::Worker).and_then(Self::naming),
         }
     }
 
-    /// The setting that names `product`. A product that cannot join a Brigade
+    /// The setting that names `product`. A product that cannot be a Worker
     /// never gets this far ([`brigade_agent_named`]); the arm for it is what a
     /// new product must decide.
     fn naming(product: AgentKind) -> Option<Self> {
@@ -163,6 +163,26 @@ impl WorkerAgentSetting {
             AgentKind::ClaudeCode => Some(Self::Claude),
             AgentKind::Codex => Some(Self::Codex),
             AgentKind::Agy => None,
+        }
+    }
+
+    /// The product this setting gives the Workers of a Director running
+    /// `director`, for a route with no screen to ask on. `inherit` follows a
+    /// Director whose product can be a Worker; under one that cannot (agy) it
+    /// follows `workers`, the product the Brigade's Workers use now
+    /// ([`crate::model::newest_worker_product`]), and names none when there is
+    /// none. `select` reads as `inherit` here, the stand-in a route that cannot
+    /// show the picker has always used.
+    ///
+    /// A route that can show the picker passes `None` for `workers`, so for an agy
+    /// Director it answers `None` as it does for `select`, and the operator is
+    /// asked: the Workers' product is a default for a route that cannot ask.
+    pub fn follow(self, director: AgentKind, workers: Option<AgentKind>) -> Option<AgentKind> {
+        match self {
+            Self::Inherit | Self::Select if director.can_be(BrigadeRole::Worker) => Some(director),
+            Self::Inherit | Self::Select => workers,
+            Self::Claude => Some(AgentKind::ClaudeCode),
+            Self::Codex => Some(AgentKind::Codex),
         }
     }
 }
@@ -176,6 +196,7 @@ impl<'de> Deserialize<'de> for WorkerAgentSetting {
         Self::parse(&raw).ok_or_else(|| {
             not_accepted_agent(
                 "worker_agent",
+                BrigadeRole::Worker,
                 &raw,
                 "\"inherit\", \"claude\", \"codex\" or \"select\"",
             )
@@ -244,7 +265,7 @@ impl GoinkyoAgentSetting {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inherit" => Some(Self::Inherit),
-            product => brigade_agent_named(product).and_then(Self::naming),
+            product => brigade_agent_named(product, BrigadeRole::Goinkyo).and_then(Self::naming),
         }
     }
 
@@ -259,14 +280,17 @@ impl GoinkyoAgentSetting {
 }
 
 /// The product a Goinkyo runs as, given the operator's setting and the product
-/// of the Director that summons it. The one place `inherit` is resolved:
+/// of the Director that summons it. `inherit` follows the Director, and reads as
+/// Claude under a Director whose product cannot be a Goinkyo (agy). The one
+/// place `inherit` is resolved:
 /// `consult_goinkyo` calls it to decide whether the consultation can start at
 /// all and records the answer on the Goinkyo's member row, and the engine
 /// calls it only for a row that has none (a row written before the product was
 /// recorded), so the two cannot disagree after the config is edited.
 pub fn resolve_goinkyo_agent(setting: GoinkyoAgentSetting, director: AgentKind) -> AgentKind {
     match setting {
-        GoinkyoAgentSetting::Inherit => director,
+        GoinkyoAgentSetting::Inherit if director.can_be(BrigadeRole::Goinkyo) => director,
+        GoinkyoAgentSetting::Inherit => AgentKind::ClaudeCode,
         GoinkyoAgentSetting::Claude => AgentKind::ClaudeCode,
         GoinkyoAgentSetting::Codex => AgentKind::Codex,
     }
@@ -276,10 +300,10 @@ pub fn resolve_goinkyo_agent(setting: GoinkyoAgentSetting, director: AgentKind) 
 /// reports it. Each condition can be changed by the operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberRefusal {
-    /// The product cannot be a member of a Brigade at all
-    /// ([`AgentKind::joins_a_brigade`]). Nothing the operator can change in
-    /// the config; the other conditions are.
-    NotAMemberProduct(AgentKind),
+    /// The product cannot hold this role ([`AgentKind::can_be`]);
+    /// [`AgentKind::role_refusal`] says why. Nothing the operator can change
+    /// in the config; most of the other conditions are.
+    NotForRole(AgentKind, BrigadeRole),
     /// The `agents` setting leaves the product out, so banto neither lists nor
     /// opens its sessions.
     NotEnabled(AgentKind),
@@ -292,6 +316,60 @@ pub enum MemberRefusal {
     /// A Codex member would start unbriefed: Codex has not been asked to trust
     /// banto's `SessionStart` hook, and an untrusted hook fails silently.
     CodexHookNotPrimed,
+    /// An agy Director would start with no banto MCP server and no hooks:
+    /// `banto agy install` has not been run, and an agy without them fails
+    /// silently (its `/mcp` shows a cross and nothing else).
+    AgyNotInstalled,
+    /// banto starts an agy Director on Windows only.
+    AgyUnsupportedHere,
+}
+
+impl MemberRefusal {
+    /// The sentence for the two agy conditions, which every route that starts an
+    /// agy Director says in the same words; `None` for the others, whose words
+    /// depend on the member's role and on the tool that is refusing.
+    pub fn agy_sentence(self) -> Option<&'static str> {
+        match self {
+            Self::AgyNotInstalled => Some(
+                "agy is not set up for Brigades: run `banto agy install` in a terminal, \
+                 then try again",
+            ),
+            Self::AgyUnsupportedHere => {
+                Some("agy can be a Brigade's Director on Windows only for now")
+            }
+            Self::NotForRole(..)
+            | Self::NotEnabled(_)
+            | Self::HomeUnresolved(_)
+            | Self::CodexHookNotLaunchable
+            | Self::CodexHookNotPrimed => None,
+        }
+    }
+}
+
+impl AgyInstall {
+    /// The refusal this reading makes of an agy Director, in the words every route
+    /// says it in ([`MemberRefusal::agy_sentence`]); `None` when it is ready.
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::NotInstalled => MemberRefusal::AgyNotInstalled.agy_sentence(),
+            Self::Unsupported => MemberRefusal::AgyUnsupportedHere.agy_sentence(),
+        }
+    }
+}
+
+/// Whether agy's side of a Brigade is in place on this machine, as the shell read
+/// it (`banto agy check`). The core never reads it: it is handed in with the other
+/// facts [`member_refusal`] takes, and by `Event::AgyInstallRead` for the routes
+/// that start an agy Director.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgyInstall {
+    /// The MCP registration and the plugin are there.
+    Ready,
+    /// Something `banto agy install` puts in place is missing.
+    NotInstalled,
+    /// banto does not start an agy Director on this operating system.
+    Unsupported,
 }
 
 /// The two facts about banto's `SessionStart` hook that decide whether a Codex
@@ -305,24 +383,41 @@ pub struct CodexHookFacts {
     pub primed: bool,
 }
 
-/// The first condition that stops a member of `product` from working, in the
-/// order an operator would fix them: the product enabled, its home known, then
-/// (Codex only) the hook launchable and the hook trusted. A hook that cannot be
+impl CodexHookFacts {
+    /// What to pass for a product that is not Codex: the answer is never read.
+    pub const NOT_CODEX: Self = Self {
+        launchable: true,
+        primed: true,
+    };
+}
+
+/// The first condition that stops a member of `product` in `role` from working,
+/// in the order an operator would fix them: the product able to hold the role,
+/// the product enabled, its home known, then
+/// (Codex only) the hook launchable and the hook trusted, or (agy only) its MCP
+/// registration and plugin installed. A hook that cannot be
 /// launched outranks the trust question, as it does where a brigade is formed
 /// (`update_codex_trust_checked`): a trust record for a hook that never runs
-/// settles nothing. `None` when nothing does.
+/// settles nothing. An operating system banto does not start an agy Director on
+/// outranks every question after the role, since nothing the operator does
+/// changes it. `None` when nothing does.
 ///
 /// Directory trust is not among them: Codex writes no trust record for a
 /// directory outside a git repository, so an absent one does not mean it will
 /// ask (`banto_io::directory_trust`'s module doc).
 pub fn member_refusal(
     product: AgentKind,
+    role: BrigadeRole,
     enabled: &BTreeSet<AgentKind>,
     home_resolved: bool,
     codex_hook: CodexHookFacts,
+    agy_install: AgyInstall,
 ) -> Option<MemberRefusal> {
-    if !product.joins_a_brigade() {
-        return Some(MemberRefusal::NotAMemberProduct(product));
+    if !product.can_be(role) {
+        return Some(MemberRefusal::NotForRole(product, role));
+    }
+    if product == AgentKind::Agy && agy_install == AgyInstall::Unsupported {
+        return Some(MemberRefusal::AgyUnsupportedHere);
     }
     if !enabled.contains(&product) {
         return Some(MemberRefusal::NotEnabled(product));
@@ -333,8 +428,11 @@ pub fn member_refusal(
     match product {
         AgentKind::ClaudeCode => return None,
         AgentKind::Codex => {}
-        // Refused above: not a member, so no hook to be trusted.
-        AgentKind::Agy => return None,
+        // The hook agy is given is not a Codex one.
+        AgentKind::Agy => {
+            return (agy_install == AgyInstall::NotInstalled)
+                .then_some(MemberRefusal::AgyNotInstalled);
+        }
     }
     if !codex_hook.launchable {
         return Some(MemberRefusal::CodexHookNotLaunchable);
@@ -351,6 +449,7 @@ impl<'de> Deserialize<'de> for GoinkyoAgentSetting {
         Self::parse(&raw).ok_or_else(|| {
             not_accepted_agent(
                 "goinkyo_agent",
+                BrigadeRole::Goinkyo,
                 &raw,
                 "\"inherit\", \"claude\" or \"codex\"",
             )
@@ -384,7 +483,7 @@ impl PlannerAgentSetting {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inherit" => Some(Self::Inherit),
-            product => brigade_agent_named(product).and_then(Self::naming),
+            product => brigade_agent_named(product, BrigadeRole::Planner).and_then(Self::naming),
         }
     }
 
@@ -407,6 +506,7 @@ impl<'de> Deserialize<'de> for PlannerAgentSetting {
         Self::parse(&raw).ok_or_else(|| {
             not_accepted_agent(
                 "planner_agent",
+                BrigadeRole::Planner,
                 &raw,
                 "\"inherit\", \"claude\" or \"codex\"",
             )
@@ -418,13 +518,17 @@ impl<'de> Deserialize<'de> for PlannerAgentSetting {
 /// the Director that opens it. `open_planner` is the one caller: it records the
 /// answer on the Planner's row, and the engine reads the row, so a config edited
 /// afterwards cannot send a launch somewhere the refusal never looked. A Director
-/// whose row names no product is Claude, as it was before rows recorded one.
+/// whose row names no product is Claude, as it was before rows recorded one, and
+/// `inherit` reads as Claude under a Director whose product cannot be a Planner
+/// (agy).
 pub fn resolve_planner_agent(
     setting: PlannerAgentSetting,
     director: Option<AgentKind>,
 ) -> AgentKind {
     match setting {
-        PlannerAgentSetting::Inherit => director.unwrap_or(AgentKind::ClaudeCode),
+        PlannerAgentSetting::Inherit => director
+            .filter(|director| director.can_be(BrigadeRole::Planner))
+            .unwrap_or(AgentKind::ClaudeCode),
         PlannerAgentSetting::Claude => AgentKind::ClaudeCode,
         PlannerAgentSetting::Codex => AgentKind::Codex,
     }
@@ -629,8 +733,15 @@ pub struct WorkerProfile {
 fn profile_agent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<AgentKind, D::Error> {
     let raw = String::deserialize(deserializer)?;
     AgentKind::from_token(&raw)
-        .filter(|product| product.joins_a_brigade())
-        .ok_or_else(|| not_accepted_agent("agent", &raw, "\"claude\" or \"codex\""))
+        .filter(|product| product.can_be(BrigadeRole::Worker))
+        .ok_or_else(|| {
+            not_accepted_agent(
+                "agent",
+                BrigadeRole::Worker,
+                &raw,
+                "\"claude\" or \"codex\"",
+            )
+        })
 }
 
 /// Profile names work both in config and in a tool request.
@@ -670,6 +781,10 @@ pub struct ResolvedWorker {
 /// Why a Worker profile could not be resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerProfileError {
+    /// `worker_agent` follows the Director, the Director's product cannot be a
+    /// Worker, and the Brigade has no Worker to take a product from. No screen is
+    /// there to ask on, so the call is refused.
+    NoWorkerProduct(AgentKind),
     InvalidName(String),
     UnknownProfile {
         name: String,
@@ -693,6 +808,16 @@ impl std::fmt::Display for WorkerProfileError {
                 } else {
                     available.join(", ")
                 }
+            ),
+            Self::NoWorkerProduct(director) => write!(
+                f,
+                "a Worker's product cannot follow this Brigade's Director ({}) and the Brigade \
+                 has no Worker to take it from; pass `profile` naming a \
+                 [brigade.worker_profiles] entry, or ask the operator to set \
+                 `[brigade] worker_agent` to \"claude\" or \"codex\"",
+                director
+                    .role_refusal(BrigadeRole::Worker)
+                    .unwrap_or_else(|| director.label().to_string())
             ),
             Self::NotEnabled(agent) => write!(
                 f,
@@ -1162,19 +1287,23 @@ impl Default for BrigadeConfig {
     }
 }
 
-/// [`not_accepted`] for a key that names a product. A product that exists but
-/// cannot be a member of a Brigade ([`AgentKind::joins_a_brigade`]) is told why,
-/// not only what the key takes: "does not take \"agy\"" beside a list of agents
+/// [`not_accepted`] for a key that names a product for `role`. A product that
+/// exists but cannot hold that role ([`AgentKind::can_be`]) is told why, not
+/// only what the key takes: "does not take \"agy\"" beside a list of agents
 /// banto supports reads as a typo.
-fn not_accepted_agent<E: serde::de::Error>(key: &str, given: &str, accepted: &str) -> E {
-    match AgentKind::from_token(&given.trim().to_ascii_lowercase()) {
-        Some(product) if !product.joins_a_brigade() => E::custom(format!(
-            "`{key}` does not take {given:?}: {} cannot be a member of a Brigade \
-             (banto gives a member an MCP server and a hook, which that product does not take); \
-             it takes {accepted}",
-            product.label()
+fn not_accepted_agent<E: serde::de::Error>(
+    key: &str,
+    role: BrigadeRole,
+    given: &str,
+    accepted: &str,
+) -> E {
+    let why = AgentKind::from_token(&given.trim().to_ascii_lowercase())
+        .and_then(|product| product.role_refusal(role));
+    match why {
+        Some(why) => E::custom(format!(
+            "`{key}` does not take {given:?}: {why}; it takes {accepted}"
         )),
-        _ => not_accepted(key, given, accepted),
+        None => not_accepted(key, given, accepted),
     }
 }
 
@@ -1385,10 +1514,14 @@ fn autocompact_reading(raw: &str) -> AutocompactReading {
 
 impl BrigadeConfig {
     /// Resolve a named profile or the default settings for a Director's new Worker.
+    /// `workers` is the product the Brigade's Workers use now
+    /// ([`crate::model::newest_worker_product`]), which `worker_agent = "inherit"`
+    /// takes under a Director whose own product cannot be a Worker.
     pub fn resolve_worker(
         &self,
         profile: Option<&str>,
         director: AgentKind,
+        workers: Option<AgentKind>,
         enabled: &BTreeSet<AgentKind>,
     ) -> Result<ResolvedWorker, WorkerProfileError> {
         let named = match profile {
@@ -1403,14 +1536,13 @@ impl BrigadeConfig {
             })?),
             None => None,
         };
-        let agent = named.map_or_else(
-            || match self.worker_agent {
-                WorkerAgentSetting::Inherit | WorkerAgentSetting::Select => director,
-                WorkerAgentSetting::Claude => AgentKind::ClaudeCode,
-                WorkerAgentSetting::Codex => AgentKind::Codex,
-            },
-            |profile| profile.agent,
-        );
+        let agent = match named {
+            Some(profile) => profile.agent,
+            None => self
+                .worker_agent
+                .follow(director, workers)
+                .ok_or(WorkerProfileError::NoWorkerProduct(director))?,
+        };
         if !enabled.contains(&agent) {
             return Err(WorkerProfileError::NotEnabled(agent));
         }
@@ -1460,8 +1592,8 @@ impl BrigadeConfig {
             AgentKind::Codex => {
                 table_then_legacy(&self.codex.worker_model, &self.worker_model_codex)
             }
-            // Not a member of a Brigade ([`AgentKind::joins_a_brigade`]): no
-            // role of one ever launches it, so there is nothing to pass.
+            // Not a Worker ([`AgentKind::can_be`]): a Worker never launches it,
+            // so there is nothing to pass.
             AgentKind::Agy => return None,
         };
         flag_value(raw)
@@ -2105,12 +2237,12 @@ fn agent_named(name: &str) -> Option<AgentKind> {
     AgentKind::from_token(name.trim().to_ascii_lowercase().as_str())
 }
 
-/// [`agent_named`], for a key that places a product in a Brigade (`worker_agent`,
-/// `goinkyo_agent`, `planner_agent`, a profile's `agent`): the products
-/// [`AgentKind::joins_a_brigade`] says can be members, and no other. The one
-/// test those keys apply.
-fn brigade_agent_named(name: &str) -> Option<AgentKind> {
-    agent_named(name).filter(|product| product.joins_a_brigade())
+/// [`agent_named`], for a key that places a product in a Brigade role
+/// (`worker_agent` and a profile's `agent` for a Worker, `goinkyo_agent`,
+/// `planner_agent`): the products [`AgentKind::can_be`] says can hold `role`, and
+/// no other. The one test those keys apply.
+fn brigade_agent_named(name: &str, role: BrigadeRole) -> Option<AgentKind> {
+    agent_named(name).filter(|product| product.can_be(role))
 }
 
 /// Whether `raw` is a value `agents` takes: empty, `all` (case-insensitive), or
@@ -2723,56 +2855,192 @@ goinkyo_agent = 5
     }
 
     #[test]
+    fn an_agy_director_is_refused_until_its_side_is_installed_and_only_on_windows() {
+        const DIRECTOR: BrigadeRole = BrigadeRole::Director;
+        let both: BTreeSet<AgentKind> = AgentKind::ALL.into_iter().collect();
+        let refusal = |enabled: &BTreeSet<AgentKind>, home: bool, install| {
+            member_refusal(
+                AgentKind::Agy,
+                DIRECTOR,
+                enabled,
+                home,
+                CodexHookFacts::NOT_CODEX,
+                install,
+            )
+        };
+        assert_eq!(refusal(&both, true, AgyInstall::Ready), None);
+        assert_eq!(
+            refusal(&both, true, AgyInstall::NotInstalled),
+            Some(MemberRefusal::AgyNotInstalled)
+        );
+        // `agents` and the home are asked before the install, the order an
+        // operator fixes them in; the operating system outranks all of it.
+        assert_eq!(
+            refusal(&only(AgentKind::Codex), true, AgyInstall::NotInstalled),
+            Some(MemberRefusal::NotEnabled(AgentKind::Agy))
+        );
+        assert_eq!(
+            refusal(&both, false, AgyInstall::NotInstalled),
+            Some(MemberRefusal::HomeUnresolved(AgentKind::Agy))
+        );
+        assert_eq!(
+            refusal(&only(AgentKind::Codex), false, AgyInstall::Unsupported),
+            Some(MemberRefusal::AgyUnsupportedHere)
+        );
+        // The install fact is about agy: nothing is asked of it for another
+        // product.
+        for install in [AgyInstall::NotInstalled, AgyInstall::Unsupported] {
+            assert_eq!(
+                member_refusal(
+                    AgentKind::ClaudeCode,
+                    DIRECTOR,
+                    &both,
+                    true,
+                    CodexHookFacts::NOT_CODEX,
+                    install
+                ),
+                None
+            );
+        }
+        // The sentences name the command, and belong to the agy conditions alone.
+        let said = MemberRefusal::AgyNotInstalled.agy_sentence().unwrap();
+        assert!(said.contains("`banto agy install`"), "{said}");
+        let said = MemberRefusal::AgyUnsupportedHere.agy_sentence().unwrap();
+        assert!(said.contains("Windows"), "{said}");
+        assert_eq!(MemberRefusal::CodexHookNotPrimed.agy_sentence(), None);
+    }
+
+    #[test]
     fn a_goinkyo_refusal_is_the_first_unmet_condition_in_the_order_it_is_fixed() {
         use AgentKind::{ClaudeCode, Codex};
+        const GOINKYO: BrigadeRole = BrigadeRole::Goinkyo;
         let both: BTreeSet<AgentKind> = AgentKind::ALL.into_iter().collect();
         let hook = |launchable, primed| CodexHookFacts { launchable, primed };
         // Nothing wrong: a Claude Goinkyo never asks about Codex's hook, and a
         // Codex one needs it launchable and primed.
         assert_eq!(
-            member_refusal(ClaudeCode, &both, true, hook(false, false)),
+            member_refusal(
+                ClaudeCode,
+                GOINKYO,
+                &both,
+                true,
+                hook(false, false),
+                AgyInstall::Ready
+            ),
             None
         );
-        assert_eq!(member_refusal(Codex, &both, true, hook(true, true)), None);
         assert_eq!(
-            member_refusal(Codex, &both, true, hook(true, false)),
+            member_refusal(
+                Codex,
+                GOINKYO,
+                &both,
+                true,
+                hook(true, true),
+                AgyInstall::Ready
+            ),
+            None
+        );
+        assert_eq!(
+            member_refusal(
+                Codex,
+                GOINKYO,
+                &both,
+                true,
+                hook(true, false),
+                AgyInstall::Ready
+            ),
             Some(MemberRefusal::CodexHookNotPrimed)
         );
         // A path the hook cannot carry outranks the trust record: trusted or
         // not, the hook never runs.
         for primed in [false, true] {
             assert_eq!(
-                member_refusal(Codex, &both, true, hook(false, primed)),
+                member_refusal(
+                    Codex,
+                    GOINKYO,
+                    &both,
+                    true,
+                    hook(false, primed),
+                    AgyInstall::Ready
+                ),
                 Some(MemberRefusal::CodexHookNotLaunchable)
             );
         }
         // agy is refused first, before `agents` or the home is asked: no setting
-        // can make it a member.
-        assert_eq!(
-            member_refusal(AgentKind::Agy, &both, true, hook(true, true)),
-            Some(MemberRefusal::NotAMemberProduct(AgentKind::Agy))
-        );
+        // can make it anything but a Director.
+        for role in [
+            BrigadeRole::Worker,
+            BrigadeRole::Goinkyo,
+            BrigadeRole::Planner,
+        ] {
+            assert_eq!(
+                member_refusal(
+                    AgentKind::Agy,
+                    role,
+                    &both,
+                    true,
+                    hook(true, true),
+                    AgyInstall::Ready
+                ),
+                Some(MemberRefusal::NotForRole(AgentKind::Agy, role))
+            );
+        }
         // Left out of `agents`.
         assert_eq!(
-            member_refusal(Codex, &only(ClaudeCode), true, hook(true, true)),
+            member_refusal(
+                Codex,
+                GOINKYO,
+                &only(ClaudeCode),
+                true,
+                hook(true, true),
+                AgyInstall::Ready
+            ),
             Some(MemberRefusal::NotEnabled(Codex))
         );
         assert_eq!(
-            member_refusal(ClaudeCode, &only(Codex), true, hook(true, true)),
+            member_refusal(
+                ClaudeCode,
+                GOINKYO,
+                &only(Codex),
+                true,
+                hook(true, true),
+                AgyInstall::Ready
+            ),
             Some(MemberRefusal::NotEnabled(ClaudeCode))
         );
         // A home that did not resolve outranks the hook, which lives in it.
         assert_eq!(
-            member_refusal(Codex, &both, false, hook(false, false)),
+            member_refusal(
+                Codex,
+                GOINKYO,
+                &both,
+                false,
+                hook(false, false),
+                AgyInstall::Ready
+            ),
             Some(MemberRefusal::HomeUnresolved(Codex))
         );
         assert_eq!(
-            member_refusal(ClaudeCode, &both, false, hook(false, false)),
+            member_refusal(
+                ClaudeCode,
+                GOINKYO,
+                &both,
+                false,
+                hook(false, false),
+                AgyInstall::Ready
+            ),
             Some(MemberRefusal::HomeUnresolved(ClaudeCode))
         );
         // Not enabled outranks everything after it.
         assert_eq!(
-            member_refusal(Codex, &only(ClaudeCode), false, hook(false, false)),
+            member_refusal(
+                Codex,
+                GOINKYO,
+                &only(ClaudeCode),
+                false,
+                hook(false, false),
+                AgyInstall::Ready
+            ),
             Some(MemberRefusal::NotEnabled(Codex))
         );
     }
@@ -3544,21 +3812,26 @@ data_dir = \"C:/synthetic/banto-data\"
     }
 
     #[test]
-    fn agy_is_a_product_but_not_one_a_brigade_can_hold() {
+    fn agy_is_a_product_but_only_a_directors_in_a_brigade() {
         // Accepted where it only names a product...
         assert_eq!(AgentKind::from_token("agy"), Some(AgentKind::Agy));
         // ...and refused, with the reason and what is accepted, in every key
-        // that picks a member's product.
-        for text in [
-            "[brigade]\nworker_agent = \"agy\"\n",
-            "[brigade]\ngoinkyo_agent = \"agy\"\n",
-            "[brigade]\nplanner_agent = \"agy\"\n",
-            "[brigade.worker_profiles.fast]\nagent = \"agy\"\n",
+        // that picks a Worker's, Goinkyo's or Planner's product.
+        for (role, text) in [
+            (BrigadeRole::Worker, "[brigade]\nworker_agent = \"agy\"\n"),
+            (BrigadeRole::Goinkyo, "[brigade]\ngoinkyo_agent = \"agy\"\n"),
+            (BrigadeRole::Planner, "[brigade]\nplanner_agent = \"agy\"\n"),
+            (
+                BrigadeRole::Worker,
+                "[brigade.worker_profiles.fast]\nagent = \"agy\"\n",
+            ),
         ] {
             let message = refusal(text).unwrap_or_else(|| panic!("{text:?} loaded"));
             assert!(
-                message.contains("agy cannot be a member of a Brigade")
-                    && message.contains("claude")
+                message.contains(&format!(
+                    "agy can only be a Brigade's Director, not its {}",
+                    role.label()
+                )) && message.contains("claude")
                     && message.contains("codex"),
                 "{text:?}: {message}"
             );
@@ -3575,21 +3848,28 @@ data_dir = \"C:/synthetic/banto-data\"
     }
 
     #[test]
-    fn every_key_that_picks_a_members_product_accepts_exactly_the_products_that_join_a_brigade() {
-        // Walks every product, so a new one is judged by `joins_a_brigade` and
+    fn every_key_that_picks_a_members_product_accepts_exactly_the_products_that_can_hold_its_role()
+    {
+        // Walks every product, so a new one is judged by `AgentKind::can_be` and
         // not by a list of words kept beside it.
         for product in AgentKind::ALL {
             let token = product.as_token();
-            let joins = product.joins_a_brigade();
-            assert_eq!(WorkerAgentSetting::parse(token).is_some(), joins, "{token}");
+            let worker = product.can_be(BrigadeRole::Worker);
+            let goinkyo = product.can_be(BrigadeRole::Goinkyo);
+            let planner = product.can_be(BrigadeRole::Planner);
+            assert_eq!(
+                WorkerAgentSetting::parse(token).is_some(),
+                worker,
+                "{token}"
+            );
             assert_eq!(
                 GoinkyoAgentSetting::parse(token).is_some(),
-                joins,
+                goinkyo,
                 "{token}"
             );
             assert_eq!(
                 PlannerAgentSetting::parse(token).is_some(),
-                joins,
+                planner,
                 "{token}"
             );
             let profile = format!(
@@ -3597,8 +3877,116 @@ data_dir = \"C:/synthetic/banto-data\"
 agent = \"{token}\"
 "
             );
-            assert_eq!(refusal(&profile).is_none(), joins, "{token}");
+            assert_eq!(refusal(&profile).is_none(), worker, "{token}");
         }
+    }
+
+    #[test]
+    fn inherit_follows_a_director_only_where_its_product_can_hold_the_role() {
+        use AgentKind::{Agy, ClaudeCode, Codex};
+        // Worker: the picker routes ask on `None`; a screenless route refuses.
+        assert_eq!(WorkerAgentSetting::Inherit.follow(Codex, None), Some(Codex));
+        assert_eq!(
+            WorkerAgentSetting::Select.follow(ClaudeCode, Some(Codex)),
+            Some(ClaudeCode)
+        );
+        assert_eq!(WorkerAgentSetting::Inherit.follow(Agy, None), None);
+        assert_eq!(
+            WorkerAgentSetting::Inherit.follow(Agy, Some(Codex)),
+            Some(Codex)
+        );
+        assert_eq!(WorkerAgentSetting::Select.follow(Agy, None), None);
+        assert_eq!(
+            WorkerAgentSetting::Claude.follow(Agy, Some(Codex)),
+            Some(ClaudeCode)
+        );
+        assert_eq!(WorkerAgentSetting::Codex.follow(Agy, None), Some(Codex));
+        // Goinkyo and Planner: Claude under an agy Director, an explicit
+        // setting unchanged.
+        assert_eq!(
+            resolve_goinkyo_agent(GoinkyoAgentSetting::Inherit, Codex),
+            Codex
+        );
+        assert_eq!(
+            resolve_goinkyo_agent(GoinkyoAgentSetting::Inherit, Agy),
+            ClaudeCode
+        );
+        assert_eq!(
+            resolve_goinkyo_agent(GoinkyoAgentSetting::Codex, Agy),
+            Codex
+        );
+        assert_eq!(
+            resolve_planner_agent(PlannerAgentSetting::Inherit, Some(Codex)),
+            Codex
+        );
+        assert_eq!(
+            resolve_planner_agent(PlannerAgentSetting::Inherit, Some(Agy)),
+            ClaudeCode
+        );
+        assert_eq!(
+            resolve_planner_agent(PlannerAgentSetting::Codex, Some(Agy)),
+            Codex
+        );
+    }
+
+    #[test]
+    fn a_worker_without_a_profile_cannot_follow_an_agy_director_and_the_refusal_says_what_to_do() {
+        let config = BrigadeConfig::default();
+        let error = config
+            .resolve_worker(
+                None,
+                AgentKind::Agy,
+                None,
+                &BTreeSet::from([AgentKind::ClaudeCode]),
+            )
+            .unwrap_err();
+        assert_eq!(error, WorkerProfileError::NoWorkerProduct(AgentKind::Agy));
+        let text = error.to_string();
+        assert!(
+            text.contains("agy") && text.contains("profile") && text.contains("worker_agent"),
+            "{text}"
+        );
+        // A Director that can have followers is unaffected, and a profile
+        // names the product itself.
+        let resolved = config
+            .resolve_worker(
+                None,
+                AgentKind::Codex,
+                None,
+                &BTreeSet::from([AgentKind::Codex]),
+            )
+            .unwrap();
+        assert_eq!(resolved.agent, AgentKind::Codex);
+    }
+
+    #[test]
+    fn under_an_agy_director_a_worker_takes_the_product_the_workers_use_now() {
+        use AgentKind::{Agy, ClaudeCode, Codex};
+        let both = BTreeSet::from([ClaudeCode, Codex]);
+        let inherit = BrigadeConfig::default();
+        assert_eq!(inherit.worker_agent, WorkerAgentSetting::Inherit);
+        let resolved = inherit
+            .resolve_worker(None, Agy, Some(Codex), &both)
+            .unwrap();
+        assert_eq!(resolved.agent, Codex);
+        // An explicit `worker_agent` still wins over what the Workers use now,
+        // and a profile names the product itself.
+        let pinned = BrigadeConfig {
+            worker_agent: WorkerAgentSetting::Claude,
+            ..BrigadeConfig::default()
+        };
+        assert_eq!(
+            pinned
+                .resolve_worker(None, Agy, Some(Codex), &both)
+                .unwrap()
+                .agent,
+            ClaudeCode
+        );
+        // The product the Workers use is still held to `agents`.
+        assert!(matches!(
+            inherit.resolve_worker(None, Agy, Some(Codex), &BTreeSet::from([ClaudeCode])),
+            Err(WorkerProfileError::NotEnabled(Codex))
+        ));
     }
 
     #[test]
@@ -4217,7 +4605,7 @@ agent = \"{token}\"
         let cfg = parse("[brigade]\nworker_agent = \"select\"\n[brigade.worker_profiles.senior-coder]\nagent = \"codex\"\nmodel = \"\"\neffort = \" bespoke \"\n").brigade;
         let enabled = BTreeSet::from([AgentKind::ClaudeCode, AgentKind::Codex]);
         let default = cfg
-            .resolve_worker(None, AgentKind::ClaudeCode, &enabled)
+            .resolve_worker(None, AgentKind::ClaudeCode, None, &enabled)
             .unwrap();
         assert_eq!(default.agent, AgentKind::ClaudeCode);
         assert_eq!(
@@ -4225,7 +4613,7 @@ agent = \"{token}\"
             cfg.worker_model_for(AgentKind::ClaudeCode)
         );
         let named = cfg
-            .resolve_worker(Some("senior-coder"), AgentKind::ClaudeCode, &enabled)
+            .resolve_worker(Some("senior-coder"), AgentKind::ClaudeCode, None, &enabled)
             .unwrap();
         assert_eq!(named.agent, AgentKind::Codex);
         assert_eq!(named.model.as_deref(), Some(""));
@@ -4233,7 +4621,7 @@ agent = \"{token}\"
         assert_eq!(named.profile.as_deref(), Some("senior-coder"));
         let fallback = parse("[brigade.worker_profiles.codex]\nagent = \"codex\"\n").brigade;
         let named = fallback
-            .resolve_worker(Some("codex"), AgentKind::ClaudeCode, &enabled)
+            .resolve_worker(Some("codex"), AgentKind::ClaudeCode, None, &enabled)
             .unwrap();
         assert_eq!(
             named.model.as_deref(),
@@ -4244,16 +4632,17 @@ agent = \"{token}\"
             fallback.worker_effort_for(AgentKind::Codex)
         );
         assert!(matches!(
-            cfg.resolve_worker(Some("bad name"), AgentKind::ClaudeCode, &enabled),
+            cfg.resolve_worker(Some("bad name"), AgentKind::ClaudeCode, None, &enabled),
             Err(WorkerProfileError::InvalidName(_))
         ));
         assert!(
-            matches!(cfg.resolve_worker(Some("missing"), AgentKind::ClaudeCode, &enabled), Err(WorkerProfileError::UnknownProfile { available, .. }) if available == ["senior-coder"])
+            matches!(cfg.resolve_worker(Some("missing"), AgentKind::ClaudeCode, None, &enabled), Err(WorkerProfileError::UnknownProfile { available, .. }) if available == ["senior-coder"])
         );
         assert!(matches!(
             cfg.resolve_worker(
                 Some("senior-coder"),
                 AgentKind::ClaudeCode,
+                None,
                 &BTreeSet::from([AgentKind::ClaudeCode])
             ),
             Err(WorkerProfileError::NotEnabled(AgentKind::Codex))
@@ -4269,7 +4658,7 @@ agent = \"{token}\"
                 ..BrigadeConfig::default()
             };
             assert_eq!(
-                b.resolve_worker(None, AgentKind::Codex, &enabled)
+                b.resolve_worker(None, AgentKind::Codex, None, &enabled)
                     .unwrap()
                     .agent,
                 expected

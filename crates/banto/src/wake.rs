@@ -27,7 +27,7 @@ fn wait() -> bool {
     if !crate::startup::wake_db_path_safe(&path) {
         return false;
     }
-    let Ok(mut store) = Store::open_current(&path) else {
+    let Ok(store) = Store::open_current(&path) else {
         return false;
     };
     let Ok(Some(generation)) = store.arm_wake(brigade, &member) else {

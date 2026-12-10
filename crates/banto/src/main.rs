@@ -26,6 +26,9 @@
 //! `agents` that is not a product never gets this far: the config refuses it
 //! when it is read.
 
+mod agy_cli;
+mod agy_hook;
+mod agy_launch;
 mod archive_cli;
 mod briefing;
 mod build_info;
@@ -133,6 +136,17 @@ struct Cli {
     command: Option<Command>,
 }
 
+/// What `banto agy` does: put agy's side of a Brigade in place, take it out, or ask.
+#[derive(Subcommand)]
+enum AgyAction {
+    #[command(about = help::AGY_INSTALL_ABOUT)]
+    Install,
+    #[command(about = help::AGY_UNINSTALL_ABOUT)]
+    Uninstall,
+    #[command(about = help::AGY_CHECK_ABOUT)]
+    Check,
+}
+
 #[derive(Subcommand)]
 enum Command {
     #[command(
@@ -164,6 +178,11 @@ enum Command {
     },
     #[command(about = help::VERSIONS_ABOUT)]
     Versions,
+    #[command(about = help::AGY_ABOUT, arg_required_else_help = true)]
+    Agy {
+        #[command(subcommand)]
+        action: AgyAction,
+    },
     /// Internal: banto's MCP server on stdio (the brigade Director<->Worker
     /// mediation channel). Spawned by an embedded `claude` via `--mcp-config`;
     /// not meant to be invoked directly.
@@ -196,6 +215,20 @@ enum Command {
     /// instead.
     #[command(name = "_hook", hide = true)]
     Hook,
+    /// Internal: the agy `PreInvocation` / `Stop` hook process, run through the
+    /// `BANTO_AGY_HOOK` variable of an agy pane banto started (see
+    /// `banto_core::agy_hook`). Not `_hook`, which is Codex's and takes no
+    /// argument forever; this one has none either, because everything it needs is
+    /// in the environment.
+    #[command(name = "_agy_hook", hide = true)]
+    AgyHook,
+    /// Internal: banto's MCP server on stdio for an agy pane, run through the
+    /// `BANTO_AGY_MCP` variable. The same server as `_mcp`, with its identity
+    /// read from the environment (`BANTO_BRIGADE`/`BANTO_MEMBER`/`BANTO_ROLE`) and
+    /// the parent's answers from `BANTO_PARENT_*`, because the command agy was
+    /// registered with can carry no argument. `_mcp`'s own arguments are untouched.
+    #[command(name = "_agy_mcp", hide = true)]
+    AgyMcp,
 }
 
 impl Cli {
@@ -269,7 +302,13 @@ fn main() -> Result<()> {
         hook::run();
         return Ok(());
     }
-    let inputs = startup::Inputs {
+    // The same for the agy hook, and for the same reason: it runs inside the
+    // operator's own agy.
+    if matches!(cli.command, Some(Command::AgyHook)) {
+        agy_hook::run_hook();
+        return Ok(());
+    }
+    let mut inputs = startup::Inputs {
         cli_config: cli.config.clone(),
         cli_claude_home: cli.claude_home.clone(),
         cli_codex_home: cli.codex_home.clone(),
@@ -283,12 +322,17 @@ fn main() -> Result<()> {
         // paths as they were given, as before.
         cwd: std::env::current_dir().ok(),
     };
+    if matches!(cli.command, Some(Command::AgyMcp)) {
+        // No flag can reach this process, so the parent's answers come the way
+        // the hook's do.
+        inputs.apply_parent_env(|key| std::env::var(key).ok());
+    }
     cli.check_ui_home_variables(&inputs.env)?;
     // A refusal here lands on an ordinary terminal, before raw mode.
     let (config, resolved) = match startup::resolve(&inputs, startup::Strictness::Strict) {
         Ok(resolved) => resolved,
         Err(error) => {
-            let is_mcp = matches!(cli.command, Some(Command::Mcp { .. }));
+            let is_mcp = matches!(cli.command, Some(Command::Mcp { .. } | Command::AgyMcp));
             return match config_stop(&error, is_mcp) {
                 Some(ConfigStop::Serve(message)) => mcp::run_refusing_server(&message),
                 Some(ConfigStop::Exit(message)) => {
@@ -347,6 +391,7 @@ fn main() -> Result<()> {
                 &resolved_agents.enabled,
             )
         }
+        Some(Command::Agy { action }) => run_agy(action, &resolved, &config),
         Some(Command::Versions) => {
             let claude_home = resolved.claude_home()?;
             let codex_home = resolved.codex_home();
@@ -357,55 +402,33 @@ fn main() -> Result<()> {
             brigade,
             member,
             role,
-        }) => {
-            // Never migrates: only the UI does. A schema that is not this
-            // build's is served as a refusal the agent can read.
-            let store = match Store::open_current(resolved.db_path()?) {
-                Ok(store) => store,
-                Err(err) => return mcp::run_refusing_server(&err.to_string()),
-            };
-            let claude_home = resolved.claude_home()?;
-            let codex_home = resolved.codex_home();
-            // The data directory is the parent's (`--data-dir`), so the consultation
-            // request written here, the member configs and the message log all sit
-            // where the emporium that reads and sweeps them looks.
-            let data_dir = resolved.data_dir();
-            let dirs = mcp::MemberDirs {
-                goinkyo: data_dir.as_ref().map(|dir| dir.goinkyo_dir()),
-                planner: data_dir.as_ref().map(|dir| dir.planner_dir()),
-                plans: data_dir.as_ref().map(|dir| dir.plans_dir()),
-                config_file: match &resolved.config_file {
-                    startup::ConfigFile::File(path) => Some(path.clone()),
-                    startup::ConfigFile::None => None,
-                },
-            };
-            let identity = mcp::Identity {
+        }) => serve_mcp(
+            &resolved,
+            &config,
+            &resolved_agents,
+            mcp::Identity {
                 session,
                 brigade,
                 member,
                 role: role.as_deref().and_then(BrigadeRole::from_token),
-            };
-            // Opt-in; the directory is banto's own, whatever the config says.
-            let message_log = mcp::message_log_for(
-                config.brigade.message_log,
-                data_dir.as_ref().map(|dir| dir.logs_dir()),
-            );
-            mcp::run_stdio_server(
-                store,
-                identity,
-                claude_home,
-                codex_home,
-                dirs,
-                mcp::GoinkyoPolicy {
-                    setting: config.brigade.goinkyo_agent,
-                    planner_setting: config.brigade.planner_agent,
-                    enabled: resolved_agents.enabled.clone(),
-                    hook_launchable: exe::BantoExe::resolve().hook_launchable(),
+            },
+        ),
+        Some(Command::AgyMcp) => {
+            let from_env = hook::read_identity(|key| std::env::var(key).ok());
+            serve_mcp(
+                &resolved,
+                &config,
+                &resolved_agents,
+                mcp::Identity {
+                    session: None,
+                    brigade: from_env.brigade_id,
+                    member: from_env.token,
+                    role: from_env.role,
                 },
-                message_log,
             )
         }
         Some(Command::Hook) => unreachable!("Command::Hook returns before load_config runs"),
+        Some(Command::AgyHook) => unreachable!("Command::AgyHook returns before load_config runs"),
         None => {
             let claude_home = resolved.claude_home()?;
             let codex_home = resolved.codex_home();
@@ -556,6 +579,38 @@ fn list_done(loaded: Loaded) -> ledger_cli::Done {
     }
 }
 
+/// `banto agy install|uninstall|check`. The one place these commands ask the
+/// operating system anything: where the agy executable is, and whether this is a
+/// platform banto starts agy members on.
+fn run_agy(
+    action: AgyAction,
+    resolved: &startup::Resolved,
+    config: &banto_core::config::Config,
+) -> Result<()> {
+    let name = launch::agent_binary(AgentKind::Agy, &config.agent_binaries);
+    let found = agy_cli::locate(
+        &name,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("PATHEXT").as_deref(),
+    );
+    let process = found.clone().map(banto_io::agy_install::AgyProcess::new);
+    let agy = match (&found, &process) {
+        (Some(path), Some(runner)) => Some(agy_cli::Agy { path, runner }),
+        _ => None,
+    };
+    agy_cli::run(
+        match action {
+            AgyAction::Install => agy_cli::Action::Install,
+            AgyAction::Uninstall => agy_cli::Action::Uninstall,
+            AgyAction::Check => agy_cli::Action::Check,
+        },
+        cfg!(windows),
+        resolved.gemini_home.as_deref(),
+        agy,
+    )
+    .finish()
+}
+
 /// `banto versions`: a deliberately pull-only juxtaposition of upstream
 /// version facts.  It does not persist a second ledger: Codex retains its
 /// release history itself, while Claude retains only its most recent
@@ -658,6 +713,56 @@ fn format_timestamp(time: Option<SystemTime>) -> String {
         seconds_of_day / 3_600,
         (seconds_of_day % 3_600) / 60,
         seconds_of_day % 60
+    )
+}
+
+/// Serves banto's MCP on stdio for `identity`; the body of `_mcp` and `_agy_mcp`,
+/// which differ only in where the identity comes from.
+fn serve_mcp(
+    resolved: &startup::Resolved,
+    config: &banto_core::config::Config,
+    resolved_agents: &banto_core::config::ResolvedAgents,
+    identity: mcp::Identity,
+) -> Result<()> {
+    // Never migrates: only the UI does. A schema that is not this
+    // build's is served as a refusal the agent can read.
+    let store = match Store::open_current(resolved.db_path()?) {
+        Ok(store) => store,
+        Err(err) => return mcp::run_refusing_server(&err.to_string()),
+    };
+    let claude_home = resolved.claude_home()?;
+    let codex_home = resolved.codex_home();
+    // The data directory is the parent's (`--data-dir`), so the consultation
+    // request written here, the member configs and the message log all sit
+    // where the emporium that reads and sweeps them looks.
+    let data_dir = resolved.data_dir();
+    let dirs = mcp::MemberDirs {
+        goinkyo: data_dir.as_ref().map(|dir| dir.goinkyo_dir()),
+        planner: data_dir.as_ref().map(|dir| dir.planner_dir()),
+        plans: data_dir.as_ref().map(|dir| dir.plans_dir()),
+        config_file: match &resolved.config_file {
+            startup::ConfigFile::File(path) => Some(path.clone()),
+            startup::ConfigFile::None => None,
+        },
+    };
+    // Opt-in; the directory is banto's own, whatever the config says.
+    let message_log = mcp::message_log_for(
+        config.brigade.message_log,
+        data_dir.as_ref().map(|dir| dir.logs_dir()),
+    );
+    mcp::run_stdio_server(
+        store,
+        identity,
+        claude_home,
+        codex_home,
+        dirs,
+        mcp::GoinkyoPolicy {
+            setting: config.brigade.goinkyo_agent,
+            planner_setting: config.brigade.planner_agent,
+            enabled: resolved_agents.enabled.clone(),
+            hook_launchable: exe::BantoExe::resolve().hook_launchable(),
+        },
+        message_log,
     )
 }
 

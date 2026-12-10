@@ -1,14 +1,16 @@
-# agy data sources (observed 2026-12-08, agy 1.5.26, Windows 11)
+# agy data sources (observed 2026-12-08 and 2026-12-09, agy 1.5.26 and 1.5.27, Windows 11)
 
 What the Antigravity CLI (`agy`) keeps on disk and does around a conversation,
 as far as it was measured. Everything here was observed on one machine: agy
-1.5.26 on Windows 11, driven in a ConPTY, free tier, default model, a handful of
+1.5.26 on Windows 11 (2026-12-08), and 1.5.27 for what a section marks "1.5.27"
+(2026-12-09 and 2026-12-10), driven in a ConPTY, free tier, default model, a handful of
 conversations. Counts are given where they matter; most facts rest on one to
 three runs and say so. Nothing here was measured on macOS or Linux, and nothing
 was measured with a signed-in paid plan. The readers are `banto_io::agy_home`,
 `banto_io::agy_index` and `banto_io::agy_presence`. The list uses them on Windows
-(see "What the list does with it"); launch does not yet: a row of agy is still
-never opened by banto.
+(see "What the list does with it"), and so do a resume and a new session; the facts
+about MCP servers, hooks and the pane's reports are what a Brigade's Director
+rests on ("The `agents` setting", "Brigade, Director and Worker cells").
 
 "Verified" below means seen in a run on that machine. "Not measured" means no run
 looked. A sentence that says "reads as" or "should" is an inference and is marked.
@@ -25,6 +27,7 @@ Everything is under `~/.gemini/antigravity-cli` (the agy home) unless said.
 | `cache/last_conversations.json` | A map from a working folder to the id of the last conversation used there |
 | `crashes/crash_<pid>_<uuid>.log` | An empty file that exists only while an agy process runs |
 | `settings.json` | agy's own settings, including the folders it has been told to trust |
+| `mcp/<server>/<tool>.json` | A lazy MCP tool's description, a copy agy writes; `agy mcp remove` does not delete it |
 | `~/.gemini/config/` | Global configuration: `config.json`, `hooks.json`, `mcp_config.json`, `projects/`, and `plugins/` when a plugin is installed |
 
 A launch with no prompt and no `--conversation` created no index row, no presence
@@ -181,7 +184,8 @@ What each row shows:
 ## MCP servers and when a first turn can use them
 
 All from `agy mcp` and a few runs each; every call here was allowed by a
-`permissions.allow` rule, and the prompt for an unlisted tool was not measured.
+`permissions.allow` rule. Without the rule, see "Hooks, injected steps and tool
+approval" below: one run, for an eager tool only.
 
 - `agy mcp add`, `remove`, `enable`, `disable`, `list`. `add <name> <command> [args]`
   with `-e KEY=value` and flags before the name. It rewrites the whole
@@ -191,6 +195,43 @@ All from `agy mcp` and a few runs each; every call here was allowed by a
   empty `mcpServers`, not a zero-byte file. `enable` deletes the `disabled` key.
   Nothing else under `~/.gemini` changed. Whether a running agy re-reads the file,
   and what happens when two `agy mcp add` run at once, were not measured.
+- **Registered with `agy mcp add`, repeated (1.5.27).** A server added that way
+  (a 264-byte `mcp_config.json`, with `disabled: false` and an `env` entry; no `tools`
+  or `eager` setting can be given, so its tool is lazy) was started 0.32 to 0.36 s
+  after launch and answered `initialize` and `tools/list` within 2 ms. In three new
+  conversations the first turn called its tool through `call_mcp_tool`, after the
+  model had read the tool's copy file: 10.8 s, 11.8 s and 84.9 s after launch (the
+  last one with two 503 retries). The server's parent process was the agy that was
+  started in all four runs. After `agy mcp remove` the file held `{"mcpServers": {}}`
+  (23 bytes) and the copies under `antigravity-cli/mcp/` stayed; nothing else under
+  `~/.gemini/config/` changed.
+- **A resume of such a conversation, with and without `-i` (1.5.27, one run each).**
+  `--conversation <id> -i "<prompt>"`, with the server connected at +0.33 s: the model
+  answered that `call_mcp_tool` was not registered (`unknown tool`), and no
+  `tools/call` reached the server. The same server, a different conversation resumed
+  without `-i` and the prompt typed 8.6 s after launch, called the tool without an
+  error. The two runs differ in the conversation as well as in `-i`, and which of
+  the two mattered was not separated. banto's agy Director is resumed with no `-i`
+  and nothing typed into the pane.
+- **The registration banto uses (1.5.27).** `agy mcp add labreg cmd /d /c if defined
+  BANTO_AGY_MCP %BANTO_AGY_MCP%`, given as separate arguments with no shell between
+  (from a script), wrote `"command": "cmd"` and the six arguments, with the
+  `%BANTO_AGY_MCP%` unexpanded. Started with the variable set to a quoted path of a
+  `.cmd` that contains spaces and parentheses, followed by two more arguments (one
+  of two words), the server's parent chain was `cmd.exe` under `agy.exe` (one
+  `cmd`), its argv held the extra arguments with the two-word one still one
+  argument, and `/mcp` showed it as working with its tools. Started without the
+  variable, the launch screen said nothing (no "fail", "error" or mark in the raw
+  output) and `/mcp` showed it with a ✗ and `error: connection closed: calling
+  "initialize": EOF`, as it shows for any server that exits at once. Only a `.cmd` was tried as
+  the variable's value. How `%` passes
+  through a `.cmd` shim of `agy` itself was not measured; so far every `agy` run
+  here was the executable.
+- **Who else reads the global `mcp_config.json` (documented, not tried).** Google's
+  MCP page (antigravity.google/docs/mcp, "Antigravity IDE", read 2026-12-08) says the
+  IDE's configuration file "is located globally at `~/.gemini/config/mcp_config.json`
+  (or locally in your workspace under `.agents/mcp_config.json`)". No IDE was
+  started here, so what the IDE shows of a server that exits at once was not looked at.
 - **A server in the global `mcp_config.json`** connected at +0.4 s and its eager tool
   was declared and called in the first turn, with `-i` too (one run, with a 503
   retry delaying the first answer, so it is possible but not certain that the
@@ -200,11 +241,155 @@ All from `agy mcp` and a few runs each; every call here was allowed by a
   typed 9 to 12 seconds after launch had the tool declared and called (several runs).
   A server in a workspace `.agents/mcp_config.json` did not start until the first
   input, and its tool was not declared in the first turn.
+- **A resumed conversation, with and without `-i`** (one run each, a lazy tool of a
+  server that started with the first input). `--conversation <id> -i "<prompt>"`
+  was handled with the server connecting at the same second, and the model had
+  neither `call_mcp_tool` nor an `mcp_*` tool in that turn. A resume with no `-i`,
+  the server connected first with `/mcp` and the same prompt typed, had
+  `call_mcp_tool` and called it. The two runs were in different conversations, and
+  the second had a 503 retry, so `-i` against typing was not separated for a
+  resume. A resume without `-i` that waited 12 s before typing, with an eager tool of
+  a plugin's server, also had the tool declared in its first turn.
 - A server that exits at once shows as `error: connection closed … EOF` in `/mcp`
   only; the launch screen and `agy mcp list` say nothing.
 - Tools declared by name are `mcp_<server>_<tool>`; the lazy form is a call to
   `call_mcp_tool`. Eleven eager tools were all declared (by the model's own listing and a call); no
   upper limit was found, and none was looked for beyond eleven.
+
+## Hooks, injected steps and tool approval
+
+All 2026-12-08, agy 1.5.26 unless it says otherwise, and one run each unless a count
+is given. The sections marked 1.5.27 were measured on 2026-12-09 and 2026-12-10.
+
+- **Approval.** An eager MCP tool called with no allow rule put an approval screen
+  on the pane ("Allow calling this tool?", six choices; two of them, "always
+  allow" and "always deny" with "(Persist to settings.json)", write agy's own
+  settings). The same steps with `--settings <path>`, a file holding
+  `{"permissions":{"allow":["mcp(<server>/*)"]}}`, showed none. Every `--settings` in
+  the 1.5.26 runs was a path to a file. With 1.5.27 the same JSON was given inline,
+  as one argument (`'{"permissions":{"allow":["mcp(labprobe/*)"]}}'`, from the PTY
+  host, not through a shell): agy started as usual and a lazy call went through with no
+  screen (two runs, one with two allow rules). That does not show what an inline
+  value does without the rule. A `PreToolUse` hook answering `{"decision":"allow"}` did not remove
+  the screen. Every other call in these measurements, eager or lazy (`call_mcp_tool`),
+  was made with the rule and showed no screen; a lazy call without the rule was
+  not measured. `agy --help` describes `--settings` as for the session only,
+  never saved, and nothing of agy's own settings changed in these runs.
+- **The tool's name as a hook sees it.** An eager tool is `mcp_<server>_<tool>`
+  with `toolSummary` as its only argument. A lazy one is `call_mcp_tool` with the
+  arguments `ServerName`, `ToolName` and `Arguments` (an object).
+- **A lazy tool's description** is a copy agy writes at
+  `antigravity-cli/mcp/<server>/<tool>.json`. In the three new conversations that
+  used a server added with `agy mcp add` the model read that file before its first
+  call of the tool. `agy mcp add` cannot write the `eager` flag, so a server added
+  that way is lazy; the copy is not removed by `agy mcp remove`.
+- **An injected step.** A hook that answers `PreInvocation` with
+  `{"injectSteps":[{"systemMessage":{"systemMessage":"<text>"}}]}` put the text
+  before the model: in the runs that tried it the model quoted or followed it. The text is nested one level, as written; a string where the object
+  is belongs to `userMessage`, as agy's hooks page has it, and was not tried.
+- **A hook script with nothing to do.** A plugin `hook.cmd` that, without its
+  variable, reads and drops its stdin and prints `{}` with exit code 0 injected
+  nothing, wrote nothing to the log and showed no warning on the screen; the only
+  trace was an MCP server of the same plugin listed as `error: connection closed
+  … EOF` in `/mcp`.
+- **A plugin is found by being put there (1.5.27).** A folder under
+  `~/.gemini/config/plugins/<name>/` holding `hooks.json` and a `scripts/` folder was
+  used with no change to `config.json`. The hook command was run with the plugin's
+  folder as its working directory (inferred from `scripts\hook.cmd`, given relative,
+  being found). Whether a running agy notices a plugin added after it started was
+  not measured.
+- **A hook that calls a variable (1.5.27).** `scripts\hook.cmd` ran
+  `%BANTO_AGY_HOOK%` (no `call`, so that line is the script's last) for a `.cmd`
+  at a path with spaces and brackets, with an argument of two words: the script ran,
+  the argument arrived whole, and agy took its `PreInvocation` answer
+  (an `injectSteps` system message; the model answered with the word in it, once,
+  one prompt). With the variable absent the script, run directly with a piped stdin,
+  printed `{}` and exited 0. Inside agy with the variable absent this exact script was
+  not run; "A hook script with nothing to do" above is the 1.5.26 run of a script
+  of the same shape. Only a `.cmd` was tried as the variable's value.
+- **A hook's stdin.** `hookEventName`, `conversationId`, `rootConversationId` and
+  more fields, camelCase, on every event. For a sub-agent only `SessionStart`
+  was measured: its `conversationId` was the sub-agent's own and the extra
+  `SessionStart` fired once for it. That `PreInvocation` and `Stop` inside a
+  sub-agent carry the sub-agent's id as well is inferred, not measured.
+- **What agy's own notes say, not measured here.** The 1.5.25 release notes: a
+  `PreToolUse` hook that fails (a missing binary, a timeout, invalid JSON or an
+  unrecognized decision) now lets the call through. Whether `{}` is an
+  unrecognized decision was not tried. The documentation says a hook must exit 0
+  with a JSON object on stdout, and that any other exit code is logged and ignored.
+  Upstream issue #2332 reports a hook's stderr in a Chinese code page (CP936)
+  stopping the turn.
+
+## A Stop hook that waits (1.5.27)
+
+Measured 2026-12-09 with a plugin whose `Stop` hook waited for a marker file while a
+variable was set (and printed `{}` at once without it), under `agy 1.5.27`, a
+`labprobe` MCP server, and a `timeout` of 86400 in `hooks.json`. One run per row
+unless a count is given.
+
+- **The wait is not cut early.** A wait of 1906.3 s (31.8 min) ended only when the
+  script answered. The screen kept showing "Generating…" with "esc to cancel" and the
+  pane's report stayed `working` for the whole time, with no `idle` or `done` (34
+  minutes in one run). The script then answered `{"decision":"continue","reason":…}` and
+  8 s later the continuation turn called the MCP tool and said it was done.
+- **The 86400 s limit itself was not seen to cut, and was not seen to hold to its end.**
+  A second plugin with `timeout: 90` ended its wait at 90.9 s: the turn ended without
+  a continuation, the pane reported `done`, and nothing appeared on the screen. With
+  `timeout: 86400` a wait was held for 10 320 s (2 h 52 min) and agy did not cut it:
+  the script's own once-a-minute beat ran until then, and neither its log nor the
+  screen showed a timeout or a continuation. The observation ended when Windows
+  Update restarted the machine: agy exited 3.4 s after the planned restart began, so
+  it was not agy that ended the wait. Whether agy keeps a hook to the full 86400 s was
+  not measured. banto asks for 86400 s (`STOP_TIMEOUT_SECS`) on the strength of those
+  2 h 52 min.
+- **Esc during the wait** stopped it: `idle` 78 ms and `done` 1.0 s later, the input
+  box came back, and a line typed after was handled (the tool called 9 s later).
+- **What is typed during the wait is queued, and runs afterwards.** Text and Enter
+  show `▸ <text> (alt+m to send immediately)` and "Press up to edit queued messages",
+  and the model is not called. An empty Enter does nothing. When the hook answers
+  `{}` the text runs as a new turn: the screen showed it 54 ms after the release marker
+  was made and the next model call came 169 ms and 273 ms after it (two runs; the script
+  polled every 20 ms and noticed the marker 26 to 32 ms after its time). It did not run
+  inside a continuation turn, nor during the second wait that followed one. The 54, 169
+  and 273 ms were measured on the first wait of a turn (`executionNum` 0, the marker
+  watched every 20 ms) only; that the same release starts a queued line as a new turn
+  in the second and later waits, after a continuation, was not measured (the one
+  earlier run that released a second wait, 1.5.27, showed the queued line running as a
+  new turn but was not timed). Esc with a
+  queued text puts the text back in the input box. **alt+m** (ESC `m`) in the wait
+  showed `⎿  Sending to agent...` and nothing else for about 65 s, the wait unchanged;
+  the text ran after the release as above. A line that starts with `/` is not queued:
+  `/mcp` opened its list at once, Esc closed only that list and the wait went on. A
+  `/exit` during a wait was not tested properly (the shell turned it into a path);
+  `/exit` with nothing waiting exited.
+- **The pane's report does not show a queued turn starting:** it was `working` before
+  the text was typed, through the wait and through the turn.
+- **A continuation is limited to 10.** A hook that answered `continue` every time was
+  called 11 times (`executionNum` 0 to 10); ten continuations ran and the eleventh
+  was ignored, and the turn ended. The call that hit the limit looked like the others
+  on stdin. One run; whether the limit can be set was not tried.
+- **A call of `check_messages` after a continuation.** With banto's own nudge line as
+  the `reason` of one continuation, a lazy `check_messages` tool (a probe returning one
+  synthetic line) was called in 3 of 3 turns, 8.6, 5.8 and 2.8 s later (the first
+  time after reading the tool's copy file), and no further `continue` followed. One
+  conversation; the report was one line with no instructions in it, so a real report
+  with steps was not tried.
+- **The `Stop` hook's stdin** has 14 keys: `artifactDirectoryPath`,
+  `continuationActive`, `conversationId`, `cwd`, `error`, `executionNum`, `fullyIdle`,
+  `hookEventName`, `lastUserInput`, `modelName`, `rootConversationId`,
+  `terminationReason`, `transcriptPath` and `workspacePaths`. In every run `fullyIdle`
+  was true, `terminationReason` `"NO_TOOL_CALL"` and `continuationActive` false, also in
+  the call after a continuation. `executionNum` started at 0, was 1 after a
+  continuation, and is 0 again in a new turn.
+- **Processes.** After Esc, and after a `timeout`, the script's process was left
+  running: observed for 42 minutes after an Esc and 180 s after a timeout, with its
+  `cmd.exe` parent gone. agy does not stop it, so each Esc in a long-lived agy leaves
+  a waiting process behind. When agy exited, every waiting script was gone within 8 s,
+  even with the script's own "exit when agy is gone" check turned off; whether agy or
+  Windows closing the ConPTY did it was not told apart, and banto's panes are ConPTYs too.
+- **Closing the pane during a wait and resuming** (`agy --conversation <id>`) came
+  back cleanly: the earlier exchange was restored, a question about it was answered
+  correctly, and the `Stop` hook was called as usual.
 
 ## What a pane reports
 
@@ -263,8 +448,13 @@ each where they are.
 
 ## Not covered
 
-macOS and Linux; a paid plan; any agy version but 1.5.26; a conversation's `status`
+macOS and Linux; a paid plan; any agy version but 1.5.26 and 1.5.27 (and 1.5.27 only
+where a section says so); whether a running agy reads again a server or a plugin
+that was added after it started; a hook that waits for the full 86400 s; `/exit`
+typed during a hook's wait; a real report's steps being followed after a
+continuation; a conversation's `status`
 while it runs; the `-wal`-without-`-shm` state; a read during a commit; a killed agy's
-effect on the one-byte read; the unlisted-tool approval prompt; two prompts sent from
+effect on the one-byte read; the approval prompt for a lazy tool called without an
+allow rule; two prompts sent from
 two agy processes into one conversation; the first of two agy processes on one conversation
 exiting before the second.

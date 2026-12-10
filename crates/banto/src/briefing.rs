@@ -1,13 +1,14 @@
 //! Rendering a brigade member's role briefing.
 //!
-//! Extracted from the emporium because a Codex member's briefing is not
+//! Extracted from the emporium because a Codex or agy member's briefing is not
 //! rendered by the process that launches it: Claude takes its briefing on the
 //! launch argv (`--append-system-prompt`), but Codex has no equivalent flag,
 //! so banto injects a `SessionStart` hook and the briefing is rendered later,
 //! in the separate `banto _hook` process the hook spawns
-//! (docs/notes/codex-briefing-spike.md). Both paths render the same text from
-//! the same template, which is the reason this is one module rather than two
-//! copies.
+//! (docs/notes/codex-briefing-spike.md). agy has no flag either: its hook
+//! (`banto _agy_hook`, `crate::agy_hook`) renders the briefing at the first
+//! model call of a pane's launch. All three render the same text from the same
+//! template, which is the reason this is one module rather than three copies.
 
 use banto_core::config::{BrigadeConfig, GoinkyoConsult, PlannerSetting};
 use banto_core::model::{AgentKind, BrigadeId, BrigadeRole, PLANNER_TOKEN};
@@ -68,13 +69,10 @@ const CODEX_PLANNER_TOOLS: [&str; 2] = ["mcp__banto__write_plan", "mcp__banto__r
 /// template is where they say what a role is *for*, and these are product
 /// facts they should not have to know or maintain.
 fn codex_addendum(role: BrigadeRole) -> String {
-    let mut tools = CODEX_MEMBER_TOOLS.to_vec();
-    match role {
-        BrigadeRole::Director => tools.extend(CODEX_DIRECTOR_TOOLS),
-        BrigadeRole::Planner => tools.extend(CODEX_PLANNER_TOOLS),
-        BrigadeRole::Worker | BrigadeRole::Goinkyo => {}
-    }
-    let named: Vec<String> = tools.iter().map(|tool| format!("`{tool}`")).collect();
+    let named: Vec<String> = tools_for(role)
+        .iter()
+        .map(|tool| format!("`{tool}`"))
+        .collect();
     let (last, rest) = named.split_last().expect("every role may call a tool");
     format!(
         "banto's tools are not listed among your available tools — this product loads \
@@ -86,6 +84,59 @@ fn codex_addendum(role: BrigadeRole) -> String {
          {BRIEFING_LAST_SENTENCE}",
         rest.join(", ")
     )
+}
+
+/// The tools `role` may call, by the names Codex dispatches them under.
+fn tools_for(role: BrigadeRole) -> Vec<&'static str> {
+    let mut tools = CODEX_MEMBER_TOOLS.to_vec();
+    match role {
+        BrigadeRole::Director => tools.extend(CODEX_DIRECTOR_TOOLS),
+        BrigadeRole::Planner => tools.extend(CODEX_PLANNER_TOOLS),
+        BrigadeRole::Worker | BrigadeRole::Goinkyo => {}
+    }
+    tools
+}
+
+/// What an agy member needs that a Claude one does not, appended to the operator's
+/// own template like [`codex_addendum`] is.
+///
+/// agy's MCP tools are lazy, and `agy mcp add` cannot write the `eager` flag that
+/// would declare them by name, so every call goes through `call_mcp_tool` with the
+/// server and tool named in its arguments (`ServerName`, `ToolName`, `Arguments`).
+/// The tool's description is a copy agy writes under its app data directory, and
+/// the model was seen reading it before its first call of a tool (all in
+/// `docs/requirements/agy-data-sources-observed-2026-12-08.md`, "Hooks, injected
+/// steps and tool approval"). The last sentence is the same one the
+/// Codex briefing ends with: a briefing is said again when its wording changes, and
+/// the history then holds both.
+fn agy_addendum(role: BrigadeRole) -> String {
+    let named: Vec<String> = tools_for(role)
+        .iter()
+        .map(|tool| format!("`{}`", tool.trim_start_matches("mcp__banto__")))
+        .collect();
+    format!(
+        "banto's tools are not declared to you by name: you reach them through call_mcp_tool, \
+         with ServerName \"banto\", ToolName one of {}, and Arguments an object ({{}} for a \
+         tool that takes none). A tool's description is the file <ToolName>.json in agy's \
+         mcp/banto folder, under ~/.gemini/antigravity-cli; read it when you are unsure of \
+         the arguments. Do not conclude from their absence from your own tool list that you \
+         have no channel.\n\n\
+         The brigade is not agy's own sub-agent feature, and you are not its primary agent. \
+         Do not spawn sub-agents for brigade work: work through your brigade peers, via \
+         banto.\n\n\
+         {BRIEFING_LAST_SENTENCE}",
+        named.join(", ")
+    )
+}
+
+/// The member's briefing with the agy-only facts appended; an empty template still
+/// yields them, for the reason [`with_codex_addendum`] gives.
+pub(crate) fn with_agy_addendum(briefing: &str, role: BrigadeRole) -> String {
+    let addendum = agy_addendum(role);
+    if briefing.is_empty() {
+        return addendum;
+    }
+    format!("{briefing}\n\n{addendum}")
 }
 
 /// The member's briefing with the Codex-only facts appended.
@@ -258,17 +309,18 @@ pub(crate) fn director_planner_paragraph(setting: PlannerSetting) -> &'static st
 }
 
 /// A member's complete role briefing, or `None` when there is nothing to give
-/// it. The one place a briefing is assembled, for both launch paths: the Claude
-/// launch (`crate::embedded::emporium`) and the Codex hook (`crate::hook`) each
-/// ask for it, so they cannot disagree about what a member is told.
+/// it. The one place a briefing is assembled, for every launch path: the Claude
+/// launch (`crate::embedded::emporium`), the Codex hook (`crate::hook`) and the
+/// agy hook (`crate::agy_hook`) each ask for it, so they cannot disagree about
+/// what a member is told.
 ///
 /// The role's template rendered; for a Director whose template is not empty and
 /// whose `goinkyo_consult` is not empty, the consultation paragraph after it; for
-/// that Director, the Planner paragraph after that; and on Codex, last, the
-/// addendum. An empty template is the operator declining to
+/// that Director, the Planner paragraph after that; and on Codex or agy, last,
+/// that product's addendum. An empty template is the operator declining to
 /// give the role any text, and the paragraph does not outlive it: Claude then
-/// gets no flag at all, Codex only the addendum. Workers and the Goinkyo never
-/// get a paragraph.
+/// gets no flag at all, Codex and agy only the addendum. Workers and the Goinkyo
+/// never get a paragraph.
 ///
 /// A Planner is composed differently, and the same on both products: its template
 /// is rendered with no roster and no request (a Planner has no peer but the
@@ -309,9 +361,7 @@ pub(crate) fn compose(
     match agent {
         AgentKind::Codex => Some(with_codex_addendum(&text, role)),
         AgentKind::ClaudeCode => (!text.is_empty()).then_some(text),
-        // Not a member of a Brigade ([`AgentKind::joins_a_brigade`]): nothing
-        // to brief.
-        AgentKind::Agy => None,
+        AgentKind::Agy => Some(with_agy_addendum(&text, role)),
     }
 }
 
@@ -356,8 +406,7 @@ fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
         (AgentKind::Codex, None) => {
             "Your banto tools may not be connected yet during your first turn. ".to_string()
         }
-        // No Planner is agy ([`AgentKind::joins_a_brigade`]); no first-turn
-        // advice to give.
+        // No Planner is agy ([`AgentKind::can_be`]); no first-turn advice to give.
         (AgentKind::Agy, _) => String::new(),
     };
     let first_turn = format!(
@@ -635,6 +684,85 @@ mod tests {
         for tool in DIRECTOR_TOOLS {
             assert!(!out.contains(tool), "a Worker must not be offered {tool}");
         }
+    }
+
+    /// The addendum's own sentence for a tool: `<name>` in backticks, the name the
+    /// `ToolName` argument of `call_mcp_tool` takes, without Codex's prefix.
+    fn named_for_agy(tool: &str) -> String {
+        format!("`{}`", tool.trim_start_matches("mcp__banto__"))
+    }
+
+    #[test]
+    fn an_agy_member_is_told_how_to_reach_its_tools_and_the_sentence_stays_last() {
+        for role in [BrigadeRole::Director, BrigadeRole::Worker] {
+            for template in ["you are someone", ""] {
+                let out = with_agy_addendum(template, role);
+                assert!(out.ends_with(BRIEFING_LAST_SENTENCE), "{role:?}: {out}");
+                assert!(out.contains("call_mcp_tool"), "{out}");
+                assert!(
+                    out.contains(&format!(
+                        "ServerName \"{}\"",
+                        banto_core::agy_hook::MCP_SERVER_NAME
+                    )),
+                    "{out}"
+                );
+                assert!(out.contains("Do not spawn sub-agents"), "{out}");
+                // The operator's text comes first, the addendum after it; with no
+                // text the addendum is all there is.
+                if template.is_empty() {
+                    assert!(
+                        out.starts_with("banto's tools are not declared to you"),
+                        "{out}"
+                    );
+                } else {
+                    assert!(out.starts_with("you are someone\n\nbanto's tools"), "{out}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_agy_member_is_named_the_tools_of_its_own_role_only() {
+        let worker = with_agy_addendum("x", BrigadeRole::Worker);
+        let director = with_agy_addendum("x", BrigadeRole::Director);
+        for tool in MEMBER_TOOLS {
+            for out in [&worker, &director] {
+                assert!(
+                    out.contains(&named_for_agy(tool)),
+                    "must name {tool}: {out}"
+                );
+            }
+        }
+        for tool in DIRECTOR_TOOLS {
+            assert!(director.contains(&named_for_agy(tool)), "must name {tool}");
+            // A Worker that called one would only get a tool error.
+            assert!(
+                !worker.contains(&named_for_agy(tool)),
+                "a Worker must not be offered {tool}"
+            );
+        }
+        // The names are the bare ones: Codex's `mcp__banto__` prefix is a Codex
+        // dispatch form and means nothing to `call_mcp_tool`.
+        assert!(!director.contains("mcp__banto__"), "{director}");
+    }
+
+    #[test]
+    fn an_agy_directors_composed_briefing_is_the_template_the_paragraphs_then_the_addendum() {
+        let config = config_with("You lead.", "decisions");
+        let out = compose_director(&config, AgentKind::Agy).unwrap();
+        let paragraph_at = out
+            .find(consult_paragraph(GoinkyoConsult::Decisions))
+            .unwrap();
+        let addendum_at = out.find("banto's tools are not declared").unwrap();
+        assert!(out.starts_with("You lead.\n\n"));
+        assert!(paragraph_at < addendum_at);
+        assert!(out.ends_with(BRIEFING_LAST_SENTENCE));
+        // An operator who cleared the template still gets the way to reach banto.
+        let cleared = compose_director(&config_with("", "off"), AgentKind::Agy).unwrap();
+        assert!(
+            cleared.starts_with("banto's tools are not declared"),
+            "{cleared}"
+        );
     }
 
     #[test]

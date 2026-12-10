@@ -173,6 +173,24 @@ impl World {
         });
         resolve(&inputs, Strictness::Lenient).unwrap().1
     }
+
+    /// What agy's `_agy_mcp` resolves: the environment banto gave the pane and
+    /// nothing else (no flag can reach it), taken the way `main` takes it, with
+    /// the strict resolution a `_mcp` uses.
+    fn resolve_agy_mcp_in(&self, given: &[(String, String)], env: Env) -> Resolved {
+        let mut inputs = Inputs {
+            env,
+            cwd: Some(self.child_cwd.clone()),
+            ..Inputs::default()
+        };
+        inputs.apply_parent_env(|key| {
+            given
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        });
+        resolve(&inputs, Strictness::Strict).unwrap().1
+    }
 }
 
 /// What a parent hands to a child: for now, what banto builds today.
@@ -377,7 +395,7 @@ fn children_of_a_parent_with_no_data_directory_have_none_either() {
     // parent's.
     let hook = world.resolve_hook(&invocations.hook_env, None);
     assert_eq!(hook.data_dir, None);
-    assert_agrees("_hook", &parent, &hook, false);
+    assert_agrees("_hook", &parent, &hook, true);
 }
 
 /// A directory chosen by `BANTO_DATA_DIR`, written relative: the parent makes it
@@ -404,7 +422,7 @@ fn children_of_a_parent_whose_data_directory_was_chosen_by_variable_resolve_what
     }
     let hook = world.resolve_hook(&invocations.hook_env, None);
     assert_eq!(hook.data_dir, parent.data_dir);
-    assert_agrees("_hook", &parent, &hook, false);
+    assert_agrees("_hook", &parent, &hook, true);
 }
 
 #[test]
@@ -412,8 +430,73 @@ fn a_hook_resolves_the_config_database_and_data_directory_its_parent_did() {
     let world = World::new();
     let (_, parent) = world.parent();
     let child = world.resolve_hook(&invocations(&parent).hook_env, None);
-    // The hook reads no agent home.
-    assert_agrees("_hook", &parent, &child, false);
+    assert_agrees("_hook", &parent, &child, true);
+}
+
+/// agy's MCP server is started by a registration made once, with no argument to
+/// carry the parent's answers, so the environment is all it gets. A process
+/// handed its answers does not look for a home itself, so each of the three must
+/// come through the variables: the Codex home (without it an agy Director cannot
+/// start a Codex Worker, and `brigade_status` cannot read a Codex peer), agy's
+/// own, and the Claude home the UI was given by flag.
+#[test]
+fn an_agy_mcp_server_resolves_the_homes_its_parent_did_from_the_environment_alone() {
+    let world = World::new();
+    let conf = world.parent_cwd.join("conf dir");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("banto.toml"), "").unwrap();
+    let inputs = Inputs {
+        cli_config: Some(PathBuf::from("conf dir/banto.toml")),
+        cli_claude_home: Some(PathBuf::from("homes/claude")),
+        cli_codex_home: Some(PathBuf::from("homes/codex home")),
+        cli_gemini_home: Some(PathBuf::from("homes/gemini")),
+        env: world.env(),
+        cwd: Some(world.parent_cwd.clone()),
+        ..Inputs::default()
+    };
+    let (_, parent) = resolve(&inputs, Strictness::Strict).unwrap();
+    assert!(
+        parent.claude_home.is_some() && parent.codex_home.is_some() && parent.gemini_home.is_some()
+    );
+    let given = parent.child_env();
+    for (label, env) in [
+        ("its own machine", world.child_env()),
+        (
+            "another home",
+            Env {
+                home: Some(world.root.join("another home")),
+                ..world.child_env()
+            },
+        ),
+        (
+            "no home",
+            Env {
+                home: None,
+                ..world.child_env()
+            },
+        ),
+    ] {
+        let child = world.resolve_agy_mcp_in(&given, env);
+        assert_agrees(&format!("_agy_mcp with {label}"), &parent, &child, true);
+        assert_eq!(child, parent, "{label}");
+    }
+}
+
+/// A parent that has no Codex home hands none, and an agy server on a machine
+/// that has one must not find it, as with the data directory.
+#[test]
+fn an_agy_mcp_server_finds_no_home_its_parent_did_not_have() {
+    let world = World::new();
+    let (_, mut parent) = world.parent();
+    parent.codex_home = None;
+    let child = world.resolve_agy_mcp_in(
+        &parent.child_env(),
+        Env {
+            codex_home: Some("/the/child/codex".to_string()),
+            ..world.child_env()
+        },
+    );
+    assert_eq!(child.codex_home, None);
 }
 
 /// The other way a parent gets its config: a relative `BANTO_CONFIG`. A child
@@ -435,7 +518,7 @@ fn children_of_a_parent_started_from_a_relative_banto_config_resolve_what_it_did
         assert_agrees(label, &parent, &child, true);
     }
     let hook = world.resolve_hook(&invocations.hook_env, inherited);
-    assert_agrees("_hook", &parent, &hook, false);
+    assert_agrees("_hook", &parent, &hook, true);
 }
 
 /// A `~` in the parent's config is the parent's home, expanded once there. What
@@ -479,7 +562,7 @@ fn a_tilde_in_the_parents_config_is_settled_by_the_parent_and_not_read_again() {
             assert_agrees(&format!("{label} with {home_label}"), &parent, &child, true);
         }
         let hook = world.resolve_hook_in(&invocations.hook_env, env);
-        assert_agrees(&format!("_hook with {home_label}"), &parent, &hook, false);
+        assert_agrees(&format!("_hook with {home_label}"), &parent, &hook, true);
     }
 }
 
@@ -540,7 +623,7 @@ fn awkward_paths_come_through_every_builder_and_back_unchanged() {
         assert_eq!(child, parent, "{label}");
     }
     let hook = world.resolve_hook(&invocations.hook_env, None);
-    assert_agrees("_hook", &parent, &hook, false);
+    assert_agrees("_hook", &parent, &hook, true);
 }
 
 #[test]

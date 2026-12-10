@@ -36,10 +36,11 @@ running anywhere else (another banto, a bare `claude`) is refused with a message
 never started twice, since resuming a running session forks its history.
 
 agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows only, read from
-the conversation index agy keeps under `~/.gemini`, and not part of Brigades (it is a
-Director, Worker, Goinkyo or Planner of none). Its conversations are listed and
+the conversation index agy keeps under `~/.gemini`. Its conversations are listed and
 resumed like the other two, and a new one can be started from the new-session dialog
-(which offers only the products `agents` enables); what was measured, and what was not, is in
+(which offers only the products `agents` enables). In a Brigade it can be the Director
+and nothing else, once you have set it up ([agy as a Director](#agy-as-a-director-alpha));
+what was measured, and what was not, is in
 [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md).
 
 ### Director/Worker brigades
@@ -124,6 +125,64 @@ Before the first Codex brigade forms, banto opens a one-time approval pane: Code
 reviews banto's hook for trust once, at its own startup, and later brigades find it
 trusted.
 
+### agy as a Director (alpha)
+
+Windows only. An agy session can be a Brigade's **Director** and nothing else:
+`worker_agent`, `goinkyo_agent`, `planner_agent` and a profile's `agent` do not take
+`agy`. agy reads MCP servers and hooks from its own home, so banto's side is put there
+once, by you:
+
+```sh
+banto agy install        # close agy first
+banto agy check          # says what is in place; writes nothing, exits 1 if anything is missing
+banto agy uninstall
+```
+
+`install` runs `agy mcp add banto ...` and writes a small plugin into
+`~/.gemini/config/plugins/banto/`. Neither names banto's executable: both do nothing
+unless the environment of an agy that banto started carries the variables they call.
+Until it has run, making an agy session a Director is refused with a sentence that names
+`banto agy install`. These two commands are the only writes banto makes under `~/.gemini`.
+They stop without changing anything when a `banto` entry or plugin folder is there and
+is not banto's.
+
+What to know before you run it:
+
+- `~/.gemini/config/mcp_config.json` is global, and the Antigravity IDE reads it too, so
+  banto's entry is listed there as well. It does nothing without banto's variables. In
+  an agy you start by hand, `/mcp` shows it with a cross; what the IDE shows was not
+  looked at.
+- `agy mcp add` rewrites the whole file, so the key order and whitespace of an existing
+  `mcp_config.json` can change.
+- After `uninstall` the file holds `{"mcpServers": {}}`; it is neither empty nor deleted.
+- Close any running agy before `install` or `uninstall`. Whether a running agy reads the
+  registration again was not measured.
+- Every agy on the machine, banto's or not, runs the plugin's hook script before each
+  model call and before each turn ends. Without banto's variable it prints `{}` and
+  ends. What that costs a turn was not measured.
+- An agy started from inside an agy Director's own shell is expected to inherit banto's
+  variables (an inference from how the environment reaches agy's children; not tried).
+  Its hook would answer nothing, because it answers only for the conversation the pane
+  opened, but its MCP server would serve banto's tools as the Director. Do not start
+  agy from a Director's shell.
+- While banto's MCP server has to be installed in agy's global configuration, agy
+  support goes no further than beta. It is alpha now.
+
+While a Director waits for its team (relay `auto`), banto holds agy's `Stop` hook open so
+that mail can wake it, for a limited time:
+
+- The agy pane keeps showing "Generating…" and its tile says `idle`.
+- When a message arrives, the wait ends and agy starts a turn that reads it. That happens
+  up to 10 times in one turn of yours. When the 10 are used up, or the wait ended in
+  another way (its time limit, Esc, relay not `auto`), the Director does not wake itself
+  again, and unread mail shows as `waiting` on its tile. When the rest of the team has
+  gone quiet the wait ends too, and banto rings as it does for any quiet Brigade.
+- A line you type meanwhile is queued by agy (`▸ <line> (alt+m to send immediately)`).
+  Pressing Enter ends the wait, and the line becomes the next turn (measured only in
+  the first wait of a turn). alt+m does not send it and does not end the wait: use Enter.
+- A line that starts with `/` runs at once. banto ends the wait on any plain Enter, so
+  this ends it too (read from the code; not run).
+
 ### Commands
 
 ```sh
@@ -133,6 +192,7 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
+banto agy install        # Windows: set agy up as a Director; also `uninstall` and `check`
 ```
 
 A script or an agent archives sessions by reading `banto list --json`, narrowing the
@@ -187,7 +247,9 @@ API. The trade: banto speaks two agents and has no server that outlives it.
 
 ## Read-only guarantee
 
-**banto never writes anything under `~/.claude`, `~/.codex` or `~/.gemini`.** Session files,
+**banto never writes anything under `~/.claude`, `~/.codex` or `~/.gemini`,** except for two
+commands you run by hand, `banto agy install` and `banto agy uninstall` (see
+[agy as a Director](#agy-as-a-director-alpha)). Session files,
 live-state files, history, Codex's `threads` and `logs` sqlite databases, agy's
 conversation index and presence files: all strictly read-only. banto's own files live under:
 
@@ -214,7 +276,7 @@ values. Commands resolve their own flags and environment; a relative `data_dir` 
 `db_path` inside a config is resolved from the command's working directory and can select
 another database. Check `db_path` in the output.
 
-There is one named exception. Reading a Codex sqlite database (`state_5.sqlite` for the
+There is one named exception to reading without writing. Reading a Codex sqlite database (`state_5.sqlite` for the
 session index, `logs_2.sqlite` for liveness) while Codex might be writing it uses
 SQLite's own read-only machinery: `mode=ro` when a `-wal` file exists, `immutable=1`
 when it does not. Crash residue, a `-wal` left behind without its `-shm`, is the one
@@ -226,6 +288,9 @@ case: a `-wal` without its `-shm` is not opened at all, so nothing is written un
 `~/.gemini`; a narrow race between the check and the open remains, and is written up in
 `docs/DISCIPLINE.md`, Appendix A. agy's presence files are opened with full sharing
 and one byte read, and never locked.
+
+The UI, the agent hooks and `banto agy check` write nothing under any agent's home. What
+`install` and `uninstall` write and remove is listed in `docs/DISCIPLINE.md`, Appendix A.
 
 ## Install & upgrade
 
@@ -394,6 +459,8 @@ remove banto's data too, delete its config directory and its data directory
 `banto.db.before-v<N>` copies, and the working files); `data_dir`, `BANTO_DATA_DIR`,
 `--data-dir` or `db_path` may have put them elsewhere. Sessions stay where their agents keep them,
 and Codex's `trusted_hash` for banto's hook in `<codex home>/config.toml` is harmless.
+If you set agy up as a Director, run `banto agy uninstall` first (before deleting the
+binary), with agy closed.
 
 ## Keys
 
@@ -466,8 +533,8 @@ db_path = "..."                        # optional override; an empty value is a 
 data_dir = "D:/banto-data"
 
 # "all" (default) | a comma-separated list of "claude", "codex" and "agy": which products
-# banto indexes. agy is Windows only and is never a Brigade member: worker_agent,
-# goinkyo_agent, planner_agent and a profile's agent do not take it.
+# banto indexes. agy is Windows only and can be a Brigade's Director, never anything
+# else: worker_agent, goinkyo_agent, planner_agent and a profile's agent do not take it.
 agents = "all"
 
 [agent_binaries]      # a product's binary, when it is not on the PATH

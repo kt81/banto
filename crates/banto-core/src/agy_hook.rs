@@ -1,0 +1,1148 @@
+//! What banto hands an agy brigade member, and what its hooks answer: the pure
+//! half of `banto _agy_hook` and `banto _agy_mcp` (the processes, the store and
+//! the environment are `crate`'s counterpart in the `banto` binary, `agy_hook`).
+//!
+//! agy is given no executable of banto's. The MCP server and the hooks are
+//! installed once, in agy's own home (`banto agy install`), as two fixed commands
+//! that call a variable and do nothing without it:
+//!
+//! - the MCP server: `cmd /d /c if defined BANTO_AGY_MCP %BANTO_AGY_MCP%`;
+//! - the hooks: the plugin's `scripts\hook.cmd`, which calls `%BANTO_AGY_HOOK%`.
+//!
+//! banto puts the two variables into the environment of the agy panes it starts,
+//! each holding a whole command line, `"<exe>" <hidden subcommand>`
+//! ([`pane_env`]). The registration therefore never names banto's executable: it
+//! survives the executable moving or this build changing what the subcommands
+//! do, and what runs through `cmd` is one quoted path. An agy that banto did not
+//! start (a terminal of the operator's own, the Antigravity IDE) has neither
+//! variable, and both commands end at once having done nothing.
+//!
+//! The variables belong to the pane's process, not to a conversation, and the
+//! hooks also run inside sub-agents and after the pane has moved to another
+//! conversation. So the pane also carries the id of the conversation it opened
+//! ([`ENV_AGY_CONVERSATION`]), and a hook answers only when the conversation on
+//! its stdin is that one. Without it a sub-agent would be briefed as the Director
+//! and would read, and so consume, the Director's mail.
+//!
+//! The briefing and the "mail is waiting" line go in as `systemMessage` steps,
+//! which agy keeps in the conversation's history for every later turn. Said on
+//! every call they would pile up, so each is said once, and what that means
+//! differs:
+//!
+//! - the briefing is judged once per launch of the pane. `PreInvocation` fires on
+//!   every model call, and a briefing compared on each of them would go into the
+//!   history again whenever the roster changed (a Worker added, a consultation, a
+//!   Planner opening). The pane's launch time ([`ENV_AGY_LAUNCHED_AT_MS`]) is
+//!   compared with when the member was last briefed ([`briefing_due`]); the
+//!   briefing is rendered, and compared with what was said last, only when it has
+//!   not been judged since. The same conversation and the same text only move the
+//!   time on; anything else is said and recorded;
+//! - the line is said once per unread bundle: while the newest unread message is
+//!   past the last one it was said for ([`HookMarks::nudged_id`]). That mark is
+//!   the member's, not the conversation's: a cursor that only moves forward.
+//!
+//! Where the marks are kept is the shell's; this module turns the marks it was
+//! given into what to write.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use crate::engine::RELAY_NUDGE_LINE;
+use crate::model::BrigadeRole;
+
+/// The variable holding the MCP command line, set in the environment of the agy
+/// panes banto starts. The name is part of what `banto agy install` registers, so
+/// it cannot change without every installed registration going stale.
+pub const ENV_AGY_MCP: &str = "BANTO_AGY_MCP";
+/// The variable holding the hook command line; read by the plugin's `hook.cmd`.
+/// Fixed for the same reason as [`ENV_AGY_MCP`].
+pub const ENV_AGY_HOOK: &str = "BANTO_AGY_HOOK";
+/// The id of the conversation the pane opened, which the hooks compare with the
+/// one agy sends on their stdin.
+pub const ENV_AGY_CONVERSATION: &str = "BANTO_AGY_CONVERSATION";
+/// When the pane was started, in milliseconds since the Unix epoch. The briefing
+/// is judged once per launch, and this is what "this launch" is compared with:
+/// `briefed_at_ms >= launched_at`.
+pub const ENV_AGY_LAUNCHED_AT_MS: &str = "BANTO_AGY_LAUNCHED_AT_MS";
+
+/// The name `banto agy install` registers the MCP server under, which is what the
+/// tool names agy shows and what an allow rule has to name.
+pub const MCP_SERVER_NAME: &str = "banto";
+
+/// The `--settings` value of every agy pane banto starts as a Brigade member:
+/// allow rules for every tool of banto's MCP server, which is what keeps agy from
+/// asking the operator to approve each `call_mcp_tool`. Measured on an eager tool:
+/// without the rule an approval screen appeared, with it none did; a lazy call
+/// without the rule was not measured (`docs/requirements/agy-data-sources-observed-2026-12-08.md`,
+/// "Hooks, injected steps and tool approval"). That measurement passed the same
+/// JSON as a file path; given inline, as this is, it was not measured there. Only
+/// for this session and never saved, as `agy --help` says of the flag. Compact
+/// JSON, so that the one argument holds no space for a launcher to split on.
+pub fn allow_settings() -> String {
+    json!({"permissions": {"allow": [format!("mcp({MCP_SERVER_NAME}/*)")]}}).to_string()
+}
+
+/// The hidden subcommand [`ENV_AGY_HOOK`] runs. Not `_hook`: that one takes no
+/// argument, forever, because Codex trusts a hook by hashing its command string
+/// (`crate::hook` of the binary), and an agy hook has nothing to be consistent
+/// with.
+pub const SUBCOMMAND_HOOK: &str = "_agy_hook";
+/// The hidden subcommand [`ENV_AGY_MCP`] runs: the same MCP server as `_mcp`, with
+/// its identity read from the environment instead of its arguments, because the
+/// registered command can carry none.
+pub const SUBCOMMAND_MCP: &str = "_agy_mcp";
+
+/// `"<exe>" <subcommand>`, the value of a pane variable. `None` for an executable
+/// path that cannot be carried through `cmd`: not UTF-8, or holding a double quote
+/// or a control character, which no Windows path does and which would end the
+/// quoting early.
+///
+/// The quotes are in the value and not in the registration: `cmd /d /c "%V%" arg`
+/// breaks on a space in the path, while `cmd /d /c %V%` with the quotes inside
+/// `V` runs a path holding spaces, parentheses and `&` (measured 2026-12-10 from a
+/// shell with a copy of `whoami.exe` in a directory named `q t(x)&y`; the same
+/// path in `V` without the quotes fails at the first space. Not measured through
+/// agy's own spawn of the registered command).
+pub fn command_line(exe: &Path, subcommand: &str) -> Option<String> {
+    let exe = exe.to_str()?;
+    if exe.is_empty() || exe.chars().any(|c| c == '"' || c.is_control()) {
+        return None;
+    }
+    Some(format!("\"{exe}\" {subcommand}"))
+}
+
+/// The variables an agy pane is started with so its MCP server and hooks find
+/// banto: the two command lines, the conversation it opens and when it was
+/// started. `None` when the executable cannot be carried ([`command_line`]) or
+/// there is no conversation id to name, in which case the pane gets none of them
+/// and agy's hooks and MCP do nothing.
+pub fn pane_env(
+    exe: &Path,
+    conversation: &str,
+    launched_at_ms: i64,
+) -> Option<Vec<(String, String)>> {
+    if conversation.is_empty() || conversation.chars().any(char::is_control) {
+        return None;
+    }
+    Some(vec![
+        (
+            ENV_AGY_HOOK.to_string(),
+            command_line(exe, SUBCOMMAND_HOOK)?,
+        ),
+        (ENV_AGY_MCP.to_string(), command_line(exe, SUBCOMMAND_MCP)?),
+        (ENV_AGY_CONVERSATION.to_string(), conversation.to_string()),
+        (
+            ENV_AGY_LAUNCHED_AT_MS.to_string(),
+            launched_at_ms.to_string(),
+        ),
+    ])
+}
+
+/// What the hook reads of the pane's own variables.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PaneEnv {
+    /// [`ENV_AGY_CONVERSATION`].
+    pub conversation: Option<String>,
+    /// [`ENV_AGY_LAUNCHED_AT_MS`]; `None` when absent or not a number.
+    pub launched_at_ms: Option<i64>,
+}
+
+impl PaneEnv {
+    /// Reads both from `get`; an empty value is absent.
+    pub fn read(get: impl Fn(&str) -> Option<String>) -> Self {
+        let value = |key: &str| get(key).filter(|value| !value.is_empty());
+        Self {
+            conversation: value(ENV_AGY_CONVERSATION),
+            launched_at_ms: value(ENV_AGY_LAUNCHED_AT_MS).and_then(|ms| ms.trim().parse().ok()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The plugin `banto agy install` writes, as the files' content.
+// ---------------------------------------------------------------------------
+
+/// The plugin's directory name under `~/.gemini/config/plugins/`, and its `name`.
+pub const PLUGIN_NAME: &str = "banto";
+
+/// What `description` starts with in banto's own `plugin.json`. `uninstall` reads
+/// the manifest before it deletes the directory and refuses one that does not
+/// carry this: a `banto` directory that is someone else's is not banto's to
+/// remove. In the description and not in a field of its own because
+/// `agy plugin validate --strict` is known to accept `name`, `version` and
+/// `description` only (measured 2026-12-08); an unknown field is untested.
+pub const PLUGIN_DESCRIPTION_MARK: &str = "banto brigade hooks for agy";
+
+/// `plugin.json`.
+pub const PLUGIN_JSON: &str = concat!(
+    "{\"name\":\"banto\",\"version\":\"1.0.0\",",
+    "\"description\":\"banto brigade hooks for agy. Written by `banto agy install`; ",
+    "does nothing in an agy that banto did not start.\"}\n"
+);
+
+/// `hooks.json`. `PreInvocation` and `Stop` only. `PreToolUse` is left out on
+/// purpose: agy's own notes say a decision it does not recognize now lets the call
+/// through, and whether `{}` is one was never measured, so an answer meant to say
+/// nothing might be read as a refusal (see the observed-data document, "Hooks,
+/// injected steps and tool approval"); and nothing here needs to see a tool call. `SessionStart` is left out because
+/// agy does not fire it on a resume. `Stop` carries a `timeout`
+/// ([`STOP_TIMEOUT_SECS`]) because it can be held open for hours; written out here
+/// as a literal, which `concat!` cannot take from a constant, and a test holds the
+/// two equal.
+pub const HOOKS_JSON: &str = r#"{
+  "banto": {
+    "PreInvocation": [{"type": "command", "command": "scripts\\hook.cmd"}],
+    "Stop": [{"type": "command", "command": "scripts\\hook.cmd", "timeout": 86400}]
+  }
+}
+"#;
+
+/// `scripts\hook.cmd`, CRLF throughout: a batch file with bare LFs can
+/// mis-handle its labels. Without [`ENV_AGY_HOOK`] it reads and drops the stdin
+/// agy sent and answers `{}` with exit code 0, the shape measured not to inject,
+/// warn or log (the observed-data document, "Hooks, injected steps and tool
+/// approval"). With it, it runs the command line the variable holds, which also
+/// reads the stdin; a command that cannot be started, or that dies, still ends in
+/// `{}` and 0, so a banto that was removed does not break the operator's agy.
+///
+/// Two details are not the obvious spelling. `if errorlevel 1` is true only for an
+/// exit code of 1 or more, and a crash exits with a negative one (0xC0000005 is
+/// -1073741819), so the test is `not "%errorlevel%"=="0"`. And the command's
+/// stderr goes to `nul`: when the variable names an executable that is gone, `cmd`
+/// writes its complaint there in the console's code page, and upstream issue #2332
+/// reports a hook's stderr in CP936 stopping the turn (not reproduced here).
+pub const HOOK_CMD: &str = concat!(
+    "@echo off\r\n",
+    "if defined BANTO_AGY_HOOK goto run\r\n",
+    "findstr /r \"^\" >nul\r\n",
+    "echo {}\r\n",
+    "exit /b 0\r\n",
+    ":run\r\n",
+    "%BANTO_AGY_HOOK% 2>nul\r\n",
+    "if not \"%errorlevel%\"==\"0\" echo {}\r\n",
+    "exit /b 0\r\n",
+);
+
+/// Whether `plugin_json` is the manifest of banto's own plugin: this name, and a
+/// description that starts with [`PLUGIN_DESCRIPTION_MARK`]. Anything else, an
+/// unreadable manifest included, is not banto's.
+pub fn is_banto_manifest(plugin_json: &str) -> bool {
+    let Ok(manifest) = serde_json::from_str::<Value>(plugin_json) else {
+        return false;
+    };
+    manifest.get("name").and_then(Value::as_str) == Some(PLUGIN_NAME)
+        && manifest
+            .get("description")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.starts_with(PLUGIN_DESCRIPTION_MARK))
+}
+
+// ---------------------------------------------------------------------------
+// What a hook answers.
+// ---------------------------------------------------------------------------
+
+/// The two hook events banto installs a hook for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    /// Before the model is called, on every model call of a turn, not once a turn.
+    PreInvocation,
+    /// Before the agent loop ends a turn.
+    Stop,
+}
+
+/// The fields of a hook's stdin this module reads. agy sends more (the
+/// transcript's path, the model, the last prompt); none of it is used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookStdin {
+    /// `hookEventName`; `None` for an event banto installs no hook for, which a
+    /// future agy might route to the same script.
+    pub event: Option<HookEvent>,
+    /// `conversationId`. In a sub-agent it is the sub-agent's own, and
+    /// `rootConversationId` is the parent's; only the first is compared, so a
+    /// sub-agent is never taken for its parent. Measured for `SessionStart` only;
+    /// that `PreInvocation` and `Stop` inside a sub-agent say the same is inferred
+    /// (the observed-data document, "Hooks, injected steps and tool approval").
+    pub conversation_id: Option<String>,
+    /// `executionNum` of a `Stop`: how many times this turn has been continued
+    /// already (0 on the first). `None` when absent or not a whole number.
+    pub execution_num: Option<i64>,
+}
+
+/// Reads [`HookStdin`] leniently: anything missing, mistyped or not JSON is `None`
+/// in its field.
+pub fn parse_stdin(stdin: &Value) -> HookStdin {
+    HookStdin {
+        event: match stdin.get("hookEventName").and_then(Value::as_str) {
+            Some("PreInvocation") => Some(HookEvent::PreInvocation),
+            Some("Stop") => Some(HookEvent::Stop),
+            _ => None,
+        },
+        conversation_id: stdin
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        execution_num: stdin.get("executionNum").and_then(Value::as_i64),
+    }
+}
+
+/// The event to answer for, or `None` when the hook must print `{}` and look at
+/// nothing else: not a brigade Director, a pane that did not say which
+/// conversation it opened or when, an event that is not one of the two, or a
+/// conversation on stdin that is not the pane's. Pure and cheap, so the shell asks
+/// it before it opens the store.
+///
+/// Only a Director: agy as a Worker, Goinkyo or Planner is not offered yet, and a
+/// hook that answered for one would brief it as something it cannot be.
+pub fn applies(stdin: &HookStdin, role: Option<BrigadeRole>, pane: &PaneEnv) -> Option<HookEvent> {
+    if role != Some(BrigadeRole::Director) {
+        return None;
+    }
+    let conversation = pane.conversation.as_deref()?;
+    pane.launched_at_ms?;
+    if stdin.conversation_id.as_deref() != Some(conversation) {
+        return None;
+    }
+    stdin.event
+}
+
+/// What has been recorded about this member, kept between hook processes. `None`
+/// in a field is "no record": a member no hook has answered.
+///
+/// `briefing_hash` is what banto said, not proof that the conversation still holds
+/// it. Whether a `systemMessage` survives agy's compaction has not been measured.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookMarks {
+    /// When the briefing was last judged, in Unix milliseconds: said, or found to
+    /// be what had been said already.
+    pub briefed_at_ms: Option<i64>,
+    /// The conversation that briefing was said into.
+    pub conversation: Option<String>,
+    /// [`fingerprint`] of the briefing as it was then.
+    pub briefing_hash: Option<String>,
+    /// The newest unread message the "mail is waiting" line was last said for.
+    /// A bundle is named by its newest message (`UnseenBatch::newest`), and a
+    /// bundle is new when that is past this.
+    pub nudged_id: Option<i64>,
+}
+
+/// Whether this launch has yet to judge the briefing: it was not judged at all,
+/// or last before the pane started. The shell asks this before it renders the
+/// briefing, so a launch that is judged pays for no rendering on every model call.
+pub fn briefing_due(marks: &HookMarks, launched_at_ms: i64) -> bool {
+    !marks
+        .briefed_at_ms
+        .is_some_and(|judged| judged >= launched_at_ms)
+}
+
+/// What one firing found out from the store and the briefing renderer.
+#[derive(Debug, Clone, Copy)]
+pub struct Facts<'a> {
+    /// This member's briefing as it renders now, given only when
+    /// [`briefing_due`] said so.
+    pub briefing: Option<&'a str>,
+    /// The newest unread message addressed to this member, `0` for none
+    /// (`UnseenBatch::newest`).
+    pub unseen_newest: i64,
+    /// The newest waiter of this member is one that holds a `Stop` open
+    /// (`Store::hold_armed`). Read on `PreInvocation` only.
+    pub hold_armed: bool,
+    /// The Brigade has a member that can still report to this one: a Worker, a
+    /// Goinkyo or a Planner. Read on `Stop` only.
+    pub others_can_report: bool,
+    /// [`HookStdin::execution_num`].
+    pub execution_num: Option<i64>,
+}
+
+/// What a briefing mark records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefingMark {
+    pub conversation: String,
+    pub hash: String,
+    pub at_ms: i64,
+}
+
+/// What one firing asks the shell to record, all of it in one write: a briefing
+/// recorded and a line that failed to be would leave the model briefed and the
+/// record saying otherwise. Empty when everything is as it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarkWrite {
+    pub briefing: Option<BriefingMark>,
+    pub nudged_id: Option<i64>,
+}
+
+impl MarkWrite {
+    pub fn is_empty(&self) -> bool {
+        self.briefing.is_none() && self.nudged_id.is_none()
+    }
+}
+
+/// What a firing answers and what it asks the shell to record. The shell records
+/// first and answers after: an answer given and not recorded would be given again
+/// on the next call, which is the pile-up the marks exist to stop, so a record
+/// that fails turns the answer into `{}`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    /// The JSON the hook prints. For a `Stop` that [`Self::wait`] holds open, what
+    /// it prints when the wait cannot be started.
+    pub output: Value,
+    pub write: MarkWrite,
+    /// A `PreInvocation` that finds a waiter holding a `Stop` open ends it: the
+    /// model is being called, so it is not waiting any more, and the tile must not
+    /// go on saying so. Written only when `Facts::hold_armed`, so the common call
+    /// takes no write lock.
+    pub end_hold: bool,
+    /// The `Stop` is to be held open until mail arrives or the hold is ended
+    /// ([`wake_answer`]).
+    pub wait: bool,
+}
+
+/// The most times agy continues one turn from a `Stop` hook: the 11th `continue` is
+/// ignored, `Stop` is called again and nothing in its stdin says so (measured
+/// 2026-12-10, `lab-report-11.md`). A `Stop` that arrives with `executionNum` at
+/// this is the last one a wait can still end with a `continue`, so it does not
+/// start one: the wait would end in `{}` at best.
+pub const MAX_CONTINUATIONS: i64 = 10;
+
+/// What the `Stop` hook may take, in seconds, as `hooks.json` asks agy for
+/// (`timeout`). 24 hours. agy held a wait for 10 320 s with this value and did not
+/// cut it (the observation ended with a restart of the machine); that it holds one
+/// for all 86 400 s was not measured, which is why the waiter ends itself a
+/// [`WAIT_MARGIN_SECS`] sooner and why a cut that comes earlier is survivable
+/// (`docs/requirements/agy-data-sources-observed-2026-12-08.md`, "A Stop hook that
+/// waits").
+pub const STOP_TIMEOUT_SECS: u64 = 86_400;
+
+/// How much sooner than [`STOP_TIMEOUT_SECS`] the waiter ends itself, so that the
+/// answer agy reads is the waiter's own `{}` and not what agy returns after it has
+/// cut the wait (it ends the turn then, and leaves the hook's process running).
+pub const WAIT_MARGIN_SECS: u64 = 60;
+
+/// How often the waiter asks the store whether it has been woken or ended. The
+/// Claude waiter's own rate; a wake measured to reach the model in under 0.3 s
+/// after the release, so a slower poll would be most of that.
+pub const WAIT_POLL_MS: u64 = 250;
+
+/// How long the waiter waits before it ends itself: the last resort when nothing
+/// else ended the hold. Measured on a clock from the hook's start, not counted in
+/// polls: every lap is its sleep plus the poll, and a count of laps, however it
+/// was rounded, falls short of the time by what each lap adds (0.253 ms per
+/// 250 ms sleep measured on Windows, which over a day eats the whole margin and
+/// leaves a waiter that agy has already given up on).
+pub const WAIT_SECS: u64 = STOP_TIMEOUT_SECS - WAIT_MARGIN_SECS;
+// That the waiter ends before agy's timeout is a compile-time fact, not a test.
+const _: () = assert!(WAIT_SECS > 0 && WAIT_SECS < STOP_TIMEOUT_SECS);
+
+/// The answer of a waiter that was woken by mail: `continue` with the one line,
+/// and the cursor moved to the bundle it names. `None` when nothing is unread,
+/// in which case the wake was for something already read and the wait goes on.
+pub fn wake_answer(unseen_newest: i64) -> Option<Outcome> {
+    (unseen_newest > 0).then(|| Outcome {
+        output: json!({"decision": "continue", "reason": RELAY_NUDGE_LINE}),
+        write: MarkWrite {
+            briefing: None,
+            nudged_id: Some(unseen_newest),
+        },
+        end_hold: false,
+        wait: false,
+    })
+}
+
+/// A stable 64-bit FNV-1a of `text`, in hex. Not `DefaultHasher`: its output is
+/// not promised across Rust versions, and a changed fingerprint is a briefing said
+/// twice.
+pub fn fingerprint(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn system_message(text: &str) -> Value {
+    // Nested: `systemMessage` in the step holds an object whose `systemMessage`
+    // is the text. A bare string there is `userMessage`'s shape, not this one (agy's
+    // hooks page); the nested form was measured to reach the model
+    // (the observed-data document, "Hooks, injected steps and tool approval").
+    json!({"systemMessage": {"systemMessage": text}})
+}
+
+/// The answer of one firing, for `conversation` as the pane named it (already
+/// matched by [`applies`]) at `now_ms`.
+///
+/// - `PreInvocation`: when `facts.briefing` is given, the briefing unless this
+///   conversation was already told exactly this text (then only the time moves),
+///   and [`RELAY_NUDGE_LINE`] when the newest unread message is past the last one
+///   it was said for. Never the messages themselves: reading them is
+///   `check_messages`, which advances the cursor, and the model is the one that
+///   must call it.
+/// - `Stop`: `continue` with the same line under the same condition, and otherwise
+///   `{}` or, when `Outcome::wait` is set, a wait the shell holds open
+///   ([`wake_answer`]). Once per bundle, like the other: a model that ignores the
+///   line is for the notice to answer, and continuing it again up to agy's own
+///   limit ([`MAX_CONTINUATIONS`]) would spend the account's quota to say the same
+///   line. It shares the mark with `PreInvocation`, so the invocation a
+///   continuation starts does not say it again.
+pub fn decide(
+    event: HookEvent,
+    conversation: &str,
+    now_ms: i64,
+    facts: Facts<'_>,
+    marks: &HookMarks,
+) -> Outcome {
+    let mut write = MarkWrite::default();
+    let mut steps = Vec::new();
+    let nudge = facts.unseen_newest > marks.nudged_id.unwrap_or(0);
+    if nudge {
+        write.nudged_id = Some(facts.unseen_newest);
+    }
+
+    if event == HookEvent::PreInvocation {
+        if let Some(briefing) = facts.briefing {
+            let hash = fingerprint(briefing);
+            let already_said = marks.conversation.as_deref() == Some(conversation)
+                && marks.briefing_hash.as_deref() == Some(hash.as_str());
+            if !already_said {
+                steps.push(system_message(briefing));
+            }
+            write.briefing = Some(BriefingMark {
+                conversation: conversation.to_string(),
+                hash,
+                at_ms: now_ms,
+            });
+        }
+        if nudge {
+            steps.push(system_message(RELAY_NUDGE_LINE));
+        }
+    }
+
+    let output = match event {
+        HookEvent::PreInvocation if steps.is_empty() => json!({}),
+        HookEvent::PreInvocation => json!({"injectSteps": steps}),
+        HookEvent::Stop if nudge => json!({"decision": "continue", "reason": RELAY_NUDGE_LINE}),
+        HookEvent::Stop => json!({}),
+    };
+    // Unread mail that was already said is not waited on either: the model had its
+    // line and went idle, which is the notice of `agy_director_notice`, not a turn
+    // to hold open. A member nobody can report to would wait for nothing.
+    let wait = event == HookEvent::Stop
+        && facts.unseen_newest == 0
+        && facts.others_can_report
+        && facts.execution_num.is_some_and(|n| n < MAX_CONTINUATIONS);
+    Outcome {
+        output,
+        write,
+        end_hold: event == HookEvent::PreInvocation && facts.hold_armed,
+        wait,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const CONVERSATION: &str = "11111111-2222-3333-4444-555555555555";
+    const LAUNCHED: i64 = 1_000;
+    const NOW: i64 = 2_000;
+
+    fn facts(briefing: Option<&str>, unseen_newest: i64) -> Facts<'_> {
+        Facts {
+            briefing,
+            unseen_newest,
+            hold_armed: false,
+            others_can_report: false,
+            execution_num: Some(0),
+        }
+    }
+
+    fn texts(output: &Value) -> Vec<String> {
+        output["injectSteps"]
+            .as_array()
+            .map(|steps| {
+                steps
+                    .iter()
+                    .map(|step| step["systemMessage"]["systemMessage"].as_str().unwrap())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn pre(briefing: Option<&str>, newest: i64, marks: &HookMarks) -> Outcome {
+        decide(
+            HookEvent::PreInvocation,
+            CONVERSATION,
+            NOW,
+            facts(briefing, newest),
+            marks,
+        )
+    }
+
+    fn stop(newest: i64, marks: &HookMarks) -> Outcome {
+        decide(
+            HookEvent::Stop,
+            CONVERSATION,
+            NOW,
+            facts(None, newest),
+            marks,
+        )
+    }
+
+    /// The marks as the shell would leave them after `write`.
+    fn applied(marks: &HookMarks, write: &MarkWrite) -> HookMarks {
+        let mut next = marks.clone();
+        if let Some(briefing) = &write.briefing {
+            next.briefed_at_ms = Some(briefing.at_ms);
+            next.conversation = Some(briefing.conversation.clone());
+            next.briefing_hash = Some(briefing.hash.clone());
+        }
+        if let Some(id) = write.nudged_id {
+            next.nudged_id = Some(id);
+        }
+        next
+    }
+
+    fn briefed(text: &str) -> HookMarks {
+        HookMarks {
+            briefed_at_ms: Some(1_500),
+            conversation: Some(CONVERSATION.to_string()),
+            briefing_hash: Some(fingerprint(text)),
+            nudged_id: None,
+        }
+    }
+
+    #[test]
+    fn a_command_line_is_the_quoted_path_and_the_subcommand() {
+        assert_eq!(
+            command_line(
+                Path::new(r"C:\Program Files (x86)\a&b\banto.exe"),
+                "_agy_hook"
+            ),
+            Some(r#""C:\Program Files (x86)\a&b\banto.exe" _agy_hook"#.to_string())
+        );
+    }
+
+    #[test]
+    fn a_path_that_could_end_the_quoting_early_is_not_carried() {
+        for bad in ["", "C:\\a\"b\\banto.exe", "C:\\a\nb\\banto.exe"] {
+            assert_eq!(command_line(Path::new(bad), "_agy_mcp"), None, "{bad:?}");
+        }
+        assert_eq!(
+            pane_env(Path::new("C:\\a\"b"), CONVERSATION, LAUNCHED),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pane_gets_both_command_lines_its_conversation_and_its_launch_time() {
+        let env = pane_env(&PathBuf::from(r"C:\b anto\banto.exe"), CONVERSATION, 1234).unwrap();
+        assert_eq!(
+            env,
+            vec![
+                (
+                    "BANTO_AGY_HOOK".to_string(),
+                    r#""C:\b anto\banto.exe" _agy_hook"#.to_string()
+                ),
+                (
+                    "BANTO_AGY_MCP".to_string(),
+                    r#""C:\b anto\banto.exe" _agy_mcp"#.to_string()
+                ),
+                (
+                    "BANTO_AGY_CONVERSATION".to_string(),
+                    CONVERSATION.to_string()
+                ),
+                ("BANTO_AGY_LAUNCHED_AT_MS".to_string(), "1234".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pane_with_no_conversation_to_name_gets_nothing() {
+        assert_eq!(pane_env(Path::new("banto"), "", LAUNCHED), None);
+        assert_eq!(pane_env(Path::new("banto"), "a\nb", LAUNCHED), None);
+    }
+
+    #[test]
+    fn the_pane_environment_is_read_back_from_what_pane_env_sets() {
+        let env = pane_env(Path::new("banto"), CONVERSATION, 77).unwrap();
+        let read = PaneEnv::read(|key| {
+            env.iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        });
+        assert_eq!(
+            read,
+            PaneEnv {
+                conversation: Some(CONVERSATION.to_string()),
+                launched_at_ms: Some(77)
+            }
+        );
+        let odd = PaneEnv::read(|key| match key {
+            ENV_AGY_CONVERSATION => Some(String::new()),
+            ENV_AGY_LAUNCHED_AT_MS => Some("soon".to_string()),
+            _ => None,
+        });
+        assert_eq!(odd, PaneEnv::default());
+    }
+
+    #[test]
+    fn the_allow_rule_names_the_registered_server_and_is_one_compact_argument() {
+        let settings = allow_settings();
+        assert_eq!(settings, r#"{"permissions":{"allow":["mcp(banto/*)"]}}"#);
+        assert!(!settings.contains(char::is_whitespace));
+        assert_eq!(MCP_SERVER_NAME, "banto");
+    }
+
+    #[test]
+    fn the_variable_names_are_what_the_registration_reads() {
+        // `banto agy install` writes these two names into agy's own files, so a
+        // rename here strands every installed registration.
+        assert_eq!(ENV_AGY_MCP, "BANTO_AGY_MCP");
+        assert_eq!(ENV_AGY_HOOK, "BANTO_AGY_HOOK");
+        assert!(HOOK_CMD.contains("%BANTO_AGY_HOOK%"));
+        assert!(HOOK_CMD.contains("if defined BANTO_AGY_HOOK"));
+    }
+
+    #[test]
+    fn the_hook_script_is_a_crlf_batch_file_that_never_fails() {
+        assert!(HOOK_CMD.lines().count() > 5);
+        assert!(!HOOK_CMD.replace("\r\n", "").contains('\n'), "a bare LF");
+        // Both ways out are exit code 0 with `{}` printed when banto could not
+        // answer.
+        assert!(HOOK_CMD.contains("echo {}"));
+        assert!(HOOK_CMD.trim_end().ends_with("exit /b 0"));
+        assert!(HOOK_CMD.contains("findstr /r \"^\" >nul"));
+    }
+
+    #[test]
+    fn the_hooks_are_pre_invocation_and_stop_and_nothing_else() {
+        let hooks: Value = serde_json::from_str(HOOKS_JSON).unwrap();
+        let events: Vec<&String> = hooks["banto"].as_object().unwrap().keys().collect();
+        assert_eq!(events, ["PreInvocation", "Stop"]);
+        for event in ["PreInvocation", "Stop"] {
+            assert_eq!(
+                hooks["banto"][event][0]["command"], r"scripts\hook.cmd",
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_manifest_carries_the_mark_uninstall_looks_for() {
+        assert!(is_banto_manifest(PLUGIN_JSON));
+        let manifest: Value = serde_json::from_str(PLUGIN_JSON).unwrap();
+        assert_eq!(manifest["name"], PLUGIN_NAME);
+        assert!(!is_banto_manifest(
+            r#"{"name":"banto","description":"mine"}"#
+        ));
+        assert!(!is_banto_manifest(
+            r#"{"name":"other","description":"banto brigade hooks for agy"}"#
+        ));
+        assert!(!is_banto_manifest(r#"{"name":"banto"}"#));
+        assert!(!is_banto_manifest("not json"));
+        assert!(!is_banto_manifest(""));
+    }
+
+    /// A `Stop` of a turn continued `execution_num` times before, in a Brigade
+    /// with `others` members that can report, with `unseen` newest unread.
+    fn stop_with(unseen: i64, others: bool, execution_num: Option<i64>) -> Outcome {
+        decide(
+            HookEvent::Stop,
+            CONVERSATION,
+            NOW,
+            Facts {
+                briefing: None,
+                unseen_newest: unseen,
+                hold_armed: false,
+                others_can_report: others,
+                execution_num,
+            },
+            &HookMarks::default(),
+        )
+    }
+
+    #[test]
+    fn a_stop_with_nothing_unread_and_someone_to_hear_from_waits() {
+        let outcome = stop_with(0, true, Some(0));
+        assert!(outcome.wait);
+        // What it prints if the wait cannot be started.
+        assert_eq!(outcome.output, json!({}));
+        assert!(outcome.write.is_empty());
+        assert!(!outcome.end_hold);
+        assert!(stop_with(0, true, Some(MAX_CONTINUATIONS - 1)).wait);
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_when_waiting_could_not_end_in_a_continue() {
+        // Unread mail: the T4 continue, once, and not a wait.
+        let unread = stop_with(5, true, Some(0));
+        assert!(!unread.wait);
+        assert_eq!(unread.output["decision"], "continue");
+        // Unread mail that was already said: no continue, no wait.
+        let marks = HookMarks {
+            nudged_id: Some(5),
+            ..HookMarks::default()
+        };
+        let said = decide(
+            HookEvent::Stop,
+            CONVERSATION,
+            NOW,
+            Facts {
+                briefing: None,
+                unseen_newest: 5,
+                hold_armed: false,
+                others_can_report: true,
+                execution_num: Some(0),
+            },
+            &marks,
+        );
+        assert!(!said.wait);
+        assert_eq!(said.output, json!({}));
+        // Nobody who could report.
+        assert!(!stop_with(0, false, Some(0)).wait);
+        // The cap: the 11th continue is ignored, so there is nothing to wait for.
+        assert!(!stop_with(0, true, Some(MAX_CONTINUATIONS)).wait);
+        assert!(!stop_with(0, true, Some(MAX_CONTINUATIONS + 3)).wait);
+        // A count agy did not send is not guessed.
+        assert!(!stop_with(0, true, None).wait);
+    }
+
+    #[test]
+    fn only_a_stop_waits_and_only_a_pre_invocation_ends_a_hold() {
+        let facts = Facts {
+            briefing: None,
+            unseen_newest: 0,
+            hold_armed: true,
+            others_can_report: true,
+            execution_num: Some(0),
+        };
+        let pre = decide(
+            HookEvent::PreInvocation,
+            CONVERSATION,
+            NOW,
+            facts,
+            &HookMarks::default(),
+        );
+        assert!(pre.end_hold && !pre.wait);
+        assert_eq!(pre.output, json!({}));
+        let stop = decide(
+            HookEvent::Stop,
+            CONVERSATION,
+            NOW,
+            facts,
+            &HookMarks::default(),
+        );
+        assert!(stop.wait && !stop.end_hold);
+        // No hold armed: nothing to end, so no write for the model call to wait on.
+        assert!(!pre_with_no_hold().end_hold);
+    }
+
+    fn pre_with_no_hold() -> Outcome {
+        decide(
+            HookEvent::PreInvocation,
+            CONVERSATION,
+            NOW,
+            Facts {
+                hold_armed: false,
+                ..facts(None, 0)
+            },
+            &HookMarks::default(),
+        )
+    }
+
+    #[test]
+    fn a_woken_waiter_continues_with_the_line_and_moves_the_cursor() {
+        let outcome = wake_answer(9).unwrap();
+        assert_eq!(
+            outcome.output,
+            json!({"decision": "continue", "reason": RELAY_NUDGE_LINE})
+        );
+        assert_eq!(outcome.write.nudged_id, Some(9));
+        assert!(!outcome.wait && !outcome.end_hold);
+        assert!(wake_answer(0).is_none(), "a wake for mail already read");
+    }
+
+    #[test]
+    fn the_stop_timeout_in_hooks_json_is_the_constant() {
+        let hooks: Value = serde_json::from_str(HOOKS_JSON).unwrap();
+        assert_eq!(hooks["banto"]["Stop"][0]["timeout"], STOP_TIMEOUT_SECS);
+        assert!(
+            hooks["banto"]["PreInvocation"][0].get("timeout").is_none(),
+            "a model call must not be given hours"
+        );
+    }
+
+    #[test]
+    fn stdin_is_read_by_its_two_fields_and_leniently() {
+        let stdin = parse_stdin(&json!({
+            "hookEventName": "PreInvocation",
+            "conversationId": CONVERSATION,
+            "rootConversationId": "someone-else",
+            "invocationNum": 3,
+        }));
+        assert_eq!(stdin.event, Some(HookEvent::PreInvocation));
+        assert_eq!(stdin.conversation_id.as_deref(), Some(CONVERSATION));
+        assert_eq!(stdin.execution_num, None);
+        let stdin = parse_stdin(
+            &json!({"hookEventName": "Stop", "conversationId": CONVERSATION, "executionNum": 4}),
+        );
+        assert_eq!(stdin.event, Some(HookEvent::Stop));
+        assert_eq!(stdin.execution_num, Some(4));
+        let stdin = parse_stdin(&json!({"hookEventName": "Stop", "executionNum": "4"}));
+        assert_eq!(stdin.execution_num, None);
+
+        for odd in [
+            json!({"hookEventName": "PreToolUse"}),
+            json!({"hookEventName": 7, "conversationId": 7}),
+            json!([]),
+            Value::Null,
+        ] {
+            let stdin = parse_stdin(&odd);
+            assert_eq!(stdin.event, None, "{odd}");
+            assert_eq!(stdin.conversation_id, None, "{odd}");
+        }
+    }
+
+    fn stdin_of(event: HookEvent, conversation: &str) -> HookStdin {
+        HookStdin {
+            event: Some(event),
+            conversation_id: Some(conversation.to_string()),
+            execution_num: Some(0),
+        }
+    }
+
+    fn pane() -> PaneEnv {
+        PaneEnv {
+            conversation: Some(CONVERSATION.to_string()),
+            launched_at_ms: Some(LAUNCHED),
+        }
+    }
+
+    #[test]
+    fn a_hook_answers_only_a_director_in_the_conversation_its_pane_opened() {
+        let stdin = stdin_of(HookEvent::Stop, CONVERSATION);
+        let director = Some(BrigadeRole::Director);
+        assert_eq!(applies(&stdin, director, &pane()), Some(HookEvent::Stop));
+        // A sub-agent, or a conversation the pane moved on to.
+        assert_eq!(
+            applies(&stdin_of(HookEvent::Stop, "another"), director, &pane()),
+            None
+        );
+        // A pane that said nothing, or not all of it.
+        assert_eq!(applies(&stdin, director, &PaneEnv::default()), None);
+        let no_launch = PaneEnv {
+            launched_at_ms: None,
+            ..pane()
+        };
+        assert_eq!(applies(&stdin, director, &no_launch), None);
+        let no_conversation = PaneEnv {
+            conversation: None,
+            ..pane()
+        };
+        assert_eq!(applies(&stdin, director, &no_conversation), None);
+        // Not a Director.
+        assert_eq!(applies(&stdin, None, &pane()), None);
+        for role in [
+            BrigadeRole::Worker,
+            BrigadeRole::Goinkyo,
+            BrigadeRole::Planner,
+        ] {
+            assert_eq!(applies(&stdin, Some(role), &pane()), None, "{role:?}");
+        }
+        // Stdin that did not say which conversation, or which event.
+        let no_id = HookStdin {
+            event: Some(HookEvent::Stop),
+            conversation_id: None,
+            execution_num: None,
+        };
+        assert_eq!(applies(&no_id, director, &pane()), None);
+        let no_event = HookStdin {
+            event: None,
+            conversation_id: Some(CONVERSATION.to_string()),
+            execution_num: None,
+        };
+        assert_eq!(applies(&no_event, director, &pane()), None);
+    }
+
+    #[test]
+    fn the_briefing_is_due_until_it_is_judged_in_this_launch() {
+        let mut marks = HookMarks::default();
+        assert!(briefing_due(&marks, LAUNCHED), "never judged");
+        marks.briefed_at_ms = Some(LAUNCHED - 1);
+        assert!(
+            briefing_due(&marks, LAUNCHED),
+            "judged by an earlier launch"
+        );
+        marks.briefed_at_ms = Some(LAUNCHED);
+        assert!(
+            !briefing_due(&marks, LAUNCHED),
+            "the same millisecond counts"
+        );
+        marks.briefed_at_ms = Some(LAUNCHED + 5);
+        assert!(!briefing_due(&marks, LAUNCHED));
+    }
+
+    #[test]
+    fn the_first_pre_invocation_says_the_briefing_as_a_system_message_and_records_it() {
+        let outcome = pre(Some("you are the director"), 0, &HookMarks::default());
+        assert_eq!(
+            outcome.output,
+            json!({"injectSteps": [{"systemMessage": {"systemMessage": "you are the director"}}]})
+        );
+        assert_eq!(
+            outcome.write,
+            MarkWrite {
+                briefing: Some(BriefingMark {
+                    conversation: CONVERSATION.to_string(),
+                    hash: fingerprint("you are the director"),
+                    at_ms: NOW,
+                }),
+                nudged_id: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_launch_that_was_judged_says_and_writes_nothing_without_unread_mail() {
+        // The shell gives no briefing once `briefing_due` is false.
+        let marks = briefed("b");
+        for _ in 0..3 {
+            let outcome = pre(None, 0, &marks);
+            assert_eq!(outcome.output, json!({}));
+            assert!(
+                outcome.write.is_empty(),
+                "nothing is written per model call"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_conversation_and_text_in_a_new_launch_only_move_the_time_on() {
+        let outcome = pre(
+            Some("you are the director"),
+            0,
+            &briefed("you are the director"),
+        );
+        assert_eq!(outcome.output, json!({}));
+        let briefing = outcome.write.briefing.unwrap();
+        assert_eq!(briefing.at_ms, NOW);
+        assert_eq!(briefing.hash, fingerprint("you are the director"));
+    }
+
+    #[test]
+    fn a_new_wording_in_a_new_launch_is_said_again() {
+        let outcome = pre(
+            Some("roster: worker-1, worker-2"),
+            0,
+            &briefed("roster: worker-1"),
+        );
+        assert_eq!(texts(&outcome.output), ["roster: worker-1, worker-2"]);
+        assert_eq!(
+            outcome.write.briefing.unwrap().hash,
+            fingerprint("roster: worker-1, worker-2")
+        );
+    }
+
+    #[test]
+    fn a_new_conversation_is_briefed_even_when_the_text_is_unchanged() {
+        let mut marks = briefed("you are the director");
+        marks.conversation = Some("an-earlier-conversation".to_string());
+        let outcome = pre(Some("you are the director"), 0, &marks);
+        assert_eq!(texts(&outcome.output), ["you are the director"]);
+        assert_eq!(
+            outcome.write.briefing.unwrap().conversation,
+            CONVERSATION,
+            "recorded against the conversation it was said into"
+        );
+    }
+
+    #[test]
+    fn mail_is_announced_once_per_bundle_and_never_by_its_text() {
+        let marks = briefed("b");
+        let outcome = pre(None, 5, &marks);
+        assert_eq!(texts(&outcome.output), [RELAY_NUDGE_LINE]);
+        assert!(!outcome.output.to_string().contains("message body"));
+        assert_eq!(
+            outcome.write,
+            MarkWrite {
+                briefing: None,
+                nudged_id: Some(5)
+            }
+        );
+        let announced = applied(&marks, &outcome.write);
+
+        // The model calls the invocation hook again in the same turn: quiet.
+        let again = pre(None, 5, &announced);
+        assert_eq!(again.output, json!({}));
+        assert!(again.write.is_empty());
+
+        // It reads the mail, then a new message arrives: a bundle of its own.
+        let later = pre(None, 8, &announced);
+        assert_eq!(texts(&later.output), [RELAY_NUDGE_LINE]);
+        assert_eq!(later.write.nudged_id, Some(8));
+    }
+
+    #[test]
+    fn a_mark_that_is_ahead_of_the_mail_never_says_the_line_again() {
+        // The cursor only moves forward: a message id at or below what was said
+        // for (the mail was read and the queue trimmed, say) is not a new bundle.
+        let mut marks = briefed("b");
+        marks.nudged_id = Some(9);
+        for newest in [0, 4, 9] {
+            let outcome = pre(None, newest, &marks);
+            assert_eq!(outcome.output, json!({}), "{newest}");
+            assert!(outcome.write.is_empty(), "{newest}");
+            assert_eq!(stop(newest, &marks).output, json!({}), "{newest}");
+        }
+    }
+
+    #[test]
+    fn the_briefing_and_the_line_go_in_together_in_one_write() {
+        let outcome = pre(Some("b"), 4, &HookMarks::default());
+        assert_eq!(texts(&outcome.output), ["b", RELAY_NUDGE_LINE]);
+        assert!(outcome.write.briefing.is_some());
+        assert_eq!(outcome.write.nudged_id, Some(4));
+    }
+
+    #[test]
+    fn stop_continues_once_per_bundle() {
+        let marks = briefed("b");
+        let outcome = stop(6, &marks);
+        assert_eq!(
+            outcome.output,
+            json!({"decision": "continue", "reason": RELAY_NUDGE_LINE})
+        );
+        assert_eq!(outcome.write.nudged_id, Some(6));
+        assert_eq!(outcome.write.briefing, None);
+
+        // The invocation the continuation starts must not say it twice, and the
+        // next Stop with the mail still unread lets the turn end: ignoring the
+        // line is for the wake of an idle member to answer, not a loop up to
+        // agy's limit.
+        let marks = applied(&marks, &outcome.write);
+        assert_eq!(pre(None, 6, &marks).output, json!({}));
+        let again = stop(6, &marks);
+        assert_eq!(again.output, json!({}));
+        assert!(again.write.is_empty());
+
+        // A newer message is a bundle of its own.
+        assert_eq!(stop(7, &marks).output["decision"], "continue");
+    }
+
+    #[test]
+    fn stop_allows_the_stop_when_nothing_is_unread() {
+        let outcome = stop(0, &HookMarks::default());
+        assert_eq!(outcome.output, json!({}));
+        assert!(outcome.write.is_empty());
+    }
+
+    #[test]
+    fn the_fingerprint_is_stable_and_tells_wordings_apart() {
+        assert_eq!(fingerprint(""), "cbf29ce484222325");
+        assert_eq!(fingerprint("a"), "af63dc4c8601ec8c");
+        assert_ne!(fingerprint("roster: a"), fingerprint("roster: b"));
+        assert_eq!(fingerprint("x").len(), 16);
+    }
+}

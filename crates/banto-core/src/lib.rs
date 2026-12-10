@@ -5,6 +5,10 @@
 //!
 //! Module map (see docs/REQUIREMENTS.md for the design):
 //! - [`model`]  shared domain types (pure data)
+//! - [`agy_hook`] what banto hands an agy brigade member (the pane's variables, the plugin's
+//!   files) and what its hooks answer (the processes are `banto`'s `agy_hook`)
+//! - [`agy_install`] what `banto agy install` / `uninstall` / `check` decide: the registration, whether
+//!   what is in agy's home is banto's, and what each command may do about it
 //! - [`agy_bind`] which agy conversation a pane started with no conversation made (the index and
 //!   presence files are read by `banto_io::agy_index` / `agy_presence`)
 //! - [`input`]  pure key/mouse/paste/resize event types (no terminal backend)
@@ -31,6 +35,8 @@
 //! - [`replay`] the record/replay event-stream format (`docs/DISCIPLINE.md` §8)
 
 pub mod agy_bind;
+pub mod agy_hook;
+pub mod agy_install;
 pub mod app;
 pub mod archiving;
 pub mod codex_model;

@@ -221,6 +221,7 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::StartupNotices { .. } => "StartupNotices",
         Event::CodexTrustChecked { .. } => "CodexTrustChecked",
         Event::CodexCatalogRead { .. } => "CodexCatalogRead",
+        Event::AgyInstallRead { .. } => "AgyInstallRead",
         Event::CodexMessageQueued { .. } => "CodexMessageQueued",
         Event::ClaudeWakeIssued { .. } => "ClaudeWakeIssued",
         Event::PreferenceSaveFailed { .. } => "PreferenceSaveFailed",
@@ -277,6 +278,7 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::StartupNotices { .. }
         | Event::CodexTrustChecked { .. }
         | Event::CodexCatalogRead { .. }
+        | Event::AgyInstallRead { .. }
         | Event::CodexMessageQueued { .. }
         | Event::ClaudeWakeIssued { .. }
         | Event::PreferenceSaveFailed { .. }
@@ -479,6 +481,7 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::StartupNotices { .. }
         | Event::CodexTrustChecked { .. }
         | Event::CodexCatalogRead { .. }
+        | Event::AgyInstallRead { .. }
         | Event::CodexMessageQueued { .. }
         | Event::ClaudeWakeIssued { .. }
         | Event::PreferenceSaveFailed { .. }
@@ -512,6 +515,7 @@ pub fn cmd_handle_key(cmd: &Cmd) -> Option<&SessionKey> {
         | Cmd::ListNewSessionDirs { .. }
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
+        | Cmd::ReadAgyInstall
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
         | Cmd::ForwardClipboardToHost { .. }
@@ -539,6 +543,7 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         | Cmd::ListNewSessionDirs { .. }
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
+        | Cmd::ReadAgyInstall
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
         | Cmd::ForwardClipboardToHost { .. }
@@ -606,6 +611,7 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
         | Cmd::ListNewSessionDirs { .. }
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
+        | Cmd::ReadAgyInstall
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
         | Cmd::ForwardClipboardToHost { .. }
@@ -710,6 +716,7 @@ fn store_line(intent: &StoreIntent, by: &'static str) -> Option<Line> {
             }
         }
         StoreIntent::IssueWake { .. }
+        | StoreIntent::EndHold { .. }
         | StoreIntent::SetPin { .. }
         | StoreIntent::Archive { .. }
         | StoreIntent::Unarchive { .. }

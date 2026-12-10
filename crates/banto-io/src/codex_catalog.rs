@@ -62,12 +62,9 @@ impl CodexCatalogSource for CodexCli {
 /// a bare name on `PATH`, and on Windows each `PATHEXT` extension in turn — a
 /// Codex installed by npm is `codex.cmd`, which a bare `Command::new("codex")`
 /// would not find (it only adds `.exe`). Nothing found returns the name
-/// unchanged, so the spawn fails with its own message.
-pub(crate) fn resolve_program(
-    name: &str,
-    path: Option<&OsStr>,
-    pathext: Option<&OsStr>,
-) -> PathBuf {
+/// unchanged, so the spawn fails with its own message. Not specific to Codex: the
+/// queue's `codex` and `banto agy`'s `agy` find their executables through it too.
+pub fn resolve_program(name: &str, path: Option<&OsStr>, pathext: Option<&OsStr>) -> PathBuf {
     let given = Path::new(name);
     if given.components().count() > 1 || given.is_absolute() {
         return given.to_path_buf();

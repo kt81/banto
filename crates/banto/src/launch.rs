@@ -227,7 +227,33 @@ pub(crate) enum AgentLaunch {
     /// so no prompt (agy makes no conversation until its first prompt, and the id
     /// is found afterwards, `banto_core::agy_bind`), and no model or effort,
     /// which a resume must not override.
-    Agy { conversation: Option<String> },
+    ///
+    /// A Brigade's Director adds the one thing banto can give agy per launch:
+    /// `--settings` with an allow rule for banto's MCP tools, and the
+    /// environment the installed MCP registration and hook read
+    /// ([`AgyDirector`]). Still no `-i`, and nothing is typed into the pane: a
+    /// prompt given at launch met a turn with no banto tool in it in the one
+    /// resumed conversation and the one new one that tried it, and a prompt typed
+    /// after the server had connected did not
+    /// (`docs/requirements/agy-data-sources-observed-2026-12-08.md`, "MCP servers
+    /// and when a first turn can use them"). That is one run each, and whether `-i` or the typing made
+    /// the difference for a resume was not separated from the conversation and a
+    /// retry after a 503, so this is the cautious choice and not a measured need.
+    Agy {
+        conversation: Option<String>,
+        /// `Some` only for a Director of a Brigade, filled by the shell once it
+        /// has the executable's path and the launch time.
+        director: Option<AgyDirector>,
+    },
+}
+
+/// What an agy Director is started with beyond a solo agy: the pane variables
+/// of [`banto_core::agy_hook::pane_env`]. Whether they can be made at all (an
+/// executable path that cannot be carried, a conversation with no usable id) is
+/// decided where they are built, so a value of this type is always whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgyDirector {
+    pub(crate) env: Vec<(String, String)>,
 }
 
 /// The two variables that make agy report its state in the output stream
@@ -578,9 +604,10 @@ impl AgentLaunch {
     /// not observed. Neither name is in `banto_io::pty::STRIPPED_CHILD_ENV_VARS`.
     pub(crate) fn env(&self) -> Vec<(String, String)> {
         match self {
-            AgentLaunch::Agy { .. } => AGY_OSC_ENV
+            AgentLaunch::Agy { director, .. } => AGY_OSC_ENV
                 .iter()
                 .map(|(name, value)| (name.to_string(), value.to_string()))
+                .chain(director.iter().flat_map(|director| director.env.clone()))
                 .collect(),
             AgentLaunch::Claude { .. } | AgentLaunch::Codex { .. } => Vec::new(),
         }
@@ -622,8 +649,9 @@ impl AgentLaunch {
     /// "Member" is read from the banto channel (`mcp_config`), which the shell
     /// writes for a member and for nothing else.
     ///
-    /// agy's is the binary, `--conversation` and the id, in that order and
-    /// nothing else ([`AgentLaunch::Agy`]).
+    /// agy's is the binary, then a Director's `--settings` and its one argument,
+    /// then `--conversation` and the id, and nothing else ([`AgentLaunch::Agy`]).
+    /// `--settings` comes first because that is the order it was measured in.
     pub(crate) fn argv(&self, binary: &str) -> Vec<String> {
         let mut argv = vec![binary.to_string()];
         match self {
@@ -768,7 +796,14 @@ impl AgentLaunch {
                     argv.push(prompt.clone());
                 }
             }
-            AgentLaunch::Agy { conversation } => {
+            AgentLaunch::Agy {
+                conversation,
+                director,
+            } => {
+                if director.is_some() {
+                    argv.push("--settings".to_string());
+                    argv.push(banto_core::agy_hook::allow_settings());
+                }
                 if let Some(conversation) = conversation {
                     argv.push("--conversation".to_string());
                     argv.push(conversation.clone());
@@ -2319,6 +2354,7 @@ mod tests {
     fn an_agy_resume_is_the_binary_and_the_conversation_and_nothing_else() {
         let launch = AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
+            director: None,
         };
         assert_eq!(
             launch.argv("agy"),
@@ -2327,11 +2363,48 @@ mod tests {
     }
 
     #[test]
+    fn an_agy_director_adds_the_allow_rule_and_its_variables_and_still_no_prompt() {
+        let director = AgyDirector {
+            env: vec![(
+                "BANTO_AGY_MCP".to_string(),
+                "\"C:\\b.exe\" _agy_mcp".to_string(),
+            )],
+        };
+        let launch = AgentLaunch::Agy {
+            conversation: Some("conv-1".to_string()),
+            director: Some(director),
+        };
+        assert_eq!(
+            launch.argv("agy"),
+            [
+                "agy",
+                "--settings",
+                r#"{"permissions":{"allow":["mcp(banto/*)"]}}"#,
+                "--conversation",
+                "conv-1",
+            ]
+            .map(str::to_string)
+        );
+        let argv = launch.argv("agy");
+        assert!(!argv.iter().any(|arg| arg == "-i"), "{argv:?}");
+        let env = launch.env();
+        assert!(env.contains(&("AGY_CLI_OSC7501".to_string(), "on".to_string())));
+        assert!(env.contains(&(
+            "BANTO_AGY_MCP".to_string(),
+            "\"C:\\b.exe\" _agy_mcp".to_string()
+        )));
+    }
+
+    #[test]
     fn a_new_agy_conversation_is_the_bare_binary_with_the_same_environment() {
-        let new = AgentLaunch::Agy { conversation: None };
+        let new = AgentLaunch::Agy {
+            conversation: None,
+            director: None,
+        };
         assert_eq!(new.argv("agy"), ["agy"].map(str::to_string));
         let resume = AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
+            director: None,
         };
         assert_eq!(new.env(), resume.env());
         assert!(!new.env().is_empty());
@@ -2341,6 +2414,7 @@ mod tests {
     fn only_an_agy_launch_asks_for_osc_7501_and_neither_name_is_stripped() {
         let env = AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
+            director: None,
         }
         .env();
         assert_eq!(

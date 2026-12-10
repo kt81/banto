@@ -365,8 +365,9 @@ These bounds apply to log rows and retained associations, not necessarily the
 number or cost of candidate-session queries.
 agy (Windows only; added on 2026-12-09 by reading the code, not by repeating the
 sweep; measurements in "agy data sources", `docs/REQUIREMENTS.md`) reads two things
-under `~/.gemini/antigravity-cli`, and neither read may write there, since the
-directory has no exception to name. *The conversation index*
+under `~/.gemini/antigravity-cli`, and neither read may write there (the
+exception below belongs to two commands an operator runs by hand, not to these
+reads). *The conversation index*
 (`conversation_summaries.db`) is opened through `banto_io::sqlite_ro`, as Codex's
 databases are, with one difference: `open_read_only_never_creating_shm` looks for
 `-wal` and `-shm` and, finding a `-wal` with no `-shm`, does not open at all (a
@@ -380,6 +381,30 @@ opened with full sharing (read, write, delete) and one byte is read; a held byte
 lock makes that read fail, which is the answer "open". No lock is taken: a lock held
 by a reader at agy's launch changes what agy does (it skips its own), so taking one
 is not an option. Neither read, nor any of the above, writes to `~/.gemini`.
+The one exception to "an agent's home is read-only" (invariant 1 in `AGENTS.md`;
+added on 2026-12-10): `banto agy install` and `banto agy uninstall`, which the
+operator runs by hand, write inside `~/.gemini`, through `banto_io::agy_install`.
+No other banto process does (the agy that banto starts writes there as it always
+does): not the UI, `_mcp`, `_hook`, `_agy_hook`, `_agy_mcp`,
+`banto agy check`, `list`, `archive` or `unarchive` (`check` and the Brigade's
+own question whether agy is set up only read: `read_facts`). What banto itself
+writes or removes is `config/plugins/banto/` (`install` writes `hooks.json` and
+`scripts/hook.cmd`, then `plugin.json` through a temporary file renamed into
+place, so that a stop halfway leaves a directory without the manifest that says
+it is banto's; `uninstall` removes the directory, and `config/plugins/` after it
+if that left it empty) and, on `uninstall`, the two directories agy makes for
+banto's names, `antigravity-cli/mcp/banto/` and `antigravity-cli/plugin_data/banto`.
+It never writes `config/mcp_config.json`, which the Antigravity IDE shares and
+agy formats itself: the entry is added and removed by running `agy mcp add banto
+...` and `agy mcp remove banto`, and `uninstall` leaves the file as agy leaves
+it, `{"mcpServers": {}}`. Before its first change each command reads what is
+there and stops, changing nothing, when an entry called `banto` is not the one
+banto registers, when `plugins/banto/` does not carry banto's manifest mark, or
+when a file banto would write inside it is a link or is not the kind it should be (a
+directory where a file belongs, or a file where a directory does). The parent directories agy
+made (`antigravity-cli/mcp`, `plugin_data`) are left. Tests run it against a
+synthetic home and a fake `agy` behind `banto_io::agy_install::AgyRunner`, and the
+real `agy` only when the operator does.
 File writes: banto's own sqlite DB (`banto archive` and `banto unarchive` write the
 archive marks to it in one transaction, with no instance lock; added on 2026-12-02
 by reading the code), per-member `--mcp-config` files, diagnostic logs

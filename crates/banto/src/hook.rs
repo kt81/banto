@@ -44,13 +44,16 @@
 //! A config that breaks after the UI started therefore costs a hook run every
 //! setting in the file, its `[brigade]` templates included, not only the bad key.
 //!
-//! Where the config file, the database and the data directory are comes from the
-//! banto that launched the agent, through the environment
+//! Where the config file, the database, the data directory and the agents' homes
+//! are comes from the banto that launched the agent, through the environment
 //! (`BANTO_PARENT_CONFIG`, `BANTO_PARENT_NO_CONFIG`, `BANTO_PARENT_DB`,
-//! `BANTO_PARENT_DATA_DIR`) for the same reason identity does: the command line
-//! can carry nothing. Without them (an older banto launched this agent) the hook
-//! resolves them for itself, as it always did. The data directory is read for one
-//! thing: a Goinkyo's or a Planner's briefing names its request file in it.
+//! `BANTO_PARENT_DATA_DIR`, `BANTO_PARENT_CLAUDE_HOME`, `BANTO_PARENT_CODEX_HOME`,
+//! `BANTO_PARENT_GEMINI_HOME`) for the same reason identity does: the command
+//! line can carry nothing. Without them (an older banto launched this agent) the
+//! hook resolves them for itself, as it always did. The data directory is read for
+//! one thing: a Goinkyo's or a Planner's briefing names its request file in it.
+//! The homes are not read for anything; they are there so that the database is
+//! checked against the same homes as the UI's.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -67,16 +70,16 @@ use banto_io::store::Store;
 /// Member identity as read from the environment. Every field is optional
 /// because the whole point of this module is to degrade to "no briefing"
 /// rather than fail when any of it is missing or unparsable.
-struct HookIdentity {
-    brigade_id: Option<BrigadeId>,
-    token: Option<String>,
-    role: Option<BrigadeRole>,
+pub(crate) struct HookIdentity {
+    pub(crate) brigade_id: Option<BrigadeId>,
+    pub(crate) token: Option<String>,
+    pub(crate) role: Option<BrigadeRole>,
 }
 
 /// Reads [`HookIdentity`] via an injected getter (`std::env::var(key).ok()`
 /// in production) so tests can supply synthetic environments without
 /// mutating the real process environment.
-fn read_identity(get: impl Fn(&str) -> Option<String>) -> HookIdentity {
+pub(crate) fn read_identity(get: impl Fn(&str) -> Option<String>) -> HookIdentity {
     HookIdentity {
         brigade_id: get("BANTO_BRIGADE").and_then(|value| value.parse().ok()),
         token: get("BANTO_MEMBER"),
@@ -148,7 +151,7 @@ fn build_briefing(
 /// the other commands (it stops on a config file that does not parse). `None`
 /// for the store on any failure (unresolvable path, unopenable file): never an
 /// error the hook has to propagate.
-fn load_leniently() -> (Config, Option<Store>, Option<DataDir>) {
+pub(crate) fn load_leniently() -> (Config, Option<Store>, Option<DataDir>) {
     let mut inputs = crate::startup::Inputs {
         env: crate::startup::Env::from_process(),
         cwd: std::env::current_dir().ok(),

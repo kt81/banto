@@ -128,6 +128,7 @@ fn observed(state: &EmporiumState, relay: Vec<RelayObservation>) -> Vec<RelayObs
                 is_idle_this_tick: Some(true),
                 agent: None,
                 briefed_since_launch: None,
+                waiter_armed: false,
             })
         })
         .filter(|default| !relay.iter().any(|given| given.key == default.key))
@@ -4756,6 +4757,7 @@ fn a_recent_relay_wake_counts_the_pane() {
         is_idle_this_tick: Some(true),
         agent: None,
         briefed_since_launch: None,
+        waiter_armed: false,
     };
     let tick_with_mail = |state: &mut EmporiumState, app: &mut App, when: Instant| {
         send(
@@ -5094,6 +5096,7 @@ fn mail_for(brigade: BrigadeId, token: &str, member: &SessionKey) -> RelayObserv
         is_idle_this_tick: Some(true),
         agent: None,
         briefed_since_launch: None,
+        waiter_armed: false,
     }
 }
 
@@ -8049,6 +8052,7 @@ fn observed_as(
         is_idle_this_tick: Some(true),
         agent,
         briefed_since_launch: None,
+        waiter_armed: false,
     }
 }
 
@@ -9789,6 +9793,7 @@ fn a_marked_directors_row_does_not_change_what_the_relay_decides() {
             is_idle_this_tick: Some(true),
             agent: None,
             briefed_since_launch: None,
+            waiter_armed: false,
         };
         let idle = [(&director, Idle), (&worker, Idle)];
         let mut written = Vec::new();
@@ -10272,6 +10277,7 @@ fn a_goinkyos_glance_line_does_not_outlive_its_consultation() {
         is_idle_this_tick: Some(true),
         agent: None,
         briefed_since_launch: None,
+        waiter_armed: false,
     };
     let at = t0();
     let brigades = listed(&state);
@@ -11055,6 +11061,7 @@ fn the_relay_types_nothing_into_a_pane_of_a_brigade_being_closed() {
             is_idle_this_tick: Some(true),
             agent: None,
             briefed_since_launch: None,
+            waiter_armed: false,
         };
         let idle = [(&director, Idle), (&worker, Idle)];
         let mut written = Vec::new();
@@ -11223,8 +11230,9 @@ fn last_issued_claude_wake_keeps_mail_pending_and_quiet_until_receipt() {
     let observed = TickObservations {
         unread: HashMap::from([(director.clone(), member.clone())]),
         directors: HashSet::new(),
+        ..Default::default()
     };
-    assert!(state.mail_pending(&director, true, &observed));
+    assert!(state.mail_pending(&app, &director, true, &observed));
     let idle = [(&director, Idle), (&worker, Idle)];
     for secs in 1..=8 {
         let mut pending = mail_for(1, DIRECTOR_TOKEN, &director);
@@ -11237,13 +11245,13 @@ fn last_issued_claude_wake_keeps_mail_pending_and_quiet_until_receipt() {
             issued_at + secs * SECOND,
         );
         assert!(!rang(&cmds), "pending at +{secs}s");
-        assert!(state.mail_pending(&director, true, &observed));
+        assert!(state.mail_pending(&app, &director, true, &observed));
     }
     let receipt_at = issued_at + 9 * SECOND;
     let receipt = mail_for(1, DIRECTOR_TOKEN, &director);
     sample_with_relay(&mut state, &mut app, &idle, vec![receipt], receipt_at);
     assert!(matches!(state.member_wakes[&member].phase, WakePhase::Free));
-    assert!(!state.mail_pending(&director, true, &observed));
+    assert!(!state.mail_pending(&app, &director, true, &observed));
 }
 
 #[test]
@@ -12358,5 +12366,1002 @@ fn the_causes_of_a_session_in_no_brigade_read_as_one_line_of_ids_and_counts() {
             "pane_quiet_focused pane=solo",
             "off_stage_pane_bell pane=solo others=2",
         ]
+    );
+}
+
+// --- an agy Director whose turn ended on unread mail --------------------------
+
+/// What the relay observes for the Director of brigade 1 when `agent` hosts it:
+/// `newest` is the newest message id waiting unread, `None` for no mail.
+fn director_observation(
+    director: &SessionKey,
+    agent: AgentKind,
+    newest: Option<i64>,
+) -> RelayObservation {
+    RelayObservation {
+        unseen_batch: UnseenBatch {
+            cursor: 0,
+            newest: newest.unwrap_or(0),
+        },
+        live: None,
+        glance: None,
+        brigade_id: 1,
+        token: DIRECTOR_TOKEN.to_string(),
+        key: director.clone(),
+        wake_pending: false,
+        has_unseen: newest.is_some(),
+        is_idle_this_tick: None,
+        agent: Some(agent),
+        briefed_since_launch: None,
+        waiter_armed: false,
+    }
+}
+
+/// One second of the shell's work for a brigade whose relay is `relay`: the
+/// samples of the panes banto samples, then the tick carrying the Director's
+/// observation.
+fn agy_step(
+    state: &mut EmporiumState,
+    app: &mut App,
+    relay: RelayMode,
+    samples: &[(&SessionKey, Quiescence)],
+    observation: RelayObservation,
+    at: Instant,
+) -> Vec<Cmd> {
+    let config = BrigadeConfig {
+        relay,
+        ..BrigadeConfig::default()
+    };
+    let samples = samples
+        .iter()
+        .map(|(key, q)| ((*key).clone(), *q))
+        .collect::<Vec<_>>();
+    let mut cmds = update(
+        state,
+        app,
+        &config,
+        Event::QuiescenceSampled { samples },
+        at,
+    );
+    let brigades = listed(state);
+    let relay = observed(state, vec![observation]);
+    cmds.extend(update(
+        state,
+        app,
+        &config,
+        Event::Tick { relay, brigades },
+        at,
+    ));
+    cmds
+}
+
+/// `key`'s pane writes one OSC 7501 state report.
+fn report_state(
+    state: &mut EmporiumState,
+    app: &mut App,
+    key: &SessionKey,
+    word: &str,
+    at: Instant,
+) -> Vec<Cmd> {
+    send(
+        state,
+        app,
+        Event::PtyOutput {
+            key: key.clone(),
+            chunk: format!("\x1b]7501;state={word}:app=agy\x07").into_bytes(),
+        },
+        at,
+    )
+}
+
+fn waits_on_director(director: &SessionKey) -> Vec<BellCause> {
+    vec![BellCause::StagedPaneWait {
+        pane: director.clone(),
+        others: 0,
+    }]
+}
+
+#[test]
+fn an_agy_director_that_ended_a_turn_on_unread_mail_waits_and_rings_once() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, None),
+        at,
+    );
+    report_state(&mut state, &mut app, &director, "done", at);
+    assert_eq!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Alive),
+        "no mail: an idle Director is just idle"
+    );
+
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, Some(7)),
+        at + SECOND,
+    );
+    assert_eq!(bell_causes(&cmds), waits_on_director(&director), "{cmds:?}");
+    assert_eq!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Waiting)
+    );
+    assert!(state.attention_panes().contains(&director));
+
+    // Still the same bundle, tick after tick: marked, silent.
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, Some(7)),
+        at + 5 * SECOND,
+    );
+    assert!(!rang(&cmds), "{cmds:?}");
+    assert!(state.attention_panes().contains(&director));
+}
+
+#[test]
+fn a_turn_starting_ends_the_notice_and_the_same_bundle_does_not_ring_when_it_ends_again() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    let mail = || director_observation(&director, AgentKind::Agy, Some(7));
+    agy_step(&mut state, &mut app, manual, &[], mail(), at);
+    report_state(&mut state, &mut app, &director, "done", at);
+    agy_step(&mut state, &mut app, manual, &[], mail(), at + SECOND);
+
+    // The operator typed a line; the Director's turn starts before it has read.
+    report_state(&mut state, &mut app, &director, "working", at + 5 * SECOND);
+    assert_eq!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Busy)
+    );
+    assert!(
+        !state.attention_panes().contains(&director),
+        "the notice is gone with the turn's start"
+    );
+
+    // It ends having read nothing (the tick still sees the same unread mail).
+    agy_step(&mut state, &mut app, manual, &[], mail(), at + 6 * SECOND);
+    let cmds = report_state(&mut state, &mut app, &director, "done", at + 10 * SECOND);
+    assert!(!rang(&cmds), "{cmds:?}");
+    // The mail fact is the tick's; the turn that just ended may have read it, so the
+    // notice waits for the next tick to say it is still unread.
+    assert_ne!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Waiting)
+    );
+    let cmds = agy_step(&mut state, &mut app, manual, &[], mail(), at + 11 * SECOND);
+    assert!(!rang(&cmds), "{cmds:?}");
+    assert_eq!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Waiting),
+        "still owed a line, though it does not ring again"
+    );
+    assert!(state.attention_panes().contains(&director));
+}
+
+#[test]
+fn newer_mail_under_a_standing_notice_rings_again() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, Some(7)),
+        at,
+    );
+    report_state(&mut state, &mut app, &director, "done", at);
+    agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, Some(7)),
+        at + SECOND,
+    );
+
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, Some(9)),
+        at + 10 * SECOND,
+    );
+    assert_eq!(bell_causes(&cmds), waits_on_director(&director), "{cmds:?}");
+
+    // Read: the Director's turn, then nothing unread.
+    report_state(&mut state, &mut app, &director, "working", at + 12 * SECOND);
+    agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, None),
+        at + 13 * SECOND,
+    );
+    report_state(&mut state, &mut app, &director, "done", at + 14 * SECOND);
+    assert_eq!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Alive)
+    );
+    assert!(!state.attention_panes().contains(&director));
+}
+
+#[test]
+fn an_agy_director_that_is_still_working_does_not_ring_for_mail() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &director, "working", at);
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        RelayMode::Manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, Some(7)),
+        at + SECOND,
+    );
+    assert!(!rang(&cmds), "{cmds:?}");
+    assert_eq!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Busy)
+    );
+    assert!(!state.attention_panes().contains(&director));
+}
+
+#[test]
+fn a_director_of_another_product_with_unread_mail_is_left_to_the_relay() {
+    for (agent, report) in [
+        (AgentKind::ClaudeCode, None),
+        (AgentKind::Codex, Some("done")),
+    ] {
+        let (mut state, mut app, director, _worker, at) = quiet_fixture();
+        if let Some(word) = report {
+            report_state(&mut state, &mut app, &director, word, at);
+        }
+        let cmds = agy_step(
+            &mut state,
+            &mut app,
+            RelayMode::Manual,
+            &[(&director, Idle)],
+            director_observation(&director, agent, Some(7)),
+            at + SECOND,
+        );
+        assert!(!rang(&cmds), "{agent:?}: {cmds:?}");
+        assert_eq!(
+            state.pane_word(&app, &director),
+            Some(crate::model::Activity::Alive),
+            "{agent:?}"
+        );
+        assert!(state.attention_panes().is_empty(), "{agent:?}");
+    }
+}
+
+#[test]
+fn the_quit_question_does_not_count_the_notice() {
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &director, "done", at);
+    agy_step(
+        &mut state,
+        &mut app,
+        RelayMode::Manual,
+        &[(&worker, Idle)],
+        director_observation(&director, AgentKind::Agy, Some(7)),
+        at,
+    );
+    assert_eq!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Waiting)
+    );
+    press(&mut state, &mut app, KeyCode::Esc, at + SECOND);
+    assert!(
+        app.should_quit(),
+        "the mail is in the store: one key quits, {:?}",
+        state.displayed_status()
+    );
+}
+
+/// The brigade has worked — the Worker busy at `at`, idle from a second later —
+/// and every reading after is idle, with the agy Director's report `done` and
+/// `mail` waiting for it. Returns the bells rung over `span` of that.
+fn quiet_run(mail: Option<i64>, span: Duration) -> Vec<BellCause> {
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    let observation = || director_observation(&director, AgentKind::Agy, mail);
+    agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[(&worker, NotIdle)],
+        observation(),
+        at,
+    );
+    // The report that ends the Director's turn is what puts the notice up.
+    let mut causes = bell_causes(&report_state(&mut state, &mut app, &director, "done", at));
+    let mut second = Duration::from_secs(1);
+    while second <= span {
+        causes.extend(bell_causes(&agy_step(
+            &mut state,
+            &mut app,
+            manual,
+            &[(&worker, Idle)],
+            observation(),
+            at + second,
+        )));
+        second += SECOND;
+    }
+    causes
+}
+
+#[test]
+fn an_agy_director_with_no_mail_leaves_the_quiet_bell_as_it_was() {
+    let (_, _, director, _, _) = quiet_fixture();
+    assert_eq!(
+        quiet_run(None, BRIGADE_QUIET_SETTLE + 10 * SECOND),
+        vec![BellCause::QuietRecorded {
+            brigade: 1,
+            director
+        }]
+    );
+}
+
+#[test]
+fn the_quiet_bell_stays_silent_while_the_notice_stands() {
+    let (_, _, director, _, _) = quiet_fixture();
+    assert_eq!(
+        quiet_run(Some(7), BRIGADE_QUIET_SETTLE + 30 * SECOND),
+        waits_on_director(&director),
+        "the notice's one ring, and no quiet ring after it"
+    );
+}
+
+// --- an agy Director whose Stop hook is held open for mail --------------------
+
+/// [`director_observation`] with the hold armed, as the shell reads it from the
+/// store.
+fn held_observation(director: &SessionKey, newest: Option<i64>) -> RelayObservation {
+    RelayObservation {
+        waiter_armed: true,
+        ..director_observation(director, AgentKind::Agy, newest)
+    }
+}
+
+fn end_holds(cmds: &[Cmd]) -> Vec<BrigadeId> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::Store(StoreIntent::EndHold { brigade_id, token }) if token == DIRECTOR_TOKEN => {
+                Some(*brigade_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn issues_wake_for_the_director(cmds: &[Cmd]) -> bool {
+    cmds.iter().any(|cmd| {
+        matches!(cmd, Cmd::Store(StoreIntent::IssueWake { brigade_id: 1, token })
+            if token == DIRECTOR_TOKEN)
+    })
+}
+
+#[test]
+fn a_working_agy_director_reads_idle_only_while_its_hook_is_held() {
+    use crate::model::Activity::{Alive, Busy};
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &director, "working", at);
+
+    // Working alone: working.
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[],
+        director_observation(&director, AgentKind::Agy, None),
+        at,
+    );
+    assert_eq!(state.pane_word(&app, &director), Some(Busy));
+    assert!(!state.agy_director_waits(&app, &director));
+    assert_eq!(state.quiescence_of(&app, &director), NotIdle);
+
+    // Working and the hold armed: idle, and the one place that says so is the
+    // quiescence the quit question and the bell read.
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[],
+        held_observation(&director, None),
+        at + SECOND,
+    );
+    assert!(state.agy_director_waits(&app, &director));
+    assert_eq!(state.quiescence_of(&app, &director), Idle);
+    assert_eq!(state.pane_word(&app, &director), Some(Alive));
+
+    // The mark gone (answered, ended): working again.
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[],
+        director_observation(&director, AgentKind::Agy, None),
+        at + 2 * SECOND,
+    );
+    assert_eq!(state.pane_word(&app, &director), Some(Busy));
+}
+
+#[test]
+fn only_an_agy_directors_hold_counts() {
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    // A Claude Director with the flag set (the shell never sets it) is not held.
+    report_state(&mut state, &mut app, &director, "working", at);
+    let claude = RelayObservation {
+        waiter_armed: true,
+        ..director_observation(&director, AgentKind::ClaudeCode, None)
+    };
+    agy_step(&mut state, &mut app, RelayMode::Auto, &[], claude, at);
+    assert!(!state.agy_director_waits(&app, &director));
+    // Nor is a Worker's pane.
+    assert!(!state.agy_director_waits(&app, &worker));
+}
+
+#[test]
+fn the_relay_wakes_a_held_agy_director_with_mail_and_nothing_else() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &director, "working", at);
+    let woke = |state: &mut EmporiumState,
+                app: &mut App,
+                observation: &dyn Fn() -> RelayObservation,
+                from: u32| {
+        (from..from + 4).any(|second| {
+            issues_wake_for_the_director(&agy_step(
+                state,
+                app,
+                auto,
+                &[],
+                observation(),
+                at + Duration::from_secs(u64::from(second)),
+            ))
+        })
+    };
+
+    // Not armed: the relay does not touch an agy pane, whatever the mail.
+    assert!(!woke(
+        &mut state,
+        &mut app,
+        &|| director_observation(&director, AgentKind::Agy, Some(7)),
+        1
+    ));
+    // Armed but no mail: nothing to wake it for.
+    assert!(!woke(
+        &mut state,
+        &mut app,
+        &|| held_observation(&director, None),
+        10
+    ));
+    // Armed, working, mail: a wake, as for any idle member.
+    assert!(woke(
+        &mut state,
+        &mut app,
+        &|| held_observation(&director, Some(7)),
+        20
+    ));
+}
+
+#[test]
+fn an_armed_hold_under_a_report_that_is_not_working_is_not_woken_and_is_ended() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &director, "done", at);
+    let mut woken = false;
+    let mut ended = false;
+    for second in 0..4 {
+        let cmds = agy_step(
+            &mut state,
+            &mut app,
+            auto,
+            &[],
+            held_observation(&director, Some(7)),
+            at + Duration::from_secs(second),
+        );
+        woken |= issues_wake_for_the_director(&cmds);
+        ended |= end_holds(&cmds) == [1];
+    }
+    assert!(!woken);
+    assert!(ended, "nobody waits on the hook any more: the mark goes");
+    // And with it gone the turn that ended on unread mail is the notice's.
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[],
+        director_observation(&director, AgentKind::Agy, Some(7)),
+        at + 5 * SECOND,
+    );
+    assert_eq!(
+        state.pane_word(&app, &director),
+        Some(crate::model::Activity::Waiting)
+    );
+}
+
+#[test]
+fn a_hold_ends_when_the_relay_is_manual_or_the_brigade_is_closing() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &director, "working", at);
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        &[],
+        held_observation(&director, None),
+        at,
+    );
+    assert_eq!(end_holds(&cmds), Vec::<BrigadeId>::new(), "{cmds:?}");
+
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        RelayMode::Manual,
+        &[],
+        held_observation(&director, None),
+        at + SECOND,
+    );
+    assert_eq!(end_holds(&cmds), [1], "{cmds:?}");
+
+    state.closing.insert(1, at.into());
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        &[],
+        held_observation(&director, None),
+        at + 2 * SECOND,
+    );
+    assert_eq!(end_holds(&cmds), [1], "{cmds:?}");
+}
+
+#[test]
+fn a_hold_ends_when_the_other_members_have_been_quiet_for_the_settle() {
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &director, "working", at);
+    // The Worker works, then idles; the Director's hook is held throughout.
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[(&worker, NotIdle)],
+        held_observation(&director, None),
+        at,
+    );
+    let mut ended_at = None;
+    for second in 1..=(BRIGADE_QUIET_SETTLE.as_secs() + 3) {
+        let cmds = agy_step(
+            &mut state,
+            &mut app,
+            auto,
+            &[(&worker, Idle)],
+            held_observation(&director, None),
+            at + Duration::from_secs(second),
+        );
+        if end_holds(&cmds) == [1] && ended_at.is_none() {
+            ended_at = Some(second);
+        }
+    }
+    let ended_at = ended_at.expect("the brigade went quiet, so the hold ends");
+    assert!(
+        ended_at > BRIGADE_QUIET_SETTLE.as_secs() - 1,
+        "not before the settle: {ended_at}"
+    );
+}
+
+#[test]
+fn a_hold_does_not_end_while_a_member_still_works_or_mail_is_on_its_way() {
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &director, "working", at);
+    for second in 0..(BRIGADE_QUIET_SETTLE.as_secs() + 3) {
+        let cmds = agy_step(
+            &mut state,
+            &mut app,
+            auto,
+            &[(&worker, NotIdle)],
+            held_observation(&director, None),
+            at + Duration::from_secs(second),
+        );
+        assert!(end_holds(&cmds).is_empty(), "{second}: {cmds:?}");
+    }
+    // Unread mail the relay still means to deliver: not quiet either.
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &director, "working", at);
+    for second in 0..(BRIGADE_QUIET_SETTLE.as_secs() + 3) {
+        let cmds = agy_step(
+            &mut state,
+            &mut app,
+            auto,
+            &[(&worker, Idle)],
+            held_observation(&director, Some(7)),
+            at + Duration::from_secs(second),
+        );
+        assert!(end_holds(&cmds).is_empty(), "{second}: {cmds:?}");
+    }
+}
+
+#[test]
+fn the_operators_enter_into_a_held_pane_ends_the_hold_and_no_other_key_does() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &director, "working", at);
+    state.focus = Focus::Pane;
+
+    // Not held yet: Enter is only a key.
+    let cmds = press(&mut state, &mut app, KeyCode::Enter, at);
+    assert!(end_holds(&cmds).is_empty(), "{cmds:?}");
+
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[],
+        held_observation(&director, None),
+        at + SECOND,
+    );
+    assert!(state.agy_director_waits(&app, &director));
+    let typed = press(&mut state, &mut app, KeyCode::Char('a'), at + SECOND);
+    assert!(end_holds(&typed).is_empty(), "{typed:?}");
+    let newline = press_with(
+        &mut state,
+        &mut app,
+        KeyCode::Enter,
+        Modifiers::SHIFT,
+        at + SECOND,
+    );
+    assert!(
+        end_holds(&newline).is_empty(),
+        "Shift+Enter is a new line: {newline:?}"
+    );
+    let sent = press(&mut state, &mut app, KeyCode::Enter, at + SECOND);
+    assert_eq!(end_holds(&sent), [1], "{sent:?}");
+    assert!(
+        matches!(sent[0], Cmd::WritePty { .. }),
+        "the key still reaches the pane first: {sent:?}"
+    );
+}
+
+#[test]
+fn an_agy_directors_pane_ending_ends_its_hold_and_a_worker_s_does_not() {
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &director, "working", at);
+    agy_step(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        &[],
+        held_observation(&director, None),
+        at,
+    );
+    let exited = |key: &SessionKey| Event::PtyExited {
+        key: key.clone(),
+        reason: Some(PtyExitReason::Code(0)),
+    };
+    let cmds = send(&mut state, &mut app, exited(&worker), at + SECOND);
+    assert!(end_holds(&cmds).is_empty(), "{cmds:?}");
+    let cmds = send(&mut state, &mut app, exited(&director), at + 2 * SECOND);
+    assert_eq!(end_holds(&cmds), [1], "{cmds:?}");
+}
+
+// --- the notice's edges: rows, the relay's modes, closing, a turn that read everything ----
+
+#[test]
+fn a_notice_nothing_displays_has_not_rung_and_rings_when_its_row_arrives() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    let mail = || director_observation(&director, AgentKind::Agy, Some(7));
+    // Off stage, and no row in the list yet: nobody can be told.
+    state.stage = Stage::Empty;
+    agy_step(&mut state, &mut app, manual, &[], mail(), at);
+    report_state(&mut state, &mut app, &director, "done", at + SECOND);
+    let cmds = agy_step(&mut state, &mut app, manual, &[], mail(), at + 2 * SECOND);
+    assert!(!rang(&cmds), "{cmds:?}");
+    assert!(!state.attention_panes().contains(&director));
+
+    // The row comes with the list: the bundle was never announced, so it rings.
+    let rows = vec![agy_row("dir")];
+    app.set_viewport_height(20);
+    assert_eq!(reload(&mut state, &mut app, rows, at + 3 * SECOND), 1);
+    // And only once.
+    let cmds = agy_step(&mut state, &mut app, manual, &[], mail(), at + 4 * SECOND);
+    assert!(!rang(&cmds), "{cmds:?}");
+}
+
+#[test]
+fn a_notice_that_rang_through_the_list_does_not_ring_again_on_a_tile() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    let mail = || director_observation(&director, AgentKind::Agy, Some(7));
+    state.stage = Stage::Empty;
+    app.set_viewport_height(20);
+    app.replace_rows(vec![agy_row("dir")]);
+    agy_step(&mut state, &mut app, manual, &[], mail(), at);
+    let rung = bell_causes(&report_state(
+        &mut state,
+        &mut app,
+        &director,
+        "done",
+        at + SECOND,
+    ))
+    .len()
+        + bell_causes(&agy_step(
+            &mut state,
+            &mut app,
+            manual,
+            &[],
+            mail(),
+            at + 2 * SECOND,
+        ))
+        .len();
+    assert_eq!(rung, 1, "through the row, once");
+    stage(&mut state, 1, &director, &[]);
+    let cmds = agy_step(&mut state, &mut app, manual, &[], mail(), at + 5 * SECOND);
+    assert!(!rang(&cmds), "{cmds:?}");
+}
+
+#[test]
+fn an_agy_director_with_unread_mail_is_the_notices_in_every_relay_mode_and_not_mail_in_flight() {
+    for relay in [RelayMode::Auto, RelayMode::Manual] {
+        let (mut state, mut app, director, _worker, at) = quiet_fixture();
+        let mail = || director_observation(&director, AgentKind::Agy, Some(7));
+        agy_step(&mut state, &mut app, relay, &[], mail(), at);
+        report_state(&mut state, &mut app, &director, "done", at + SECOND);
+        agy_step(&mut state, &mut app, relay, &[], mail(), at + 2 * SECOND);
+        let observed = TickObservations {
+            unread: HashMap::from([(director.clone(), (1, DIRECTOR_TOKEN.to_string()))]),
+            ..Default::default()
+        };
+        assert!(
+            !state.mail_pending(&app, &director, true, &observed),
+            "{relay:?}: nothing is about to deliver it"
+        );
+        assert!(state.agy_director_notice(&app, &director).is_some());
+    }
+    // Held open for mail it is delivered to, and counts like any member.
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &director, "working", at);
+    agy_step(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        &[],
+        held_observation(&director, Some(7)),
+        at + SECOND,
+    );
+    let observed = TickObservations {
+        unread: HashMap::from([(director.clone(), (1, DIRECTOR_TOKEN.to_string()))]),
+        ..Default::default()
+    };
+    assert!(state.agy_director_waits(&app, &director));
+    assert!(state.mail_pending(&app, &director, true, &observed));
+}
+
+#[test]
+fn the_quiet_bell_is_the_same_under_an_automatic_relay_as_under_a_manual_one() {
+    let run = |relay: RelayMode| {
+        let (mut state, mut app, director, worker, at) = quiet_fixture();
+        let observation = || director_observation(&director, AgentKind::Agy, Some(7));
+        agy_step(
+            &mut state,
+            &mut app,
+            relay,
+            &[(&worker, NotIdle)],
+            observation(),
+            at,
+        );
+        let mut causes = bell_causes(&report_state(&mut state, &mut app, &director, "done", at));
+        for second in 1..=(BRIGADE_QUIET_SETTLE.as_secs() + 30) {
+            causes.extend(bell_causes(&agy_step(
+                &mut state,
+                &mut app,
+                relay,
+                &[(&worker, Idle)],
+                observation(),
+                at + Duration::from_secs(second),
+            )));
+        }
+        causes
+    };
+    assert_eq!(run(RelayMode::Auto), run(RelayMode::Manual));
+}
+
+#[test]
+fn a_held_director_reads_idle_in_the_overlay_and_busy_again_when_the_hold_ends() {
+    use crate::model::Activity::Busy;
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    app.set_viewport_height(20);
+    app.replace_rows(vec![agy_row("dir")]);
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &director, "working", at);
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[],
+        director_observation(&director, AgentKind::Agy, None),
+        at,
+    );
+    assert_eq!(state.reported_activity(&app, &director), Some(Busy));
+    assert_eq!(app.row_for_id("dir").map(|row| row.activity), Some(Busy));
+
+    // Armed: the pane's report is still `working`, and every surface reads idle,
+    // the list row included (its overlay goes through the same decision).
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[],
+        held_observation(&director, None),
+        at + SECOND,
+    );
+    assert_eq!(state.reported_activity(&app, &director), None);
+    assert_eq!(
+        app.row_for_id("dir").map(|row| row.activity),
+        Some(crate::model::Activity::Alive)
+    );
+    assert_eq!(state.quiescence_of(&app, &director), Idle);
+
+    // The hold ends with the report unchanged: no pane output arrives to ask for
+    // the overlay again, and the next tick's is what moves the row back.
+    agy_step(
+        &mut state,
+        &mut app,
+        auto,
+        &[],
+        director_observation(&director, AgentKind::Agy, None),
+        at + 2 * SECOND,
+    );
+    assert_eq!(state.reported_activity(&app, &director), Some(Busy));
+    assert_eq!(app.row_for_id("dir").map(|row| row.activity), Some(Busy));
+}
+
+#[test]
+fn a_brigade_being_closed_has_no_notice() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    let mail = || director_observation(&director, AgentKind::Agy, Some(7));
+    agy_step(&mut state, &mut app, manual, &[], mail(), at);
+    report_state(&mut state, &mut app, &director, "done", at + SECOND);
+    state.closing.insert(1, (at + SECOND).into());
+    let cmds = agy_step(&mut state, &mut app, manual, &[], mail(), at + 2 * SECOND);
+    assert!(!rang(&cmds), "{cmds:?}");
+    assert_eq!(state.agy_director_notice(&app, &director), None);
+    assert!(!state.attention_panes().contains(&director));
+}
+
+#[test]
+fn a_turn_that_read_everything_does_not_show_the_notice_for_the_tick_before_the_mail_is_gone() {
+    use crate::model::Activity::Waiting;
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    report_state(&mut state, &mut app, &director, "working", at);
+    agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, Some(7)),
+        at + SECOND,
+    );
+    // The turn read the mail and ended; the last tick's fact is the old one.
+    let cmds = report_state(&mut state, &mut app, &director, "done", at + 2 * SECOND);
+    assert!(!rang(&cmds), "{cmds:?}");
+    assert_ne!(state.pane_word(&app, &director), Some(Waiting));
+    assert!(!state.attention_panes().contains(&director));
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        director_observation(&director, AgentKind::Agy, None),
+        at + 3 * SECOND,
+    );
+    assert!(!rang(&cmds), "{cmds:?}");
+    assert_ne!(state.pane_word(&app, &director), Some(Waiting));
+}
+
+#[test]
+fn a_rekeyed_director_keeps_what_it_rang_for_and_its_hold() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    let mail = |pane: &SessionKey| director_observation(pane, AgentKind::Agy, Some(7));
+    agy_step(&mut state, &mut app, manual, &[], mail(&director), at);
+    report_state(&mut state, &mut app, &director, "done", at + SECOND);
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        mail(&director),
+        at + 2 * SECOND,
+    );
+    assert_eq!(bell_causes(&cmds), waits_on_director(&director));
+
+    let renamed = key("dir-after-discovery");
+    state.rekey_pane_state(&director, &renamed);
+    assert!(state.attention_panes().contains(&renamed));
+    let cmds = agy_step(
+        &mut state,
+        &mut app,
+        manual,
+        &[],
+        mail(&renamed),
+        at + 3 * SECOND,
+    );
+    assert!(!rang(&cmds), "the same bundle under a new key: {cmds:?}");
+
+    // A hold armed under the old key is the new key's, and is not ended by the move.
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &director, "working", at);
+    agy_step(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        &[],
+        held_observation(&director, None),
+        at,
+    );
+    let renamed = key("dir-after-discovery");
+    state.rekey_pane_state(&director, &renamed);
+    assert!(state.agy_director_waits(&app, &renamed));
+    assert!(!state.agy_director_waits(&app, &director));
+}
+
+#[test]
+fn a_directors_pane_that_ends_forgets_the_bundle_it_rang_for_and_a_reopened_one_rings_again() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    let mail = || director_observation(&director, AgentKind::Agy, Some(7));
+    agy_step(&mut state, &mut app, manual, &[], mail(), at);
+    report_state(&mut state, &mut app, &director, "done", at + SECOND);
+    let cmds = agy_step(&mut state, &mut app, manual, &[], mail(), at + 2 * SECOND);
+    assert_eq!(bell_causes(&cmds), waits_on_director(&director));
+
+    send(
+        &mut state,
+        &mut app,
+        Event::PtyExited {
+            key: director.clone(),
+            reason: Some(PtyExitReason::Code(0)),
+        },
+        at + 3 * SECOND,
+    );
+    assert!(
+        !state.director_rung.contains_key(&director),
+        "dropped with the pane"
+    );
+    assert_eq!(state.agy_director_notice(&app, &director), None);
+
+    // The same Director is opened again from the list, with the mail still unread.
+    // A Director that ends closes its Brigade; the close has run its course by the
+    // time the operator opens the Director again.
+    state.closing.clear();
+    let reopened = host(&mut state, 1, DIRECTOR_TOKEN, "dir");
+    let worker = key("w1");
+    stage(&mut state, 1, &reopened, &[&worker]);
+    agy_step(&mut state, &mut app, manual, &[], mail(), at + 4 * SECOND);
+    report_state(&mut state, &mut app, &reopened, "done", at + 5 * SECOND);
+    let cmds = agy_step(&mut state, &mut app, manual, &[], mail(), at + 6 * SECOND);
+    assert_eq!(
+        bell_causes(&cmds),
+        waits_on_director(&reopened),
+        "a new process, owed the same line, is announced again: {cmds:?}"
     );
 }

@@ -198,6 +198,7 @@ impl Scene {
                     live: None,
                     glance: None,
                     briefed_since_launch: None,
+                    waiter_armed: false,
                 })
             })
             .collect();

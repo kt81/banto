@@ -73,7 +73,7 @@ fn confirmation_does_not_kill_a_known_director_if_identity_became_uncertain() {
     let mut app = App::new(vec![row("dir", AgentKind::Codex)]);
     app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
     unknown(&mut state);
-    let cmds = confirm_director_reopen_modal(&mut state, &mut app);
+    let cmds = confirm_director_reopen_modal(&mut state, &mut app, now());
     assert!(
         !cmds
             .iter()

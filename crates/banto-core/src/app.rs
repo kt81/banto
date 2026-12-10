@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::model::{Activity, AgentKind, SessionRow};
+use crate::model::{Activity, AgentKind, BrigadeRole, SessionRow};
 use crate::path_completion::{self, PathRules};
 use crate::reading::ReadingState;
 
@@ -595,11 +595,10 @@ fn new_session_agents(enabled: &BTreeSet<AgentKind>, agy_listable: bool) -> Vec<
     }
 }
 
-/// The products the Worker picker offers, in cycling order: those that can be
-/// Brigade members ([`AgentKind::brigade_members`]), not every product that can
-/// be opened alone.
+/// The products the Worker picker offers, in cycling order: those that can be a
+/// Worker ([`AgentKind::for_role`]), not every product that can be opened alone.
 fn worker_picker_agents() -> Vec<AgentKind> {
-    AgentKind::brigade_members().collect()
+    AgentKind::for_role(BrigadeRole::Worker).collect()
 }
 
 /// The choice after `current` in `choices`, wrapping; the first when `current`
@@ -1001,7 +1000,7 @@ impl WorkerDefaults {
         match agent {
             AgentKind::ClaudeCode => &self.claude_model,
             AgentKind::Codex => &self.codex_model,
-            // Not offered by the picker ([`AgentKind::joins_a_brigade`]).
+            // Not offered by the picker ([`AgentKind::for_role`]).
             AgentKind::Agy => "",
         }
     }

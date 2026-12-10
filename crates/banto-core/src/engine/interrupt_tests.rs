@@ -92,6 +92,7 @@ fn claude(rig: &Rig, live: Option<LiveStatus>) -> RelayObservation {
         is_idle_this_tick: Some(false),
         agent: Some(AgentKind::ClaudeCode),
         briefed_since_launch: None,
+        waiter_armed: false,
     }
 }
 

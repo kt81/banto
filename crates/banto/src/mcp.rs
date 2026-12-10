@@ -67,14 +67,15 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 use banto_core::config::{
-    CodexHookFacts, GoinkyoAgentSetting, MemberRefusal, PlannerAgentSetting, WorkerAgentSetting,
-    member_refusal, resolve_agents, resolve_goinkyo_agent, resolve_planner_agent,
+    AgyInstall, CodexHookFacts, GoinkyoAgentSetting, MemberRefusal, PlannerAgentSetting,
+    WorkerAgentSetting, member_refusal, resolve_agents, resolve_goinkyo_agent,
+    resolve_planner_agent,
 };
 use banto_core::consultation::check_title;
 use banto_core::display_text::display_name;
 use banto_core::model::{
     AgentKind, BANTO_SENDER, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole, GOINKYO_TOKEN,
-    InterruptOutcome, MemberToken, SessionId,
+    InterruptOutcome, MemberToken, SessionId, newest_worker_product,
 };
 use banto_core::plan::{
     PlanResult, check_known, check_request, check_write, read_plan_parts, render_export,
@@ -1080,7 +1081,21 @@ fn tool_add_workers(ctx: &mut ServerContext, msg: &Value) -> Value {
         }
     };
     let enabled = resolve_agents(&config.agents).enabled;
-    let worker = match config.brigade.resolve_worker(profile, director, &enabled) {
+    // Only a Director whose own product cannot be a Worker (agy) takes its new
+    // Worker's product from the Workers it has now, so only then is the roster
+    // read in the order the members joined.
+    let workers_now = if profile.is_none() && !director.can_be(BrigadeRole::Worker) {
+        match ctx.store.brigade_members_in_join_order(brigade) {
+            Ok(rows) => newest_worker_product(rows.iter().map(|m| (m.role, m.agent))),
+            Err(err) => return tool_error(&format!("failed to read brigade roster: {err}")),
+        }
+    } else {
+        None
+    };
+    let worker = match config
+        .brigade
+        .resolve_worker(profile, director, workers_now, &enabled)
+    {
         Ok(worker) => worker,
         Err(banto_core::config::WorkerProfileError::UnknownProfile { name, available }) => {
             let available = if available.is_empty() {
@@ -1096,28 +1111,39 @@ fn tool_add_workers(ctx: &mut ServerContext, msg: &Value) -> Value {
     };
     if let Some(reason) = member_refusal(
         worker.agent,
+        BrigadeRole::Worker,
         &enabled,
         home_resolved(ctx, worker.agent),
         CodexHookFacts {
             launchable: ctx.goinkyo_policy.hook_launchable,
             primed: hook_primed(ctx, worker.agent),
         },
+        // No agy member is added through this tool (`NotForRole` answers first),
+        // so what banto's agy side looks like is never asked.
+        AgyInstall::Ready,
     ) {
         let why = match reason {
-            MemberRefusal::NotAMemberProduct(_) => {
-                "that product cannot be a member of a Brigade; choose Claude or Codex"
-            }
+            MemberRefusal::NotForRole(product, role) => format!(
+                "{}; choose Claude or Codex",
+                product
+                    .role_refusal(role)
+                    .unwrap_or_else(|| format!("{} cannot be started as a {}", product.label(), role.label()))
+            ),
             MemberRefusal::NotEnabled(_) => {
-                "the product is disabled by `agents`; add it to `agents` in the config"
+                "the product is disabled by `agents`; add it to `agents` in the config".to_string()
             }
             MemberRefusal::HomeUnresolved(_) => {
                 "the product's home could not be resolved; set CODEX_HOME and restart banto"
+                    .to_string()
             }
             MemberRefusal::CodexHookNotLaunchable => {
-                "banto's executable cannot be used in a Codex hook; move it to a path without spaces and restart banto"
+                "banto's executable cannot be used in a Codex hook; move it to a path without spaces and restart banto".to_string()
             }
             MemberRefusal::CodexHookNotPrimed => {
-                "the Codex SessionStart hook is not trusted; approve it in banto's Codex trust pane"
+                "the Codex SessionStart hook is not trusted; approve it in banto's Codex trust pane".to_string()
+            }
+            agy @ (MemberRefusal::AgyNotInstalled | MemberRefusal::AgyUnsupportedHere) => {
+                agy.agy_sentence().unwrap_or_default().to_string()
             }
         };
         return tool_error(&format!("Cannot start Worker: {why}."));
@@ -1590,7 +1616,9 @@ fn read_member_model(
     match peer.agent {
         Some(AgentKind::ClaudeCode) => claude(),
         Some(AgentKind::Codex) => codex(),
-        // Not a member of a Brigade, so no row of one names it.
+        // An agy Director is a member, but banto has no reader for the model of an agy
+        // conversation: like any record it cannot read, it is "not found", never a
+        // turn not yet taken.
         Some(AgentKind::Agy) => MemberModel::NotFound,
         // The store does not know the product, so each side's failure is only half of
         // the story: a Codex database that cannot be read says nothing about a member
@@ -2147,7 +2175,7 @@ fn tool_consult_goinkyo(ctx: &mut ServerContext, msg: &Value) -> Value {
         .and_then(|m| m.agent);
     let product = goinkyo_product(ctx.goinkyo_policy.setting, director_agent);
     if let Some(product) = product
-        && let Some(refusal) = goinkyo_launch_refusal(ctx, product)
+        && let Some(refusal) = goinkyo_launch_refusal(ctx, product, BrigadeRole::Goinkyo)
     {
         return tool_error(&goinkyo_refusal_message(
             refusal,
@@ -2351,7 +2379,8 @@ fn home_resolved(ctx: &ServerContext, product: AgentKind) -> bool {
         // one, so there is no unresolved Claude home to refuse on.
         AgentKind::ClaudeCode => true,
         AgentKind::Codex => ctx.codex_home.is_some(),
-        // Not a member product: [`member_refusal`] refuses it before this is read.
+        // Never started as a member yet: [`member_refusal`] refuses it before this
+        // is read.
         AgentKind::Agy => false,
     }
 }
@@ -2368,19 +2397,26 @@ fn hook_primed(ctx: &ServerContext, product: AgentKind) -> bool {
     }
 }
 
-/// The condition, if any, that keeps a Goinkyo of `product` from working. Reads
-/// the one fact that can change under a running process, Codex's hook trust, fresh
-/// and only for a Codex Goinkyo, since the operator may have approved it since
-/// this process started.
-fn goinkyo_launch_refusal(ctx: &ServerContext, product: AgentKind) -> Option<MemberRefusal> {
+/// The condition, if any, that keeps a Goinkyo or Planner (`role`) of `product`
+/// from working. Reads the one fact that can change under a running process,
+/// Codex's hook trust, fresh and only for a Codex member, since the operator may
+/// have approved it since this process started.
+fn goinkyo_launch_refusal(
+    ctx: &ServerContext,
+    product: AgentKind,
+    role: BrigadeRole,
+) -> Option<MemberRefusal> {
     member_refusal(
         product,
+        role,
         &ctx.goinkyo_policy.enabled,
         home_resolved(ctx, product),
         CodexHookFacts {
             launchable: ctx.goinkyo_policy.hook_launchable,
             primed: hook_primed(ctx, product),
         },
+        // As in `add_workers`: a Goinkyo or a Planner is never agy.
+        AgyInstall::Ready,
     )
 }
 
@@ -2395,14 +2431,16 @@ fn goinkyo_refusal_message(
     let name = product.label();
     let why = match setting {
         GoinkyoAgentSetting::Inherit => format!(
-            "`[brigade] goinkyo_agent` is \"inherit\", so it follows this Director's product, {name}"
+            "`[brigade] goinkyo_agent` is \"inherit\", which gives it {name} under this Director"
         ),
         GoinkyoAgentSetting::Claude => "`[brigade] goinkyo_agent` is \"claude\"".to_string(),
         GoinkyoAgentSetting::Codex => "`[brigade] goinkyo_agent` is \"codex\"".to_string(),
     };
     let (failed, remedy) = match refusal {
-        MemberRefusal::NotAMemberProduct(_) => (
-            format!("{name} cannot be a member of a Brigade"),
+        MemberRefusal::NotForRole(_, role) => (
+            product
+                .role_refusal(role)
+                .unwrap_or_else(|| format!("{name} cannot be started as a {}", role.label())),
             "The operator can set `[brigade] goinkyo_agent` to \"claude\" or \"codex\"."
                 .to_string(),
         ),
@@ -2439,6 +2477,11 @@ fn goinkyo_refusal_message(
              when a brigade that has a Codex member is formed, or set `[brigade] \
              goinkyo_agent = \"claude\"`."
                 .to_string(),
+        ),
+        // Only an agy Director is asked about these, and a Goinkyo is never agy.
+        agy @ (MemberRefusal::AgyNotInstalled | MemberRefusal::AgyUnsupportedHere) => (
+            agy.agy_sentence().unwrap_or_default().to_string(),
+            String::new(),
         ),
     };
     format!(
@@ -3507,14 +3550,16 @@ fn planner_refusal_message(
     let name = product.label();
     let why = match setting {
         PlannerAgentSetting::Inherit => format!(
-            "`[brigade] planner_agent` is \"inherit\", so it follows this Director's product, {name}"
+            "`[brigade] planner_agent` is \"inherit\", which gives it {name} under this Director"
         ),
         PlannerAgentSetting::Claude => "`[brigade] planner_agent` is \"claude\"".to_string(),
         PlannerAgentSetting::Codex => "`[brigade] planner_agent` is \"codex\"".to_string(),
     };
     let (failed, remedy) = match refusal {
-        MemberRefusal::NotAMemberProduct(_) => (
-            format!("{name} cannot be a member of a Brigade"),
+        MemberRefusal::NotForRole(_, role) => (
+            product
+                .role_refusal(role)
+                .unwrap_or_else(|| format!("{name} cannot be started as a {}", role.label())),
             "The operator can set `[brigade] planner_agent` to \"claude\" or \"codex\"."
                 .to_string(),
         ),
@@ -3551,6 +3596,11 @@ fn planner_refusal_message(
              when a brigade that has a Codex member is formed, or set `[brigade] \
              planner_agent = \"claude\"`."
                 .to_string(),
+        ),
+        // Only an agy Director is asked about these, and a Planner is never agy.
+        agy @ (MemberRefusal::AgyNotInstalled | MemberRefusal::AgyUnsupportedHere) => (
+            agy.agy_sentence().unwrap_or_default().to_string(),
+            String::new(),
         ),
     };
     format!(
@@ -3627,7 +3677,7 @@ fn tool_open_planner(ctx: &mut ServerContext, msg: &Value) -> Value {
     // Director session to resolve it from afterwards.
     let setting = ctx.goinkyo_policy.planner_setting;
     let product = resolve_planner_agent(setting, director_agent);
-    if let Some(refusal) = goinkyo_launch_refusal(ctx, product) {
+    if let Some(refusal) = goinkyo_launch_refusal(ctx, product, BrigadeRole::Planner) {
         return tool_error(&planner_refusal_message(refusal, setting, product));
     }
 
@@ -10709,6 +10759,164 @@ enabled = true
                 Some(Some(expected)),
                 "{setting:?} under {director:?}"
             );
+        }
+    }
+
+    #[test]
+    fn inherit_under_an_agy_director_runs_the_planner_and_the_goinkyo_as_claude() {
+        let primed = codex_home_with(Some(PRIMED_CODEX_CONFIG));
+        let (mut ctx, _tmp) = planner_policy_world(
+            PlannerAgentSetting::Inherit,
+            Some(AgentKind::Agy),
+            primed.path(),
+        );
+        let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+        assert!(!failed, "{text}");
+        assert_eq!(
+            planner_row_agent(&ctx),
+            Some(Some(AgentKind::ClaudeCode)),
+            "a Planner under an agy Director is Claude"
+        );
+
+        let (mut ctx, _tmp) = policy_ctx(
+            GoinkyoAgentSetting::Inherit,
+            &BOTH,
+            Some(AgentKind::Agy),
+            Some(primed.path()),
+        );
+        let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+        assert_eq!(response["result"]["isError"], false, "got {response:?}");
+        assert_eq!(
+            goinkyo_row_agent(&ctx),
+            Some(Some(AgentKind::ClaudeCode)),
+            "a Goinkyo under an agy Director is Claude"
+        );
+    }
+
+    #[test]
+    fn inherit_under_an_agy_director_is_refused_by_name_when_agents_leaves_claude_out() {
+        let primed = codex_home_with(Some(PRIMED_CODEX_CONFIG));
+        let (mut ctx, tmp) = planner_policy_world(
+            PlannerAgentSetting::Inherit,
+            Some(AgentKind::Agy),
+            primed.path(),
+        );
+        ctx.goinkyo_policy.enabled = [AgentKind::Codex].into_iter().collect();
+        let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+        assert!(failed, "{text}");
+        for expected in [
+            "this Planner would run as Claude",
+            "`[brigade] planner_agent` is \"inherit\", which gives it Claude under this Director",
+            "the `agents` setting does not enable Claude",
+            "`[brigade] planner_agent` to a product `agents` does enable",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing from: {text}");
+        }
+        assert!(!has_planner_row(&ctx));
+        assert!(!tmp.path().join("mcp").exists());
+
+        let (mut ctx, tmp) = policy_ctx(
+            GoinkyoAgentSetting::Inherit,
+            &[AgentKind::Codex],
+            Some(AgentKind::Agy),
+            Some(primed.path()),
+        );
+        let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+        assert!(is_error(&response), "got {response:?}");
+        let text = result_text(&response);
+        for expected in [
+            "this Goinkyo would run as Claude",
+            "`[brigade] goinkyo_agent` is \"inherit\", which gives it Claude under this Director",
+            "the `agents` setting does not enable Claude",
+            "`[brigade] goinkyo_agent` to a product `agents` does enable",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing from: {text}");
+        }
+        assert_no_goinkyo_side_effects(&ctx, 1, &tmp.path().join("goinkyo"));
+    }
+
+    #[test]
+    fn an_agy_director_with_no_workers_adds_one_only_through_a_profile_and_is_told_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[brigade.worker_profiles.coder]\nagent = \"claude\"\nmodel = \"\"\neffort = \"\"\n",
+        )
+        .unwrap();
+        let mut context = worker_tool_ctx();
+        context.config_file = Some(path);
+        context
+            .store
+            .set_member_agent(1, "director", AgentKind::Agy)
+            .unwrap();
+        // `worker_agent` is `inherit`, and an agy Director has no Worker product
+        // to hand on: refused, with what to do instead.
+        let (error, text) = run_tool(&mut context, "add_workers", json!({"count":1}));
+        assert!(error, "{text}");
+        for expected in [
+            "agy",
+            "no Worker to take it from",
+            "profile",
+            "[brigade.worker_profiles]",
+            "worker_agent",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing from: {text}");
+        }
+        assert!(
+            !text.contains("member of a Brigade"),
+            "no longer the old refusal: {text}"
+        );
+        assert_eq!(context.store.brigade_members(1).unwrap().len(), 1);
+        // A profile names the product, so the same call works.
+        let (error, text) = run_tool(
+            &mut context,
+            "add_workers",
+            json!({"count":1,"profile":"coder"}),
+        );
+        assert!(!error, "{text}");
+        let rows = context.store.brigade_members(1).unwrap();
+        let worker = rows.iter().find(|m| m.token == "worker-1").unwrap();
+        assert_eq!(worker.agent, Some(AgentKind::ClaudeCode));
+    }
+
+    #[test]
+    fn an_agy_director_adds_a_worker_of_the_product_the_newest_worker_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[brigade]\nmax_workers = 4\n[brigade.worker_profiles.coder]\nagent = \"claude\"\nmodel = \"\"\neffort = \"\"\n[brigade.worker_profiles.reviewer]\nagent = \"codex\"\nmodel = \"\"\neffort = \"\"\n",
+        )
+        .unwrap();
+        let primed = codex_home_with(Some(PRIMED_CODEX_CONFIG));
+        let mut context = worker_tool_ctx();
+        context.config_file = Some(path);
+        context.codex_home = Some(CodexHome::new(primed.path().to_path_buf()));
+        context
+            .store
+            .set_member_agent(1, "director", AgentKind::Agy)
+            .unwrap();
+        // A Worker that names its product, then one that names none: the second
+        // follows the newest Worker, whichever product that is.
+        for (profile, expected) in [
+            ("coder", AgentKind::ClaudeCode),
+            ("reviewer", AgentKind::Codex),
+        ] {
+            let (error, text) = run_tool(
+                &mut context,
+                "add_workers",
+                json!({"count":1,"profile":profile}),
+            );
+            assert!(!error, "{text}");
+            let (error, text) = run_tool(&mut context, "add_workers", json!({"count":1}));
+            assert!(!error, "{text}");
+            let rows = context.store.brigade_members_in_join_order(1).unwrap();
+            let newest = rows
+                .iter()
+                .rfind(|m| m.role == BrigadeRole::Worker)
+                .unwrap();
+            assert_eq!(newest.agent, Some(expected), "after the {profile} profile");
         }
     }
 

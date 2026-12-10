@@ -956,6 +956,23 @@ tile, which reads the Waiting row), and the mark ends when the operator is
 effectively focused on that pane, is dropped with the pane, and is dropped if the
 pane becomes a member of a brigade.
 
+An agy Director whose own report says `idle` or `done` while mail addressed to it is
+unread (its Stop hook is not held open, so the relay cannot wake it, "Waking an agy
+Director" in the auto-relay document, and nothing but the operator's next line
+makes it read) shows `waiting` on its tile, row and count, and is marked: a wait
+the operator answers by typing one line, which is not a state of the pane, so the quit
+question does not count it (the mail is in the store). It rings once for each unread
+bundle that is new (the newest unread message id is what makes it new), not for each turn that
+ends on the same one; the first turn that starts ends it, and the quiet-brigade bell
+stays silent while it stands, since it would say the same thing a second time. A bundle
+counts as rung once it has been in the set the bell reads: one whose row is not in the list
+yet, or is hidden by a search, and whose pane is on no tile, rings when it gets there. The
+cooldown between bells can swallow a ring; that is not made up for later, as for any other
+Waiting. A Brigade that is being closed has no notice, and a turn that has only just ended
+has none until the next tick has said whether its mail is still unread. A Claude or Codex
+Director never has one, because the product rules it out, not because the relay wakes it:
+under a manual or off relay it is not woken either.
+
 **A child's own notifications are dropped.** The escapes an agent writes to ask its
 terminal for a desktop notification (OSC 9 text, OSC 777 `notify`, OSC 99, OSC
 1337) never leave the pane: the parser hands them to its unhandled-OSC hook, which
@@ -1186,6 +1203,12 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   pending only if *this tick's* observation of that member says it has some;
   nothing is carried over from an earlier tick, and a member
   the tick did not observe has no mail as far as the bell knows.
+- *An agy Director's notice:* an agy Director idle or done with mail unread reads as
+  unknown here like a member with mail on the way, because the notice it stands under
+  (**Attention**) has already told the operator, and the relay will not wake it.
+  While its Stop hook is held open (armed in the store and the pane reporting `working`)
+  it reads idle instead, and the quiet-brigade judgement ends the hold once the other
+  members have been quiet for the settle, as it would ring for a Claude Director.
 - *A first turn still expected:* only a freshly added Codex Worker and a freshly
   summoned Goinkyo are given a first prompt by banto, on their command line (see
   "Brigade"); a Claude Worker, the Director and a resumed member are not, and are

@@ -1,0 +1,278 @@
+//! `banto _agy_hook` as agy runs it: a process with the member's identity and the
+//! parent's answers in its environment and a hook's JSON on stdin. Whatever
+//! happens it prints exactly one line of JSON and exits 0, because it runs inside
+//! the operator's own agy on every model call. The decisions are unit-tested in
+//! `banto_core::agy_hook`; this is the wiring around them: stdin to environment to
+//! store to stdout. Synthetic data only.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+use banto_core::engine::RELAY_NUDGE_LINE;
+use banto_core::model::BrigadeRole;
+use serde_json::{Value, json};
+
+mod common;
+use common::isolated_command;
+
+const CONVERSATION: &str = "aaaaaaaa-0000-0000-0000-000000000001";
+
+struct World {
+    _dir: tempfile::TempDir,
+    db: PathBuf,
+    brigade: i64,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("data").join("banto.db");
+        std::fs::create_dir_all(dir.path().join("data")).unwrap();
+        let mut store = banto_io::store::Store::open(&db).unwrap();
+        let brigade = store.create_brigade("synthetic-agy-hook").unwrap();
+        store
+            .add_brigade_member(brigade, "director", BrigadeRole::Director, None)
+            .unwrap();
+        store
+            .add_brigade_member(brigade, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        World {
+            db,
+            brigade,
+            _dir: dir,
+        }
+    }
+
+    /// Mail from the Worker for the Director, as `send_to_peer` leaves it.
+    fn mail_for_the_director(&self) {
+        let store = banto_io::store::Store::open_current(&self.db).unwrap();
+        store
+            .enqueue_brigade_message(
+                self.brigade,
+                "worker-1",
+                BrigadeRole::Director,
+                None,
+                "synthetic",
+            )
+            .unwrap();
+    }
+
+    /// `banto _agy_hook` in the environment banto gives an agy Director's pane:
+    /// the member (`brigade_env`), the pane's own variables and the parent's
+    /// answers (`child_env`).
+    fn hook(&self) -> Command {
+        let mut cmd = isolated_command();
+        cmd.arg("_agy_hook")
+            .env("BANTO_PARENT_NO_CONFIG", "1")
+            .env("BANTO_PARENT_DB", &self.db)
+            .env("BANTO_BRIGADE", self.brigade.to_string())
+            .env("BANTO_MEMBER", "director")
+            .env("BANTO_ROLE", "director")
+            .env("BANTO_AGY_CONVERSATION", CONVERSATION)
+            .env("BANTO_AGY_LAUNCHED_AT_MS", "1000");
+        cmd
+    }
+}
+
+fn stdin_of(event: &str, conversation: &str) -> String {
+    json!({"hookEventName": event, "conversationId": conversation,
+           "rootConversationId": CONVERSATION, "invocationNum": 0})
+    .to_string()
+}
+
+fn run(mut cmd: Command, stdin: &str) -> Output {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    let _ = pipe.write_all(stdin.as_bytes());
+    drop(pipe);
+    child.wait_with_output().unwrap()
+}
+
+/// The one JSON line a hook process printed. Fails for any other shape: no line,
+/// two lines, or a line that is not JSON, and for a non-zero exit.
+fn answer(output: &Output) -> Value {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "exactly one line, got {text:?}");
+    serde_json::from_str(lines[0]).unwrap_or_else(|_| panic!("not JSON: {text:?}"))
+}
+
+fn said(answer: &Value) -> Option<&str> {
+    answer["injectSteps"][0]["systemMessage"]["systemMessage"].as_str()
+}
+
+#[test]
+fn a_directors_hooks_say_each_thing_once_across_processes() {
+    let world = World::new();
+    let pre = stdin_of("PreInvocation", CONVERSATION);
+    let stop = stdin_of("Stop", CONVERSATION);
+
+    // The first model call of the launch: the briefing, which names the tools the
+    // way agy reaches them.
+    let first = answer(&run(world.hook(), &pre));
+    let briefing = said(&first).unwrap_or_else(|| panic!("no briefing in {first}"));
+    assert!(briefing.contains("call_mcp_tool"), "{briefing}");
+    assert!(
+        briefing.contains("`add_workers`"),
+        "a Director's tools: {briefing}"
+    );
+    // Another process, the same launch: the briefing was judged, nothing to add.
+    assert_eq!(answer(&run(world.hook(), &pre)), json!({}));
+    assert_eq!(answer(&run(world.hook(), &stop)), json!({}));
+
+    // Mail arrives: the turn is not allowed to end before it is read, once.
+    world.mail_for_the_director();
+    assert_eq!(
+        answer(&run(world.hook(), &stop)),
+        json!({"decision": "continue", "reason": RELAY_NUDGE_LINE})
+    );
+    assert_eq!(answer(&run(world.hook(), &pre)), json!({}));
+    assert_eq!(answer(&run(world.hook(), &stop)), json!({}));
+}
+
+#[test]
+fn a_hook_with_nothing_it_can_use_still_prints_one_line_and_exits_zero() {
+    let world = World::new();
+    let pre = stdin_of("PreInvocation", CONVERSATION);
+    let nothing = json!({});
+
+    // Not JSON, empty, and a JSON value of the wrong shape.
+    for garbage in ["", "not json at all", "[1,2,3]", "null"] {
+        assert_eq!(answer(&run(world.hook(), garbage)), nothing, "{garbage:?}");
+    }
+    // A sub-agent of the pane: its conversation is not the one the pane opened.
+    assert_eq!(
+        answer(&run(
+            world.hook(),
+            &stdin_of("PreInvocation", "bbbbbbbb-0000-0000-0000-000000000002")
+        )),
+        nothing
+    );
+    // An event banto installs no hook for.
+    assert_eq!(
+        answer(&run(
+            world.hook(),
+            &stdin_of("PostInvocation", CONVERSATION)
+        )),
+        nothing
+    );
+    // An agy banto did not start: neither the member nor the pane's variables.
+    assert_eq!(answer(&run(isolated_hook(), &pre)), nothing);
+    // A pane that is not the Director's.
+    let mut worker = world.hook();
+    worker
+        .env("BANTO_MEMBER", "worker-1")
+        .env("BANTO_ROLE", "worker");
+    assert_eq!(answer(&run(worker, &pre)), nothing);
+    // A database that is not there, and one that is not a database.
+    let mut missing = world.hook();
+    missing.env("BANTO_PARENT_DB", world.db.with_file_name("absent.db"));
+    assert_eq!(answer(&run(missing, &pre)), nothing);
+    let not_a_db = world.db.with_file_name("not-a-db.db");
+    std::fs::write(&not_a_db, "this is not a database").unwrap();
+    let mut broken = world.hook();
+    broken.env("BANTO_PARENT_DB", &not_a_db);
+    assert_eq!(answer(&run(broken, &pre)), nothing);
+    // The refusals above left no briefing behind: the first real call still gets it.
+    assert!(said(&answer(&run(world.hook(), &pre))).is_some());
+}
+
+/// The hook as an agy that banto did not start runs it.
+fn isolated_hook() -> Command {
+    let mut cmd = isolated_command();
+    cmd.arg("_agy_hook");
+    cmd
+}
+
+/// The plugin's `hook.cmd` itself, run by `cmd.exe` as agy runs it. Only where
+/// there is a `cmd.exe` to run it; the text is checked everywhere in
+/// `banto_core::agy_hook`.
+#[cfg(windows)]
+mod hook_cmd {
+    use super::*;
+    use banto_core::agy_hook::{ENV_AGY_HOOK, HOOK_CMD};
+
+    /// The script written to a directory with a space in its name, and `cmd /d /c`
+    /// of its path run with `variable` as `BANTO_AGY_HOOK` (none: absent).
+    fn run_script(variable: Option<&str>, stdin: &str) -> Output {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("a plugin").join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let script = scripts.join("hook.cmd");
+        std::fs::write(&script, HOOK_CMD).unwrap();
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/d", "/c"]).arg(&script);
+        // Nothing of the operator's own banto: not the variable, nor a member's.
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("BANTO_") {
+                cmd.env_remove(key);
+            }
+        }
+        if let Some(variable) = variable {
+            cmd.env(ENV_AGY_HOOK, variable);
+        }
+        run(cmd, stdin)
+    }
+
+    #[test]
+    fn without_its_variable_it_reads_stdin_and_answers_an_empty_object() {
+        let output = run_script(None, &stdin_of("PreInvocation", CONVERSATION));
+        assert_eq!(answer(&output), json!({}));
+        assert!(output.stderr.is_empty());
+    }
+
+    #[test]
+    fn a_command_that_cannot_be_started_answers_an_empty_object_and_says_nothing_else() {
+        let output = run_script(
+            Some("\"C:\\no such directory\\banto-is-gone.exe\" _agy_hook"),
+            &stdin_of("PreInvocation", CONVERSATION),
+        );
+        assert_eq!(answer(&output), json!({}));
+        // `cmd`'s own complaint, in the console's code page, would be on stderr
+        // (`HOOK_CMD` documents why that matters).
+        assert!(
+            output.stderr.is_empty(),
+            "stderr: {:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn a_command_that_fails_answers_an_empty_object_whatever_its_exit_code() {
+        // 3 is what `if errorlevel 1` also catches; -1073741819 (0xC0000005) is what
+        // a crash exits with, which it does not.
+        for code in ["3", "-1073741819"] {
+            let output = run_script(
+                Some(&format!("cmd /d /c exit {code}")),
+                &stdin_of("PreInvocation", CONVERSATION),
+            );
+            assert_eq!(answer(&output), json!({}), "exit {code}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_answers_is_not_answered_for() {
+        // The real hook, through the real quoting the pane variable has, with
+        // stdin it cannot use: it prints its one `{}` and the script adds none.
+        let exe = env!("CARGO_BIN_EXE_banto");
+        let variable = banto_core::agy_hook::command_line(
+            std::path::Path::new(exe),
+            banto_core::agy_hook::SUBCOMMAND_HOOK,
+        )
+        .unwrap();
+        let output = run_script(Some(&variable), "not json");
+        assert_eq!(answer(&output), json!({}));
+    }
+}

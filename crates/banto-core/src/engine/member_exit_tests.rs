@@ -931,7 +931,7 @@ fn lost_output_of_a_director_being_reopened_waits_for_confirmed_exit() {
     state.screens.insert(key("dir"), Screen::new(24, 80));
     let mut app = App::new(vec![row("dir")]);
     app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
-    let cmds = confirm_director_reopen_modal(&mut state, &mut app);
+    let cmds = confirm_director_reopen_modal(&mut state, &mut app, now());
     assert_eq!(cmds, vec![Cmd::HangUpPty { key: key("dir") }]);
 
     let cmds = output_lost(&mut state, &mut app, "dir", now());

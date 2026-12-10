@@ -9,7 +9,44 @@ observes a cooldown and an attempt cap, and holds a wake while its first-turn
 watch is active. A key or a paste the operator sends into a pane does not hold a
 wake by itself. A wake can fail or be held, so a send is not proof
 that the recipient read the message. The busy Worker's interrupt is described
-under "Interrupting a Worker's turn" below.
+under "Interrupting a Worker's turn" below. An agy Director is woken only while its
+turn ends in a held Stop hook ("Waking an agy Director" below); otherwise the shell's
+sample of an agy pane is unknown and the relay skips it, and mail waiting for one that
+has finished a turn is left to the operator, whom its tile tells (`waiting`, with one ring per new bundle; "The emporium: hosted
+panes", **Attention**).
+
+## Waking an agy Director
+
+A line typed into an agy turn that is running is queued, and does not start a new turn (observed:
+"A Stop hook that waits" in the agy observation document), so an agy Director cannot be woken from outside
+while its turn is open. It is woken from inside: its Stop hook does not return. When a turn ends with no unread mail, the Brigade has another
+member that can report (a Worker, a Goinkyo or a Planner) and the hook's stdin
+`executionNum` is below 10, the hook arms a hold in the store (`brigade_members.hold_generation`,
+set to the new `wake_waiter` generation) and polls `poll_wake`, as a Claude `check_messages`
+waiter does. Unread mail turns into `{"decision":"continue","reason":<the relay's nudge line>}`,
+which agy runs as a new turn within 0.3 s; the agent then calls `check_messages`.
+
+The relay's rules are unchanged. One reading is added, and it lives in one place
+(`pane_report`, which every reading of a pane's state goes through, beside the notice's
+`agy_director_notice`): an agy Director whose hold
+is armed in the newest generation **and** whose pane reports `working` is idle and
+wakeable, so the wake follows Claude's path (`IssueWake`, receipt, a hold of 10 s). Working
+alone is not idle, and an armed mark under a report that is no longer `working` is not
+a wait. The tile reads `idle` only on both.
+
+A hold ends, and the waiter answers `{}`, when its generation is no longer the newest.
+The generation is advanced by the same conversation's `PreInvocation` (written only when a
+hold is armed), by the UI, and by the waiter itself just before it answers. The UI ends
+the hold when the armed pane no longer reports `working` or is gone, when the other
+members have been quiet for the quiet-bell settle, when the relay is manual, when the
+Brigade is closing, when the Director's pane exits, and when the operator's Enter is
+forwarded to the armed pane (a plain Enter submits; Shift+Enter and other keys do not).
+The last resort is the waiter's own deadline, measured on a clock from the hook's start
+and set a minute short of the Stop hook's `timeout` in the plugin (`STOP_TIMEOUT_SECS`); there is no check on the parent
+process and no detection of Esc, because an Esc leaves the hook child orphaned until agy
+exits and the generation rules make it harmless. After any end (deadline, Esc, the cap of
+10, manual relay) the Director falls back to the notice above. A stale armed mark left by
+a crash is cleared when the Director's pane is next spawned.
 
 ## Waking a Claude member
 

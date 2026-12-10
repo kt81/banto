@@ -505,6 +505,11 @@ pub fn run(
         .collect();
 
     let codex_queue = CodexQueueWorker::spawn(Box::new(CodexQueueCli));
+    let agy_install =
+        crate::agy_launch::AgyInstallWorker::spawn(Box::new(crate::agy_cli::FilesProbe::new(
+            agy_home.and_then(banto_io::agy_install::Layout::of_agy_home),
+            cfg!(windows),
+        )));
     let deps = Deps {
         claude_home,
         codex_home,
@@ -521,6 +526,7 @@ pub fn run(
         codex_queue: &codex_queue,
         child: Some(settings.child),
         pane_env: settings.pane_env,
+        agy_install: &agy_install,
         exe: settings.exe,
     };
     let (mut terminal, mut frame_output) = setup_terminal()?;
@@ -633,6 +639,11 @@ struct Deps<'a> {
     /// argv and environment a hand-started child would get.
     child: Option<&'a crate::startup::Resolved>,
     pane_env: &'a [(String, String)],
+    /// Whether agy's MCP registration and plugin are installed: asked for by
+    /// `Cmd::ReadAgyInstall` before a route that would start an agy Director does
+    /// anything, and read again at the open as the last guard
+    /// ([`crate::agy_launch::director`]).
+    agy_install: &'a dyn crate::agy_launch::AgyInstallSource,
     /// The executable those children are started from, as it was at start; see
     /// [`crate::exe::BantoExe::check`] for what a member open asks of it.
     exe: &'a crate::exe::BantoExe,
@@ -1362,6 +1373,7 @@ fn execute_cmd(
         ),
         Cmd::CheckCodexTrust => execute_check_codex_trust(deps),
         Cmd::ReadCodexCatalog { round } => execute_read_codex_catalog(round, deps),
+        Cmd::ReadAgyInstall => deps.agy_install.ask(),
         Cmd::QueueCodexMessage {
             key,
             session_id,
@@ -1735,6 +1747,9 @@ fn build_open_launch(
                 launch::SessionStart::Resume(id) => Some(id),
                 launch::SessionStart::Create { .. } => None,
             },
+            // A Brigade's Director is filled in by the caller, which has the
+            // executable's path and the clock.
+            director: None,
         },
     })
 }
@@ -1933,6 +1948,48 @@ fn execute_open_embedded(
             }
         };
         let known_id = (!target.id.is_empty()).then_some(target.id.as_str());
+        // An agy member is started in the one shape every route shares: refused in
+        // words when it cannot be (not installed, not Windows, a path that cannot
+        // be carried), and otherwise given the variables its installed MCP server
+        // and hook read. Before the channel is wired, so that a refusal writes
+        // nothing.
+        if let launch::AgentLaunch::Agy { director, .. } = &mut launch {
+            // The last guard: every route asked the core first, which refused
+            // before it did anything, so what is judged here is the newest reading.
+            let wiring = deps
+                .agy_install
+                .last()
+                .ok_or_else(|| "agy's install has not been checked yet; try again".to_string())
+                .and_then(|install| {
+                    crate::agy_launch::director(
+                        *role,
+                        deps.enabled_agents,
+                        deps.agy_home.is_some(),
+                        install,
+                        exe,
+                        known_id,
+                        unix_millis_now()?,
+                    )
+                });
+            match wiring {
+                Ok(wiring) => {
+                    *director = Some(wiring);
+                    // A process that held this Director's `Stop` open belonged to
+                    // an agy this one replaces (closed and resumed in the middle of
+                    // a wait: its mark outlives it). The new pane must not start
+                    // out reading as waiting.
+                    let _ = deps.store.borrow().end_hold(*brigade_id, token);
+                }
+                Err(error) => {
+                    return vec![Event::SpawnFailed {
+                        key,
+                        error,
+                        refusal: SpawnRefusal::Refused,
+                        os_error: None,
+                    }];
+                }
+            }
+        }
         let child_args = deps
             .child
             .map(|child| child.child_args())
@@ -1987,9 +2044,9 @@ fn execute_open_embedded(
                 });
                 Ok(())
             }
-            // The core turns such an open away before it is issued; this is the
-            // shell's own refusal, so no agy process ever starts as a member.
-            launch::AgentLaunch::Agy { .. } => Err(anyhow::anyhow!("agy cannot join a brigade")),
+            // Wired above: an agy member has no config file and no `-c` to
+            // carry, only the variables its Director was given.
+            launch::AgentLaunch::Agy { .. } => Ok(()),
         };
         if let Err(err) = wiring {
             return vec![Event::SpawnFailed {
@@ -2063,6 +2120,23 @@ fn execute_open_embedded(
             os_error: os_error_of(&err),
         }],
     }
+}
+
+/// The wall clock in Unix milliseconds, for the launch time an agy Director's
+/// hook compares its briefing with. Read here, at the edge, and handed down.
+///
+/// An error and not a zero when the clock cannot say: a hook that compares a
+/// briefing with a launch time of 0 would find every briefing newer, or none, and
+/// either is a Director started on a wrong footing.
+fn unix_millis_now() -> Result<i64, String> {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .ok_or_else(|| {
+            "the clock cannot be read, so an agy Director's launch time cannot be recorded"
+                .to_string()
+        })
 }
 
 /// [`execute_store_intent_in`] with no data directory, for a test that has no plan
@@ -2212,6 +2286,14 @@ fn execute_store_intent_with(
                 token,
                 ok,
             }]
+        }
+        StoreIntent::EndHold { brigade_id, token } => {
+            // Nothing waits on the answer. The release is asked once: a store that
+            // cannot be written leaves the hold to its waiter's own deadline, or to
+            // whatever rule asks again (the ones that read the state every tick do;
+            // the operator's Enter does not, and pressing it again releases).
+            let _ = store.borrow().end_hold(brigade_id, &token);
+            Vec::new()
         }
         StoreIntent::SetPin { id, pinned } => {
             let store = store.borrow();
@@ -3341,6 +3423,14 @@ fn gather_relay_observations_from(
                 live: live_status,
                 glance,
                 briefed_since_launch: None,
+                // Only an agy Director's hook can be held: one row read for it, none
+                // for any other member.
+                waiter_armed: agent == Some(AgentKind::Agy)
+                    && member.role == BrigadeRole::Director
+                    && store
+                        .borrow()
+                        .hold_armed(brigade.id, &member.token)
+                        .unwrap_or(false),
             });
         }
     }
@@ -6217,6 +6307,7 @@ fn unix_ms(at: SystemTime) -> i64 {
 /// stop coming, since a wake with no answer is only held by the clock, 30 s later.
 fn collect_codex_answers(deps: &Deps, events: &mut VecDeque<Event>) {
     events.extend(deps.codex_queue.answers());
+    events.extend(deps.agy_install.answers());
 }
 
 fn pump_pty_handles(handles: &mut HashMap<SessionKey, PtyHandle>, events: &mut VecDeque<Event>) {
@@ -9838,6 +9929,7 @@ mod tests {
                     live: None,
                     glance: None,
                     briefed_since_launch: None,
+                    waiter_armed: false,
                 }],
                 brigades: Vec::new(),
             },
@@ -10003,6 +10095,7 @@ mod tests {
                     live: None,
                     glance: None,
                     briefed_since_launch: None,
+                    waiter_armed: false,
                 }],
                 brigades: Vec::new(),
             },
@@ -10126,6 +10219,7 @@ mod tests {
                                 live: Some(live),
                                 glance: None,
                                 briefed_since_launch: None,
+                                waiter_armed: false,
                             }]
                         })
                         .unwrap_or_default(),
@@ -11598,6 +11692,7 @@ mod tests {
                     live: None,
                     glance: None,
                     briefed_since_launch: None,
+                    waiter_armed: false,
                 }],
                 brigades: Vec::new(),
             },
@@ -12361,6 +12456,7 @@ mod tests {
             glance: None,
             live: None,
             briefed_since_launch: None,
+            waiter_armed: false,
         }
     }
 
@@ -13195,6 +13291,7 @@ mod tests {
             codex_queue: &NoQueue,
             child: None,
             pane_env: &[],
+            agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
         let mut handles = HashMap::new();
@@ -13264,6 +13361,7 @@ mod tests {
             codex_queue: &NoQueue,
             child: None,
             pane_env: &[],
+            agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
         let mut handles = HashMap::new();
@@ -13337,6 +13435,7 @@ mod tests {
             codex_queue: &NoQueue,
             child: None,
             pane_env: &[],
+            agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
 
@@ -13485,6 +13584,7 @@ mod tests {
             codex_queue: &NoQueue,
             child: None,
             pane_env: &[],
+            agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
 
@@ -13538,6 +13638,7 @@ mod tests {
             codex_queue: &NoQueue,
             child: None,
             pane_env: &[],
+            agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
 
@@ -17557,6 +17658,7 @@ mod tests {
         };
         let resume = Some(launch::AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
+            director: None,
         });
         assert_eq!(build(PresenceReading::NotOpen, Some(&home)), resume);
         assert_eq!(build(PresenceReading::Undeterminable, Some(&home)), resume);
@@ -17580,7 +17682,10 @@ mod tests {
                 &test_ctx(&probe, &[]),
                 Some("a prompt"),
             ),
-            Some(launch::AgentLaunch::Agy { conversation: None })
+            Some(launch::AgentLaunch::Agy {
+                conversation: None,
+                director: None,
+            })
         );
     }
 
@@ -17628,12 +17733,26 @@ mod tests {
             Some(&(7, "worker-1".to_string(), BrigadeRole::Worker)),
             Some(&parent),
         );
-        assert_eq!(env.len(), 5, "{env:?}");
+        assert_eq!(env.len(), 7, "{env:?}");
         assert!(env.contains(&(
             "BANTO_PARENT_CONFIG".to_string(),
             "/c dir/banto.toml".to_string()
         )));
         assert!(env.contains(&("BANTO_PARENT_DB".to_string(), "/d dir/banto.db".to_string())));
+        // The homes the parent has, for the processes that take no argument
+        // (`_agy_mcp`); none is made up for the one it lacks.
+        assert!(env.contains(&(
+            "BANTO_PARENT_CLAUDE_HOME".to_string(),
+            "/h/claude".to_string()
+        )));
+        assert!(env.contains(&(
+            "BANTO_PARENT_CODEX_HOME".to_string(),
+            "/h/codex".to_string()
+        )));
+        assert!(
+            !env.iter()
+                .any(|(name, _)| name == "BANTO_PARENT_GEMINI_HOME")
+        );
         // Banto's own variables only: an agent's home is the agent's to decide.
         assert!(env.iter().all(|(name, _)| name.starts_with("BANTO_")));
     }
@@ -17727,6 +17846,7 @@ mod tests {
             codex_queue: &NoQueue,
             child: None,
             pane_env: &[],
+            agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
 
@@ -17814,6 +17934,7 @@ mod tests {
             codex_queue: &NoQueue,
             child: None,
             pane_env: &[],
+            agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
 
@@ -20011,6 +20132,7 @@ mod tests {
                 codex_queue: &NoQueue,
                 child: None,
                 pane_env: &[],
+                agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
                 exe: crate::exe::test_support::current(),
             }
         }
@@ -20305,6 +20427,283 @@ mod tests {
         assert_eq!(launches.len(), 2);
         assert_eq!(launches[0].env, env);
         assert_eq!(launches[1].env, env);
+    }
+
+    /// What opening an agy member of `role` on conversation `id` does, with the
+    /// install reading `install`: the events, and the launches the PTY saw. Every
+    /// route that starts a Brigade's Director (forming one from an agy row,
+    /// staging it again, restarting banto, re-opening it) issues this one
+    /// `Cmd::OpenEmbedded`, so this is the one place its shape is decided.
+    fn open_agy_member(
+        role: BrigadeRole,
+        id: &str,
+        install: banto_core::config::AgyInstall,
+    ) -> (Vec<Event>, Vec<banto_io::pty::mock::MockLaunch>) {
+        open_agy_member_reading(role, id, &crate::agy_launch::StubInstall(install))
+    }
+
+    fn open_agy_member_reading(
+        role: BrigadeRole,
+        id: &str,
+        probe: &dyn crate::agy_launch::AgyInstallSource,
+    ) -> (Vec<Event>, Vec<banto_io::pty::mock::MockLaunch>) {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let agy = AgyHome::new(dir.path().join("agy"));
+        let deps = Deps {
+            agy_home: Some(&agy),
+            agy_install: probe,
+            ..fixture.deps()
+        };
+        let Cmd::OpenEmbedded {
+            key,
+            target,
+            model,
+            effort,
+            permission_mode,
+            disallowed_tools,
+            autocompact,
+            ..
+        } = open_embedded_cmd(AgentKind::Agy, id, dir.path())
+        else {
+            unreachable!()
+        };
+        let events = execute_cmd(
+            Cmd::OpenEmbedded {
+                key,
+                target,
+                brigade: Some((7, "director".to_string(), role)),
+                model,
+                effort,
+                permission_mode,
+                disallowed_tools,
+                autocompact,
+                first_prompt: None,
+            },
+            &deps,
+            &mut HashMap::new(),
+            &mut Vec::new(),
+        );
+        // A refusal leaves nothing on disk, in the folder the pane would have
+        // started in and in what stands for agy's home.
+        if matches!(events.as_slice(), [Event::SpawnFailed { .. }]) {
+            let left: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert!(left.is_empty(), "a refused open wrote {left:?}");
+        }
+        (events, fixture.launches())
+    }
+
+    fn the_variable<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        env.iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn an_agy_director_is_started_resuming_its_conversation_with_the_allow_rule_and_its_variables()
+    {
+        let (events, launches) = open_agy_member(
+            BrigadeRole::Director,
+            "conv-9",
+            banto_core::config::AgyInstall::Ready,
+        );
+        assert!(matches!(&events[..], [Event::Spawned { .. }]), "{events:?}");
+        let [launch] = launches.as_slice() else {
+            panic!("one launch expected: {launches:?}");
+        };
+        // The conversation, the allow rule and nothing else: no `-i`, no prompt.
+        assert_eq!(launch.argv.len(), 5, "{:?}", launch.argv);
+        assert_eq!(
+            launch.argv[1..],
+            [
+                "--settings",
+                r#"{"permissions":{"allow":["mcp(banto/*)"]}}"#,
+                "--conversation",
+                "conv-9",
+            ]
+            .map(str::to_string)
+        );
+        let env = &launch.env;
+        assert_eq!(the_variable(env, "BANTO_AGY_CONVERSATION"), Some("conv-9"));
+        assert!(
+            the_variable(env, "BANTO_AGY_HOOK").is_some_and(|hook| hook.ends_with(" _agy_hook"))
+        );
+        assert!(the_variable(env, "BANTO_AGY_MCP").is_some_and(|mcp| mcp.ends_with(" _agy_mcp")));
+        let launched_at: i64 = the_variable(env, "BANTO_AGY_LAUNCHED_AT_MS")
+            .and_then(|ms| ms.parse().ok())
+            .expect("the launch time is a number of milliseconds");
+        assert!(launched_at > 1_700_000_000_000, "{launched_at}");
+        assert_eq!(the_variable(env, "BANTO_BRIGADE"), Some("7"));
+        assert_eq!(the_variable(env, "BANTO_MEMBER"), Some("director"));
+        assert_eq!(the_variable(env, "BANTO_ROLE"), Some("director"));
+        assert_eq!(the_variable(env, "AGY_CLI_OSC7501"), Some("on"));
+        assert_eq!(the_variable(env, "AGY_CLI_OSC7501_MESSAGES"), Some("brief"));
+    }
+
+    #[test]
+    fn an_agy_director_gets_what_its_parent_resolved_and_a_launch_time_per_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let agy = AgyHome::new(dir.path().join("agy"));
+        let parent = crate::startup::Resolved {
+            config_file: crate::startup::ConfigFile::File(PathBuf::from("/c dir/banto.toml")),
+            db_path: Some(PathBuf::from("/d dir/banto.db")),
+            claude_home: Some(PathBuf::from("/h/claude")),
+            codex_home: Some(PathBuf::from("/h/codex")),
+            gemini_home: None,
+            data_dir: None,
+        };
+        let deps = Deps {
+            agy_home: Some(&agy),
+            child: Some(&parent),
+            ..fixture.deps()
+        };
+        let mut launched_at = Vec::new();
+        for _ in 0..2 {
+            let Cmd::OpenEmbedded {
+                key,
+                target,
+                model,
+                effort,
+                permission_mode,
+                disallowed_tools,
+                autocompact,
+                ..
+            } = open_embedded_cmd(AgentKind::Agy, "conv-9", dir.path())
+            else {
+                unreachable!()
+            };
+            let events = execute_cmd(
+                Cmd::OpenEmbedded {
+                    key,
+                    target,
+                    brigade: Some((7, "director".to_string(), BrigadeRole::Director)),
+                    model,
+                    effort,
+                    permission_mode,
+                    disallowed_tools,
+                    autocompact,
+                    first_prompt: None,
+                },
+                &deps,
+                &mut HashMap::new(),
+                &mut Vec::new(),
+            );
+            assert!(matches!(&events[..], [Event::Spawned { .. }]), "{events:?}");
+            let launch = fixture.launches().pop().unwrap();
+            // Whatever `brigade_env` carries of the parent reaches the pane, so the
+            // hook and the MCP server resolve what banto did and not for themselves.
+            assert_eq!(
+                the_variable(&launch.env, "BANTO_PARENT_CONFIG"),
+                Some("/c dir/banto.toml")
+            );
+            assert_eq!(
+                the_variable(&launch.env, "BANTO_PARENT_DB"),
+                Some("/d dir/banto.db")
+            );
+            for name in brigade_env(
+                Some(&(7, "director".to_string(), BrigadeRole::Director)),
+                Some(&parent),
+            )
+            .iter()
+            .map(|(name, _)| name)
+            {
+                assert!(the_variable(&launch.env, name).is_some(), "{name}");
+            }
+            launched_at.push(
+                the_variable(&launch.env, "BANTO_AGY_LAUNCHED_AT_MS")
+                    .and_then(|ms| ms.parse::<i64>().ok())
+                    .unwrap(),
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Read at each start, not once at banto's: a briefing is compared with the
+        // start of the process it is for.
+        assert!(launched_at[1] > launched_at[0], "{launched_at:?}");
+    }
+
+    #[test]
+    fn an_agy_director_that_cannot_be_started_is_refused_with_its_reason_and_nothing_launches() {
+        use banto_core::config::AgyInstall;
+        for (role, id, install, said) in [
+            (
+                BrigadeRole::Director,
+                "conv-9",
+                AgyInstall::NotInstalled,
+                "`banto agy install`",
+            ),
+            (
+                BrigadeRole::Director,
+                "conv-9",
+                AgyInstall::Unsupported,
+                "Windows only",
+            ),
+            (BrigadeRole::Director, "", AgyInstall::Ready, "no id"),
+            (
+                BrigadeRole::Worker,
+                "conv-9",
+                AgyInstall::Ready,
+                "can only be a Brigade's Director",
+            ),
+        ] {
+            let (events, launches) = open_agy_member(role, id, install);
+            assert!(launches.is_empty(), "{role:?} {install:?}: {launches:?}");
+            let [Event::SpawnFailed { error, refusal, .. }] = events.as_slice() else {
+                panic!("{role:?} {install:?}: one refusal expected: {events:?}");
+            };
+            assert!(error.contains(said), "{error}");
+            assert_eq!(*refusal, SpawnRefusal::Refused);
+        }
+    }
+
+    #[test]
+    fn a_launch_is_judged_by_the_newest_reading_and_none_is_a_refusal() {
+        // The last guard: a route that reached the launch without the core having
+        // asked (none does) finds no reading and is refused, not started.
+        struct NoReading;
+        impl crate::agy_launch::AgyInstallSource for NoReading {
+            fn ask(&self) -> Vec<Event> {
+                Vec::new()
+            }
+            fn answers(&self) -> Vec<Event> {
+                Vec::new()
+            }
+            fn last(&self) -> Option<banto_core::config::AgyInstall> {
+                None
+            }
+        }
+        let (events, launches) =
+            open_agy_member_reading(BrigadeRole::Director, "conv-9", &NoReading);
+        assert!(launches.is_empty(), "{launches:?}");
+        assert!(
+            matches!(events.as_slice(), [Event::SpawnFailed { error, .. }] if error.contains("not been checked")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_read_of_the_install_is_asked_for_by_a_command_and_answered_by_an_event() {
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let probe = crate::agy_launch::StubInstall(banto_core::config::AgyInstall::NotInstalled);
+        let deps = Deps {
+            agy_install: &probe,
+            ..fixture.deps()
+        };
+        let events = execute_cmd(
+            Cmd::ReadAgyInstall,
+            &deps,
+            &mut HashMap::new(),
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            events,
+            vec![Event::AgyInstallRead {
+                install: banto_core::config::AgyInstall::NotInstalled
+            }]
+        );
     }
 
     #[test]
@@ -20797,7 +21196,7 @@ mod tests {
                     assert_eq!(argv.contains(&"-m".to_string()), created, "{argv:?}");
                     assert_eq!(has("resume"), !created, "{agent:?} {id:?}: {argv:?}");
                 }
-                AgentKind::Agy => unreachable!("agy does not join a Brigade"),
+                AgentKind::Agy => unreachable!("agy is never a Worker"),
             }
         }
     }
@@ -20952,6 +21351,7 @@ mod tests {
         let deps = Deps {
             child: Some(&resolved),
             pane_env: &pane_env,
+            agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             ..rig.fixture.deps()
         };
         let mut cmd = open_embedded_cmd(AgentKind::ClaudeCode, "", rig.data_dir.path());
@@ -21854,6 +22254,7 @@ second line"
                         glance: None,
                         live: None,
                         briefed_since_launch: None,
+                        waiter_armed: false,
                     }],
                     brigades: Vec::new(),
                 },
@@ -21896,6 +22297,37 @@ second line"
         assert!(
             status.contains("failed (exit 1)") && status.contains("no rollout found"),
             "the core heard the refusal: {status}"
+        );
+    }
+
+    #[test]
+    fn an_agy_install_reading_reaches_the_core_only_by_the_loops_collection() {
+        // The worker's answer is an event of its own kind, and nothing but the
+        // loop's collection brings it in: without it an agy Director's attempt
+        // would stay held for the rest of the run.
+        let worker = crate::agy_launch::AgyInstallWorker::spawn(Box::new(
+            crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
+        ));
+        let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
+        let deps = Deps {
+            agy_install: &worker,
+            ..fixture.deps()
+        };
+        let mut events: VecDeque<Event> = VecDeque::new();
+        assert!(
+            crate::agy_launch::AgyInstallSource::ask(&worker).is_empty(),
+            "the answer is not ready in the iteration that asked"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while events.is_empty() && Instant::now() < deadline {
+            collect_codex_answers(&deps, &mut events);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            events,
+            [Event::AgyInstallRead {
+                install: banto_core::config::AgyInstall::Ready
+            }]
         );
     }
 

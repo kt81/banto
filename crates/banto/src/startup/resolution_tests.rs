@@ -301,7 +301,27 @@ fn child_args_and_env_say_the_same_two_things_about_the_config_and_the_database(
         with_file.child_env(),
         [
             (ENV_PARENT_CONFIG.to_string(), "/c/banto.toml".to_string()),
-            (ENV_PARENT_DB.to_string(), "/d/banto.db".to_string())
+            (ENV_PARENT_DB.to_string(), "/d/banto.db".to_string()),
+            (ENV_PARENT_CLAUDE_HOME.to_string(), "/h/claude".to_string())
+        ]
+    );
+
+    // A process that takes no argument is handed every home the parent has.
+    let with_every_home = Resolved {
+        codex_home: Some(PathBuf::from("/h/codex")),
+        gemini_home: Some(PathBuf::from("/h/gemini")),
+        ..with_file
+    };
+    assert_eq!(
+        with_every_home
+            .child_env()
+            .into_iter()
+            .filter(|(name, _)| name.ends_with("_HOME"))
+            .collect::<Vec<_>>(),
+        [
+            (ENV_PARENT_CLAUDE_HOME.to_string(), "/h/claude".to_string()),
+            (ENV_PARENT_CODEX_HOME.to_string(), "/h/codex".to_string()),
+            (ENV_PARENT_GEMINI_HOME.to_string(), "/h/gemini".to_string()),
         ]
     );
 

@@ -51,7 +51,8 @@ fn top_for(windows: bool) -> String {
 }
 
 const TOP_BEFORE: &str =
-    "Without a command it opens the UI. The commands read and change the same session list.
+    "Without a command it opens the UI. `list`, `archive` and `unarchive` read and change the
+same session list; `agy` sets up agy for Brigades (Windows) and does not touch it.
 Example: archive the sessions idle for long, not pinned, not a brigade's Director (a brigade is
 a team of agent sessions banto runs; its Director is the one you talk to). Take ids from
 `banto list --json`, never from plain `banto list`.
@@ -86,6 +87,14 @@ pub(crate) const ARCHIVE_ABOUT: &str =
     "Archive sessions, as the list's `d` key does; prints what changed as JSON";
 pub(crate) const UNARCHIVE_ABOUT: &str =
     "Put archived sessions back in the list; prints what changed as JSON";
+pub(crate) const AGY_ABOUT: &str =
+    "Set up agy for banto's Brigades (Windows): install, uninstall, check";
+pub(crate) const AGY_INSTALL_ABOUT: &str =
+    "Register banto's MCP server with agy and add its plugin; close agy first";
+pub(crate) const AGY_UNINSTALL_ABOUT: &str =
+    "Remove what install added; agy's own mcp_config.json is left with no servers";
+pub(crate) const AGY_CHECK_ABOUT: &str =
+    "Say what of that is in place, writing nothing; exits 1 if anything is missing";
 pub(crate) const VERSIONS_ABOUT: &str =
     "Print the agent version facts Claude Code and Codex keep; changes no list";
 
