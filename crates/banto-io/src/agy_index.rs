@@ -2,19 +2,15 @@
 //! (`docs/requirements/agy-data-sources-observed-2026-12-08.md`).
 //!
 //! The file is a WAL database agy rewrites on every launch and keeps `-wal` /
-//! `-shm` sidecars for while it runs. It is opened through
-//! [`crate::sqlite_ro`], with one difference from Codex: Codex's reader accepts
-//! that a `mode=ro` open against `-wal` without `-shm` (crash residue)
-//! recreates the `-shm`; this reader does not, because that would be a write
-//! under `~/.gemini`. That state is returned as
-//! [`AgyIndexError::WalWithoutShm`] and nothing is opened. The check and the open
-//! are not atomic, so one instant remains: an agy that exits between the stat and
-//! the open can still make a `mode=ro` open create the `-shm`. The window is not
-//! the exit itself. agy deletes `-shm` before `-wal` (3 ms and 121 ms before, in
-//! two measured exits), so a reader that decides on `-shm` is already refused
-//! while the `-wal` is still there. A reader that decided on `-wal` alone, polled
-//! every 200 ms, did create `-shm` and `-wal` at an agy exit once; that is why the
-//! decision is made on `-shm`.
+//! `-shm` sidecars for while it runs, and on macOS sometimes after it has gone.
+//! It is opened through [`crate::sqlite_ro::open_read_only`], as Codex's databases
+//! are: `mode=ro` when a `-wal` exists, `immutable=1` when it does not. That
+//! `mode=ro` open writes into the `-shm` (its contents; a file too, when only
+//! the `-wal` was left), which is the named exception to "an agent's home is
+//! read-only" that the module doc of `sqlite_ro` and `AGENTS.md` record. agy's
+//! reader once refused a `-wal` with no `-shm` instead; it stopped when the
+//! macOS measurements showed the residue agy leaves has both sidecars, and that
+//! reading it writes the `-shm` all the same.
 //!
 //! No row is filtered. Sub-agent rows (a parent or a nesting depth) and rows
 //! with no step are returned like the rest: the caller that needs "every id agy
@@ -29,20 +25,16 @@ use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 
 use crate::agy_home::AgyHome;
-use crate::sqlite_ro::{ReadOnlyOpen, open_read_only_never_creating_shm};
+use crate::sqlite_ro::open_read_only;
 
 /// Why the index could not be read. `Absent` is the ordinary case of a machine
-/// where agy never ran; the other two mean the file is there and banto could not
+/// where agy never ran; `Unreadable` means the file is there and banto could not
 /// use it, which a caller may want to say out loud.
 #[derive(Debug, thiserror::Error)]
 pub enum AgyIndexError {
     /// There is no `conversation_summaries.db`.
     #[error("agy's conversation index is absent")]
     Absent,
-    /// `-wal` exists and `-shm` does not (agy was killed, say). Reading would
-    /// make SQLite create the `-shm` in agy's directory, so banto does not read.
-    #[error("agy's conversation index has a -wal but no -shm, so it was not opened")]
-    WalWithoutShm,
     /// The file is there but could not be opened or queried: not a database,
     /// locked, a column this reader needs is missing, or a row failed to read.
     #[error("agy's conversation index could not be read: {0}")]
@@ -89,7 +81,7 @@ impl AgyIndexRow {
     }
 }
 
-/// Every row of `home`'s index. See [`AgyIndexError`] for the three ways it can
+/// Every row of `home`'s index. See [`AgyIndexError`] for the two ways it can
 /// fail to give any.
 pub fn read_index(home: &AgyHome) -> Result<Vec<AgyIndexRow>, AgyIndexError> {
     read_index_at(&home.index_db_path())
@@ -102,15 +94,8 @@ pub fn read_index_at(db_path: &Path) -> Result<Vec<AgyIndexRow>, AgyIndexError> 
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(AgyIndexError::Absent),
         Err(error) => return Err(AgyIndexError::Unreadable(error.to_string())),
     }
-    // The sidecar stats and the open they choose are one call, so agy has only
-    // the gap between them to change the answer. If it exits in that gap, a
-    // `mode=ro` open can still create the `-shm`. The decision rests on `-shm`
-    // because agy removes it first at exit (module doc), which leaves only that
-    // instant; it has not been seen to happen.
-    match open_read_only_never_creating_shm(db_path).map_err(unreadable)? {
-        ReadOnlyOpen::Opened(conn) => query_rows(&conn).map_err(unreadable),
-        ReadOnlyOpen::WalWithoutShm => Err(AgyIndexError::WalWithoutShm),
-    }
+    let conn = open_read_only(db_path).map_err(unreadable)?;
+    query_rows(&conn).map_err(unreadable)
 }
 
 fn unreadable(error: rusqlite::Error) -> AgyIndexError {
@@ -368,6 +353,12 @@ mod tests {
         `app_data_dir` text NOT NULL DEFAULT \"\",`raw_summary` blob,\
         `group_id` text NOT NULL DEFAULT \"\",PRIMARY KEY (`conversation_id`))";
 
+    fn wal_of(db: &Path) -> PathBuf {
+        let mut wal = db.as_os_str().to_owned();
+        wal.push("-wal");
+        PathBuf::from(wal)
+    }
+
     struct Fixture {
         dir: TempDir,
     }
@@ -517,21 +508,23 @@ mod tests {
     }
 
     #[test]
-    fn a_wal_without_a_shm_is_not_read_and_nothing_is_created() {
+    fn a_row_only_the_wal_holds_is_read() {
         let fx = Fixture::new();
-        fx.cold(&[MAIN]);
-        let mut wal = fx.db().into_os_string();
-        wal.push("-wal");
-        std::fs::write(&wal, b"synthetic crash residue").unwrap();
-        let before = fx.files();
-        assert!(!before.iter().any(|f| f.ends_with("-shm")));
+        let conn = fx.open_with_rows(&[MAIN]);
+        let wal = wal_of(&fx.db());
+        assert!(wal.exists(), "the row should still be in the -wal");
+        // A copy of the main file and its `-wal` only, as a killed agy leaves
+        // them when the `-shm` is gone: the row is in the `-wal` and nowhere else.
+        let copy = Fixture::new();
+        std::fs::copy(fx.db(), copy.db()).unwrap();
+        std::fs::copy(&wal, wal_of(&copy.db())).unwrap();
+        drop(conn);
 
-        let result = read_index_at(&fx.db());
-        assert!(
-            matches!(result, Err(AgyIndexError::WalWithoutShm)),
-            "{result:?}"
-        );
-        assert_eq!(fx.files(), before, "reading must not create a sidecar");
+        let rows = read_index_at(&copy.db()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].conversation_id, MAIN.id);
+        // The named exception: SQLite made its `-shm` from the `-wal`.
+        assert!(copy.files().iter().any(|f| f.ends_with("-shm")));
     }
 
     #[test]

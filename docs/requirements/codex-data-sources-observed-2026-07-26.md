@@ -34,10 +34,12 @@ rusqlite 0.40.1 bundled; the workspace has since moved to 0.43.0 and these were
 not measured again).** Two open forms,
 both able to read correctly, neither always safe alone:
 - `mode=ro` is always correct — it sees every committed row, including a
-  writer's in-flight commits — and on its own writes nothing, but opening it
-  against a **cold** database (no `-wal`/`-shm` sidecars yet) creates those
-  sidecars on first touch: a write into a directory banto promises never to
-  write to.
+  writer's in-flight commits. By a comparison of names, sizes and mtimes it wrote
+  nothing; a later comparison by content hash (macOS, 2026-12-10, a scratch
+  database and agy's residue) found that it rewrites the `-shm`'s contents on the
+  first read. Opening it against a **cold** database (no `-wal`/`-shm` sidecars
+  yet) also creates those sidecars on first touch: a write into a directory banto
+  promises never to write to.
 - `immutable=1` never creates a sidecar, but read against an **actively
   written** database it can silently return a stale or incomplete snapshot —
   wrong, not just old.
@@ -45,7 +47,8 @@ both able to read correctly, neither always safe alone:
 The resolution: stat for the `-wal` sidecar first. Present -> `mode=ro`
 (warm, correct, no new sidecar since one already exists). Absent ->
 `immutable=1` (cold, correct, no sidecar created). This is correct in every
-case and zero-write in every case but one: **crash residue** — `-wal`
+case and zero-write in every case but two: the `-shm` contents a `mode=ro` open
+rewrites (not seen by the name/size/mtime comparison), and **crash residue** — `-wal`
 present, its `-shm` sidecar absent (e.g. Codex was killed mid-write) — where
 `mode=ro` recreates a fresh `-shm` on that first read, a single ~32KB write.
 It is SQLite's own coordination index, not banto's data, and Codex's own

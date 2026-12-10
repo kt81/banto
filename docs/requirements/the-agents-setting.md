@@ -50,9 +50,9 @@ alone; the others' sessions are listed as usual.
 
 The rule is the same for all three products. Before it, a failure of Claude's or
 Codex's read failed the whole read: banto refused to start, and a reload emptied the
-list. Today only agy's index has a state that is known to be unreadable on purpose (a
-`-wal` without its `-shm`, which is also the instant of a normal agy exit); the
-reason and the measurement are in "agy data sources".
+list. Today no state is unreadable on purpose: agy's index once declined a `-wal`
+without its `-shm` (the instant of a normal agy exit), and reads it now, as Codex's
+does; the reason and the measurement are in "agy data sources".
 
 **agy.** Listed on Windows only, and only as sessions: `agents` accepts the name on
 every platform, and elsewhere it finds nothing. It is an alpha. What banto does with

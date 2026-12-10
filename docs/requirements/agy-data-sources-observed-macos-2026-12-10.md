@@ -89,9 +89,18 @@ before and after.
 | `mode=ro` | agy running, sidecars present (1 run) | `conversation_summaries.db-shm` (its sha256); agy was using it too, so the reader's part cannot be told apart |
 | `mode=ro` | **no agy, sidecars left behind** (4 runs: one after a 90 s idle exit, three after `kill -9`) | **`conversation_summaries.db-shm`: its mtime and sha256 changed in 4 of 4** (same 32768 bytes); the `-wal` and the main file did not change |
 
-The three `kill -9` runs used the rule of `crates/banto-io/src/sqlite_ro.rs`
-(`open_read_only_never_creating_shm`: `-wal` without `-shm` is not read; `-wal`
-present means `mode=ro`; otherwise `immutable=1`), copied into a scratch program
+The write also happens with the writer alive. A separate check on a scratch SQLite
+database (not agy, not `~/.gemini`; the system SQLite 3.54.0 and the bundled 3.54.1
+alike): while its writer was running, the first `mode=ro` read changed the `-shm`'s
+bytes (sha256) and **not its mtime**, so a comparison of names, sizes and mtimes
+cannot see it. SQLite's design says why: the `-shm` is the WAL's shared index, the
+first connection rebuilds it and each reader records its read position there. A
+comparison by mtime is also what the Windows measurements used.
+
+The three `kill -9` runs used the open rule banto's agy reader had when they were made
+(`open_read_only_never_creating_shm` in `crates/banto-io/src/sqlite_ro.rs`, since
+removed: `-wal` without `-shm` is not read; `-wal` present means `mode=ro`;
+otherwise `immutable=1`), copied into a scratch program
 built with the same bundled SQLite (3.54.1, rusqlite 0.43.0), two seconds after
 the kill. Both sidecars were there, so it opened `mode=ro`. In those three runs
 the first read changed the `-shm`'s mtime and sha256; a second read of the same
@@ -262,10 +271,10 @@ to mean) is open, and this file records only what was measured.
 Where a rule written from the Windows measurements meets a different macOS
 observation:
 
-- The index is opened `mode=ro` whenever a `-wal` exists, and a `-wal` without a
-  `-shm` is not read. On macOS both sidecars can remain with no agy (after
-  `kill -9` or a long idle exit), and the first `mode=ro` read of that state
-  wrote the `-shm`.
+- The index is opened `mode=ro` whenever a `-wal` exists (a `-wal` without a `-shm`
+  was refused until banto's agy reader took Codex's open rule, 2026-12-10). On macOS
+  both sidecars can remain with no agy (after `kill -9` or a long idle exit), and the
+  first `mode=ro` read of that state wrote the `-shm`.
 - A `-wal` is not a sign that agy runs, and neither is its absence: it was absent
   for the second half of one run in which agy ran and held its lock.
 - A presence lock that disappears is not watched (Windows document); on macOS the

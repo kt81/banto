@@ -6,40 +6,61 @@
 //! `logs_2.sqlite` specifically — this session's own scratchpad, plus a
 //! read against a real, live `~/.codex/logs_2.sqlite` — rather than assume
 //! `state_5.sqlite`'s answer transferred), and [`crate::agy_index`] (agy's
-//! `conversation_summaries.db`). The two Codex readers take
-//! [`open_read_only`]; agy's takes [`open_read_only_never_creating_shm`], which
-//! declines the crash-residue state described below instead of accepting the
-//! write, because nothing under `~/.gemini` has a named exception
-//! (`docs/DISCIPLINE.md`, Appendix A).
+//! `conversation_summaries.db`). All three take [`open_read_only`]; the one
+//! write it can cause is named below, in the README's read-only section and in
+//! `docs/DISCIPLINE.md`, Appendix A.
 //!
-//! Correct in every case, and zero-write in every case but one. Stat for
-//! the `-wal` sidecar first, then choose: present -> open `mode=ro`;
+//! Stat for the `-wal` sidecar first, then choose: present -> open `mode=ro`;
 //! absent -> open `file:...?immutable=1`. Both forms were measured directly
-//! (rusqlite 0.40.1 bundled; the crate has since moved to 0.43.0 and these
-//! were not measured again): `immutable=1`
+//! (rusqlite 0.40.1 bundled; the crate has since moved to 0.43.0): `immutable=1`
 //! against a cleanly-checkpointed cold database reads every row with zero
-//! filesystem writes; `mode=ro` against a warm database with an active
-//! writer sees every commit and, on its own, writes nothing either (the
-//! writer's own WAL growth is a separate, expected effect, not this
-//! connection's). `immutable=1` alone is not always safe: against an
+//! filesystem writes, and `mode=ro` against a warm database with an active
+//! writer sees every commit. `immutable=1` alone is not always safe: against an
 //! actively-written database it can silently return a stale or incomplete
-//! snapshot — exactly the case `-wal`'s presence rules out, which is why
-//! the stat comes first.
+//! snapshot — exactly the case `-wal`'s presence rules out, which is why the
+//! stat comes first. A row that only the `-wal` holds is invisible to it
+//! (`a_row_only_the_wal_holds_is_seen_through_mode_ro` shows both reads).
 //!
-//! One exception for Codex, named rather than reasoned away: opening `mode=ro`
-//! against crash residue (`-wal` present, its `-shm` sidecar absent —
-//! e.g. Codex was killed mid-write) recreates a fresh `-shm` on that first
-//! read, a single ~32KB write into a directory banto otherwise never writes
-//! to. It is SQLite's own coordination index, not banto's data, and Codex's
-//! own next run would create it regardless — but it is a write, so it is
-//! named here and in the README's read-only section rather than smoothed
-//! over.
+//! **`mode=ro` is not write-free, and was once believed to be.** The first
+//! version of this note said it "on its own, writes nothing"; that came from
+//! comparing a directory's names, sizes and modification times before and
+//! after, which cannot see a change to the *contents* of the `-shm`. SQLite's
+//! `-shm` is the WAL's shared index: the first connection rebuilds it and every
+//! reader records its read position in it, so a `mode=ro` open with a `-wal`
+//! beside it writes there whether or not a writer is alive. Measured on macOS on
+//! 2026-12-10, with the bundled SQLite 3.54.1 (rusqlite 0.43.0):
+//!
+//! - on the residue agy left (both sidecars, no agy running: after `kill -9` three
+//!   times, after a long idle exit once), the first read changed the `-shm`'s
+//!   modification time and sha256, 4 of 4, and changed neither the `-wal` nor the
+//!   main file (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`);
+//! - on a scratch database whose writer was alive (system SQLite 3.54.0 as well as
+//!   the bundled one), the first read changed the `-shm`'s bytes and not its
+//!   modification time, which a comparison by mtime would have missed.
+//!
+//! Neither was compared by hash on Windows, so whether the same holds there is
+//! not measured; the mechanism says it does. `immutable=1` on the same residue
+//! changed nothing at all (the whole directory, `-shm` included).
+//!
+//! The write is SQLite's own coordination index, not banto's data, and the
+//! agent's next run rewrites it regardless. It is a write, so it is named
+//! rather than smoothed over, for Codex's two databases and for agy's index
+//! alike. Banto stays out of the one place it does not have to be: with no
+//! `-wal` the open is `immutable=1`, so a database nobody has open is read
+//! without a write.
+//!
+//! One case adds a *file*, not just bytes: opening `mode=ro` against crash
+//! residue (`-wal` present, its `-shm` sidecar absent — e.g. the agent was
+//! killed mid-write) creates a fresh `-shm` on that first read, about 32KB.
+//! agy's reader once declined that state and reported the index unreadable; it
+//! no longer does, because the common residue (both sidecars left) writes into
+//! the `-shm` anyway, so declining the rarer state bought no read-only promise.
 //!
 //! This also means one poll's worth of staleness on the TOCTOU path: if a
 //! writer starts and commits in the gap between this stat and this open, a
 //! database that was cold a moment ago opens `immutable=1` and returns the
-//! pre-write snapshot, not an error — benign, and self-correcting on the
-//! next poll once `-wal` is seen to exist.
+//! pre-write snapshot, not an error — benign, and self-correcting on the next
+//! poll once `-wal` is seen to exist.
 
 use std::path::{Path, PathBuf};
 
@@ -52,36 +73,6 @@ pub(crate) fn open_read_only(db_path: &Path) -> rusqlite::Result<Connection> {
         open_mode_ro(db_path)
     } else {
         open_immutable(db_path)
-    }
-}
-
-/// What [`open_read_only_never_creating_shm`] did.
-pub(crate) enum ReadOnlyOpen {
-    Opened(Connection),
-    /// `-wal` is present and `-shm` is not, so a `mode=ro` open would have
-    /// created the `-shm`. Nothing was opened.
-    WalWithoutShm,
-}
-
-/// [`open_read_only`] for a database in a directory banto must not write to
-/// at all (agy's, where Codex's named `-shm` exception is not available). The
-/// `-wal` and `-shm` stats and the open they choose live here together, so the
-/// only gap is the one between the stats and the open. It is not closed: if
-/// agy exits between them, a `mode=ro` open can still create the `-shm`. What
-/// was measured: a reader that decided on `-wal` alone, polling every 200 ms,
-/// created `-shm` and `-wal` at an agy exit once, and agy's exit deletes `-shm`
-/// 3 to 121 ms before `-wal` (two exits). Deciding on `-shm` is the answer to
-/// that; the instant between the decision and the open is what is left, and it
-/// has not been seen to happen. Only `immutable=1` would close it, and that
-/// reads stale data while agy runs.
-pub(crate) fn open_read_only_never_creating_shm(db_path: &Path) -> rusqlite::Result<ReadOnlyOpen> {
-    if wal_sidecar_path(db_path).exists() {
-        if !shm_sidecar_path(db_path).exists() {
-            return Ok(ReadOnlyOpen::WalWithoutShm);
-        }
-        open_mode_ro(db_path).map(ReadOnlyOpen::Opened)
-    } else {
-        open_immutable(db_path).map(ReadOnlyOpen::Opened)
     }
 }
 
@@ -114,10 +105,77 @@ pub(crate) fn wal_sidecar_path(db_path: &Path) -> PathBuf {
     wal
 }
 
-/// `<db_path>-shm`, the shared-memory index a `mode=ro` open creates when it
-/// is missing.
-pub(crate) fn shm_sidecar_path(db_path: &Path) -> PathBuf {
-    let mut shm = db_path.as_os_str().to_owned();
-    shm.push("-shm");
-    PathBuf::from(shm)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Every file of `dir` by name, with its bytes: a comparison that sees a
+    /// change to the `-shm`'s contents, which names, sizes and mtimes do not.
+    fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_row_only_the_wal_holds_is_seen_through_mode_ro() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("synthetic.db");
+        let writer = Connection::open(&db).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer
+            .execute_batch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1);")
+            .unwrap();
+        // The first row goes to the main file; the second stays in the `-wal`
+        // because the writer is still open and no checkpoint runs after it.
+        writer
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO t VALUES (2);")
+            .unwrap();
+        assert!(wal_sidecar_path(&db).exists());
+
+        let through_the_rule = open_read_only(&db).unwrap();
+        assert_eq!(count(&through_the_rule), 2);
+        // The other form is what the rule exists to avoid here.
+        assert_eq!(count(&open_immutable(&db).unwrap()), 1);
+    }
+
+    #[test]
+    fn a_database_with_no_wal_is_read_and_the_directory_is_left_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("synthetic.db");
+        let writer = Connection::open(&db).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer
+            .execute_batch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1);")
+            .unwrap();
+        drop(writer);
+        assert!(
+            !wal_sidecar_path(&db).exists(),
+            "a clean close leaves no -wal"
+        );
+        let before = contents(dir.path());
+
+        let conn = open_read_only(&db).unwrap();
+        assert_eq!(count(&conn), 1);
+        drop(conn);
+
+        assert_eq!(
+            contents(dir.path()),
+            before,
+            "no sidecar, and no byte moved"
+        );
+    }
 }

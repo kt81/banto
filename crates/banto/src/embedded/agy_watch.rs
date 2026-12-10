@@ -99,9 +99,7 @@ impl AgyIndexWatch {
             Err(AgyIndexError::Absent) => {
                 self.read_of(&[], told_panes, panes, open, wants_presence)
             }
-            Err(AgyIndexError::WalWithoutShm | AgyIndexError::Unreadable(_)) => {
-                Sent::Unreadable { panes: told_panes }
-            }
+            Err(AgyIndexError::Unreadable(_)) => Sent::Unreadable { panes: told_panes },
         };
         if self.sent.as_ref() == Some(&sent) {
             return None;
@@ -405,12 +403,11 @@ mod tests {
             watch.settle(Err(error), panes, |_| false, |_, _| true)
         };
         assert!(matches!(
-            fail(&mut watch, &one, AgyIndexError::WalWithoutShm),
+            fail(&mut watch, &one, AgyIndexError::Unreadable("a".into())),
             Some(Event::AgyIndexUnreadable { panes }) if panes == [k1.clone()]
         ));
-        // Failing again in the same way is the same stretch, in either way of it.
-        assert!(fail(&mut watch, &one, AgyIndexError::WalWithoutShm).is_none());
-        assert!(fail(&mut watch, &one, AgyIndexError::Unreadable("x".into())).is_none());
+        // Failing again, even for another reason, is the same stretch.
+        assert!(fail(&mut watch, &one, AgyIndexError::Unreadable("b".into())).is_none());
         assert!(!watch.has_unannounced(&one));
         let two = [
             WaitingPane {
@@ -423,14 +420,14 @@ mod tests {
             },
         ];
         assert!(watch.has_unannounced(&two));
-        assert!(fail(&mut watch, &two, AgyIndexError::WalWithoutShm).is_some());
+        assert!(fail(&mut watch, &two, AgyIndexError::Unreadable("c".into())).is_some());
         // A read that works ends the stretch, and a later failure is a new one.
         assert!(
             watch
                 .settle(Ok(Vec::new()), &two, |_| false, |_, _| true)
                 .is_some()
         );
-        assert!(fail(&mut watch, &two, AgyIndexError::WalWithoutShm).is_some());
+        assert!(fail(&mut watch, &two, AgyIndexError::Unreadable("c".into())).is_some());
     }
 
     #[test]

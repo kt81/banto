@@ -210,8 +210,9 @@ impl WatchRoots {
 /// The `-wal` is what a turn writes while agy runs, and the index itself is what
 /// the exit checkpoint changes (`docs/requirements/agy-data-sources-observed-2026-12-08.md`).
 /// `-shm` is left out on purpose: it is created and removed around the run,
-/// carries no row, and is the file banto's own reader must never create, so an
-/// event on it can only be noise or a loop. The directory also holds presence
+/// carries no row, and is the file banto's own `mode=ro` read writes into
+/// (`crate::sqlite_ro`), so an event on it would be the reader's own echo and
+/// could only be noise or a loop. The directory also holds presence
 /// locks, logs and per-conversation files that change constantly and say nothing
 /// about the list.
 fn is_agy_index_file(root: &WatchedRoot, path: &Path) -> bool {

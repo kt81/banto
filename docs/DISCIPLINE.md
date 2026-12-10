@@ -343,7 +343,10 @@ File reads: session jsonl (head + tail chunks), `sessions/<pid>.json`,
 and `unarchive` read the same session files once each and the whole store in one
 read transaction (added on 2026-12-02 by reading the code, not by repeating the
 sweep). Codex's reads (its
-`threads` sqlite lookup, read-only, and a tail of the rollout `.jsonl` for the
+`threads` sqlite lookup, read-only through `banto_io::sqlite_ro` (whose `mode=ro`
+open writes the `-shm`, the named exception in invariant 1; measured by content
+hash on 2026-12-10, which the earlier comparisons by name, size and mtime could not
+see), and a tail of the rollout `.jsonl` for the
 last turn marker) postdate this sweep and were added to the list on 2026-11-13
 by reading the code, not by repeating it: once a tick the relay reads them for
 every Codex brigade member, and the "is it idle?" sample for the quit question
@@ -365,26 +368,30 @@ These bounds apply to log rows and retained associations, not necessarily the
 number or cost of candidate-session queries.
 agy (Windows only; added on 2026-12-09 by reading the code, not by repeating the
 sweep; measurements in "agy data sources", `docs/REQUIREMENTS.md`) reads two things
-under `~/.gemini/antigravity-cli`, and neither read may write there (the
-exception below belongs to two commands an operator runs by hand, not to these
-reads). *The conversation index*
-(`conversation_summaries.db`) is opened through `banto_io::sqlite_ro`, as Codex's
-databases are, with one difference: `open_read_only_never_creating_shm` looks for
-`-wal` and `-shm` and, finding a `-wal` with no `-shm`, does not open at all (a
-`mode=ro` open would create the `-shm`) and answers that the index is unreadable. A
-narrow race remains between the look and the open: if agy exits between them, a
-`mode=ro` open can still create the `-shm`. It has not been seen to happen; a reader
-that decided on `-wal` alone did create `-shm` and `-wal` at an agy exit once, which
-is why the decision is on `-shm`. Only `immutable=1` would close the race, and it
-reads stale rows while agy runs. *Presence* (`presence/<conversation id>.lock`) is
-opened with full sharing (read, write, delete) and one byte is read; a held byte-range
-lock makes that read fail, which is the answer "open". No lock is taken: a lock held
-by a reader at agy's launch changes what agy does (it skips its own), so taking one
-is not an option. Neither read, nor any of the above, writes to `~/.gemini`.
-The one exception to "an agent's home is read-only" (invariant 1 in `AGENTS.md`;
-added on 2026-12-10): `banto agy install` and `banto agy uninstall`, which the
+under `~/.gemini/antigravity-cli`. *The conversation index*
+(`conversation_summaries.db`) is opened through `banto_io::sqlite_ro::open_read_only`,
+exactly as Codex's databases are: `mode=ro` when a `-wal` exists, `immutable=1` when
+it does not. The `mode=ro` open writes into the `-shm` (its contents, which SQLite
+rewrites as the readers' shared index; and a fresh file when only the `-wal` was
+left), and that is the named exception below, the same one as Codex's. Until
+2026-12-10 agy's reader refused a `-wal` with no `-shm` rather than make one; the
+macOS measurements showed that the residue agy leaves has both sidecars and that
+reading it writes the `-shm` anyway, so the refusal protected nothing and was
+removed, on every platform. With no `-wal` the index is read `immutable=1`, which
+writes nothing (the whole directory was identical afterwards, `-shm` included). The
+watch ignores `-shm`, so the reader's own write raises no reload. *Presence*
+(`presence/<conversation id>.lock`) is opened with full sharing (read, write, delete)
+and one byte is read on Windows, and opened read-only and asked `F_GETLK` on macOS; a
+held lock makes the first fail and the second report a conflict, which is the answer
+"open". No lock is taken: a lock held by a reader at agy's launch changes what agy
+does on Windows (it skips its own), so taking one is not an option. Presence writes
+nothing to `~/.gemini`.
+The second exception to "an agent's home is read-only" (invariant 1 in `AGENTS.md`;
+added on 2026-12-10; the first is the `-shm` write named above): `banto agy install`
+and `banto agy uninstall`, which the
 operator runs by hand, write inside `~/.gemini`, through `banto_io::agy_install`.
-No other banto process does (the agy that banto starts writes there as it always
+No other banto process writes there beyond the `-shm` of the index read (the agy
+that banto starts writes there as it always
 does): not the UI, `_mcp`, `_hook`, `_agy_hook`, `_agy_mcp`,
 `banto agy check`, `list`, `archive` or `unarchive` (`check` and the Brigade's
 own question whether agy is set up only read: `read_facts`). What banto itself
