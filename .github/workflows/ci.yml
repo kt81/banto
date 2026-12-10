@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Work here lands on main without a pull request, so a manual run is how a branch gets
+  # the Windows and Linux jobs (the halves a macOS machine cannot build) before it does.
+  # GitHub offers it only once this trigger is on the default branch.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
