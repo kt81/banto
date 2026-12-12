@@ -178,9 +178,11 @@ mod tests {
         }
     }
 
-    /// A terminal that, unlike `vt100`, keeps an OSC 8 link open across SGR:
-    /// Windows Terminal does not end a link on `SGR 0`, and ratatui sends one
-    /// after every draw. It follows only what ratatui-crossterm emits
+    /// A terminal that keeps an OSC 8 link open across SGR, as Windows
+    /// Terminal does (it does not end a link on `SGR 0`, and ratatui sends one
+    /// after every draw). banto's `vt100` keeps the link apart from the SGR
+    /// attributes too, so the model is not a stricter terminal than the pane's
+    /// own emulator, only the host's. It follows only what ratatui-crossterm emits
     /// (absolute cursor moves, printed text, OSC 8) and remembers, per screen
     /// cell, the character last printed there and the link that was open.
     struct Model {

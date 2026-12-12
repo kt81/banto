@@ -269,12 +269,12 @@ impl Screen {
     /// actually exists, and [`usize::saturating_add_signed`] here clamps
     /// downward at the live bottom rather than wrapping.
     ///
-    /// A no-op while the child's alternate screen is active: `vt100`
-    /// constructs the alternate grid with a hardcoded scrollback capacity of
-    /// zero regardless of what this parser itself was built with
-    /// (vt100-0.16.2 `src/screen.rs`, `enter_alternate_grid` /
-    /// `alternate_grid: Grid::new(size, 0)`), so `set_scrollback` on it
-    /// always clamps back to `0` no matter what's asked. That's the right
+    /// A no-op while the child's alternate screen is active: `vt100` builds
+    /// the alternate grid with scrollback disabled whatever this parser was
+    /// created with (`Screen::new`'s `alternate_grid: Grid::new(size,
+    /// Scrollback::Disabled)`, checked in v0.18.1), and `Grid::set_scrollback`
+    /// returns early on a grid without scrollback, so the offset stays `0`
+    /// no matter what's asked. That's the right
     /// behavior on its own, not a case this method needs to special-case:
     /// alternate-screen content has no history behind it worth scrolling
     /// into — what would be "back" is whatever was on screen before the app

@@ -767,7 +767,7 @@ re-runs the sweep, so a parser change that brings a panic back is noticed.
 *Where the pin lives:* `vt100` is doy/vt100-rust 0.18.1 plus the commits
 on banto's branch of it (what they are, and why, is in the comment beside the pin
 in the root `Cargo.toml`), at the rev `Cargo.lock` records. *A fact for the future:*
-a move to the published `vt100` 0.16.13 was tried on 2026-11-16 and backed out: it
+a move to the published `vt100-psmux` 0.16.13 was tried on 2026-11-16 and backed out: it
 counted one skin-toned emoji and one flag as a two-cell cluster each, while a pane's
 PTY stream captured on Windows that day moved the cursor past each as if it took four
 cells (assuming the label after it was meant to stay aligned), and the skin-toned row

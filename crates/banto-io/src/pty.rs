@@ -145,7 +145,7 @@ pub trait PtyHost {
 /// same comparison was run with the fork held constant and only
 /// `PSMUX_NO_PASSTHROUGH` varied, with the crate's own log lines checked to
 /// confirm passthrough really was on in one arm and off in the other, and
-/// `scrollback_filled()` came back 289 in all four runs. The remaining two
+/// `scrollback_filled()` (now `scrollback_len()`) came back 289 in all four runs. The remaining two
 /// flags are always on in the fork with no toggle, so neither has been
 /// tested; one of them is presumably doing the work.
 ///
@@ -156,7 +156,7 @@ pub trait PtyHost {
 /// exactly that on their own 26200 box. It did not happen here: that
 /// fallback's warning never fired across the runs above. And `scrollback()`
 /// is the current scroll *offset*, not how much history is held —
-/// `scrollback_filled()` is the count, which is what a measurement of this
+/// `scrollback_len()` is the count, which is what a measurement of this
 /// wants.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PortablePtyHost;
