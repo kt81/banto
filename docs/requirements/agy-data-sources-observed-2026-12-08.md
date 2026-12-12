@@ -138,9 +138,13 @@ What each row shows:
 - **Two agy processes can have one conversation open.** The second shows a
   "Conversation already open" warning and is not refused. In one run A opened a
   conversation, then B opened it with the warning. After B exited the lock remained
-  held; it was released after A exited. The reverse exit order was not tested, so this
-  does not establish whether B holds or later acquires a lock, or whether presence
-  detects B after A exits. agy does not guard against a double resume, so banto must.
+  held; it was released after A exited. The reverse exit order was not tested **on
+  Windows**, so this does not establish whether B holds or later acquires a lock, or
+  whether presence detects B after A exits. On macOS it was, once (agy 1.5.30): with A
+  exiting first the lock was free while B was still open, and banto did not refuse a
+  resume (the macOS file, "Two agy on one conversation"; `AGENTS.md`, invariant 4's named
+  limit). agy does not guard against a double resume, and banto can refuse only what it
+  reads as open.
 - **A reader that takes a lock changes agy.** A shared `LockFileEx` held by another
   process at launch makes agy show that warning, and it took no lock of its own even after the
   holder let go, through to its exit (the conversation then reads as not open while
@@ -471,4 +475,4 @@ while it runs; the `-wal`-without-`-shm` state; a read during a commit; a killed
 effect on the one-byte read; the approval prompt for a lazy tool called without an
 allow rule; two prompts sent from
 two agy processes into one conversation; the first of two agy processes on one conversation
-exiting before the second.
+exiting before the second (on Windows; macOS has one run of it, in its own file).

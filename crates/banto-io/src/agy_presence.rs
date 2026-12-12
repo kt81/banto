@@ -2,8 +2,11 @@
 //! (`docs/requirements/agy-data-sources-observed-2026-12-08.md` for Windows,
 //! `docs/requirements/agy-data-sources-observed-macos-2026-12-10.md` for macOS).
 //!
-//! agy holds `presence/<conversation id>.lock` open for as long as it has that
-//! conversation, with a lock. On Windows it is a byte-range lock on the first
+//! An agy holds `presence/<conversation id>.lock` open, with a lock, while it has
+//! that conversation open. Only the first one does: a second agy on the same
+//! conversation took none (macOS, agy 1.5.30, once), so a free lock says that no agy
+//! holds it, not that none has the conversation open (AGENTS.md invariant 4's named
+//! limit). On Windows the lock is a byte-range lock on the first
 //! byte: reading that byte from another handle fails with
 //! `ERROR_LOCK_VIOLATION` (33) while agy holds it and succeeds, with zero bytes,
 //! when it does not. On macOS it is a lock on the whole file that
@@ -43,9 +46,9 @@ use crate::agy_home::AgyHome;
 pub enum PresenceReading {
     /// agy holds the conversation: the read hit its lock.
     Open,
-    /// Nobody holds it: the read succeeded, or the file does not exist (agy
+    /// No agy holds its lock: the read succeeded, or the file does not exist (agy
     /// creates it after the first prompt, and a process that left takes the lock
-    /// with it).
+    /// with it). Not "no agy has it open": see the module doc.
     NotOpen,
     /// The probe could not tell: any other error, or a platform where agy's lock
     /// cannot be read this way.

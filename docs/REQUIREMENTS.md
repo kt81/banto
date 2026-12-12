@@ -18,7 +18,7 @@ runs the ones you open in panes it hosts itself. There is one UI:
 - **The panes** (the emporium) on the right: a session you pick is resumed in a pane
   banto owns, and stays alive in the background when you switch away. A session already
   running anywhere else is refused, never started twice, because resuming a running
-  session forks its history.
+  session forks its history (agy has one named limit: invariant 4 in `AGENTS.md`).
 - **Brigades**: a session made a Director gets Worker sessions beside it. banto wires
   every member to its own MCP server (`banto _mcp`), relays their messages, and wakes
   an idle member that has mail. The Director can also consult the Goinkyo (an advisor

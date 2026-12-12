@@ -79,9 +79,12 @@ it and what it does not:
   no periodic fallback.
 - agy allows a second process to open the same conversation, with a warning. In one
   test with a script holding a shared lock before launch, agy did not acquire its own
-  lock even after the script released it. Whether a second agy remains detectable after
-  the first agy exits was not tested; the list can only read the presence lock.
-  banto therefore refuses a double resume itself ("agy data sources", "Presence").
+  lock even after the script released it. A second agy takes no lock of its own on
+  macOS either, so once the first has exited it is not detectable: the list can only
+  read the presence lock, and a resume is then not refused (measured once on macOS,
+  agy 1.5.30; not measured on Windows; `AGENTS.md`, invariant 4's named limit).
+  banto refuses a double resume itself when the lock reads as held ("agy data
+  sources", "Presence").
 - Measurements, the one-run caveats and what was not measured are in "agy data
   sources" (`agy-data-sources-observed-2026-12-08.md`), not repeated here. `~/.gemini` is
   an agent home and read-only like the other two (`AGENTS.md`, invariant 1).

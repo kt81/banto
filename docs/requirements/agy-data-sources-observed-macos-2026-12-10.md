@@ -144,7 +144,8 @@ same shape):
 ## Presence
 
 On macOS agy holds a lock on `presence/<id>.lock` for as long as it has the
-conversation, as on Windows. Read from another process with `fcntl(F_GETLK)`
+conversation, as on Windows, and a second agy on the same conversation takes none
+("Two agy on one conversation"). Read from another process with `fcntl(F_GETLK)`
 (file opened read-only, asking whether an exclusive lock over the whole file,
 `l_start` 0 and `l_len` 0, would be blocked), agy's lock reads as:
 
@@ -206,8 +207,18 @@ the file open.
   ("… it was already open in another CLI instance on this machine. Sending
   messages …") and is not refused. B did not open the presence file at all
   (libproc listed A's pid only), so B holds no lock. Verified once, with B
-  exiting first. Whether B takes a lock after A exits, and A exiting first, were
-  **not measured** (as on Windows).
+  exiting first.
+- **Two agy on one conversation, A (the one that holds the lock) exiting first**
+  (agy 1.5.30, one run): the lock was free 1.02 s
+  after A's `/exit` and the list's ● went out while B was still open. banto's Enter
+  was **not refused**, and a third agy (C) opened in a banto pane and took the lock.
+  Closing C freed the lock; closing B changed nothing. With B exiting first, the lock
+  stayed with A, the ● stayed, and banto's Enter was refused ("failed to open:
+  already running elsewhere"); after A closed the lock was free. This is the named
+  limit of invariant 4 (`AGENTS.md`): banto refuses a resume on a positive reading of
+  the lock, and with A gone there is none. Not measured: whether C showed
+  "Conversation already open", whether B has the conversation's files open after A
+  has closed, and whether B takes a lock at its next input. No detector is built.
 - **A killed agy** leaves its presence file and its `crashes/` file; the lock reads
   free at once. Unlike on Windows, the read that matters (`F_GETLK`) was run after
   the kill, in four runs. The leftover `crashes/` file was gone after the next
@@ -303,7 +314,7 @@ macOS shares. Decided on 2026-12-10.
   when a list holds hundreds. The resume guard still reads the lock again just
   before it spawns, so a list that was late never allowed a double resume.
 - **Opening over leftovers wrote nothing the watch counts (measured on 2026-12-11,
-  agy 1.5.28, the T5 stage-1 rehearsal).** With `-wal` and `-shm` left by a `kill -9`
+  agy 1.5.28).** With `-wal` and `-shm` left by a `kill -9`
   or by the idle exit, an agy started on another conversation changed only a crash
   log and the `-shm`, not the index and not the `-wal` (a probe watching the
   directory, 2 runs); the list showed no ● for 15 s and more in 5 of 5 starts, one
@@ -532,8 +543,11 @@ after it.
   over leftovers.
 - **A start over leftovers on Windows**, where the same race between the reload and
   the lock may exist; the lock is not watched there.
-- **Two agy on one conversation, A exiting first** (and whether the survivor, or B,
-  takes a lock afterwards). Only B exiting first was run.
+- **Two agy on one conversation, A exiting first**, beyond the one run above: whether
+  C (the agy banto opens after A closed) showed "Conversation already open", whether
+  B has the conversation's files open after A has closed, and whether B takes a lock
+  at its next input. Whether another agy version does the same (1.5.30 was the one
+  run).
 - **A working folder reached through the `/tmp` symbolic link** (`/tmp` is
   `/private/tmp`), and a folder whose name is in the **decomposed** Unicode form
   (a voiced kana as two code points) against one in the composed form: which

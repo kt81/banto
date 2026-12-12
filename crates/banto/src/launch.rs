@@ -77,9 +77,11 @@ pub(crate) fn is_live(session: &SessionToOpen, ctx: &OpenContext) -> bool {
         AgentKind::Codex => ctx.codex_home.is_some_and(|codex_home| {
             codex_liveness::is_thread_alive(codex_home, &session.id, ctx.start_time)
         }),
-        // agy holds a byte-range lock on the conversation's presence file for as
-        // long as it has the conversation open, and a read of it says so. A
-        // conversation whose lock could not be read at all (no home, an id that is
+        // An agy holds a lock on the conversation's presence file while it has the
+        // conversation open, and a read of it says so. Not every agy that has it
+        // open holds one: a second agy takes none, so once the first has closed the
+        // lock is free with the conversation still open (invariant 4's named limit).
+        // A conversation whose lock could not be read at all (no home, an id that is
         // no file name, a platform that cannot read it) counts as not open, as
         // Codex's does: the refusal rests on a positive reading, not on a guess.
         AgentKind::Agy => ctx

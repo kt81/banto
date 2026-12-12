@@ -33,7 +33,8 @@ start a new session in a directory you pick or type. Pick a session to resume it
 id needed: it opens in a pane on the right (大店, the *emporium*), swapped like Vim
 buffers and kept alive in the background. One already open is switched to. One
 running anywhere else (another banto, a bare `claude`) is refused with a message and
-never started twice, since resuming a running session forks its history.
+never started twice, since resuming a running session forks its history (agy has one
+limit, below).
 
 agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows and macOS, read from
 the conversation index agy keeps under `~/.gemini`. Its conversations are listed and
@@ -43,6 +44,10 @@ and nothing else, on Windows and macOS, once you have set it up
 ([agy as a Director](#agy-as-a-director-alpha)); what was measured, and what was not,
 is in [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)
 (Windows) and [on macOS](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md).
+banto sees an agy conversation as open by the lock agy holds on it, and a second agy on
+the same conversation takes none. So if the first closes first, the second is still open
+and a resume is not refused (measured once, on macOS with agy 1.5.30; not measured on
+Windows).
 
 ### Director/Worker brigades
 
