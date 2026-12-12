@@ -292,14 +292,28 @@ macOS shares. Decided on 2026-12-10.
 - **The sidecars are not read as "agy runs".** `-wal` and `-shm` were gone for agy's
   last 50 s or so of one 110 s run in which agy ran and held its lock, and were left
   behind after a clean exit (after about 90 s idle) and after `kill -9`. Only the lock says it.
-- **A closed conversation is noticed by reading the lock again.** `kill -9` and a
-  clean exit after about 90 s idle write neither the index nor the `-wal`, so the
-  watch sees nothing (above). On the one-second tick banto reads the presence of each
-  agy row the list last read as alive (about 17 microseconds a row) and, when one no
-  longer reads as open, reloads the list once
-  (`embedded/agy_presence_watch.rs`). A row is asked about once while it stays
-  closed. Opening is not polled: a resume's open arrives by an event, and the
-  resume guard reads the lock again just before it spawns.
+- **A conversation that opened or closed is noticed by reading the lock again.**
+  `kill -9` and a clean exit after about 90 s idle write neither the index nor the
+  `-wal`, so the watch sees nothing when a conversation closes (above). Nor does it
+  when one opens over leftovers: see the next bullet. On the one-second tick banto
+  reads the presence of every agy row the list shows (about 17 microseconds a row)
+  and, when a reading differs from what the list last read for that row, in either
+  direction, reloads the list once (`embedded/agy_presence_watch.rs`). A row is asked
+  about once while it stays different. There is no cap on the rows read; revisit it
+  when a list holds hundreds. The resume guard still reads the lock again just
+  before it spawns, so a list that was late never allowed a double resume.
+- **Opening over leftovers wrote nothing the watch counts (measured on 2026-12-11,
+  agy 1.5.28, the T5 stage-1 rehearsal).** With `-wal` and `-shm` left by a `kill -9`
+  or by the idle exit, an agy started on another conversation changed only a crash
+  log and the `-shm`, not the index and not the `-wal` (a probe watching the
+  directory, 2 runs); the list showed no ● for 15 s and more in 5 of 5 starts, one
+  of them at 8.7 s. Until then the ● had depended on an unrelated reload, which
+  anything under the watched Claude directories causes (reproduced without agy, with
+  a stand-in that held the lock: no ● for over 10 s, then ● about 0.6 s after a
+  write under the Claude home). With no leftovers the `-wal` created at launch
+  reloaded the list about 0.2 s after agy took its lock, 12 of 12 within 1 s. That
+  margin is a race: a lock taken later than the reload would have failed the same
+  way (not measured).
 - **Windows has no such tick.** A kill was not measured there, and an exit there always
   wrote the index.
 
@@ -505,7 +519,10 @@ after it.
 - **banto's list, resume and presence watch against a real agy on macOS.** The
   reader, the gate and the watch are tested with synthetic files and a fake probe; the
   list was not run beside a real agy after they were written, and the watch's
-  one-second tick was not timed against a real `kill -9` or idle exit.
+  one-second tick was not timed against a real `kill -9`, an idle exit, or a start
+  over leftovers.
+- **A start over leftovers on Windows**, where the same race between the reload and
+  the lock may exist; the lock is not watched there.
 - **Two agy on one conversation, A exiting first** (and whether the survivor, or B,
   takes a lock afterwards). Only B exiting first was run.
 - **A working folder reached through the `/tmp` symbolic link** (`/tmp` is

@@ -456,9 +456,9 @@ where they are.
   causes (an exit writes the `-wal` and the index, above). An agy that dies without
   either write would keep its row alive until some other reload; that case was not
   measured here. On macOS it was: a `kill -9`, and a clean exit after about 90 s
-  idle, write neither, and there banto re-reads the presence of the rows it shows as
-  alive on a one-second tick and reloads when one has closed (the macOS file, "What
-  banto does with it"). Windows has no such tick, because it is unmeasured.
+  idle, write neither, and there banto re-reads the presence of the agy rows it shows
+  on a one-second tick and reloads when a reading differs from the list's (the macOS
+  file, "What banto does with it"). Windows has no such tick, because it is unmeasured.
 
 ## Not covered
 

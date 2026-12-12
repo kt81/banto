@@ -2330,15 +2330,15 @@ impl App {
         self.refilter_keeping_selected(selected_id);
     }
 
-    /// The ids of the agy rows the last list read found alive, which is what the
-    /// presence watch re-reads to learn that one closed. From `base_rows`, not
-    /// `rows`: a pane's own report can lay a different activity over a row, and
-    /// the question is what the lock said when the list was read.
-    pub fn agy_ids_read_alive(&self) -> Vec<String> {
+    /// The agy rows of the last list read, each with whether that read found it
+    /// alive: what the presence watch compares a lock read again against. From
+    /// `base_rows`, not `rows`: a pane's own report can lay a different activity
+    /// over a row, and the question is what the lock said when the list was read.
+    pub fn agy_rows_read(&self) -> Vec<(String, bool)> {
         self.base_rows
             .iter()
-            .filter(|row| row.agent == AgentKind::Agy && row.activity == Activity::Alive)
-            .map(|row| row.id.clone())
+            .filter(|row| row.agent == AgentKind::Agy)
+            .map(|row| (row.id.clone(), row.activity == Activity::Alive))
             .collect()
     }
 
@@ -5997,24 +5997,33 @@ mod tests {
     }
 
     #[test]
-    fn the_agy_ids_read_alive_are_the_agy_rows_the_list_read_as_alive() {
-        let live_agy = |id: &str, agent, activity| SessionRow {
+    fn the_agy_rows_read_are_every_agy_row_with_whether_the_list_read_it_as_alive() {
+        let agy_row = |id: &str, agent, activity| SessionRow {
             agent,
             activity,
             ..row(id, "", "")
         };
         let mut app = App::new(vec![
-            live_agy("agy-live", AgentKind::Agy, Activity::Alive),
-            live_agy("agy-aged", AgentKind::Agy, Activity::Idle(AgeBucket::Today)),
-            live_agy("claude-live", AgentKind::ClaudeCode, Activity::Alive),
-            live_agy("codex-live", AgentKind::Codex, Activity::Alive),
+            agy_row("agy-live", AgentKind::Agy, Activity::Alive),
+            agy_row("agy-aged", AgentKind::Agy, Activity::Idle(AgeBucket::Today)),
+            agy_row("claude-live", AgentKind::ClaudeCode, Activity::Alive),
+            agy_row("codex-live", AgentKind::Codex, Activity::Alive),
         ]);
-        assert_eq!(app.agy_ids_read_alive(), vec!["agy-live".to_string()]);
+        let read = |app: &App| {
+            let mut rows = app.agy_rows_read();
+            rows.sort();
+            rows
+        };
+        let expected = vec![
+            ("agy-aged".to_string(), false),
+            ("agy-live".to_string(), true),
+        ];
+        assert_eq!(read(&app), expected);
         // A pane's own report is laid over the row and is not the lock's word.
         app.set_reported_activity(
             HashMap::from([("agy-aged".to_string(), Activity::Busy)]),
             HashSet::new(),
         );
-        assert_eq!(app.agy_ids_read_alive(), vec!["agy-live".to_string()]);
+        assert_eq!(read(&app), expected);
     }
 }

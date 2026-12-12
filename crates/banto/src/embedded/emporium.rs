@@ -892,14 +892,15 @@ fn event_loop(
                 |pane, id| state.agy_wants_presence(pane, id),
             ));
         }
-        // A row the list shows as alive whose conversation has closed without a
-        // write to agy's index is only noticed by reading the lock again.
-        let mut agy_presence_closed = false;
+        // A conversation that opened or closed without a write to agy's index is only
+        // noticed by reading the lock again, and the list is what the lock is
+        // compared with (`agy_presence_watch`).
+        let mut agy_presence_differs = false;
         if agy_presence_watch::WATCHES_PRESENCE
             && let Some(home) = deps.agy_home
         {
             let tick_due = last_tick.is_none_or(|tick| now.duration_since(tick) >= TICK_INTERVAL);
-            agy_presence_closed = agy_presence.poll(tick_due, &app.agy_ids_read_alive(), |id| {
+            agy_presence_differs = agy_presence.poll(tick_due, &app.agy_rows_read(), |id| {
                 banto_io::agy_presence::read_presence(
                     home,
                     id,
@@ -912,7 +913,7 @@ fn event_loop(
 
         let reload_start = Instant::now();
         let watch_ready = watch.poll_ready(SystemTime::now());
-        if watch_ready || agy_presence_closed {
+        if watch_ready || agy_presence_differs {
             events.extend(gather_reload(deps));
         }
         let reload_dur = reload_start.elapsed();

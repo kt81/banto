@@ -1,58 +1,65 @@
-//! The shell's half of noticing that an agy conversation the list shows as alive
-//! has closed. The list reads a presence lock only when it is loaded, and loads
-//! when something changed; for agy on macOS nothing changes when a conversation
-//! closes in two cases that were measured (`docs/requirements/agy-data-sources-
-//! observed-macos-2026-12-10.md`, "Watching the directory"):
+//! The shell's half of noticing that the list's reading of an agy conversation's
+//! presence lock is out of date. The list reads a lock only when it is loaded, and
+//! loads when something changed; on macOS a lock can change with nothing else
+//! changing (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`,
+//! "Watching the directory" and "What banto does with it"):
 //!
-//! - `kill -9`: neither the index nor its `-wal` is written (three runs);
-//! - a clean `/exit` after about 90 s of idle: the index and the `-wal` were not
-//!   written either (two runs; the `-wal` kept the modification time of about a
-//!   second after launch, the main file kept its hash).
+//! - closing: `kill -9`, and a clean `/exit` after about 90 s of idle, wrote neither
+//!   the index nor its `-wal`, so a row would read alive until some other reload;
+//! - opening: when `-wal` and `-shm` were left behind (by a kill, or after that idle
+//!   exit), an agy that starts on a conversation wrote neither the index nor the
+//!   `-wal` (only a crash log and the `-shm`, and the watch ignores both). The row
+//!   then read stopped for as long as nothing else caused a reload, 15 s and more.
+//!   Without leftovers the `-wal` created at launch reloaded the list, and that
+//!   reload came about 0.2 s after agy took its lock: a margin, not a rule.
 //!
-//! So the row would read alive until some other reload. On Windows an exit always
-//! wrote the index, which is why nothing like this exists there, and Windows was
-//! not measured for a kill, so it is not built there (`WATCHES_PRESENCE`).
+//! So the lock is what is watched, not the files. On the one-second tick, read again
+//! the presence of each agy row the list shows and ask for one ordinary reload when
+//! a reading differs from what the list last read for it, in either direction. The
+//! decision is [`AgyPresenceWatch::poll`], with no I/O of its own: the caller says
+//! what the list read and how to read a lock now. A row is asked about once while it
+//! stays different, so an index that cannot be read (the reload would keep the old
+//! rows) does not repeat the reload every second.
 //!
-//! What this does: on the one-second tick, read again the presence of each agy row
-//! the list last read as alive, and ask for one ordinary reload when one of them
-//! does not read as open any more. The decision is [`AgyPresenceWatch::poll`], with
-//! no I/O of its own: the caller says which ids were alive and how to read one. A
-//! row is asked about once while it stays closed, so an index that cannot be read
-//! (the reload would keep the old rows, alive ones included) does not repeat the
-//! reload every second. The reading costs about 17 µs a row (`F_GETLK`, measured),
-//! and only the alive rows are read, which is usually none to a few.
+//! The cost is one `F_GETLK` per listed agy row a second, about 17 µs each
+//! (measured), with no cap on the rows: an index holds every conversation agy ever
+//! made, so revisit it when a list can hold hundreds.
 
 use std::collections::BTreeSet;
 
 /// Whether this build watches presence. macOS only: the lock is read there, and a
-/// close with no write to the index was measured there.
+/// close and an open with no write to the index were measured there.
 pub(super) const WATCHES_PRESENCE: bool = cfg!(target_os = "macos");
 
-/// Which closed rows a reload has already been asked for.
+/// Which rows a reload has already been asked for while they differ.
 #[derive(Debug, Default)]
 pub(super) struct AgyPresenceWatch {
     asked: BTreeSet<String>,
 }
 
 impl AgyPresenceWatch {
-    /// Whether a reload is wanted now. `alive` is the ids the list last read as
-    /// alive; `open` reads one id's presence and says whether it is open. Nothing
-    /// is read between ticks or when no row is alive.
+    /// Whether a reload is wanted now. `rows` is the agy rows the list shows, each
+    /// with whether the list last read it as alive; `open` reads one id's presence
+    /// and says whether it is open. Nothing is read between ticks or with no rows.
     pub(super) fn poll(
         &mut self,
         tick_due: bool,
-        alive: &[String],
+        rows: &[(String, bool)],
         open: impl Fn(&str) -> bool,
     ) -> bool {
         if !tick_due {
             return false;
         }
-        let closed: BTreeSet<String> = alive.iter().filter(|id| !open(id)).cloned().collect();
-        // A row that reads open again, or that the list no longer shows as alive,
-        // is forgotten, so its next close is a new one.
-        self.asked.retain(|id| closed.contains(id));
-        let wanted = closed.iter().any(|id| !self.asked.contains(id));
-        self.asked.extend(closed);
+        let differing: BTreeSet<String> = rows
+            .iter()
+            .filter(|(id, alive)| open(id) != *alive)
+            .map(|(id, _)| id.clone())
+            .collect();
+        // A row that agrees again, or that the list no longer shows, is forgotten,
+        // so its next difference is a new one.
+        self.asked.retain(|id| differing.contains(id));
+        let wanted = differing.iter().any(|id| !self.asked.contains(id));
+        self.asked.extend(differing);
         wanted
     }
 }
@@ -62,8 +69,13 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    fn ids(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| name.to_string()).collect()
+    /// Rows as the list read them: the ids that were alive, then the ids that were not.
+    fn rows(alive: &[&str], not_alive: &[&str]) -> Vec<(String, bool)> {
+        alive
+            .iter()
+            .map(|id| (id.to_string(), true))
+            .chain(not_alive.iter().map(|id| (id.to_string(), false)))
+            .collect()
     }
 
     /// A reader that says which ids are open, and writes down which it was asked.
@@ -90,63 +102,82 @@ mod tests {
     fn a_row_that_closed_asks_for_one_reload() {
         let mut watch = AgyPresenceWatch::default();
         let reads = Reads::new(&["a"]);
-        assert!(watch.poll(true, &ids(&["a", "b"]), |id| reads.read(id)));
+        assert!(watch.poll(true, &rows(&["a", "b"], &[]), |id| reads.read(id)));
     }
 
     #[test]
-    fn rows_that_are_all_still_open_ask_for_nothing_however_often() {
+    fn a_row_the_list_shows_as_not_alive_that_opened_asks_for_one_reload() {
+        let mut watch = AgyPresenceWatch::default();
+        let reads = Reads::new(&["b"]);
+        assert!(watch.poll(true, &rows(&["a"], &["b"]), |id| reads.read(id)));
+        // The list has not been read again, and the lock still says the same.
+        assert!(!watch.poll(true, &rows(&["a"], &["b"]), |id| reads.read(id)));
+    }
+
+    #[test]
+    fn rows_the_lock_agrees_with_ask_for_nothing_however_often() {
         let mut watch = AgyPresenceWatch::default();
         let reads = Reads::new(&["a", "b"]);
         for _ in 0..3 {
-            assert!(!watch.poll(true, &ids(&["a", "b"]), |id| reads.read(id)));
+            assert!(!watch.poll(true, &rows(&["a", "b"], &["c"]), |id| reads.read(id)));
         }
-        assert_eq!(reads.asked.borrow().len(), 6);
+        assert_eq!(reads.asked.borrow().len(), 9, "every listed row is read");
     }
 
     #[test]
-    fn nothing_is_read_between_ticks_or_when_no_row_is_alive() {
+    fn nothing_is_read_between_ticks_or_with_no_rows() {
         let mut watch = AgyPresenceWatch::default();
-        let reads = Reads::new(&[]);
-        assert!(!watch.poll(false, &ids(&["a"]), |id| reads.read(id)));
+        let reads = Reads::new(&["a"]);
+        assert!(!watch.poll(false, &rows(&["b"], &["a"]), |id| reads.read(id)));
         assert!(!watch.poll(true, &[], |id| reads.read(id)));
         assert!(reads.asked.borrow().is_empty());
     }
 
     #[test]
-    fn a_row_that_stays_closed_is_asked_about_once() {
+    fn a_row_that_stays_different_is_asked_about_once() {
         // The reload that follows may fail to read the index and keep the row as
         // it was; asking again every second would repeat that failure.
         let mut watch = AgyPresenceWatch::default();
         let reads = Reads::new(&[]);
-        assert!(watch.poll(true, &ids(&["a"]), |id| reads.read(id)));
-        assert!(!watch.poll(true, &ids(&["a"]), |id| reads.read(id)));
-        assert!(!watch.poll(true, &ids(&["a"]), |id| reads.read(id)));
+        assert!(watch.poll(true, &rows(&["a"], &[]), |id| reads.read(id)));
+        assert!(!watch.poll(true, &rows(&["a"], &[]), |id| reads.read(id)));
+        assert!(!watch.poll(true, &rows(&["a"], &[]), |id| reads.read(id)));
     }
 
     #[test]
-    fn a_second_row_closing_asks_again() {
+    fn a_reload_that_brings_the_list_to_the_lock_is_not_asked_for_again() {
         let mut watch = AgyPresenceWatch::default();
-        assert!(watch.poll(true, &ids(&["a", "b"]), |id| id == "b"));
+        let reads = Reads::new(&["b"]);
+        assert!(watch.poll(true, &rows(&[], &["b"]), |id| reads.read(id)));
+        // The reload read the lock too, and the list now says alive.
+        assert!(!watch.poll(true, &rows(&["b"], &[]), |id| reads.read(id)));
+        assert!(!watch.poll(true, &rows(&["b"], &[]), |id| reads.read(id)));
+    }
+
+    #[test]
+    fn a_second_row_differing_asks_again() {
+        let mut watch = AgyPresenceWatch::default();
+        assert!(watch.poll(true, &rows(&["a", "b"], &[]), |id| id == "b"));
         // `a` is still closed and already asked about; `b` closes now.
-        assert!(watch.poll(true, &ids(&["a", "b"]), |_| false));
-        assert!(!watch.poll(true, &ids(&["a", "b"]), |_| false));
+        assert!(watch.poll(true, &rows(&["a", "b"], &[]), |_| false));
+        assert!(!watch.poll(true, &rows(&["a", "b"], &[]), |_| false));
     }
 
     #[test]
-    fn a_row_that_opened_again_and_closes_again_is_a_new_close() {
+    fn a_row_that_agreed_again_and_differs_again_is_a_new_difference() {
         let mut watch = AgyPresenceWatch::default();
-        assert!(watch.poll(true, &ids(&["a"]), |_| false));
-        assert!(!watch.poll(true, &ids(&["a"]), |_| true));
-        assert!(watch.poll(true, &ids(&["a"]), |_| false));
+        assert!(watch.poll(true, &rows(&["a"], &[]), |_| false));
+        assert!(!watch.poll(true, &rows(&["a"], &[]), |_| true));
+        assert!(watch.poll(true, &rows(&["a"], &[]), |_| false));
     }
 
     #[test]
-    fn a_row_the_list_stopped_showing_as_alive_is_forgotten() {
+    fn a_row_the_list_stopped_showing_is_forgotten() {
         let mut watch = AgyPresenceWatch::default();
-        assert!(watch.poll(true, &ids(&["a"]), |_| false));
-        // The reload made it an aged row, so it is no longer read at all.
+        assert!(watch.poll(true, &rows(&["a"], &[]), |_| false));
+        // The reload dropped the row, so it is no longer read at all.
         assert!(!watch.poll(true, &[], |_| false));
-        assert!(watch.poll(true, &ids(&["a"]), |_| false));
+        assert!(watch.poll(true, &rows(&["a"], &[]), |_| false));
     }
 
     #[test]
