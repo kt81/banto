@@ -748,25 +748,32 @@ drawn clipped: rows and columns beyond the tile are dropped, so its top-left sho
 The PTY is told the size the screen took, not the tile's; the one place either is
 resized is `resize_staged_tiles`, so the two cannot differ. A collapsed tile keeps
 the size it had and is floored when it opens again; an off-stage pane keeps the size
-it has. *Why, measured:* the pinned `vt100` panics on wrapped text in a one-row
-screen, in release builds too (an overflow in `Grid::col_wrap`, then `unwrap()`), a
-one-column screen underflows `cols - width` for a wide glyph in a debug build, and a
-screen with no rows or no columns panics outright; a sweep of 27 input classes over
-sizes 0 to 4 on each axis found nothing at two rows and two columns or more. A
-one-row tile is reachable by shrinking the terminal to 4 rows or by stacking 6
-Workers on a 24-row terminal. *Where the pin lives:* `vt100` is `vt100-psmux`,
-pinned in the root `Cargo.toml` (`[patch.crates-io]`) to one commit of `kt81/psmux`,
-branch `banto/vt100-patches`, rev `3a8186e` (the two fixes it carries are explained
-in the comment beside the pin). *A fact for the future:* the published crate 0.16.13
-(2026-10-13) no longer has this one-row panic (read in its source and run in a
-throwaway crate: no panic for one row or more and one column or more, debug and
-release; zero rows or zero columns still panic in a debug build). Moving to it was
-tried on 2026-11-16 and backed out: it counts one skin-toned emoji and one flag that
-were tested as a two-cell cluster each, while a pane's PTY stream captured on
-Windows that day moved the cursor past each as if it took four cells (assuming the
-label after it was meant to stay aligned), and the skin-toned row was drawn with the
-spaces after its emoji gone (the comment beside the pin has the code points and the
-rest). The fork stays pinned.
+it has. *Why, measured:* the `vt100` banto used until 2026-12 (the psmux fork, from
+0.16.9) panicked on wrapped text in a one-row screen, in release builds too (an
+overflow in `Grid::col_wrap`, then `unwrap()`), underflowed `cols - width` for a wide
+glyph in a one-column screen in a debug build, and panicked outright on a screen with
+no rows or no columns; a sweep of 27 input classes over sizes 0 to 4 on each axis
+found nothing at two rows and two columns or more. A one-row tile is reachable by
+shrinking the terminal to 4 rows or by stacking 6 Workers on a 24-row terminal.
+*Since the move to doy's `vt100` 0.18.1 (with PR #56 on banto's branch)* the sweep
+(run on 2026-12-13 over sizes 1 to 6, in a debug and a release build) finds no panic at
+any size, one row and one column included; v0.18.1 alone still panicked on a VS16
+sequence in one column and, on a screen that scrolls with the wrap, in any width
+(`a_vs16_emoji_widened_in_the_last_column_of_the_last_row_does_not_panic`). Zero rows
+or columns cannot be asked for, since `vt100` takes `NonZeroU16`s. The floor stays at
+2 x 2: it is a margin kept, and lowering it is a layout question (the rows a pane is
+drawn with), not one the sweep answers. `floor_tests` in `banto-core`'s `screen.rs`
+re-runs the sweep, so a parser change that brings a panic back is noticed.
+*Where the pin lives:* `vt100` is doy/vt100-rust 0.18.1 plus the commits
+on banto's branch of it (what they are, and why, is in the comment beside the pin
+in the root `Cargo.toml`), at the rev `Cargo.lock` records. *A fact for the future:*
+a move to the published `vt100` 0.16.13 was tried on 2026-11-16 and backed out: it
+counted one skin-toned emoji and one flag as a two-cell cluster each, while a pane's
+PTY stream captured on Windows that day moved the cursor past each as if it took four
+cells (assuming the label after it was meant to stay aligned), and the skin-toned row
+was drawn with the spaces after its emoji gone. The 0.18.1 base counts them as the
+old fork did (the thumbs-up with a skin tone four cells, the flag two), which
+`a_thumbs_up_with_a_skin_tone_takes_four_cells` and `a_flag_takes_two_cells` pin.
 
 **Is it idle? (the quit question).** Quitting ends every hosted process, but the
 operator quits when everything is idle and, with the old rule (ask whenever anything

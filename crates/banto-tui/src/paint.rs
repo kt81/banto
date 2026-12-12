@@ -48,6 +48,7 @@ pub const LINK_CLOSE: &str = "\u{1b}]8;;\u{1b}\u{5c}";
 /// sized the pane, and a grid that outgrew it is mid-resize.
 pub fn paint_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
     let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
     for row in 0..rows.min(area.height) {
         for col in 0..cols.min(area.width) {
             let Some(cell) = screen.cell(row, col) else {
@@ -67,10 +68,9 @@ pub fn paint_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
             } else {
                 " "
             };
-            let link = cell.hyperlink_id();
-            let symbol = match screen.hyperlink_uri(link) {
-                Some(uri) if link != 0 => format!("{}{glyph}{LINK_CLOSE}", link_open(uri)),
-                _ => glyph.to_string(),
+            let symbol = match cell.hyperlink_id().and_then(|id| screen.hyperlink(id)) {
+                Some(link) => format!("{}{glyph}{LINK_CLOSE}", link_open(&link.uri)),
+                None => glyph.to_string(),
             };
 
             let painted = &mut buf[(area.x + col, area.y + row)];
@@ -168,8 +168,12 @@ fn conv_color(color: vt100::Color) -> Color {
 mod tests {
     use super::*;
 
+    fn nz(n: u16) -> NonZeroU16 {
+        NonZeroU16::new(n).unwrap()
+    }
+
     fn painted(bytes: &[u8], cols: u16) -> (Buffer, vt100::Parser) {
-        let mut parser = vt100::Parser::new(1, cols, 0);
+        let mut parser = vt100::Parser::new(nz(1), nz(cols), 0);
         parser.process(bytes);
         let area = Rect::new(0, 0, cols, 1);
         let mut buf = Buffer::empty(area);
@@ -329,5 +333,59 @@ mod tests {
                 "col {c} should be bare"
             );
         }
+    }
+
+    /// A child that opens a link and never closes it. `vt100` keeps the link
+    /// apart from the SGR attributes (as xterm does), so `SGR 0` does not end it:
+    /// text written after it, on later rows too, stays linked until an OSC 8 close
+    /// or a full reset. The link reaches only the cells the child wrote, because
+    /// every linked cell closes itself in the painter: nothing is left open for the
+    /// terminal, and no cell of the sidebar or the footer is touched.
+    #[test]
+    fn a_link_the_child_never_closes_runs_on_in_its_own_cells_and_no_further() {
+        let area = Rect::new(0, 0, 6, 4);
+        let mut parser = vt100::Parser::new(nz(4), nz(6), 0);
+        let paint = |parser: &vt100::Parser| {
+            let mut buf = Buffer::empty(area);
+            paint_screen(parser.screen(), area, &mut buf);
+            buf
+        };
+        let linked = |buf: &Buffer, x: u16, y: u16| buf[(x, y)].symbol().contains('\u{1b}');
+
+        parser.process(b"\x1b]8;;https://example.com\x07ab\x1b[0m\r\ncd");
+        let buf = paint(&parser);
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert!(linked(&buf, x, y), "({x},{y}) was written under the link");
+            assert!(
+                buf[(x, y)].symbol().ends_with(LINK_CLOSE),
+                "({x},{y}) closes itself"
+            );
+        }
+        for (x, y) in [(2, 0), (5, 0), (2, 1), (0, 2), (5, 3)] {
+            assert!(!linked(&buf, x, y), "({x},{y}) was never written");
+        }
+
+        // Erasing the screen unlinks what was there, not what comes next.
+        parser.process(b"\x1b[2J\x1b[Hx");
+        let buf = paint(&parser);
+        assert!(
+            linked(&buf, 0, 0),
+            "text after an erase is still under the link"
+        );
+        assert!(!linked(&buf, 1, 0));
+        assert!(!linked(&buf, 0, 1), "the erased cells carry no link");
+
+        // The alternate screen shares the link state: it is not left behind.
+        parser.process(b"\x1b[?1049h\x1b[Hy");
+        assert!(
+            linked(&paint(&parser), 0, 0),
+            "the link survives a screen switch"
+        );
+
+        // Only an OSC 8 close or a full reset ends it.
+        parser.process(b"\x1b]8;;\x07z");
+        assert!(!linked(&paint(&parser), 1, 0), "an OSC 8 close ends it");
+        parser.process(b"\x1b]8;;https://example.com\x07\x1bcw");
+        assert!(!linked(&paint(&parser), 0, 0), "RIS ends it");
     }
 }

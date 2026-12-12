@@ -8,32 +8,28 @@ use crate::program_state::{Report, ReportedState, StateReport, parse_osc};
 /// Lines of scrollback kept per pane, beyond the live screen — how far back
 /// [`Screen::scroll`] can go. 2000: tmux's own long-standing default, a
 /// number anyone coming from a terminal multiplexer already has an
-/// intuition for. `vt100::Cell` is statically asserted at 32 bytes
-/// (vt100-0.16.2 `src/cell.rs`: `assert!(std::mem::size_of::<Cell>() ==
-/// 32)`), and a scrollback row is a `Vec<Cell>` with negligible extra
-/// overhead, so at 200 columns (four brigade panes side by side is a
-/// realistic width split) this is `2000 * 200 * 32 = 12,800,000` bytes
-/// (~12.2 MiB) per pane, ~49 MiB for four — comfortable for a resident
-/// background process to hold indefinitely.
+/// intuition for. `vt100::Cell` is statically asserted at 32 bytes in the
+/// crate (`src/cell.rs`: `assert!(core::mem::size_of::<Cell>() == 32)`), and a
+/// scrollback row is a `Vec<Cell>` with negligible extra overhead, so at 200
+/// columns (four brigade panes side by side is a realistic width split) this
+/// is `2000 * 200 * 32 = 12,800,000` bytes (~12.2 MiB) per pane, ~49 MiB for
+/// four — comfortable for a resident background process to hold indefinitely.
 const SCROLLBACK_LEN: usize = 2000;
 
 /// The fewest rows a screen, and so its PTY, is ever given.
 ///
-/// The pinned vt100 (rev 3a8186e of the psmux fork) panics when text wraps on a
-/// one-row screen: `Grid::col_wrap` takes the rows it scrolled away from the row
-/// it left (`grid.rs:739`), and with one row that is 0 - 1. A release build
-/// wraps the subtraction instead and the `unwrap()` that follows panics
-/// (`grid.rs:745`), so it is no debug-only check. A screen with no rows panics
-/// at creation in a debug build. Found by a sweep of 27 classes of input (wrapping
-/// text, wide glyphs, scroll sequences, region and alternate-screen changes) over
-/// sizes 0 to 4 on each axis, fresh, shrunk from 24x80 and grown to it, in both
-/// profiles: nothing at two rows or more and two columns or more panicked.
-/// `a_screen_at_or_above_the_floor_never_panics_in_the_real_parser` re-runs it.
+/// The parser banto used before moving to doy's `vt100` (the psmux fork)
+/// panicked when text wrapped on a one-row screen, in a release build too.
+/// The sweep that found it (27 classes of input: wrapping text, wide glyphs,
+/// scroll sequences, region and alternate-screen changes; sizes 1 to 6 on each
+/// axis, fresh, shrunk from 24x80 and grown to it, in both profiles) finds no
+/// panic at any size on the current parser, so the floor is a margin kept, not
+/// a measured need: lower it only with the layout (the prompt and footer rows
+/// a pane is drawn with) in view, not on this sweep alone.
+/// `floor_tests` re-runs it.
 pub const MIN_ROWS: u16 = 2;
-/// The fewest columns, for the same reason. A one-column screen is safe in a
-/// release build, but a double-width glyph in it underflows `cols - width` in a
-/// debug build (`screen.rs:1162`), and a screen with no columns panics as soon
-/// as anything is printed; two columns hold a wide glyph.
+/// The fewest columns, a margin like [`MIN_ROWS`]: two columns hold a wide
+/// glyph. The old parser panicked on one, in a debug build, for such a glyph.
 pub const MIN_COLS: u16 = 2;
 
 /// What a freshly spawned pane's screen and PTY start at, until the first layout
@@ -44,6 +40,16 @@ pub const SPAWN_COLS: u16 = 80;
 /// `rows` x `cols` raised to the floor: the size a screen actually takes.
 fn floored(rows: u16, cols: u16) -> (u16, u16) {
     (rows.max(MIN_ROWS), cols.max(MIN_COLS))
+}
+
+/// A floored size as the `NonZeroU16`s `vt100` takes. The floor is what makes
+/// the `expect` unreachable, and this is the one place the type shows: nothing
+/// outside [`Screen::new`] and [`Screen::resize`] sees it.
+fn non_zero(rows: u16, cols: u16) -> (std::num::NonZeroU16, std::num::NonZeroU16) {
+    (
+        std::num::NonZeroU16::new(rows).expect("floored to MIN_ROWS"),
+        std::num::NonZeroU16::new(cols).expect("floored to MIN_COLS"),
+    )
 }
 
 /// The `vt100` terminal model for one hosted session: pure state, driven by
@@ -79,9 +85,23 @@ pub struct PaneModes {
     /// a chunk, so a pane that said `working` and `idle` in one read shows `idle`
     /// and nothing of the first.
     prompt_taken: bool,
+    /// An OSC 52 copy the child staged, as `(selection, base64)`, until taken.
+    /// A later copy replaces one nobody took.
+    clipboard: Option<(Vec<u8>, Vec<u8>)>,
+    /// The child rang BEL since this was last taken. A flag, not a count: any
+    /// number of bells in a read is the one fact a pane latch needs.
+    audible_bell: bool,
 }
 
 impl vt100::Callbacks for PaneModes {
+    fn audible_bell(&mut self, _: &mut vt100::Screen) {
+        self.audible_bell = true;
+    }
+
+    fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, selection: &[u8], data: &[u8]) {
+        self.clipboard = Some((selection.to_vec(), data.to_vec()));
+    }
+
     /// The parser calls this for every OSC it does not implement, once the
     /// sequence is complete, whichever chunks it arrived in. The only one read is
     /// the program's own state report, and only its root record: one naming a
@@ -139,10 +159,11 @@ impl vt100::Callbacks for PaneModes {
 impl Screen {
     pub fn new(rows: u16, cols: u16) -> Self {
         let (rows, cols) = floored(rows, cols);
+        let (nz_rows, nz_cols) = non_zero(rows, cols);
         Self {
             parser: vt100::Parser::new_with_callbacks(
-                rows,
-                cols,
+                nz_rows,
+                nz_cols,
                 SCROLLBACK_LEN,
                 PaneModes::default(),
             ),
@@ -188,14 +209,13 @@ impl Screen {
     /// `(selection, base64)`. Draining is what makes it a one-shot: the same
     /// copy must not be forwarded to the host terminal on every later poll.
     pub fn take_clipboard(&mut self) -> Option<(Vec<u8>, Vec<u8>)> {
-        self.parser.screen_mut().take_clipboard()
+        self.parser.callbacks_mut().clipboard.take()
     }
 
-    /// Take whether the child rang BEL since the previous call. The pinned
-    /// vt100 fork coalesces however many BEL bytes arrived into this one-shot
-    /// fact, which is exactly what the emporium needs for a pane latch.
+    /// Take whether the child rang BEL since the previous call: however many
+    /// BEL bytes arrived, one one-shot fact, which is what a pane latch needs.
     pub fn take_audible_bell(&mut self) -> bool {
-        self.parser.screen_mut().take_audible_bell()
+        std::mem::take(&mut self.parser.callbacks_mut().audible_bell)
     }
 
     /// Feed one chunk of the child's output into the model.
@@ -210,7 +230,13 @@ impl Screen {
         if self.size == (rows, cols) {
             return false;
         }
-        self.parser.screen_mut().set_size(rows, cols);
+        let (nz_rows, nz_cols) = non_zero(rows, cols);
+        // `vt100` puts the view back at the live bottom on a resize; a pane
+        // someone is reading history in must stay where it was, as far as
+        // the history still reaches (`set_scrollback` clamps).
+        let reading = self.parser.screen().scrollback();
+        self.parser.set_size(nz_rows, nz_cols);
+        self.parser.screen_mut().set_scrollback(reading);
         self.size = (rows, cols);
         true
     }
@@ -519,44 +545,40 @@ mod tests {
     // --- OSC 8 hyperlink close forms: does the pen state actually clear? ---
     //
     // Hand-made synthetic bytes only (repo invariant 2) — no captured session
-    // data. Probes which `OSC 8` close spellings the pinned vt100-psmux
-    // (github.com/kt81/psmux, `banto/vt100-patches`,
-    // `perform.rs:244`'s `[b"8", id_params, uri_rest @ ..]` arm) actually
-    // recognizes as "close the current hyperlink" — a form the pattern does
-    // not match falls through to `unhandled_osc` and leaves `attrs.link`
-    // (the running pen) non-zero, so every later-written cell keeps
-    // inheriting the id. Column 0 is always the link's own first character
-    // ("L"); the id checked afterward ("P") is one cell past whatever close
-    // form was sent.
+    // data. Probes which `OSC 8` close spellings `vt100` recognises as "close
+    // the current hyperlink": `perform.rs`'s `osc_dispatch` takes an `OSC 8`
+    // with a parameter field and a URI field, the URI empty for a close. A
+    // form it does not match (a bare `OSC 8`, no semicolons) falls through to
+    // `unhandled_osc`, and the link, which `vt100` holds apart from the SGR
+    // attributes, stays open, so every later cell inherits it. Column 0 is
+    // always the link's own first character ("L"); the id checked afterward
+    // ("P") is one cell past whatever close form was sent.
     //
-    // The "leaves the link stuck" tests below assert a KNOWN, CURRENTLY
-    // UNFIXED gap in the vendored parser — a bare `OSC 8 ST`/`OSC 8 BEL`
-    // close (no semicolons) never reaches `set_hyperlink` at all. That is a
-    // bug being documented, not a contract this crate is protecting: the
-    // operator has deliberately chosen a different fix (a frame-boundary
-    // OSC 8 close in `banto/src/embedded/emporium.rs`, addressing a
-    // separate mechanism — the cell diff can transmit an open with its
-    // paired close skipped) over patching this parser gap, so the parser
-    // gap itself is still open. If this ever gets fixed upstream in the
-    // fork, these two assertions should flip to `assert_eq!(.., 0)` along
-    // with it — do not "fix" the test to match the bug going forward.
+    // The two "leaves the link stuck" tests assert a gap that is not closed
+    // and is not a contract this crate protects. The operator chose to close
+    // it in the frame (an OSC 8 close at each frame's end in
+    // `banto/src/embedded/emporium.rs`, aimed at a separate mechanism: the
+    // cell diff can transmit an open with its paired close skipped), not by
+    // patching the parser. If the parser ever closes on a bare `OSC 8`, those
+    // two assertions flip to `None`.
 
-    fn hyperlink_id_at(screen: &Screen, col: u16) -> u32 {
+    fn hyperlink_id_at(screen: &Screen, col: u16) -> Option<u16> {
         screen
             .screen()
             .cell(0, col)
             .expect("cell in bounds")
             .hyperlink_id()
+            .map(std::num::NonZeroU16::get)
     }
 
     #[test]
     fn standard_two_semicolon_close_terminated_by_st_clears_the_link() {
         let mut screen = Screen::new(1, 20);
         screen.process(b"\x1b]8;;http://example.com\x1b\\L\x1b]8;;\x1b\\P");
-        assert_ne!(hyperlink_id_at(&screen, 0), 0, "L must be linked");
+        assert!(hyperlink_id_at(&screen, 0).is_some(), "L must be linked");
         assert_eq!(
             hyperlink_id_at(&screen, 1),
-            0,
+            None,
             "P after a standard ';;' ST-terminated close must not be linked"
         );
     }
@@ -565,10 +587,10 @@ mod tests {
     fn standard_two_semicolon_close_terminated_by_bel_clears_the_link() {
         let mut screen = Screen::new(1, 20);
         screen.process(b"\x1b]8;;http://example.com\x1b\\L\x1b]8;;\x07P");
-        assert_ne!(hyperlink_id_at(&screen, 0), 0, "L must be linked");
+        assert!(hyperlink_id_at(&screen, 0).is_some(), "L must be linked");
         assert_eq!(
             hyperlink_id_at(&screen, 1),
-            0,
+            None,
             "P after a standard ';;' BEL-terminated close must not be linked"
         );
     }
@@ -577,17 +599,14 @@ mod tests {
     fn bare_close_with_no_semicolons_terminated_by_st_leaves_the_link_stuck() {
         let mut screen = Screen::new(1, 20);
         screen.process(b"\x1b]8;;http://example.com\x1b\\L\x1b]8\x1b\\P");
-        assert_ne!(hyperlink_id_at(&screen, 0), 0, "L must be linked");
-        // Documents the gap named in perform.rs:244's own doc comment: the
-        // match arm requires at least two params ("8" plus id_params), so a
-        // one-param OSC 8 falls to `unhandled_osc` and never reaches
-        // `set_hyperlink`. If this ever starts passing, the gap has closed
-        // and this assertion should flip along with it — see the comment
-        // above the test group.
-        assert_ne!(
-            hyperlink_id_at(&screen, 1),
-            0,
-            "a bare 'OSC 8 ST' close (no semicolons) does not match perform.rs:244's pattern \
+        assert!(hyperlink_id_at(&screen, 0).is_some(), "L must be linked");
+        // `osc_dispatch`'s `OSC 8` arm needs a parameter field and a URI
+        // field, so a one-param `OSC 8` falls to `unhandled_osc` and never
+        // reaches `set_hyperlink`. If this ever starts failing, the gap has
+        // closed: see the comment above the test group.
+        assert!(
+            hyperlink_id_at(&screen, 1).is_some(),
+            "a bare 'OSC 8 ST' close (no semicolons) does not match the `OSC 8` arm \
              and never reaches set_hyperlink — P stays linked"
         );
     }
@@ -596,26 +615,24 @@ mod tests {
     fn bare_close_with_no_semicolons_terminated_by_bel_leaves_the_link_stuck() {
         let mut screen = Screen::new(1, 20);
         screen.process(b"\x1b]8;;http://example.com\x1b\\L\x1b]8\x07P");
-        assert_ne!(hyperlink_id_at(&screen, 0), 0, "L must be linked");
-        assert_ne!(
-            hyperlink_id_at(&screen, 1),
-            0,
-            "a bare 'OSC 8 BEL' close (no semicolons) does not match perform.rs:244's pattern \
+        assert!(hyperlink_id_at(&screen, 0).is_some(), "L must be linked");
+        assert!(
+            hyperlink_id_at(&screen, 1).is_some(),
+            "a bare 'OSC 8 BEL' close (no semicolons) does not match the `OSC 8` arm \
              and never reaches set_hyperlink — P stays linked"
         );
     }
 
     #[test]
     fn a_close_with_a_populated_id_param_and_empty_uri_still_clears() {
-        // OSC 8 ; id=foo ; ST — id_params non-empty, uri empty. The match
-        // arm only inspects the joined uri, not id_params, so this should
-        // clear same as the standard close.
+        // OSC 8 ; id=foo ; ST — parameters non-empty, URI empty. An empty URI
+        // is what closes, whatever the parameters say.
         let mut screen = Screen::new(1, 20);
         screen.process(b"\x1b]8;;http://example.com\x1b\\L\x1b]8;id=foo;\x1b\\P");
-        assert_ne!(hyperlink_id_at(&screen, 0), 0, "L must be linked");
+        assert!(hyperlink_id_at(&screen, 0).is_some(), "L must be linked");
         assert_eq!(
             hyperlink_id_at(&screen, 1),
-            0,
+            None,
             "a populated id_params field must not by itself prevent an empty-uri close"
         );
     }
@@ -631,26 +648,29 @@ mod tests {
         screen.process(b"\x1b]8;;http://example.com\x1b\\L");
         screen.process(b"\x1b]8;"); // split mid-OSC-8, before the second ';'
         screen.process(b";\x1b\\P");
-        assert_ne!(hyperlink_id_at(&screen, 0), 0, "L must be linked");
+        assert!(hyperlink_id_at(&screen, 0).is_some(), "L must be linked");
         assert_eq!(
             hyperlink_id_at(&screen, 1),
-            0,
+            None,
             "a close split across two process() calls must still clear the link"
         );
     }
 
     #[test]
-    fn an_sgr_reset_between_open_and_close_clears_the_link_even_with_no_close_at_all() {
-        // No OSC 8 close is ever sent here — only a plain SGR reset
-        // (`ESC[0m`), which `Screen::sgr`'s `[0] =>` arm replaces the whole
-        // `Attrs` struct with `Attrs::default()`, `link` included.
+    fn an_sgr_reset_does_not_end_a_link_only_an_osc_8_close_does() {
+        // No OSC 8 close is sent here, only a plain SGR reset (`ESC[0m`).
+        // `vt100` keeps the link apart from the SGR attributes, as a terminal
+        // does (xterm's SGR 0 does not touch the hyperlink), so P is still
+        // under L's link. The model this replaced held the link in its
+        // attributes and cleared it here; this is the behaviour that changed.
         let mut screen = Screen::new(1, 20);
         screen.process(b"\x1b]8;;http://example.com\x1b\\L\x1b[0mP");
-        assert_ne!(hyperlink_id_at(&screen, 0), 0, "L must be linked");
+        let linked = hyperlink_id_at(&screen, 0);
+        assert!(linked.is_some(), "L must be linked");
         assert_eq!(
             hyperlink_id_at(&screen, 1),
-            0,
-            "a plain SGR reset must clear a stuck link even with no OSC 8 close at all"
+            linked,
+            "a plain SGR reset must not end the link"
         );
     }
 }
@@ -1044,27 +1064,31 @@ mod floor_tests {
     /// Which inputs panic a bare `vt100` parser of `rows` x `cols`, built that
     /// size, shrunk to it from 24x80 after some output, or grown from it to
     /// 24x80 mid-stream. The `vt100` parser itself, not `Screen`, which floors.
+    /// Neither axis can be 0: `vt100` takes a `NonZeroU16`, so the size a
+    /// pre-0.17 parser panicked on at creation cannot be asked for.
     fn panicking(rows: u16, cols: u16) -> Vec<&'static str> {
+        let nz = |n| std::num::NonZeroU16::new(n).expect("a size with no rows or columns");
+        let (nz_rows, nz_cols) = (nz(rows), nz(cols));
         let panics = |run: &dyn Fn()| catch_unwind(AssertUnwindSafe(run)).is_err();
         let mut failed = Vec::new();
         for (name, input) in INPUTS {
             let bytes = input.as_bytes();
             let fresh = || {
-                let mut p = vt100::Parser::new(rows, cols, SCROLLBACK_LEN);
+                let mut p = vt100::Parser::new(nz_rows, nz_cols, SCROLLBACK_LEN);
                 p.process(bytes);
                 p.process(bytes);
             };
             let shrunk = || {
-                let mut p = vt100::Parser::new(24, 80, SCROLLBACK_LEN);
+                let mut p = vt100::Parser::new(nz(24), nz(80), SCROLLBACK_LEN);
                 p.process(b"hello\r\nworld\r\n");
-                p.screen_mut().set_size(rows, cols);
+                p.set_size(nz_rows, nz_cols);
                 p.process(bytes);
                 p.process(bytes);
             };
             let grown = || {
-                let mut p = vt100::Parser::new(rows, cols, SCROLLBACK_LEN);
+                let mut p = vt100::Parser::new(nz_rows, nz_cols, SCROLLBACK_LEN);
                 p.process(bytes);
-                p.screen_mut().set_size(24, 80);
+                p.set_size(nz(24), nz(80));
                 p.process(bytes);
             };
             if panics(&fresh) || panics(&shrunk) || panics(&grown) {
@@ -1089,36 +1113,25 @@ mod floor_tests {
         }
     }
 
-    /// What breaks below the floor today, recorded so that a parser upgrade that
-    /// fixes any of it is noticed (and the floor then reconsidered), not
-    /// silently followed. Only what holds in both build profiles is asserted
-    /// unconditionally; the rest is a debug build's overflow checks.
+    /// What breaks below the floor today: nothing, which this records so that
+    /// a parser change that brings a panic back is noticed (and the floor then
+    /// reconsidered) rather than followed. It holds in both build profiles
+    /// (measured in each). The parser before 0.17 panicked on wrapping text in
+    /// one row, on a double-width glyph in one column (debug only), and at
+    /// creation with no rows or columns; the last cannot be asked for, since
+    /// `vt100` takes `NonZeroU16`s. A VS16 sequence in one column panicked in
+    /// doy's v0.18.1 and no longer does (PR #56, which banto's branch carries).
     #[test]
-    fn what_panics_below_the_floor_is_recorded_so_a_parser_upgrade_is_noticed() {
-        // One row: text that wraps panics, in a release build too (the
-        // subtraction wraps and the `unwrap()` after it panics).
-        for cols in 1..=6 {
-            assert!(
-                panicking(1, cols).contains(&"wrap"),
-                "wrapping text on 1x{cols}"
-            );
-        }
-        if cfg!(debug_assertions) {
-            // One column: a double-width glyph underflows `cols - width`.
-            for rows in MIN_ROWS..=6 {
-                let failed = panicking(rows, 1);
-                assert_eq!(
-                    failed,
-                    ["wide", "text then wide", "emoji"],
-                    "{rows}x1 in a debug build"
-                );
-            }
-            // No rows, or no columns: panics, whatever is printed.
-            for size in 0..=3 {
-                assert_eq!(panicking(0, size).len(), INPUTS.len(), "0x{size}");
-                assert_eq!(panicking(size, 0).len(), INPUTS.len(), "{size}x0");
+    fn nothing_panics_below_the_floor_either_so_the_floor_is_a_margin_not_a_need() {
+        for rows in 1..=6 {
+            for cols in 1..=6 {
+                assert_eq!(panicking(rows, cols), Vec::<&str>::new(), "{rows}x{cols}");
             }
         }
+    }
+
+    fn nz_size((rows, cols): (u16, u16)) -> (std::num::NonZeroU16, std::num::NonZeroU16) {
+        non_zero(rows, cols)
     }
 
     #[test]
@@ -1130,12 +1143,12 @@ mod floor_tests {
                 (rows.max(MIN_ROWS), cols.max(MIN_COLS)),
                 "new {rows}x{cols}"
             );
-            assert_eq!(screen.screen().size(), screen.size());
+            assert_eq!(screen.screen().size(), nz_size(screen.size()));
         }
         let mut screen = Screen::new(24, 80);
         assert!(screen.resize(1, 1), "24x80 to the floor is a change");
         assert_eq!(screen.size(), (MIN_ROWS, MIN_COLS));
-        assert_eq!(screen.screen().size(), (MIN_ROWS, MIN_COLS));
+        assert_eq!(screen.screen().size(), nz_size((MIN_ROWS, MIN_COLS)));
         assert!(!screen.resize(0, 0), "asking for less than the floor again");
         assert!(
             !screen.resize(1, 2),
@@ -1164,5 +1177,250 @@ mod floor_tests {
         // A sub-record's report says nothing of the pane's own.
         screen.process(b"\x1b]7501;id=sub:state=working:app=antigravity\x07");
         assert!(!screen.take_prompt_taken());
+    }
+}
+
+/// What the emulator does with the cursor-movement and repeat sequences that
+/// agents drive their redraws with. These pin behaviour, not an implementation:
+/// whichever `vt100` backs [`Screen`] has to pass them. The bytes are made
+/// up; none is an agent's own output.
+#[cfg(test)]
+mod escape_sequence_tests {
+    use super::*;
+
+    fn fed(rows: u16, cols: u16, chunks: &[&[u8]]) -> Screen {
+        let mut screen = Screen::new(rows, cols);
+        for chunk in chunks {
+            screen.process(chunk);
+        }
+        screen
+    }
+
+    fn row(screen: &Screen, row: usize) -> String {
+        let (_, cols) = screen.size();
+        screen
+            .screen()
+            .rows(0, cols)
+            .nth(row)
+            .unwrap_or_default()
+            .trim_end()
+            .to_string()
+    }
+
+    fn cursor(screen: &Screen) -> (u16, u16) {
+        screen.screen().cursor_position()
+    }
+
+    // REP (CSI Ps b). `vt100` follows xterm: it repeats the last character
+    // printed and remembers it across controls and other sequences, and the
+    // repeat wraps like printed text. tmux forgets the character after
+    // anything that is not a printed one and stops at the line end; the
+    // fork this model ran on before copied that. Those two differences are
+    // pinned below as `vt100` has them, not as tmux does. agy's start-up
+    // banner, the one measured user of REP, sends it straight after the
+    // character, which both rules read the same way: of 554 REPs in its
+    // recordings of 2026-12-13 every one followed a printed character.
+
+    #[test]
+    fn rep_prints_the_previous_character_n_more_times() {
+        let screen = fed(2, 20, &[b"X\x1b[3b"]);
+        assert_eq!(row(&screen, 0), "XXXX");
+        assert_eq!(cursor(&screen), (0, 4));
+    }
+
+    #[test]
+    fn rep_without_a_count_or_with_zero_prints_once() {
+        assert_eq!(row(&fed(2, 20, &[b"X\x1b[b"]), 0), "XX");
+        assert_eq!(row(&fed(2, 20, &[b"X\x1b[0b"]), 0), "XX");
+    }
+
+    #[test]
+    fn rep_split_across_chunks_anywhere_is_still_one_rep() {
+        let text: &[u8] = b"ab\x1b[3b";
+        for cut in 1..text.len() {
+            let screen = fed(2, 20, &[&text[..cut], &text[cut..]]);
+            assert_eq!(row(&screen, 0), "abbbb", "cut at {cut}");
+        }
+        let bytes: Vec<&[u8]> = text.chunks(1).collect();
+        assert_eq!(row(&fed(2, 20, &bytes), 0), "abbbb");
+    }
+
+    #[test]
+    fn rep_repeats_a_double_width_character_as_a_whole() {
+        let screen = fed(2, 20, &[b"\xe3\x81\x82\x1b[2b"]);
+        assert_eq!(row(&screen, 0), "\u{3042}\u{3042}\u{3042}");
+        assert_eq!(cursor(&screen), (0, 6));
+    }
+
+    #[test]
+    fn rep_draws_with_the_attributes_in_force_when_it_arrives() {
+        let screen = fed(2, 20, &[b"\x1b[1mX\x1b[2b"]);
+        for col in 0..3 {
+            let bold = screen.screen().cell(0, col).unwrap().bold();
+            assert!(bold, "column {col}");
+        }
+        assert!(!screen.screen().cell(0, 3).unwrap().bold());
+    }
+
+    /// What `vt100` repeats after something other than a printed character:
+    /// still the last one, as xterm does (tmux repeats nothing). Each case is
+    /// `(what came between, bytes, row 0 after, row 1 after)`.
+    #[test]
+    fn rep_repeats_the_last_printed_character_across_other_sequences() {
+        let cases: &[(&str, &[u8], &str, &str)] = &[
+            ("nothing printed yet", b"\x1b[3b", "", ""),
+            ("a carriage return", b"X\r\x1b[3b", "XXX", ""),
+            ("a line feed", b"X\n\x1b[3b", "X", " XXX"),
+            ("an escape", b"X\x1b7\x1b[3b", "XXXX", ""),
+            ("a cursor move", b"X\x1b[2C\x1b[3b", "X  XXX", ""),
+            ("an SGR", b"X\x1b[31m\x1b[3b", "XXXX", ""),
+            ("an OSC", b"X\x1b]0;title\x07\x1b[3b", "XXXX", ""),
+            ("another REP", b"X\x1b[1b\x1b[3b", "XXXXX", ""),
+        ];
+        for (what, bytes, first_row, second_row) in cases {
+            let screen = fed(3, 20, &[bytes]);
+            assert_eq!(row(&screen, 0), *first_row, "row 0 after {what}");
+            assert_eq!(row(&screen, 1), *second_row, "row 1 after {what}");
+            assert_eq!(row(&screen, 2), "", "row 2 after {what}");
+        }
+    }
+
+    /// A repeat that runs past the line end wraps like printed text (tmux
+    /// stops at the line end). Recorded so a change either way is noticed.
+    #[test]
+    fn rep_wraps_at_the_end_of_the_line_like_printed_text() {
+        let screen = fed(3, 5, &[b"ab\x1b[9b"]);
+        assert_eq!(row(&screen, 0), "abbbb");
+        assert_eq!(row(&screen, 1), "bbbbb");
+        assert_eq!(row(&screen, 2), "b", "ab and nine more is eleven cells");
+    }
+
+    // CBT (CSI Ps Z). Tab stops are every eight columns; a program cannot
+    // move them here.
+
+    fn cbt_from(col_one_based: u16, count: &str) -> u16 {
+        let bytes = format!("\x1b[1;{col_one_based}H\x1b[{count}Z");
+        cursor(&fed(2, 80, &[bytes.as_bytes()])).1
+    }
+
+    #[test]
+    fn cbt_goes_back_to_the_previous_multiple_of_eight() {
+        assert_eq!(cbt_from(13, ""), 8, "from column 12");
+        assert_eq!(cbt_from(13, "1"), 8);
+        assert_eq!(
+            cbt_from(9, ""),
+            0,
+            "a stop itself is not 'the previous one'"
+        );
+        assert_eq!(cbt_from(8, ""), 0, "from column 7");
+        assert_eq!(cbt_from(80, ""), 72, "from the last column");
+    }
+
+    #[test]
+    fn cbt_counts_stops_and_halts_at_the_left_edge() {
+        assert_eq!(
+            cbt_from(30, "2"),
+            16,
+            "from column 29, two stops: 24 then 16"
+        );
+        assert_eq!(cbt_from(30, "4"), 0);
+        assert_eq!(cbt_from(30, "99"), 0);
+        assert_eq!(cbt_from(1, ""), 0);
+    }
+
+    #[test]
+    fn cbt_split_across_chunks_still_moves() {
+        let screen = fed(2, 80, &[b"\x1b[1;13H\x1b", b"[", b"Z"]);
+        assert_eq!(cursor(&screen), (0, 8));
+    }
+
+    #[test]
+    fn cbt_from_a_cursor_waiting_to_wrap_counts_from_the_last_column() {
+        // 17 columns, filled: the cursor waits past the last column. Counting
+        // from there would stop at 16, the stop under the wait; the last
+        // column is 16, whose previous stop is 8.
+        let screen = fed(2, 17, &[b"abcdefghijklmnopq\x1b[Z"]);
+        assert_eq!(cursor(&screen), (0, 8));
+    }
+
+    // HPA, HPR and VPR (CSI Ps `, a, e).
+
+    #[test]
+    fn hpa_is_an_absolute_column_like_cha() {
+        for params in ["", "0", "1", "8", "40", "999"] {
+            let hpa = fed(3, 40, &[format!("abcdefghij\x1b[{params}`").as_bytes()]);
+            let cha = fed(3, 40, &[format!("abcdefghij\x1b[{params}G").as_bytes()]);
+            assert_eq!(cursor(&hpa), cursor(&cha), "params {params:?}");
+        }
+        assert_eq!(cursor(&fed(3, 40, &[b"abcdefghij\x1b[6`"])), (0, 5));
+    }
+
+    #[test]
+    fn hpr_moves_right_and_stops_where_cuf_stops() {
+        for params in ["", "0", "1", "3", "30", "999"] {
+            let hpr = fed(3, 40, &[format!("ab\x1b[{params}a").as_bytes()]);
+            let cuf = fed(3, 40, &[format!("ab\x1b[{params}C").as_bytes()]);
+            assert_eq!(cursor(&hpr), cursor(&cuf), "params {params:?}");
+        }
+        assert_eq!(cursor(&fed(3, 40, &[b"ab\x1b[3a"])), (0, 5));
+        assert_eq!(cursor(&fed(3, 40, &[b"ab\x1b[999a"])), (0, 39));
+    }
+
+    #[test]
+    fn vpr_moves_down_and_stops_where_cud_stops() {
+        for params in ["", "0", "1", "2", "999"] {
+            let vpr = fed(4, 40, &[format!("ab\x1b[{params}e").as_bytes()]);
+            let cud = fed(4, 40, &[format!("ab\x1b[{params}B").as_bytes()]);
+            assert_eq!(cursor(&vpr), cursor(&cud), "params {params:?}");
+        }
+        assert_eq!(cursor(&fed(4, 40, &[b"ab\x1b[2e"])), (2, 2));
+        assert_eq!(cursor(&fed(4, 40, &[b"ab\x1b[999e"])), (3, 2));
+    }
+
+    /// A VS16 sequence that widens a character in the last column wraps it to
+    /// the next row. On a screen that scrolls with the wrap (the cursor on the
+    /// last row) `vt100` v0.18.1 copied the cell from where it had been, which
+    /// was by then the new blank row: the emoji was lost, the row that
+    /// scrolled up kept a wide cell with no continuation, and the next write
+    /// to that cell panicked in `text_cleanup` (doy/vt100-rust PR #56).
+    #[test]
+    fn a_vs16_emoji_widened_in_the_last_column_of_the_last_row_does_not_panic() {
+        let screen = fed(
+            3,
+            4,
+            &[b"\x1b[3;4H", "\u{2764}\u{fe0f}".as_bytes(), b"\x1b[2;4Hx"],
+        );
+        assert_eq!(
+            row(&screen, 1),
+            "   x",
+            "x lands in the last column of the row that scrolled up"
+        );
+        assert_eq!(
+            row(&screen, 2),
+            "\u{2764}\u{fe0f}",
+            "the emoji, on the new row"
+        );
+    }
+
+    // Behaviour a change of `vt100` could alter without notice: widths and the
+    // cursor save that a program's redraw relies on.
+
+    #[test]
+    fn a_thumbs_up_with_a_skin_tone_takes_four_cells() {
+        let screen = fed(2, 20, &[b"\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbdz"]);
+        assert_eq!(cursor(&screen), (0, 5), "four cells, then the 'z'");
+    }
+
+    #[test]
+    fn a_flag_takes_two_cells() {
+        let screen = fed(2, 20, &[b"\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5z"]);
+        assert_eq!(cursor(&screen), (0, 3), "two cells, then the 'z'");
+    }
+
+    #[test]
+    fn csi_s_and_csi_u_save_and_restore_the_cursor() {
+        let screen = fed(3, 20, &[b"ab\x1b[scd\r\nef\x1b[uX"]);
+        assert_eq!(row(&screen, 0), "abXd");
+        assert_eq!(cursor(&screen), (0, 3));
     }
 }

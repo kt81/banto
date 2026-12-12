@@ -31,26 +31,38 @@ opt-level = 2
 # Drop this patch once a crossterm release carries both.
 [patch.crates-io]
 crossterm = { git = "https://github.com/kt81/crossterm", branch = "banto/0.29-patches" }
-# vt100 measures cell width one character at a time, so a base char followed
-# by U+FE0F settles as one narrow cell while every terminal — and the child
-# driving this grid — counts the pair as two columns. The grid then sits a
-# column short of what the child believes, and anything it repositions to
-# lands one cell off, leaving the skipped cell holding the previous frame
-# (measured 2026-08-03 on Claude Code's status line: a ten-cell bar drawn as
-# eleven). Upstream doy/vt100-rust has been unmaintained since 2025-07 and
-# the fix has sat in its PR #32 since 2026-05. The pinned commit also fixes
-# an orphaned-wide-cell panic in Row::erase/resize. The published
-# vt100-psmux carries both since 0.16.10, but moving to 0.16.13 was tried
-# and backed out on 2026-11-16. It counts thumbs-up with a skin tone
-# (U+1F44D U+1F3FD) and the flag U+1F1EF U+1F1F5 as one two-cell cluster
-# each. A pane's PTY stream captured on Windows that day moved the cursor
-# past each as if it took four cells, assuming the label after it was
-# meant to stay aligned, and the thumbs-up row was drawn with the spaces
-# after its emoji gone. This fork counts the thumbs-up as four cells and
-# the flag as two. Which layer, the agent or ConPTY, chose those moves is
-# not established. Fold back only once the published widths agree with
-# what panes send here. The pinned commit never bumps its own version past
-# 0.16.9, and the manifests require ^0.16.9, so dropping this patch alone
-# lets cargo resolve any published 0.16.x from 0.16.9 up, the unfixed
-# 0.16.9 among them, with nothing in the version number to tell them apart.
-vt100-psmux = { git = "https://github.com/kt81/psmux", branch = "banto/vt100-patches" }
+# banto's terminal model is doy/vt100-rust 0.18.1 plus a branch of commits
+# that upstream has not taken (`banto/patches`, cut from the v0.18.1 tag, one
+# commit per change so each can go upstream alone). What they carry, and why:
+# - OSC 8 hyperlinks (doy PR #51 as its author wrote it, still open): a pane's
+#   links reach the host terminal. Without it the cell has no `hyperlink_id`
+#   and banto-tui's painter does not compile, so dropping this patch alone
+#   fails the build rather than quietly losing links.
+# - VS16 wrapping (doy PR #56 as its author wrote it, still open): U+FE0F
+#   widens a character in the last column and wraps the cell to the next row;
+#   v0.18.1 copied it from where it had been, and when the wrap scrolled the
+#   screen that was a blank row, so the next write to the cell panicked
+#   (a one-column screen panicked too). The cell now moves whole, so its link
+#   goes with it; the branch has tests for that.
+# - CBT (CSI Z), HPR (CSI a), VPR (CSI e) and CSI s / CSI u: sequences agents
+#   draw with that 0.18.1 ignores (0.18.1 already has REP and HPA). Measured
+#   2026-12-13 on agy 1.5.30 (macOS): at pane widths 62, 70, 78 and 87 its
+#   footer moves with CBT, and without it, after a paste, the caret sat seven
+#   columns right of the text (87 wide) and the footer was garbled; its start-up
+#   banner pads with REP. HPR, VPR and CSI s / u are not seen in agy's output;
+#   they are cheap and the previous fork had them.
+# REP follows `vt100` (xterm: it remembers the character across other
+# sequences and wraps at the line end), not tmux; banto-core's
+# `escape_sequence_tests` pin both that and the rest. Any other `vt100` has to
+# pass them before it can replace this one.
+# Widths: this base counts a thumbs-up with a skin tone (U+1F44D U+1F3FD) as
+# four cells and the flag U+1F1EF U+1F1F5 as two, as the psmux fork banto used
+# before it did (pinned by two tests, run 2026-12-13). That is the count a
+# pane's PTY stream captured on Windows on 2026-11-16 moved the cursor by; the
+# published vt100-psmux 0.16.13, which counts each as one two-cell cluster, was
+# tried that day and backed out. Which layer, the agent or ConPTY, chose those
+# moves is not established. Fold back only once the published widths agree with
+# what panes send here. The manifests require ^0.18.1, which the unpatched
+# 0.18.1 satisfies, so the build fails (see OSC 8 above) rather than resolving
+# silently to a crate without these commits.
+vt100 = { git = "https://github.com/kt81/vt100-rust", branch = "banto/patches" }
