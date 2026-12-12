@@ -270,8 +270,27 @@ written again after).
   followed were caused by the `mode=ro` read above. So an agy that dies this way
   does not move the list by itself.
 - The `F_GETLK` reader polling every 1 to 5 ms raised no event.
-- **Not measured:** the start and end of a model turn (no prompt was sent during a
-  watch).
+- **FSEvents does not report a commit to a `-wal` its writer holds open, until
+  the writer closes it** (measured with a stand-in writer, and then with a real
+  agy, 1.5.30). With `notify` 8.2.0's `FsEventWatcher` watching a
+  directory, and a SQLite connection in WAL mode held open in it: four commits,
+  1.5 s apart, raised no `Modify` for the `-wal`, and the events came together
+  within 10 ms of the connection closing. Watching the `-wal` by its own path did
+  the same, and so did a plain file written and `fsync`ed while held open. The
+  backend already runs with a latency of 0.0 and with no deferral
+  (`notify-8.2.0/src/fsevent.rs`), so no setting of it shortens this. A `stat` of
+  the `-wal` saw each commit within 10 to 40 ms (size 4152, 8272, 12392 bytes).
+  The `kqueue` backend, given the `-wal`'s own path, reported each commit within
+  the same millisecond, but its non-recursive directory watch does not look at the
+  files in it, and the `-wal` is made and removed with each agy run; it was not
+  adopted. Against a real agy (1.5.30, two runs, a new conversation given its first
+  input; a probe with the same backend watching the directory): the only events for
+  the `-wal` after the input were a `Modify(Data)` 27.3 s and 33 s after it (and a
+  `Create` before it), while the `-wal` itself grew within 1 to 3 s by `stat`. The
+  list showed the new row about 28 s after the input, 0.7 s after that event.
+- **Not measured:** which close the real agy's late event followed (the turn's
+  end, a checkpoint, or something else); and a turn's start and end beyond the
+  two runs above.
 
 ## What banto does with it
 
@@ -303,6 +322,18 @@ macOS shares. Decided on 2026-12-10.
 - **The sidecars are not read as "agy runs".** `-wal` and `-shm` were gone for agy's
   last 50 s or so of one 110 s run in which agy ran and held its lock, and were left
   behind after a clean exit (after about 90 s idle) and after `kill -9`. Only the lock says it.
+- **A new conversation, and every commit to the index, is noticed by `stat`.** On the
+  one-second tick banto takes the size and modification time of the index and of its
+  `-wal` (`banto_io::agy_index::index_stamp`) and reloads the list once when they
+  differ from the last time (`embedded/agy_index_stat_watch.rs`); a reload the file
+  watch asks for in the same moment takes the stamp too, so one commit is not read
+  twice. The `-shm`, which is all banto's own read changes, is not stamped, and the
+  stamp was identical across five of banto's reads of a database a writer held open
+  (a test), so the tick does not keep itself going. A synthetic writer (a SQLite
+  connection opened 5 s before its one `INSERT`, closed 15 s after it) showed the
+  row in the list 1.4 s after the `INSERT`, where it took 15.9 s and 6.7 s (the writer's
+  close) with the watch alone. The cost is two `stat`s a second. macOS only: Windows
+  is not stamped (see the Windows file, "Not covered").
 - **A conversation that opened or closed is noticed by reading the lock again.**
   `kill -9` and a clean exit after about 90 s idle write neither the index nor the
   `-wal`, so the watch sees nothing when a conversation closes (above). Nor does it

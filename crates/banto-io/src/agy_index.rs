@@ -98,6 +98,52 @@ pub fn read_index_at(db_path: &Path) -> Result<Vec<AgyIndexRow>, AgyIndexError> 
     query_rows(&conn).map_err(unreadable)
 }
 
+/// What one file of the index's set looked like at a `stat`: its size and its
+/// modification time in nanoseconds since the epoch. `None` for a file that is not
+/// there (or whose time cannot be read, which says the same thing for a caller that
+/// only compares).
+type FileStamp = Option<(u64, u128)>;
+
+/// The size and modification time of the index and of its `-wal`, read with `stat`
+/// alone. Two stamps that differ say a commit happened between them. Taken because
+/// the file watch cannot be relied on for this on macOS: FSEvents reports a write to
+/// a file the writer holds open only when the writer closes it, so agy's commits to
+/// its `-wal` reached the list about 30 s late, at the end of a turn
+/// (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`, "Watching the
+/// directory"). A `stat` of the `-wal` saw each commit within 10 to 40 ms.
+///
+/// The `-shm` is not stamped, and need not be: banto's own `mode=ro` read writes
+/// into it and changes neither of these two (measured on macOS: size and mtime of
+/// both identical across banto's reads), so reading the index does not make the
+/// stamp differ and ask for another read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexStamp {
+    index: FileStamp,
+    wal: FileStamp,
+}
+
+/// [`IndexStamp`] of `home`'s index now. Writes nothing.
+pub fn index_stamp(home: &AgyHome) -> IndexStamp {
+    let index = home.index_db_path();
+    let mut wal = index.clone().into_os_string();
+    wal.push("-wal");
+    IndexStamp {
+        index: file_stamp(&index),
+        wal: file_stamp(Path::new(&wal)),
+    }
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    let nanos = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((meta.len(), nanos))
+}
+
 fn unreadable(error: rusqlite::Error) -> AgyIndexError {
     AgyIndexError::Unreadable(error.to_string())
 }
@@ -386,16 +432,7 @@ mod tests {
             conn.pragma_update(None, "journal_mode", "WAL").unwrap();
             conn.execute_batch(SCHEMA).unwrap();
             for r in rows {
-                conn.execute(
-                    "INSERT INTO conversation_summaries \
-                     (conversation_id, title, preview, step_count, last_modified_time, \
-                      workspace_uris, parent_conversation_id, nesting_depth, last_user_input_time) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?5)",
-                    rusqlite::params![
-                        r.id, r.title, r.preview, r.steps, r.time, r.uris, r.parent, r.depth
-                    ],
-                )
-                .unwrap();
+                insert(&conn, r);
             }
             conn
         }
@@ -406,6 +443,19 @@ mod tests {
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                 .collect()
         }
+    }
+
+    fn insert(conn: &Connection, r: &Row) {
+        conn.execute(
+            "INSERT INTO conversation_summaries \
+             (conversation_id, title, preview, step_count, last_modified_time, \
+              workspace_uris, parent_conversation_id, nesting_depth, last_user_input_time) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?5)",
+            rusqlite::params![
+                r.id, r.title, r.preview, r.steps, r.time, r.uris, r.parent, r.depth
+            ],
+        )
+        .unwrap();
     }
 
     struct Row {
@@ -729,5 +779,60 @@ mod tests {
         for (raw, want) in cases {
             assert_eq!(parse_agy_time_ms(raw), *want, "parsing {raw:?}");
         }
+    }
+
+    fn home_of(fx: &Fixture) -> AgyHome {
+        AgyHome::new(fx.dir.path().to_path_buf())
+    }
+
+    #[test]
+    fn the_stamp_of_files_that_are_not_there_is_the_same_each_time() {
+        let fx = Fixture::new();
+        let home = home_of(&fx);
+        let first = index_stamp(&home);
+        assert_eq!(first, index_stamp(&home));
+        assert_eq!(first.index, None);
+        assert_eq!(first.wal, None);
+    }
+
+    #[test]
+    fn a_commit_to_a_database_its_writer_holds_open_changes_the_stamp() {
+        let fx = Fixture::new();
+        let conn = fx.open_with_rows(&[MAIN]);
+        let home = home_of(&fx);
+        let before = index_stamp(&home);
+        assert!(before.wal.is_some(), "the commit is in the -wal");
+        insert(&conn, &SUB);
+        assert_ne!(index_stamp(&home), before);
+        drop(conn);
+    }
+
+    #[test]
+    fn banto_reading_the_index_does_not_change_the_stamp() {
+        // The read writes into the -shm (the named exception), which is not
+        // stamped; if it moved the stamp, every read would ask for another.
+        let fx = Fixture::new();
+        let conn = fx.open_with_rows(&[MAIN, SUB]);
+        let home = home_of(&fx);
+        let before = index_stamp(&home);
+        for _ in 0..5 {
+            read_index(&home).unwrap();
+        }
+        assert_eq!(index_stamp(&home), before);
+        drop(conn);
+    }
+
+    #[test]
+    fn a_wal_that_goes_away_changes_the_stamp() {
+        let fx = Fixture::new();
+        let conn = fx.open_with_rows(&[MAIN]);
+        let home = home_of(&fx);
+        let before = index_stamp(&home);
+        // The last connection closing checkpoints into the main file and removes
+        // the `-wal`, as agy's exit does.
+        drop(conn);
+        let after = index_stamp(&home);
+        assert_eq!(after.wal, None);
+        assert_ne!(after, before);
     }
 }

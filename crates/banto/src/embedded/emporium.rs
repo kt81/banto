@@ -105,6 +105,7 @@ use crate::launch;
 use crate::session;
 use banto_io::watch::LiveWatch;
 
+use super::agy_index_stat_watch;
 use super::agy_presence_watch;
 use super::agy_watch;
 use super::convert;
@@ -669,6 +670,7 @@ fn event_loop(
     let mut discovery: Vec<DiscoveryTracker> = Vec::new();
     let mut agy_index = agy_watch::AgyIndexWatch::default();
     let mut agy_presence = agy_presence_watch::AgyPresenceWatch::default();
+    let mut agy_index_stamp = agy_index_stat_watch::StampWatch::default();
     let mut watch = LiveWatch::new(
         deps.claude_home,
         deps.codex_home
@@ -913,7 +915,22 @@ fn event_loop(
 
         let reload_start = Instant::now();
         let watch_ready = watch.poll_ready(SystemTime::now());
-        if watch_ready || agy_presence_differs {
+        // On macOS the file watch does not report agy's commits to its open `-wal`
+        // until the turn ends, so the files are stamped on the tick
+        // (`agy_index_stat_watch`). Stamped as well when the watch asks for a reload:
+        // that reload reads the commit, and the tick should not read it again.
+        let mut agy_index_changed = false;
+        if agy_index_stat_watch::WATCHES_INDEX_STAT
+            && let Some(home) = deps
+                .agy_home
+                .filter(|_| deps.enabled_agents.contains(&AgentKind::Agy))
+        {
+            let tick_due = last_tick.is_none_or(|tick| now.duration_since(tick) >= TICK_INTERVAL);
+            if tick_due || watch_ready {
+                agy_index_changed = agy_index_stamp.poll(banto_io::agy_index::index_stamp(home));
+            }
+        }
+        if watch_ready || agy_presence_differs || agy_index_changed {
             events.extend(gather_reload(deps));
         }
         let reload_dur = reload_start.elapsed();

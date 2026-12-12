@@ -466,6 +466,12 @@ where they are.
 
 ## Not covered
 
+A turn's end that the watch misses, on Windows: one of the two watched runs above
+missed it, and macOS, where the watch reports a commit to an open `-wal` only when
+the writer closes it, reads the index by `stat` on the tick for that reason (its own
+file, "What banto does with it"). Windows has no such read, because nothing here
+measured a delay there; whether it needs one is open.
+
 Linux (macOS: its own file); a paid plan; any agy version but 1.5.26 and 1.5.27 (and 1.5.27 only
 where a section says so); whether a running agy reads again a server or a plugin
 that was added after it started; a hook that waits for the full 86400 s; `/exit`

@@ -12,6 +12,12 @@
 //!   callers (and their tests) depend on the trait rather than on `notify`
 //!   directly.
 //!
+//! The watch of agy's index is not enough on macOS: FSEvents reports a commit to an
+//! `-wal` its writer holds open only when the writer closes it, so a new
+//! conversation's row can arrive about 30 s late. The shell stamps the two files on
+//! its tick as well (`banto_io::agy_index::index_stamp`); see
+//! `docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`.
+//!
 //! A typical caller polls once per UI tick: drain raw changes from a
 //! [`ChangeSource`] into a [`Debouncer`], then call [`Debouncer::poll`] with
 //! the current time to get the roots that should trigger a re-sync.
