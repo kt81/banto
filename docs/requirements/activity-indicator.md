@@ -6,7 +6,10 @@
    (human input is required, whatever `waitingFor` says; only the bell tells a
    dialog apart). A hosted Codex pane that reports `blocked` (OSC 7501)
    is shown as waiting too, and one that reports `working` as busy — laid over the
-   row for as long as the report holds ("Codex data sources")
+   row for as long as the report holds ("Codex data sources"). An agy pane's
+   `blocked` with `kind=auth` is not read in the first 10 s after its process started
+   (agy says it at every start and `idle` after it, usually 50 ms later: "Decision
+   (2026-11-14): start-up is not work"); a `permission` or a question is read at any age
 3. `sessions/<pid>.json` exists, PID alive, and `status=shell` (the turn ended with
    a background command still running) → **busy** in the list, `banto list`, and
    through the list the counts and marks (a tile says `idle` with a mark: "The

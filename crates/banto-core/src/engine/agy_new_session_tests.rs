@@ -17,8 +17,8 @@ use super::*;
 
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=antigravity\x07";
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=antigravity\x07";
-/// What agy 1.5.28 on macOS says at every start, 0.14 to 0.47 s after launch, with
-/// `IDLE` about 0.05 s later and no prompt taken.
+/// What agy 1.5.28 on macOS says at every start, 0.13 to 0.47 s after launch, with
+/// `IDLE` after it (usually 50 ms later, twice 1.5 and 2.5 s) and no prompt taken.
 const BLOCKED_AUTH: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=auth\x07";
 const BLOCKED_PERMISSION: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=permission\x07";
 const BLOCKED_QUESTION: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=question\x07";

@@ -49,7 +49,7 @@ use crate::model::{
 };
 use crate::pane_log::PaneFacts;
 use crate::plan::{PlanApprovalReport, PlanCloseCause, PlanCloseReport, PlanGlance};
-use crate::program_state::ReportedState;
+use crate::program_state::{BlockedKind, ReportedState};
 use crate::progress::{BrigadeReading, ProgressGlance};
 use crate::reading::{ReadingState, ReadingTrigger, reading_max_scroll, reading_text_size};
 
@@ -2072,6 +2072,13 @@ pub struct EmporiumState {
     /// so input written into the pane before that, by an earlier process under
     /// the same key, is not taken for work this one was given.
     process_started: HashMap<SessionKey, Instant>,
+    /// The panes whose process is still inside [`PROCESS_START_GRACE`]: put in by
+    /// [`update_spawned`], carried by a re-key, and taken out by the head of a tick
+    /// once [`Self::past_start_up`] says so. A fact, so that [`Self::pane_report`]
+    /// stays a function of the state and no clock is passed to the ~100 places that
+    /// ask what a pane shows. An agy pane's `blocked kind=auth` is not read while a
+    /// pane is in it ([`Self::placed_report`]).
+    starting_up: HashSet<SessionKey>,
     /// Cached list-visible Waiting ids as pane keys, refreshed only when
     /// App's matching cache generation changes. Discovery imposes no bound on
     /// these ids, so the edge diff must not rebuild this set for every PTY
@@ -2315,6 +2322,7 @@ impl EmporiumState {
             solo_attention: HashSet::new(),
             seen_idle: HashSet::new(),
             process_started: HashMap::new(),
+            starting_up: HashSet::new(),
             ring_list_waiting: HashSet::new(),
             ring_list_generation: 0,
             previous_ring_set: None,
@@ -2403,6 +2411,9 @@ impl EmporiumState {
         }
         if let Some(value) = self.process_started.remove(old_key) {
             self.process_started.insert(new_key.clone(), value);
+        }
+        if self.starting_up.remove(old_key) {
+            self.starting_up.insert(new_key.clone());
         }
         if self.codex_turn_ran.remove(old_key) {
             self.codex_turn_ran.insert(new_key.clone());
@@ -2518,6 +2529,7 @@ impl EmporiumState {
         self.last_given_input.remove(key);
         self.last_prompted.remove(key);
         self.process_started.remove(key);
+        self.starting_up.remove(key);
         self.codex_turn_ran.remove(key);
         self.unbriefed_told.remove(key);
         self.latched_attention_panes.remove(key);
@@ -3604,9 +3616,25 @@ impl EmporiumState {
 
     /// What the pane said of itself, for a pane known to be a Codex or agy one;
     /// [`Self::pane_report`] without the held Director's reading.
+    ///
+    /// An agy pane inside [`PROCESS_START_GRACE`] has said nothing as far as this
+    /// goes when its report is `blocked kind=auth`: agy 1.5.28 on macOS sends that
+    /// first at every start and `idle` as soon as it has checked its sign-in (19 of
+    /// 22 starts 48-50 ms later, the slowest at +2.7 s: `docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`,
+    /// "What the pane reports"), and a pane that has said nothing is a state every
+    /// surface already has for the first 0.1-0.5 s. Past the grace it is read as
+    /// said, so an agy that stays signed out shows as waiting, once. Only agy and only
+    /// `auth`: Codex was not measured to send it, and a `permission` or a question
+    /// at a start is a real wait.
     fn placed_report(&self, app: &App, key: &SessionKey) -> Option<ReportedState> {
         let report = self.screens.get(key)?.reported_state()?;
         match self.pane_agent(app, key) {
+            Some(AgentKind::Agy)
+                if report == ReportedState::Blocked(Some(BlockedKind::Auth))
+                    && self.starting_up.contains(key) =>
+            {
+                None
+            }
             Some(AgentKind::Codex | AgentKind::Agy) => Some(report),
             Some(AgentKind::ClaudeCode) | None => None,
         }
@@ -11894,6 +11922,7 @@ fn update_spawned(
     state.last_given_input.remove(&key);
     state.last_prompted.remove(&key);
     state.process_started.insert(key.clone(), now);
+    state.starting_up.insert(key.clone());
     // A watch from the process that held this key before is not this one's.
     state.first_turn_watch.remove(&key);
     // A turn the previous process ran is not one this process ran, and what was
@@ -14604,6 +14633,19 @@ fn update_tick(
     now: Instant,
 ) -> Vec<Cmd> {
     let mut cmds = Vec::new();
+
+    // The edge of the grace is found here, and the overlay every update ends with
+    // lays what the pane reports over the list again ([`placed_report`]).
+    let past = |key: &SessionKey| state.past_start_up(key, now);
+    let ended: Vec<SessionKey> = state
+        .starting_up
+        .iter()
+        .filter(|key| past(key))
+        .cloned()
+        .collect();
+    for key in ended {
+        state.starting_up.remove(&key);
+    }
 
     // A refused session move is latched per pane so that it is said once; the
     // latch goes with its pane, not only when another refusal comes along.

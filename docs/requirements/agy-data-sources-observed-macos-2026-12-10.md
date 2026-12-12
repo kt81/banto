@@ -463,7 +463,7 @@ Read from the raw output of the runs above, with `AGY_CLI_OSC7501=on` and
 
 - agy did **not** send the `?` query in that case; it sent reports. In every run:
   `blocked` with `kind=auth` at +0.14 to +0.47 s after launch (the `msg` base64, 24
-  bytes), then `idle` about 0.05 s later. Then `working` at an input, `done` (with a
+  bytes), then `idle`. Then `working` at an input, `done` (with a
   `msg`, 20 bytes) when the turn ends, `blocked` with `kind=permission` when the
   approval screen shows, and `idle` twice a few seconds later.
 - **During the 330 s wait there was no report**: the state stayed `working` until `done`,
@@ -472,6 +472,15 @@ Read from the raw output of the runs above, with `AGY_CLI_OSC7501=on` and
 - Control with neither variable and no plugin or MCP server (`--no-defaults`, 0
   inputs): agy wrote `ESC ] 7501 ; ?` at +0.144 s and nothing else, so the query is
   how it asks whether to report.
+- **How long `blocked kind=auth` lasts** (22 starts of the T3 stage, read from the raw
+  output and the driver log, 2026-12-12): the first report was `blocked kind=auth` in
+  all 22, at +0.125 to +0.467 s, its `msg` "Sign in required" every time. `idle` came
+  in a read of the pty of its own, 48-50 ms later in 19 starts and 15 ms later in
+  one, **1.5 s later in one and 2.5 s later in one** (agy drew its spinner every 100
+  ms meanwhile). The slowest `idle` came +2.716 s after launch. So the 0.05 s is
+  the usual and not the rule, and a pane read as waiting for the length of it can be
+  read so for seconds. The `msg` does not tell a signed-in agy from a signed-out
+  one: all 22 were signed in. What a signed-out agy reports was not measured.
 - Why `blocked kind=auth` comes first at every start is not known. agy's log says
   `Not reloading plugin MCP servers: cannot get the signed-in user: … not logged into
   Antigravity`, although model calls worked. Whether it changes when logged out was

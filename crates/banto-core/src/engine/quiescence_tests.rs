@@ -7629,42 +7629,202 @@ fn an_agy_panes_tile_word_and_list_activity_follow_its_report() {
 }
 
 /// What agy 1.5.28 on macOS says at every start, with no input given: `blocked` for
-/// `auth` 0.14 to 0.47 s after launch and `idle` about 0.05 s later
+/// `auth` 0.13 to 0.47 s after launch, in all 22 starts measured, and `idle` after
+/// it: 19 times 48-50 ms later, once 15 ms, twice 1.5 and 2.5 s (the slowest `idle`
+/// came 2.7 s after launch), each in a read of the pty of its own
 /// (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`, "What the pane
-/// reports"). Whether the two arrive in one read of the pty is not known.
+/// reports"). The `msg` is "Sign in required" every time, signed in or not.
 const AGY_BLOCKED_AUTH: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=auth\x07";
 
-/// Pins what happens today at the start of every agy pane on macOS, not what
-/// should: the pane is shown as waiting, counted, marked and rung for, for the 50 ms
-/// until its `idle`, when the two reports arrive as separate chunks.
-#[test]
-fn the_auth_report_at_an_agy_start_on_macos_shows_waiting_and_rings_for_one_chunk() {
+/// An agy pane that went through `Spawned`, as one that was started is, so that its
+/// process has a start and a grace. `solo_fixture` alone has neither.
+fn started_agy_fixture() -> (EmporiumState, App, SessionKey, Instant) {
     let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
+    state.pending_opens.insert(pane.clone(), PendingOpen::Solo);
+    send(
+        &mut state,
+        &mut app,
+        Event::Spawned {
+            key: pane.clone(),
+            agent: Some(AgentKind::Agy),
+        },
+        at,
+    );
+    assert!(!state.past_start_up(&pane, at), "just started");
+    (state, app, pane, at)
+}
+
+fn shows_nothing(state: &EmporiumState, app: &App, pane: &SessionKey) {
+    assert_eq!(waiting_marks(state, app, pane), (false, false, 0));
+    assert_eq!(row_activity(app, "ag"), crate::model::Activity::Alive);
+    assert_ne!(
+        state.pane_word(app, pane),
+        Some(crate::model::Activity::Waiting)
+    );
+}
+
+/// What a start does to the display with the start's own `auth` report in the grace:
+/// nothing shows, counts, marks or rings, whether the `idle` comes in a read of its
+/// own (what was measured) or in the same one.
+#[test]
+fn the_auth_report_at_an_agy_start_is_not_read_inside_the_grace() {
+    let (mut state, mut app, pane, at) = started_agy_fixture();
     let cmds = said(&mut state, &mut app, &pane, AGY_BLOCKED_AUTH, at + SECOND);
+    assert_eq!(
+        state.screens[&pane].reported_state(),
+        Some(ReportedState::Blocked(Some(BlockedKind::Auth))),
+        "taken in by the screen, not read by the engine"
+    );
+    assert_eq!(state.quiescence_of(&app, &pane), Unknown);
+    assert_eq!(state.pane_word(&app, &pane), None);
+    assert_eq!(row_activity(&app, "ag"), crate::model::Activity::Alive);
+    assert_eq!(waiting_marks(&state, &app, &pane), (false, false, 0));
+    assert!(!rang(&cmds));
+
+    let cmds = said(&mut state, &mut app, &pane, AGY_IDLE, at + SECOND + 50 * MS);
+    shows_nothing(&state, &app, &pane);
+    assert!(!rang(&cmds));
+
+    let (mut state, mut app, pane, at) = started_agy_fixture();
+    let one_chunk = [AGY_BLOCKED_AUTH, AGY_IDLE].concat();
+    let cmds = said(&mut state, &mut app, &pane, &one_chunk, at + SECOND);
+    shows_nothing(&state, &app, &pane);
+    assert!(!rang(&cmds));
+}
+
+/// The grace ends on a tick, and a pane that is still `blocked` for `auth` then is
+/// waiting, and rings once: an agy that is signed out stays there.
+#[test]
+fn an_agy_pane_still_blocked_for_auth_when_the_grace_ends_waits_and_rings_once() {
+    let (mut state, mut app, pane, at) = started_agy_fixture();
+    said(&mut state, &mut app, &pane, AGY_BLOCKED_AUTH, at + SECOND);
+    let before = tick(&mut state, &mut app, at + PROCESS_START_GRACE - SECOND);
+    assert!(!rang(&before));
+    assert_eq!(waiting_marks(&state, &app, &pane), (false, false, 0));
+
+    let cmds = tick(&mut state, &mut app, at + PROCESS_START_GRACE);
     assert_eq!(waiting_marks(&state, &app, &pane), (true, true, 1));
     assert_eq!(row_activity(&app, "ag"), crate::model::Activity::Waiting);
     assert_eq!(
         state.pane_word(&app, &pane),
         Some(crate::model::Activity::Waiting)
     );
-    assert!(rang(&cmds), "the host bell rings");
+    assert!(rang(&cmds), "the host bell rings at the edge");
 
-    let cmds = said(&mut state, &mut app, &pane, AGY_IDLE, at + SECOND + 50 * MS);
-    assert_eq!(waiting_marks(&state, &app, &pane), (false, false, 0));
-    assert_eq!(row_activity(&app, "ag"), crate::model::Activity::Alive);
+    let later = tick(&mut state, &mut app, at + PROCESS_START_GRACE + SECOND);
+    assert!(!rang(&later), "once");
+    assert_eq!(waiting_marks(&state, &app, &pane), (true, true, 1));
+}
+
+/// And one that has said `idle` by then has nothing to show when the grace ends.
+#[test]
+fn an_agy_pane_that_said_idle_in_the_grace_shows_nothing_when_it_ends() {
+    let (mut state, mut app, pane, at) = started_agy_fixture();
+    said(&mut state, &mut app, &pane, AGY_BLOCKED_AUTH, at + SECOND);
+    said(&mut state, &mut app, &pane, AGY_IDLE, at + 3 * SECOND);
+    let cmds = tick(&mut state, &mut app, at + PROCESS_START_GRACE + SECOND);
+    shows_nothing(&state, &app, &pane);
     assert!(!rang(&cmds));
 }
 
-/// The same two reports in one chunk, which is what a read that held both would
-/// give: only the last is the pane's state, and nothing shows or rings.
+/// An `auth` report after the grace is a real one (a session that expired in the
+/// middle), shown at once.
 #[test]
-fn the_auth_report_at_an_agy_start_on_macos_in_one_chunk_with_idle_shows_nothing() {
-    let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
-    let one_chunk = [AGY_BLOCKED_AUTH, AGY_IDLE].concat();
-    let cmds = said(&mut state, &mut app, &pane, &one_chunk, at + SECOND);
+fn an_auth_report_after_the_grace_waits_at_once() {
+    let (mut state, mut app, pane, at) = started_agy_fixture();
+    said(&mut state, &mut app, &pane, AGY_IDLE, at + SECOND);
+    let past = at + PROCESS_START_GRACE + SECOND;
+    tick(&mut state, &mut app, past);
+    let cmds = said(&mut state, &mut app, &pane, AGY_BLOCKED_AUTH, past + SECOND);
+    assert_eq!(waiting_marks(&state, &app, &pane), (true, true, 1));
+    assert_eq!(row_activity(&app, "ag"), crate::model::Activity::Waiting);
+    assert!(rang(&cmds));
+}
+
+/// What the grace passes over is `auth` alone: a permission asked for, or a question,
+/// is a real wait at any age.
+#[test]
+fn a_permission_or_a_question_in_the_grace_is_read() {
+    for bytes in [
+        AGY_BLOCKED,
+        &b"\x1b]7501;state=blocked:app=antigravity:kind=question\x07"[..],
+        &b"\x1b]7501;state=blocked:app=antigravity\x07"[..],
+    ] {
+        let (mut state, mut app, pane, at) = started_agy_fixture();
+        let cmds = said(&mut state, &mut app, &pane, bytes, at + SECOND);
+        assert_eq!(
+            waiting_marks(&state, &app, &pane),
+            (true, true, 1),
+            "{}",
+            String::from_utf8_lossy(bytes).escape_debug()
+        );
+        assert!(rang(&cmds));
+    }
+}
+
+/// A relaunch under the same key is a new process with a grace of its own, and a
+/// re-key (discovery gives a new pane its id) carries what is left of it.
+#[test]
+fn a_relaunch_begins_the_grace_again_and_a_re_key_carries_it() {
+    let (mut state, mut app, pane, at) = started_agy_fixture();
+    tick(&mut state, &mut app, at + PROCESS_START_GRACE + SECOND);
+    assert!(state.past_start_up(&pane, at + PROCESS_START_GRACE + SECOND));
+    assert!(!state.starting_up.contains(&pane));
+
+    let again = at + 20 * SECOND;
+    state.pending_opens.insert(pane.clone(), PendingOpen::Solo);
+    send(
+        &mut state,
+        &mut app,
+        Event::Spawned {
+            key: pane.clone(),
+            agent: Some(AgentKind::Agy),
+        },
+        again,
+    );
+    assert!(state.starting_up.contains(&pane));
+    said(
+        &mut state,
+        &mut app,
+        &pane,
+        AGY_BLOCKED_AUTH,
+        again + SECOND,
+    );
+    let cmds = tick(&mut state, &mut app, again + 5 * SECOND);
     assert_eq!(waiting_marks(&state, &app, &pane), (false, false, 0));
-    assert_eq!(row_activity(&app, "ag"), crate::model::Activity::Alive);
     assert!(!rang(&cmds));
+
+    let renamed = key("ag-after-discovery");
+    state.rekey_pane_state(&pane, &renamed);
+    assert!(state.starting_up.contains(&renamed));
+    assert!(!state.starting_up.contains(&pane));
+    tick(&mut state, &mut app, again + PROCESS_START_GRACE + SECOND);
+    assert!(state.starting_up.is_empty(), "the tick ends it");
+}
+
+/// A pane with no recorded start has no grace, and a Codex pane's `blocked` is read
+/// whatever its `kind` and age: Codex was not measured to send agy's start-up report.
+#[test]
+fn only_an_agy_pane_with_a_start_has_the_grace() {
+    let (mut state, mut app, pane, at) = solo_fixture(agy_row("ag"));
+    said(&mut state, &mut app, &pane, AGY_BLOCKED_AUTH, at + SECOND);
+    assert_eq!(waiting_marks(&state, &app, &pane), (true, true, 1));
+
+    let (mut state, mut app, pane, at) = solo_fixture(codex_row("cx"));
+    state.pending_opens.insert(pane.clone(), PendingOpen::Solo);
+    send(
+        &mut state,
+        &mut app,
+        Event::Spawned {
+            key: pane.clone(),
+            agent: Some(AgentKind::Codex),
+        },
+        at,
+    );
+    let auth = b"\x1b]7501;state=blocked:app=codex:kind=auth\x07";
+    let cmds = said(&mut state, &mut app, &pane, auth, at + SECOND);
+    assert_eq!(waiting_marks(&state, &app, &pane), (true, true, 1));
+    assert!(rang(&cmds));
 }
 
 #[test]
