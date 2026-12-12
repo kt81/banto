@@ -58,7 +58,25 @@ pub fn paint_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
             // ratatui requires the trailing cell to be blank (`Buffer::diff`:
             // "no double-width cell is followed by a non-blank cell").
             if cell.is_wide_continuation() {
-                buf[(area.x + col, area.y + row)].reset();
+                let trailing = &mut buf[(area.x + col, area.y + row)];
+                trailing.reset();
+                // When something overdraws the glyph with narrower text, the
+                // diff sends only the glyph's own cell, because this one is
+                // blank before and after. ConPTY, measured, then keeps the
+                // link on the orphaned half, and Windows Terminal draws a
+                // dotted underline on a blank. ratatui re-sends the trailing
+                // half itself only when the old glyph's style shows on a
+                // blank (background, underline, ...), which a link inside the
+                // symbol never does. A different `diff_option` makes the
+                // cell differ, so it is re-sent as a plain blank. While the
+                // glyph stays, its `ForcedWidth` skips this cell.
+                if col > 0
+                    && screen
+                        .cell(row, col - 1)
+                        .is_some_and(|lead| lead.hyperlink_id() != 0)
+                {
+                    trailing.set_diff_option(CellDiffOption::AlwaysUpdate);
+                }
                 continue;
             }
 
@@ -271,7 +289,56 @@ mod tests {
             buf[(0, 0)].diff_option,
             CellDiffOption::ForcedWidth(NonZeroU16::new(2).unwrap())
         );
-        assert_eq!(buf[(1, 0)], ratatui::buffer::Cell::EMPTY);
+        assert_eq!(buf[(1, 0)].symbol(), " ", "the trailing half stays blank");
+    }
+
+    /// What the next frame sends over a screen that held `bytes`, once
+    /// `overdraw` has been applied to the painted buffer the way a modal's
+    /// `Clear` does.
+    fn resent_after(bytes: &str, overdraw: impl Fn(&mut Buffer)) -> Vec<(u16, u16, String)> {
+        let (before, _) = painted(bytes.as_bytes(), 4);
+        let mut after = before.clone();
+        overdraw(&mut after);
+        before
+            .diff(&after)
+            .into_iter()
+            .map(|(x, y, cell)| (x, y, cell.symbol().to_string()))
+            .collect()
+    }
+
+    fn clear_both_columns(buf: &mut Buffer) {
+        buf[(0, 0)].reset();
+        buf[(1, 0)].reset();
+    }
+
+    #[test]
+    fn overdrawing_a_linked_wide_glyph_resends_its_trailing_half_as_a_blank() {
+        // ConPTY keeps the link on the half of a wide glyph that nothing
+        // wrote over (measured), and Windows Terminal underlines the blank.
+        let resent = resent_after(
+            "\x1b]8;;https://example.com\x07\u{958B}\x1b]8;;\x07",
+            clear_both_columns,
+        );
+        assert_eq!(
+            resent,
+            vec![(0, 0, " ".to_string()), (1, 0, " ".to_string())],
+            "the blank over the trailing half has to reach the terminal too"
+        );
+    }
+
+    #[test]
+    fn a_wide_glyph_without_a_link_does_not_resend_its_trailing_half() {
+        let resent = resent_after("\u{958B}", clear_both_columns);
+        assert_eq!(resent, vec![(0, 0, " ".to_string())]);
+    }
+
+    #[test]
+    fn a_linked_wide_glyph_left_alone_sends_nothing() {
+        let resent = resent_after(
+            "\x1b]8;;https://example.com\x07\u{958B}\x1b]8;;\x07",
+            |_| {},
+        );
+        assert_eq!(resent, vec![]);
     }
 
     #[test]
