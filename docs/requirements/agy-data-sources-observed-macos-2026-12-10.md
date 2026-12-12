@@ -216,9 +216,23 @@ the file open.
   stayed with A, the ● stayed, and banto's Enter was refused ("failed to open:
   already running elsewhere"); after A closed the lock was free. This is the named
   limit of invariant 4 (`AGENTS.md`): banto refuses a resume on a positive reading of
-  the lock, and with A gone there is none. Not measured: whether C showed
-  "Conversation already open", whether B has the conversation's files open after A
-  has closed, and whether B takes a lock at its next input. No detector is built.
+  the lock, and with A gone there is none. No detector is built. In the same run
+  (agy 1.5.30, once) the three questions this paragraph first left open were
+  looked at:
+  - C's screen showed neither "Conversation already open" nor a warning sign, and C
+    took the lock. (B's own warning, above, is the only one seen.)
+  - B opened the conversation's presence file at no point. Listing B's open files
+    3 s after A closed: its `brain/<id>` directory and the three entries under it,
+    `conversations/<id>.db`, `.db-wal` and `.db-shm`, and `conversation_summaries.db`
+    with its `-wal` and `-shm`. At 9 s and 25 s the `conversations/<id>.db*` files
+    were closed and the `brain/<id>` four and the index's three were still open.
+  - One input to B: B answered and still took no lock. The list showed no ●, banto's
+    Enter was not refused, and a fourth agy opened and took the lock. B opened
+    `conversations/<id>.db*` again after the input.
+
+  So when A closes first, the files that say B has the conversation open are its
+  `brain/<id>` directory and, for a while after an input, its
+  `conversations/<id>.db*`, not a lock. Longer than 25 s was not listed.
 - **A killed agy** leaves its presence file and its `crashes/` file; the lock reads
   free at once. Unlike on Windows, the read that matters (`F_GETLK`) was run after
   the kill, in four runs. The leftover `crashes/` file was gone after the next
@@ -574,11 +588,10 @@ after it.
   over leftovers.
 - **A start over leftovers on Windows**, where the same race between the reload and
   the lock may exist; the lock is not watched there.
-- **Two agy on one conversation, A exiting first**, beyond the one run above: whether
-  C (the agy banto opens after A closed) showed "Conversation already open", whether
-  B has the conversation's files open after A has closed, and whether B takes a lock
-  at its next input. Whether another agy version does the same (1.5.30 was the one
-  run).
+- **Two agy on one conversation, A exiting first**: whether another agy version does
+  the same (1.5.30 was the one run), how long B keeps its `brain/<id>` directory
+  open past 25 s, and whether B's open files are the same when B was started first
+  (the run had A first).
 - **A working folder reached through the `/tmp` symbolic link** (`/tmp` is
   `/private/tmp`), and a folder whose name is in the **decomposed** Unicode form
   (a voiced kana as two code points) against one in the composed form: which
