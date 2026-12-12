@@ -73,7 +73,7 @@ pub fn paint_screen(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) {
                 if col > 0
                     && screen
                         .cell(row, col - 1)
-                        .is_some_and(|lead| lead.hyperlink_id() != 0)
+                        .is_some_and(|lead| lead.hyperlink_id().is_some())
                 {
                     trailing.set_diff_option(CellDiffOption::AlwaysUpdate);
                 }
