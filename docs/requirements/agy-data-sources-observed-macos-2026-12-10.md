@@ -230,9 +230,31 @@ the file open.
     Enter was not refused, and a fourth agy opened and took the lock. B opened
     `conversations/<id>.db*` again after the input.
 
-  So when A closes first, the files that say B has the conversation open are its
-  `brain/<id>` directory and, for a while after an input, its
-  `conversations/<id>.db*`, not a lock. Longer than 25 s was not listed.
+  **Why no detector was built from the files agy holds open** (agy 1.5.30, macOS;
+  each item measured by listing a running agy's open files, with no model input
+  unless said). The idea was to find B by what B holds open, since it holds no lock.
+  None of the three candidates tells B's conversation from one nobody has open:
+  - **`brain/<id>` stays open too long.** With A on conversation X, a `/resume` to
+    another conversation inside A did not close `brain/X`; `/new` and `/fork` did not
+    either, and the number of `brain/` directories A held went 2, then 3, then 4. A's
+    presence lock was on the one conversation it was in. Opening the picker added
+    none. So a refusal that read `brain/<id>` as "open" would refuse resuming a
+    conversation that an agy only visited and has left. After A exited, B kept its
+    `brain/<id>` open for the whole 30 minutes it was watched.
+  - **`conversations/<id>.db` closes too soon.** It was open 3 s after A closed and
+    closed by 9 s; 5 minutes after, B held none, and some conversations' files were
+    closed where others' stayed open in the same run. A reading of it misses B for
+    most of the time B is open.
+  - **The presence lock is not taken by B** (above), and is the only file one agy
+    holds for the conversation it is in and no other.
+  The rest that was measured: `crashes/crash_<pid>_*.log` carries agy's own pid, one
+  file for each live agy (three agy alive showed three), also for the agy in a pane
+  banto opened; `/exit` removed it and `kill -9` left it. And a resumed conversation's
+  `brain/<id>` was opened 115 to 118 ms after launch, about when the lock is taken. So
+  the processes can be listed, but what they hold open cannot say which conversation
+  each is in. Anyone retrying this should start from that: a reading would have to
+  tell the conversation an agy is in from the ones it has been in, and nothing found
+  does. The named limit of invariant 4 stays as it was written.
 - **A killed agy** leaves its presence file and its `crashes/` file; the lock reads
   free at once. Unlike on Windows, the read that matters (`F_GETLK`) was run after
   the kill, in four runs. The leftover `crashes/` file was gone after the next
@@ -347,7 +369,12 @@ macOS shares. Decided on 2026-12-10.
   connection opened 5 s before its one `INSERT`, closed 15 s after it) showed the
   row in the list 1.4 s after the `INSERT`, where it took 15.9 s and 6.7 s (the writer's
   close) with the watch alone. The cost is two `stat`s a second. macOS only: Windows
-  is not stamped (see the Windows file, "Not covered").
+  is not stamped (see the Windows file, "Not covered"). Against a real agy (1.5.30,
+  banto's UI left running, an agy started outside it and given a first input, no
+  write under `~/.claude` and no key pressed): the row and its ● appeared 3.49, 3.02
+  and 3.07 s after the input, where the watch alone took 27.8 to 28.1 s. A separate
+  `banto list --json` polled each second found the row in the index 2.6 s after the
+  input, so the list was about 0.4 to 0.9 s behind the index.
 - **A conversation that opened or closed is noticed by reading the lock again.**
   `kill -9` and a clean exit after about 90 s idle write neither the index nor the
   `-wal`, so the watch sees nothing when a conversation closes (above). Nor does it
