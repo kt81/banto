@@ -44,6 +44,10 @@ crossterm = { git = "https://github.com/kt81/crossterm", branch = "banto/0.29-pa
 #   screen that was a blank row, so the next write to the cell panicked
 #   (a one-column screen panicked too). The cell now moves whole, so its link
 #   goes with it; the branch has tests for that.
+# - A cap on the link table (a fix on top of #51): a cell holds its link as a
+#   u16, and past 65,535 distinct links #51 kept adding entries no cell could
+#   reach, each open searching a longer table. The table now stops there and
+#   text under a further new link is drawn unlinked.
 # - CBT (CSI Z), HPR (CSI a), VPR (CSI e) and CSI s / CSI u: sequences agents
 #   draw with that 0.18.1 ignores (0.18.1 already has REP and HPA). Measured
 #   2026-12-13 on agy 1.5.30 (macOS): at pane widths 62, 70, 78 and 87 its

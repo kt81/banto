@@ -336,7 +336,8 @@ mod tests {
     }
 
     /// A child that opens a link and never closes it. `vt100` keeps the link
-    /// apart from the SGR attributes (as xterm does), so `SGR 0` does not end it:
+    /// apart from the SGR attributes (as tmux does: its `SGR 0` resets the pen but
+    /// keeps the link), so `SGR 0` does not end it:
     /// text written after it, on later rows too, stays linked until an OSC 8 close
     /// or a full reset. The link reaches only the cells the child wrote, because
     /// every linked cell closes itself in the painter: nothing is left open for the

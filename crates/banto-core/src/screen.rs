@@ -519,11 +519,114 @@ mod tests {
         );
     }
 
+    /// The live screen's rows, trimmed on the right.
+    fn live_rows(screen: &Screen) -> Vec<String> {
+        let (_, cols) = screen.size();
+        screen
+            .screen()
+            .rows(0, cols)
+            .map(|row| row.trim_end().to_string())
+            .collect()
+    }
+
+    /// Every line the pane holds, oldest first: the scrollback and then the
+    /// live screen. Leaves the view at the live bottom.
+    fn every_line(screen: &mut Screen) -> Vec<String> {
+        let back = screen.screen().scrollback_len();
+        let mut lines = Vec::new();
+        for offset in (1..=back).rev() {
+            screen.scroll(-1_000_000);
+            screen.scroll(isize::try_from(offset).unwrap());
+            lines.push(live_rows(screen).remove(0));
+        }
+        screen.scroll(-1_000_000);
+        lines.extend(live_rows(screen));
+        lines
+    }
+
+    // --- What a resize does to the rows: xterm's, not the old fork's ---
+    //
+    // The old fork kept the top of the screen fixed: shrinking cut rows off
+    // the bottom, growing added blank rows, and the scrollback was left
+    // alone. `vt100` 0.18.1 does what xterm does (`Grid::set_size`): shrinking
+    // pushes the top rows into the scrollback just far enough to keep the
+    // cursor's row on the screen, and growing pulls rows back out of it, the
+    // cursor going with its row. Under ConPTY, which redraws the whole screen
+    // from the top after a resize, that moves where rows are lost (see "A
+    // resize loses rows under ConPTY" in the emporium document). These tests
+    // pin the rows, not only the size, so that a `vt100` which went back to
+    // either old behaviour is noticed.
+
+    #[test]
+    fn shrinking_pushes_the_top_rows_into_the_scrollback_and_keeps_the_cursor_row() {
+        let mut screen = Screen::new(6, 20);
+        write_numbered_lines(&mut screen, 10); // the cursor is left on the empty last row
+        assert_eq!(
+            live_rows(&screen),
+            ["line5", "line6", "line7", "line8", "line9", ""]
+        );
+
+        assert!(screen.resize(3, 20));
+
+        assert_eq!(live_rows(&screen), ["line8", "line9", ""]);
+        assert_eq!(
+            screen.screen().cursor_position(),
+            (2, 0),
+            "the cursor stays on its own row"
+        );
+        let lines = every_line(&mut screen);
+        let expected: Vec<String> = (0..10)
+            .map(|i| format!("line{i}"))
+            .chain(std::iter::once(String::new()))
+            .collect();
+        assert_eq!(lines, expected, "no row was lost: the scrollback has them");
+    }
+
+    #[test]
+    fn growing_pulls_rows_back_out_of_the_scrollback_and_the_cursor_goes_with_its_row() {
+        let mut screen = Screen::new(4, 20);
+        write_numbered_lines(&mut screen, 10);
+        assert_eq!(live_rows(&screen), ["line7", "line8", "line9", ""]);
+        assert_eq!(screen.screen().cursor_position(), (3, 0));
+
+        assert!(screen.resize(6, 20));
+
+        // A `vt100` that did not pull rows back would show the old four rows
+        // and two blank ones under them, the cursor still on row 3: this test
+        // flips then, and so does what ConPTY loses (the emporium document).
+        assert_eq!(
+            live_rows(&screen),
+            ["line5", "line6", "line7", "line8", "line9", ""]
+        );
+        assert_eq!(screen.screen().cursor_position(), (5, 0));
+    }
+
+    #[test]
+    fn a_resize_puts_the_scroll_region_back_to_the_whole_screen() {
+        let mut screen = Screen::new(6, 20);
+        // A region of rows 2 to 3, then the row that a whole-screen scroll
+        // would push into the scrollback.
+        screen.process(b"T\x1b[2;3r");
+        assert!(screen.resize(8, 20));
+
+        // A line feed on the last row scrolls the screen if the region is the
+        // whole screen again; it would not if the old region survived, as the
+        // row is outside it.
+        screen.process(b"\x1b[8;1H\n");
+
+        assert_eq!(
+            screen.screen().scrollback_len(),
+            1,
+            "the top row was scrolled off: the region is the whole screen"
+        );
+    }
+
     #[test]
     fn resize_does_not_reset_the_scrollback_position() {
         let mut screen = Screen::new(4, 20);
         write_numbered_lines(&mut screen, 10);
         screen.scroll(3);
+        assert_eq!(live_rows(&screen), ["line4", "line5", "line6", "line7"]);
 
         screen.resize(6, 20);
 
@@ -531,6 +634,14 @@ mod tests {
             screen.scrollback(),
             3,
             "a resize must not yank a scrolled-back pane down to the live bottom"
+        );
+        // The offset counts rows from the live screen as the resize left it,
+        // which pulled two rows (line5, line6) into it: the view is the three
+        // rows above the live screen and the first three of it.
+        assert_eq!(
+            live_rows(&screen),
+            ["line2", "line3", "line4", "line5", "line6", "line7"],
+            "and it shows the rows that are there after the resize"
         );
     }
 
@@ -554,13 +665,21 @@ mod tests {
     // always the link's own first character ("L"); the id checked afterward
     // ("P") is one cell past whatever close form was sent.
     //
-    // The two "leaves the link stuck" tests assert a gap that is not closed
-    // and is not a contract this crate protects. The operator chose to close
+    // The "leaves the link stuck" tests (the bare `OSC 8`, and `OSC 8` with one
+    // semicolon) assert a gap that is not closed and is not a contract this
+    // crate protects. The operator chose to close
     // it in the frame (an OSC 8 close at each frame's end in
     // `banto/src/embedded/emporium.rs`, aimed at a separate mechanism: the
     // cell diff can transmit an open with its paired close skipped), not by
-    // patching the parser. If the parser ever closes on a bare `OSC 8`, those
-    // two assertions flip to `None`.
+    // patching the parser. If the parser ever closes on one of these forms,
+    // those assertions flip to `None`. They are a record of what `vt100`
+    // does, not a choice, and not a defect found only here: tmux's
+    // `input_osc_8` (input.c) does not close on either form. `input_exec_osc`
+    // has already taken the `8` and the `;` after it off the string, so
+    // `input_osc_8` sees an empty string for both `OSC 8 ST` and `OSC 8 ; ST`,
+    // finds no `;` in it, logs "bad OSC 8" and leaves the link as it was. It
+    // closes only when a `;` is left in what it sees and nothing follows
+    // that, which is `OSC 8 ; ; ST`.
 
     fn hyperlink_id_at(screen: &Screen, col: u16) -> Option<u16> {
         screen
@@ -624,6 +743,66 @@ mod tests {
     }
 
     #[test]
+    fn a_close_with_one_semicolon_leaves_the_link_stuck_for_either_terminator() {
+        // `OSC 8 ; ST` and `OSC 8 ; BEL`: the parameter field is there and
+        // the URI field is not. `vt100`'s `osc_dispatch` needs both
+        // fields, so neither reaches `set_hyperlink`. (The model this crate
+        // used before treated the ST form as a close. See the comment above
+        // the test group for why this is recorded and not fixed.)
+        for (name, close) in [("ST", &b"\x1b]8;\x1b\\"[..]), ("BEL", &b"\x1b]8;\x07"[..])] {
+            let mut screen = Screen::new(1, 20);
+            screen.process(b"\x1b]8;;http://example.com\x1b\\L");
+            screen.process(close);
+            screen.process(b"P");
+            assert!(hyperlink_id_at(&screen, 0).is_some(), "L must be linked");
+            assert!(
+                hyperlink_id_at(&screen, 1).is_some(),
+                "'OSC 8 ; {name}' does not close: P stays linked"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_uri_under_two_ids_is_two_links_and_without_an_id_it_is_one_more() {
+        // The table is keyed on the URI and the id together. A program that
+        // opens one address under two ids gets two numbers, and so does the
+        // one that gives it no id: a renderer that merges cells by number
+        // (`link_merge`) does not join them.
+        let mut screen = Screen::new(1, 20);
+        screen.process(b"\x1b]8;id=a;http://example.com\x1b\\A");
+        screen.process(b"\x1b]8;id=b;http://example.com\x1b\\B");
+        screen.process(b"\x1b]8;;http://example.com\x1b\\C");
+        screen.process(b"\x1b]8;id=a;http://example.com\x1b\\D");
+        let ids: Vec<_> = (0..4).map(|c| hyperlink_id_at(&screen, c)).collect();
+        assert!(ids.iter().all(Option::is_some));
+        assert_eq!(ids[0], ids[3], "the same URI and id is the same link");
+        assert_ne!(ids[0], ids[1], "another id is another link");
+        assert_ne!(ids[0], ids[2], "no id is another link again");
+        assert_ne!(ids[1], ids[2]);
+    }
+
+    #[test]
+    fn saving_and_restoring_the_cursor_does_not_save_or_restore_the_link() {
+        // DECSC / DECRC (`ESC 7` / `ESC 8`) restore the cursor and the
+        // attributes; `vt100` keeps the link apart from the attributes and
+        // does not restore it. tmux does the other thing: `input_save_state`
+        // copies the whole pen cell, link included, and `input_restore_state`
+        // puts it back. A program that saves the cursor inside a link,
+        // closes the link and restores would find its text linked again
+        // under tmux, and not here. A record, not a contract.
+        let mut screen = Screen::new(1, 20);
+        screen.process(b"\x1b]8;;http://example.com\x1b\\L\x1b7");
+        screen.process(b"\x1b]8;;\x1b\\");
+        screen.process(b"\x1b8P");
+        assert!(hyperlink_id_at(&screen, 0).is_some(), "L must be linked");
+        assert_eq!(
+            hyperlink_id_at(&screen, 1),
+            None,
+            "the restore moved the cursor back but did not open the link again"
+        );
+    }
+
+    #[test]
     fn a_close_with_a_populated_id_param_and_empty_uri_still_clears() {
         // OSC 8 ; id=foo ; ST — parameters non-empty, URI empty. An empty URI
         // is what closes, whatever the parameters say.
@@ -659,8 +838,9 @@ mod tests {
     #[test]
     fn an_sgr_reset_does_not_end_a_link_only_an_osc_8_close_does() {
         // No OSC 8 close is sent here, only a plain SGR reset (`ESC[0m`).
-        // `vt100` keeps the link apart from the SGR attributes, as a terminal
-        // does (xterm's SGR 0 does not touch the hyperlink), so P is still
+        // `vt100` keeps the link apart from the SGR attributes, as tmux does
+        // (`input_csi_dispatch_sgr`, `case 0` in input.c, resets the pen to
+        // the default cell and puts its `link` back), so P is still
         // under L's link. The model this replaced held the link in its
         // attributes and cleared it here; this is the behaviour that changed.
         let mut screen = Screen::new(1, 20);
@@ -1400,6 +1580,22 @@ mod escape_sequence_tests {
             "\u{2764}\u{fe0f}",
             "the emoji, on the new row"
         );
+    }
+
+    /// A narrow character in the last column that a VS16 then widens to two
+    /// cells does not fit there: it moves to the next row, the cell it left
+    /// stays blank. A record of what `vt100` does, from the same change as the
+    /// test above (doy/vt100-rust PR #56).
+    #[test]
+    fn a_vs16_emoji_widened_in_the_last_column_moves_to_the_next_row() {
+        let screen = fed(3, 4, &[b"\x1b[1;4H", "\u{2764}\u{fe0f}".as_bytes()]);
+        assert_eq!(row(&screen, 0), "", "nothing is left in the last column");
+        assert_eq!(
+            row(&screen, 1),
+            "\u{2764}\u{fe0f}",
+            "the emoji, on the next row"
+        );
+        assert_eq!(cursor(&screen), (1, 2), "two cells wide");
     }
 
     // Behaviour a change of `vt100` could alter without notice: widths and the

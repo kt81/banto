@@ -2165,7 +2165,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vt100"
 version = "0.18.1"
-source = "git+https://github.com/kt81/vt100-rust?branch=banto%2Fpatches#eae215040c15ca17f8077b7e60e955bf8dcac003"
+source = "git+https://github.com/kt81/vt100-rust?branch=banto%2Fpatches#838c3ae6106e0c778cd3b184450c20c6fcd383d1"
 dependencies = [
  "itoa",
  "unicode-width",

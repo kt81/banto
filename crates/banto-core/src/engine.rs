@@ -8111,8 +8111,9 @@ fn resize_staged_tiles(state: &mut EmporiumState) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     for ((key, rect), collapsed) in geometry.tiles.into_iter().zip(geometry.collapsed) {
         // A collapsed member's child keeps the size it had: the grid's resize
-        // truncates rather than reflows, and a child repainting into a
-        // grid a few rows high would destroy the screen the operator comes back to
+        // pushes the rows that no longer fit into the scrollback and cuts the
+        // columns without reflowing them, and a child repainting into a grid
+        // a few rows high would destroy the screen the operator comes back to
         // (an off-stage pane lives the same way). It is sized by this same
         // pass the moment it expands.
         if collapsed {

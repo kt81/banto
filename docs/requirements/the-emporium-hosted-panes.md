@@ -1385,6 +1385,18 @@ reaches the child's own SGR mouse mode instead of banto's own pane-scroll,
 tested by `wheel_over_a_pane_that_wants_sgr_mouse_is_forwarded_not_consumed`
 (`crates/banto-core/src/engine.rs`).
 
+**A resize loses rows under ConPTY (reviewed 2026-12-13, PR #8).** ConPTY redraws
+the whole screen from the top after a resize, so the rows a pane's screen takes in
+or gives up decide which of a child's rows survive. Measured in the review with
+`cmd` and PowerShell printing L1 to L60 and the pane then grown from 20 to 30 rows:
+10 rows were lost. The `vt100` 0.18.1 grid pulls rows back out of its scrollback on a
+grow and pushes them into it on a shrink (xterm's way; `shrinking_pushes_the_top_rows_into_the_scrollback_and_keeps_the_cursor_row`
+and `growing_pulls_rows_back_out_of_the_scrollback_and_the_cursor_goes_with_its_row`
+in `banto-core`'s `screen.rs` pin it, and the grow test says what flips if a form that
+does not pull rows back is chosen). The fork banto used before cut the bottom rows on
+a shrink and lost rows there. Agent panes (Claude Code, Codex) were not measured, so
+whether they lose rows on a grow is unknown. It is left as it is.
+
 **Scrollback** was on that unverified list and turned out to fail outright: a
 Codex pane kept no scrollback at all. Fixed by depending on
 `portable-pty-psmux`, a fork of `portable-pty`, rather than the crates.io
@@ -1403,7 +1415,7 @@ no toggle and remain untested. See `crates/banto-io/src/pty.rs`'s
 needs to know about.
 
 
-**Known and not fixed (2026-12-02).** Two limits found in review, neither seen in use:
+**Known and not fixed (2026-12-02, one added 2026-12-13).** Limits found in review, none seen in use:
 
 - *An OSC that never ends is buffered without a limit.* The vt100 fork depends on
   `vte` 0.15.0 with its default `std` feature, where the OSC buffer is an unbounded
@@ -1426,3 +1438,14 @@ needs to know about.
   flush or a suspended `_mcp`, `_hook` or `_wake` holding the lock is the way it
   could happen; neither has been observed. Moving writes off the loop, a shorter
   UI-only timeout and WAL were weighed and not taken.
+- *The link table holds 65,535 links per pane, and does not shrink (2026-12-13, PR #8).*
+  A cell carries its OSC 8 link as a `u16` number into the pane's table, one entry for
+  each distinct URI and id pair. Once the table has 65,535 entries a link it does not
+  hold is not added, and the text under it is drawn without a link; a link it does
+  hold still works. Numbers are not given back (clearing the links keeps the table's
+  length), so a pane stays at its limit until it is rebuilt, by RIS or a new pane. A
+  child that opens one URI with a fresh `id=` each time gets there: the review
+  measured 13.9 s of cumulative parse time to fill it (release build), since each
+  open searches the table linearly. Before the patch on banto's branch of `vt100`
+  that stops the table at the limit, it also kept growing past it. Needs a broken or
+  hostile child; left as is.
