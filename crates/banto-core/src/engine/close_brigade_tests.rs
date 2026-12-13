@@ -129,6 +129,20 @@ fn kills(cmds: &[Cmd]) -> Vec<SessionKey> {
         .collect()
 }
 
+/// A tick `HANGUP_MIN_PANE_AGE` after `at`: the first update at which a hang-up
+/// held for a pane spawned at `at` is sent.
+fn tick_when_ripe(state: &mut EmporiumState, app: &mut App, at: Instant) -> Vec<Cmd> {
+    send(
+        state,
+        app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: Vec::new(),
+        },
+        at + HANGUP_MIN_PANE_AGE,
+    )
+}
+
 fn is_store_or_reload(cmd: &Cmd) -> bool {
     matches!(cmd, Cmd::Store(_) | Cmd::Reload)
 }
@@ -693,6 +707,10 @@ fn director_exit_during_new_formation_closes_workers_still_opening() {
             },
             t,
         );
+        // Ended at once as far as the state goes; the hang-up waits for the age.
+        assert!(kills(&cmds).is_empty(), "{cmds:?}");
+        assert!(state.hangups.contains_key(&worker));
+        let cmds = tick_when_ripe(&mut state, &mut app, t);
         assert!(kills(&cmds).contains(&worker), "{cmds:?}");
         exits(&mut state, &mut app, &worker, t);
     }
@@ -738,6 +756,9 @@ fn director_failure_before_workers_spawn_closes_their_pending_opens() {
             },
             t,
         );
+        assert!(kills(&cmds).is_empty(), "{cmds:?}");
+        assert!(state.hangups.contains_key(&key(id)));
+        let cmds = tick_when_ripe(&mut state, &mut app, t);
         assert!(kills(&cmds).contains(&key(id)), "{cmds:?}");
         exits(&mut state, &mut app, &key(id), t);
     }
@@ -977,6 +998,7 @@ fn a_closing_brigade_cannot_be_staged_and_can_once_the_last_pane_has_gone() {
         &members,
         &StagingRead::default(),
         &BrigadeConfig::default(),
+        true,
     );
     assert!(refused.is_empty(), "{refused:?}");
     assert!(
@@ -1012,7 +1034,8 @@ fn a_closing_brigade_cannot_be_staged_and_can_once_the_last_pane_has_gone() {
     }
     assert!(!state.closing.contains_key(&1));
 
-    // Closed: Enter on the Director's row opens everyone, each exactly once.
+    // Closed: Enter on the Director's row opens everyone, each exactly once
+    // (the Worker at the Director's spawn).
     let opened = stage_brigade(
         &mut state,
         &app,
@@ -1020,7 +1043,10 @@ fn a_closing_brigade_cannot_be_staged_and_can_once_the_last_pane_has_gone() {
         &members,
         &StagingRead::default(),
         &BrigadeConfig::default(),
+        true,
     );
+    let opened =
+        with_the_staged_directors_spawn(&mut state, &mut app, &BrigadeConfig::default(), opened, t);
     let mut targets: Vec<String> = opened
         .iter()
         .filter_map(|cmd| match cmd {
@@ -1106,8 +1132,7 @@ fn a_creation_held_for_a_closing_brigade_is_no_longer_wanted() {
 }
 
 #[test]
-fn a_spawn_reported_after_the_close_is_ended_at_once_and_holds_the_brigade_closing_until_it_exits()
-{
+fn a_spawn_after_the_close_is_held_then_ended_and_keeps_the_brigade_closing_until_it_exits() {
     let (mut state, mut app) = staged();
     let t = now();
     // A Worker and a Director asked for before the close, spawned after it.
@@ -1156,7 +1181,8 @@ fn a_spawn_reported_after_the_close_is_ended_at_once_and_holds_the_brigade_closi
             },
             t,
         );
-        assert_eq!(kills(&cmds), vec![pane.clone()], "{pane:?}: {cmds:?}");
+        assert!(kills(&cmds).is_empty(), "{pane:?}: {cmds:?}");
+        assert!(state.hangups.contains_key(pane), "{pane:?} is ending");
         assert!(
             !cmds
                 .iter()
@@ -1166,6 +1192,11 @@ fn a_spawn_reported_after_the_close_is_ended_at_once_and_holds_the_brigade_closi
         assert!(matches!(state.stage, Stage::Empty));
     }
     assert!(state.closing.contains_key(&1), "both are still ending");
+    let cmds = tick_when_ripe(&mut state, &mut app, t);
+    assert_eq!(kills(&cmds).len(), 2, "{cmds:?}");
+    for pane in [&worker, &director] {
+        assert!(kills(&cmds).contains(pane), "{pane:?}: {cmds:?}");
+    }
     for pane in [&worker, &director] {
         assert!(without_resizes(exits(&mut state, &mut app, pane, t)).is_empty());
     }
@@ -1212,9 +1243,9 @@ fn a_goinkyo_is_not_spawned_for_a_closing_brigade_and_stays_a_member() {
     }
     assert!(state.closing.is_empty());
     assert!(send(&mut state, &mut app, awaiting(), t).is_empty());
-    // Staged again, the brigade is no longer refused and the guard is lifted: it
-    // is an ordinary missing Goinkyo again (which the shell only observes while
-    // the Director is hosted).
+    // Staged again, the brigade is no longer refused and, once its Director is
+    // back, the guard is lifted: it is an ordinary missing Goinkyo again (which
+    // the shell only observes while the Director is hosted).
     let members = vec![
         (
             DIRECTOR_TOKEN.to_string(),
@@ -1223,14 +1254,17 @@ fn a_goinkyo_is_not_spawned_for_a_closing_brigade_and_stays_a_member() {
         ),
         (GOINKYO_TOKEN.to_string(), BrigadeRole::Goinkyo, None),
     ];
-    stage_brigade(
+    let cmds = stage_brigade(
         &mut state,
         &app,
         1,
         &members,
         &StagingRead::default(),
         &BrigadeConfig::default(),
+        true,
     );
+    assert!(state.goinkyo_pane.contains_key(&1));
+    with_the_staged_directors_spawn(&mut state, &mut app, &BrigadeConfig::default(), cmds, t);
     assert!(!state.goinkyo_pane.contains_key(&1));
     let cmds = send(&mut state, &mut app, awaiting(), t);
     assert!(

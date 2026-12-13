@@ -296,11 +296,11 @@ Director that survives its brigade's disband keeps its token and leads nothing, 
 it is a single session to this key.) `panes`' own order is display-only and best-effort (a convenience
 `update_spawned` attempts on arrival, director-first when it can, never
 load-bearing): `Store::brigade_members`' `ORDER BY` puts the Director
-first and the common formation path preserves that into `panes`, but a
-resume where the Director's own pane needs a fresh `Cmd::OpenEmbedded`
-while another member's is already open can still append them out of that
-order (see `engine.rs`'s `stage_brigade`/`update_spawned`) — this no longer
-matters for correctness, only for which pane a fresh operator's eye lands
+first, and formation and staging both open the Director before anyone else,
+so it reaches `panes` first. A member whose pane was already hosted when
+the Director's is opened is on the stage before it, and the Director's
+arrival puts the Director back at the front — which matters only for
+which pane a fresh operator's eye lands
 on first. *Whether a confirmed Dismiss actually deletes anything* is a
 separate, later check on the member's real role from the store
 (`update_membership_resolved`), which refuses for a Director regardless of
@@ -647,15 +647,17 @@ stage leaves what is showing and the focus alone. While the close is under way
 (a status line says it is still closing), nothing of it is created, relaunched,
 nudged, dismissed for having left or rung for (a `request_decision` that lands
 meanwhile stays in the store and makes no bell and no mark), and a pane that was
-still being opened is ended the moment it appears. A Worker whose addition the
+still being opened is ended as it appears (its hang-up waits until it is a second old,
+as "How a pane ends" below says). A Worker whose addition the
 store answers after the confirm is recorded in the roster and not started: it is
 created afresh the next time the brigade is opened, as after a restart. The exits
 are folded into one status line, `<name> closed`, said when the last pane has gone.
 What the panes left queued — held Codex creations, the
 hold and unreadable-input clocks — is dropped at the confirm, because nothing
 between it and the exits may act on it (a disband drops the same for the panes it
-ends, by the same code). Every pane is ended as "How a pane ends" below says: hung up,
-then killed five seconds later if it is still there. An end that does not take is
+ends, by the same code). Every pane is ended as "How a pane ends" below says: hung up
+(a pane under a second old, when it reaches that age), then killed five seconds after
+the hang-up if it is still there. An end that does not take is
 silent, so a close does not wait for ever: ten seconds after the confirm
 (`CLOSE_GIVE_UP`) it gives up, once, with a line saying how many panes did not end.
 It ends nothing again; the brigade can be closed or staged once more. A pane that
@@ -663,21 +665,30 @@ answers its hang-up is gone in under a second, one that is killed went within
 140-192 ms of the kill (in banto's pane log, six operator kills of idle panes; panes
 in the middle of a turn were not measured there; a Claude's were measured separately,
 see "Ended in the middle of a turn" below), so a close that settles at all does so
-in about five and a quarter seconds at worst. Restarting only the Director by exiting
+in about eight seconds at worst: up to a second for a young pane to reach its age, a
+tick (one second) to send the hang-up, the five seconds of grace, a tick to send the
+kill, and the kill's own 0.2 s. `CLOSE_GIVE_UP` has room for that. Restarting only the Director by exiting
 its process and pressing Enter on its row is not offered (2026-11-30).
 
 **How a pane ends.** Every end banto asks for (prefix-`x` and the list's `x`, closing or
 disbanding a brigade, dismissing a Worker, ending a consultation, reopening or rewiring a
 Director, a duplicate found at staging, a pane whose output was lost) is the same two
-steps, for every agent and every pane, however old. First a hang-up
+steps, for every agent and every pane. First a hang-up
 (`Cmd::HangUpPty`): the pane's terminal is closed as closing an ordinary window closes
-it, so the agent runs its own shutdown. Then, if the pane has not exited five
-seconds later (`PANE_END_GRACE`, kept in the core's state per pane and checked on
+it, so the agent runs its own shutdown. A pane younger than one second
+(`HANGUP_MIN_PANE_AGE`, counted from the clock of the loop round that opened it, so in
+fact a little younger still) is not hung up until it reaches that age: its end is on
+record from the request, so everything reads it as ending meanwhile, and the five
+seconds run from the hang-up. Its `HangUpPty` line in the pane log carries the `by=` of
+the event that sent it, nearly always a tick, not of the request. The measurements
+behind the one second are under "Director pane loss" below. Then, if the pane has not
+exited five seconds after the hang-up (`PANE_END_GRACE`, kept in the core's state per pane and checked on
 whatever event comes next, so on the tick at the latest), a kill (`Cmd::KillPty`):
 `TerminateProcess` on Windows, `SIGKILL` to the child's process group elsewhere. An
 exit seen before the deadline drops it, and a second request while one is pending is
 neither a second hang-up nor a later deadline. Quit does the same for every pane at
-once and waits for the same five seconds in all (`SHUTDOWN_GRACE`); there the event
+once, except that a pane under the minimum age is hung up when it reaches it, and waits
+for the same five seconds in all, counted from the last hang-up (`SHUTDOWN_GRACE`); there the event
 loop has already ended, and what runs on a thread of its own is the master drop.
 *Why (2026-11-21):* Claude Code 2.1.330 writes a "fullscreen boot
 pending" record into `~/.claude.json` at each launch and removes it only when it runs
@@ -777,14 +788,45 @@ measurement on Windows 11 10.0.26300 with Claude 2.1.332, using
 `CLAUDE_CONFIG_DIR`, hung up panes 0.63–3.25 seconds after launch: all 16 exited
 with code 129 after 283–557 ms and cleared `fullscreenBootPending` from
 `.claude.json`; by contrast, `taskkill /F` at two seconds left it in both runs.
-Multiple young panes hung up together and a young Claude
-forced down after the five-second grace were not measured (a Claude mid-turn is
-covered under "Ended in the middle of a turn" above). Automatic close has
-no minimum pane age. Exits banto requested,
-including closing, disbanding, quitting and rewiring, do not trigger this rule.
+A 2026-12-13 measurement on the same
+machine with Claude 2.1.346 and the same host hung up panes after 1, 50, 150, 300,
+600 and 1000 ms. At 1 ms, 6 of 11 survived the hang-up and were killed after the
+five-second grace (4 of those 6 left `fullscreenBootPending` in `.claude.json`,
+which Claude counts as a failed fullscreen start), and the other 5 died with
+`0xC0000142` before they had started. At 50 ms all 5 exited at once with
+`0xC000013A` and left no record. At 150, 300, 600 and 1000 ms all 20 exited with
+code 129 and left none. Only Windows was measured; macOS and Linux were not. Many
+young panes starting and being hung up together was not measured either (a Claude
+mid-turn is covered under "Ended in the middle of a turn" above). So banto
+does not hang up a pane younger than one second
+(`banto_core::engine::HANGUP_MIN_PANE_AGE`; the rule itself is under "How a pane
+ends"). The second is counted from the clock of the loop round that opened the pane,
+which reads the time once before the round's opens run, so a pane opened later in a
+round is a few tens of milliseconds younger than that when its hang-up is sent (the
+pane log showed 20-55 ms between consecutive opens on the operator's machine; that is
+a reading of timestamps, not a measurement made for this). Only runs before 50 ms were
+unclean, and the second is the margin for a busy machine with several panes starting at
+once; it is not Claude's own ten seconds. A close takes up to two seconds longer for it:
+the age, then a tick. The rule that a Director's exit closes its brigade is not
+triggered by exits banto requested, including closing, disbanding, quitting and
+rewiring.
 A Director that is the only pane, with none still opening, ends as an ordinary
 session. If its open fails while other panes are hosted or still opening, banto
-closes those panes too. Staging never meets a Director with no row in the
+closes those panes too. Staging a brigade does not put a new pane in that position
+(2026-12-13): it opens the Director alone, and the other members, resumed or
+created, once the Director's pane has started, the order a formation has. Enter a
+second time while the Director's open is still out opens nobody. A Director refused
+at staging therefore has nobody opened beside it: nothing is ended, the status gives
+the failure, and the brigade leaves the stage with the keys back on the list. A
+member whose pane was already hosted is shown at once, and is closed with the
+brigade if the Director's open then fails (that hang-up, like any other, waits
+until the pane is a second old). *Why:* opened in one batch, each of the
+others was hung up about a millisecond after it started when the Director was
+refused. On 2026-12-13 (Windows 11, Claude 2.1.346) three stagings in a row did
+that to a new Claude Worker, and Claude then turned its fullscreen renderer off
+for the machine. A Worker added with `b` between the Director's open and its answer
+is, if the Director's open then fails, closed with the rest, and its hang-up waits for
+the minimum age like any other young pane's. Staging never meets a Director with no row in the
 list: activating a brigade starts from the Director's own row, which is looked up
 before staging runs, and the roster's Director is that row. Staging still refuses,
 before it writes the member order or opens anything, a brigade whose Director has

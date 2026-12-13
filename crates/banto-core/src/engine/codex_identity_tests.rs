@@ -227,6 +227,7 @@ fn saved_brigade_can_be_staged_after_the_unidentified_pane_exits() {
         membership("dir", Some(members)),
         now(),
     );
+    let cmds = with_the_staged_directors_spawn(&mut state, &mut app, &config, cmds, now());
     assert_eq!(cmds.iter().filter(|cmd| matches!(cmd, Cmd::OpenEmbedded { target, brigade: Some((1, _, BrigadeRole::Director)), .. } if target.id == "dir" && target.agent == AgentKind::Codex)).count(), 1, "{cmds:?}");
     assert_eq!(cmds.iter().filter(|cmd| matches!(cmd, Cmd::OpenEmbedded { target, brigade: Some((1, _, BrigadeRole::Worker)), .. } if target.id.is_empty() && target.agent == AgentKind::Codex)).count(), 1, "{cmds:?}");
     assert!(

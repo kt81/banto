@@ -1237,7 +1237,12 @@ fn event_loop(
             break;
         }
     }
-    shutdown_handles(&mut handles, SHUTDOWN_GRACE, SHUTDOWN_POLL_INTERVAL);
+    shutdown_handles(
+        &mut handles,
+        banto_core::engine::HANGUP_MIN_PANE_AGE,
+        SHUTDOWN_GRACE,
+        SHUTDOWN_POLL_INTERVAL,
+    );
     Ok(())
 }
 
@@ -1288,7 +1293,9 @@ fn read_or_idle_tick(
 /// time every other end banto asks for gives a pane
 /// ([`banto_core::engine::PANE_END_GRACE`], which says where the five seconds
 /// come from), spent once for the whole sweep (see `shutdown_handles` for why
-/// it is shared, not per child).
+/// it is shared, not per child). It starts when the last hang-up has gone out,
+/// which for a child younger than
+/// [`banto_core::engine::HANGUP_MIN_PANE_AGE`] is later than the sweep began.
 const SHUTDOWN_GRACE: Duration = banto_core::engine::PANE_END_GRACE;
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -1302,9 +1309,17 @@ const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// banto's own exit. Anything still alive past the deadline is force-killed
 /// via the existing `Killer` and shutdown proceeds without waiting further.
 ///
-/// `grace`/`poll_interval` are parameters (rather than reading the
+/// `min_age`/`grace`/`poll_interval` are parameters (rather than reading the
 /// module-level constants directly) purely so tests can drive this with a
 /// short deadline instead of the real 5s.
+///
+/// A child younger than `min_age` is not hung up yet: quitting within a second of
+/// a pane's start would otherwise do to a young Claude what closing a Brigade
+/// within a second of its start did, which
+/// [`banto_core::engine::HANGUP_MIN_PANE_AGE`] explains. The older children are
+/// hung up at once; each young one when it reaches `min_age` (or when it is found
+/// to have exited, which needs no hang-up); the shared deadline starts after the
+/// last of them. The sweep therefore takes up to `min_age` longer than it did.
 ///
 /// The same shape as every other end banto asks for — hang up, give the child
 /// [`banto_core::engine::PANE_END_GRACE`], then kill — except that the sweep owns
@@ -1314,11 +1329,24 @@ const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// after another before the shared deadline has even started.
 fn shutdown_handles(
     handles: &mut HashMap<SessionKey, PtyHandle>,
+    min_age: Duration,
     grace: Duration,
     poll_interval: Duration,
 ) {
-    for handle in handles.values_mut() {
-        handle.begin_graceful_close();
+    loop {
+        let mut held = false;
+        for handle in handles.values_mut() {
+            if handle.age() >= min_age || handle.has_exited() {
+                // Idempotent: a handle hung up on an earlier pass is left alone.
+                handle.begin_graceful_close();
+            } else {
+                held = true;
+            }
+        }
+        if !held {
+            break;
+        }
+        std::thread::sleep(poll_interval);
     }
     let mut pending: Vec<&mut PtyHandle> = handles.values_mut().collect();
     wait_for_exit_or_deadline(&mut pending, Instant::now() + grace, poll_interval);
@@ -3047,7 +3075,9 @@ fn note_briefed_since_launch(
 /// 2. **Session files** (`find_new_sessions`, not the single-best
 ///    `find_new_session`), greedily assigned oldest-first, disambiguating a
 ///    batch spawned into one cwd at once. The fallback whenever the direct
-///    child isn't the `claude` process itself (see `PtyIo::pid`).
+///    child isn't the `claude` process itself (see `PtyIo::pid`). Only a
+///    transcript that began after the spawn counts, not one merely written
+///    after it: another Claude open in the same directory writes at every turn.
 /// 3. **The store's `briefed_session_id`** ([`codex_briefed_session_id`]),
 ///    tried only for a tracker whose `agent` is `AgentKind::Codex`: sources
 ///    1 and 2 don't apply to it at all — see that function's own doc. Only a
@@ -12563,6 +12593,7 @@ mod tests {
 
         shutdown_handles(
             &mut handles,
+            Duration::ZERO,
             Duration::from_millis(200),
             Duration::from_millis(5),
         );
@@ -12583,6 +12614,7 @@ mod tests {
 
         shutdown_handles(
             &mut handles,
+            Duration::ZERO,
             Duration::from_millis(20),
             Duration::from_millis(5),
         );
@@ -12610,6 +12642,7 @@ mod tests {
         let start = Instant::now();
         shutdown_handles(
             &mut handles,
+            Duration::ZERO,
             Duration::from_millis(50),
             Duration::from_millis(5),
         );
@@ -12620,6 +12653,75 @@ mod tests {
         );
         assert_eq!(*kills_a.lock().unwrap(), 0, "a exited on its own");
         assert_eq!(*kills_b.lock().unwrap(), 1, "b outlived the deadline");
+    }
+
+    #[test]
+    fn shutdown_sweep_holds_the_hang_up_of_a_young_child_until_it_reaches_the_minimum_age() {
+        let host = MockPtyHost::default();
+        let min_age = Duration::from_millis(150);
+        // Read before the open, and the handle's own clock after it, so the
+        // hang-up cannot come earlier than `before + min_age` however the
+        // scheduler treats this thread: no tolerance to tune.
+        let before = Instant::now();
+        let mut handles = HashMap::new();
+        handles.insert(SessionKey::from_id("young"), open(&host));
+
+        shutdown_handles(
+            &mut handles,
+            min_age,
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+        );
+
+        let times = host.hangup_times.lock().unwrap().clone();
+        assert_eq!(times.len(), 1, "one hang-up: {times:?}");
+        assert!(
+            times[0].duration_since(before) >= min_age,
+            "hung up {:?} after the open began, before the minimum age of {min_age:?}",
+            times[0].duration_since(before)
+        );
+        assert_eq!(*host.hangups.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn shutdown_sweep_hangs_an_old_child_up_and_does_not_hold_for_a_young_one_that_already_exited()
+    {
+        let old_hangups = Arc::new(Mutex::new(0));
+        let young_hangups = Arc::new(Mutex::new(0));
+        let old_host = MockPtyHost {
+            hangups: old_hangups.clone(),
+            ..Default::default()
+        };
+        let young_host = MockPtyHost {
+            hangups: young_hangups.clone(),
+            ..Default::default()
+        };
+        let mut handles = HashMap::new();
+        handles.insert(SessionKey::from_id("old"), open(&old_host));
+        let min_age = Duration::from_millis(300);
+        std::thread::sleep(min_age + Duration::from_millis(20));
+        handles.insert(SessionKey::from_id("young"), open(&young_host));
+        young_host.fire_exit();
+
+        let start = Instant::now();
+        shutdown_handles(
+            &mut handles,
+            min_age,
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        );
+
+        // The old child, still running, was hung up. The young one had exited, so
+        // it needed no hang-up and its age held nothing: holding it to the
+        // minimum age would have kept the sweep for all of `min_age` before the
+        // 50 ms of grace even began.
+        assert_eq!(*old_hangups.lock().unwrap(), 1);
+        assert_eq!(*young_hangups.lock().unwrap(), 0);
+        assert!(
+            start.elapsed() < min_age,
+            "held for a child that had exited: {:?}",
+            start.elapsed()
+        );
     }
 
     /// Name a member the way the Director's `name_member` tool does.
@@ -13698,15 +13800,17 @@ mod tests {
         assert_eq!(events, vec![Event::PtyWriteDropped { key }]);
     }
 
-    /// Write a session jsonl whose head records `cwd`, the shape
-    /// `find_new_sessions` matches on.
+    /// Write a session jsonl whose head records `cwd` and a first dated record,
+    /// the shape `find_new_sessions` matches on. The date is far past any launch
+    /// a test makes: these sessions began after theirs, and the tests that need
+    /// one that did not write their own.
     fn write_session_at(claude_home: &Path, id: &str, cwd: &Path) {
         let dir = claude_home.join("projects").join("proj");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(format!("{id}.jsonl")),
             format!(
-                "{{\"type\":\"mode\",\"cwd\":{}}}\n",
+                "{{\"type\":\"mode\",\"cwd\":{},\"timestamp\":\"2999-12-31T00:00:00.000Z\"}}\n",
                 serde_json::to_string(&cwd.to_string_lossy()).unwrap()
             ),
         )
@@ -20321,21 +20425,33 @@ mod tests {
         );
         // A pane whose output is gone is hung up like any other, and the force
         // still follows when it does not leave: the screen is not what the
-        // deadline hangs on.
+        // deadline hangs on. This one is younger than the minimum age, so the
+        // hang-up waits for it.
+        assert!(!cmds.iter().any(|cmd| matches!(cmd, Cmd::HangUpPty { .. })));
+        assert!(!cmds.iter().any(|cmd| matches!(cmd, Cmd::KillPty { .. })));
+        let tick = |state: &mut EmporiumState, app: &mut App, at: Instant| {
+            engine::update(
+                state,
+                app,
+                &brigade,
+                Event::Tick {
+                    relay: Vec::new(),
+                    brigades: Vec::new(),
+                },
+                at,
+            )
+        };
+        let sent_at = Instant::now() + engine::HANGUP_MIN_PANE_AGE + Duration::from_millis(50);
+        let hung_up = tick(&mut state, &mut app, sent_at);
         assert!(
-            cmds.iter()
+            hung_up
+                .iter()
                 .any(|cmd| matches!(cmd, Cmd::HangUpPty { key: k } if k == &key))
         );
-        assert!(!cmds.iter().any(|cmd| matches!(cmd, Cmd::KillPty { .. })));
-        let forced = engine::update(
+        let forced = tick(
             &mut state,
             &mut app,
-            &brigade,
-            Event::Tick {
-                relay: Vec::new(),
-                brigades: Vec::new(),
-            },
-            Instant::now() + engine::PANE_END_GRACE + Duration::from_secs(1),
+            sent_at + engine::PANE_END_GRACE + Duration::from_secs(1),
         );
         assert!(
             forced

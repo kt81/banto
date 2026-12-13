@@ -111,6 +111,12 @@ impl Scene {
         scene
     }
 
+    /// Let the hosted panes run past [`HANGUP_MIN_PANE_AGE`], so that ending one
+    /// is a hang-up at once, as it is for a pane that has been up a while.
+    pub(super) fn run_a_while(&mut self) {
+        self.now += HANGUP_MIN_PANE_AGE;
+    }
+
     pub(super) fn resize(&mut self) {
         self.feed(Event::Resized {
             width: 120,
@@ -134,8 +140,9 @@ impl Scene {
         cmds
     }
 
-    /// Answer every `OpenEmbedded` in `cmds` with its `Spawned`.
-    pub(super) fn settle(&mut self, cmds: Vec<Cmd>, arrival: Arrival) {
+    /// Answer every `OpenEmbedded` in `cmds` with its `Spawned`, and the opens
+    /// those ask for in turn. Returns what the spawns asked of the shell.
+    pub(super) fn settle(&mut self, cmds: Vec<Cmd>, arrival: Arrival) -> Vec<Cmd> {
         let mut keys: Vec<SessionKey> = cmds
             .into_iter()
             .filter_map(|cmd| match cmd {
@@ -146,10 +153,13 @@ impl Scene {
         if arrival == Arrival::Reversed {
             keys.reverse();
         }
+        let mut asked = Vec::new();
         for key in keys {
             let more = self.feed(Event::Spawned { key, agent: None });
-            self.settle(more, arrival);
+            asked.extend(more.clone());
+            asked.extend(self.settle(more, arrival));
         }
+        asked
     }
 
     /// The named members of `brigade_id` as the store hands them over.
@@ -243,7 +253,9 @@ impl Scene {
 
     /// Activate the Director of `brigade_id` (session `dir_session`) with the
     /// roster the store has for it now, and let every open that asks for land.
-    /// Returns what the update asked of the shell.
+    /// Returns what the staging asked of the shell: the update's own commands,
+    /// then those of the spawns, the Director's being where the other members
+    /// are opened.
     pub(super) fn stage(
         &mut self,
         brigade_id: BrigadeId,
@@ -263,7 +275,7 @@ impl Scene {
     ) -> Vec<Cmd> {
         self.state.pending_membership =
             Some((PendingMembership::Activate, dir_session.to_string()));
-        let cmds = self.feed(Event::MembershipResolved {
+        let mut cmds = self.feed(Event::MembershipResolved {
             session_id: dir_session.to_string(),
             membership: Some((
                 brigade_id,
@@ -275,7 +287,8 @@ impl Scene {
             names: self.names_of(brigade_id),
             worker_rows,
         });
-        self.settle(cmds.clone(), arrival);
+        let asked = self.settle(cmds.clone(), arrival);
+        cmds.extend(asked);
         cmds
     }
 
@@ -719,9 +732,9 @@ fn a_brigade_nobody_has_arranged_is_shown_in_join_order_and_nothing_is_saved_for
 }
 
 #[test]
-fn a_late_director_does_not_disturb_the_stack() {
-    // The Workers announce themselves first and a Worker briefly holds
-    // `panes[0]`; the Director then takes the front.
+fn members_that_arrive_last_first_do_not_disturb_the_stack() {
+    // A staging opens the Director alone, so it is the others, opened at its
+    // spawn, whose panes can announce themselves in any order.
     let mut scene = Scene::two_brigades(true);
     scene.join(1, GOINKYO);
     scene.stage(1, "dir", Arrival::Reversed);

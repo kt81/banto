@@ -160,6 +160,11 @@ impl SessionProvider for ClaudeCodeProvider {
         let Ok(entries) = fs::read_dir(&projects) else {
             return Vec::new();
         };
+        let since_ms = since
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+            });
 
         // Claude records the directory it resolved (a symlink followed), in the
         // case it was typed: a spelling `spawned` lists, so the comparison is
@@ -206,12 +211,42 @@ impl SessionProvider for ClaudeCodeProvider {
                 {
                     continue;
                 }
+                // Written since is not born since: a session that has been open
+                // in this directory for hours is touched at every turn, so the
+                // mtime alone offers it to every pane opened beside it. The
+                // transcript's own first dated record says when it began, and a
+                // new pane's transcript begins after the launch it is tracked
+                // from. The file's creation time is not used: not every Linux
+                // filesystem reports one, and a fork copies the old records into a
+                // file created now, which this reads as the old session it is.
+                // A head with no readable time is not offered.
+                if first_record_time_ms(&head).is_none_or(|born| born < since_ms) {
+                    continue;
+                }
                 matches.push((mtime, SessionId(id.to_string())));
             }
         }
         matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.0.cmp(&b.1.0)));
         matches.into_iter().map(|(_, id)| id).collect()
     }
+}
+
+/// The time of the first record in `head` that carries a top-level
+/// `timestamp` (`YYYY-MM-DDTHH:MM:SS.mmmZ`), in Unix milliseconds. That is the
+/// first user or assistant record: the `mode`, title and snapshot records
+/// before it have none. `None` when there is no such record in the head, and
+/// when the first one's time cannot be read: a later record's time says when
+/// that record was written, not when the session began.
+fn first_record_time_ms(head: &str) -> Option<u64> {
+    head.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .find_map(|record| {
+            record
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .and_then(|text| crate::codex_activity::parse_timestamp_ms(&text))
 }
 
 /// The half of session reading a `stat` can decide: whether this entry is a
@@ -1186,8 +1221,7 @@ mod tests {
             &root,
             "proj",
             "new.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&path, since + Duration::from_secs(1));
 
@@ -1203,8 +1237,7 @@ mod tests {
             &root,
             "proj",
             "new.jsonl",
-            r#"{"type":"user","cwd":"/work/other","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/other"), 1_001),
         );
         set_mtime(&path, since + Duration::from_secs(1));
 
@@ -1222,8 +1255,7 @@ mod tests {
             &root,
             "proj",
             "preexisting.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&path, since - Duration::from_secs(1));
 
@@ -1239,16 +1271,14 @@ mod tests {
             &root,
             "proj",
             "earlier.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&earlier, since + Duration::from_secs(1));
         let later = write_session(
             &root,
             "proj",
             "later.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&later, since + Duration::from_secs(2));
 
@@ -1275,16 +1305,14 @@ mod tests {
             &root,
             "proj",
             "zzz.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&later, tie_time);
         let earlier = write_session(
             &root,
             "proj",
             "aaa.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&earlier, tie_time);
 
@@ -1303,16 +1331,14 @@ mod tests {
             &root,
             "proj",
             "worker-1.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&first, since + Duration::from_secs(1));
         let second = write_session(
             &root,
             "proj",
             "worker-2.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&second, since + Duration::from_secs(2));
 
@@ -1334,16 +1360,14 @@ mod tests {
             &root,
             "proj",
             "other.jsonl",
-            r#"{"type":"user","cwd":"/somewhere/else","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/somewhere/else"), 1_001),
         );
         set_mtime(&other_cwd, since + Duration::from_secs(1));
         let too_old = write_session(
             &root,
             "proj",
             "preexisting.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&too_old, since - Duration::from_secs(1));
 
@@ -1355,12 +1379,23 @@ mod tests {
     }
 
     /// A transcript head naming `cwd`, with the path JSON-escaped the way Claude
-    /// writes it (backslashes on Windows).
-    fn head_naming(cwd: &Path) -> String {
+    /// writes it (backslashes on Windows), whose first dated record was written
+    /// `born_secs` seconds after the epoch (under a day, as the tests' `since`s
+    /// are).
+    fn head_naming(cwd: &Path, born_secs: u64) -> String {
+        assert!(born_secs < 86_400);
+        let stamp = format!(
+            "1970-01-01T{:02}:{:02}:{:02}.000Z",
+            born_secs / 3_600,
+            born_secs / 60 % 60,
+            born_secs % 60
+        );
         format!(
             "{}
 ",
-            serde_json::json!({"type": "user", "cwd": cwd, "message": {"content": "hi"}})
+            serde_json::json!({
+                "type": "user", "cwd": cwd, "timestamp": stamp, "message": {"content": "hi"}
+            })
         )
     }
 
@@ -1381,7 +1416,7 @@ mod tests {
         // What Claude writes is the resolved path, which is not `real` where
         // the temp dir itself is reached through a link or a short name.
         let resolved = real.canonicalize().unwrap();
-        let path = write_session(&root, "proj", "new.jsonl", &head_naming(&resolved));
+        let path = write_session(&root, "proj", "new.jsonl", &head_naming(&resolved, 1_001));
         set_mtime(&path, since + Duration::from_secs(1));
 
         assert_eq!(
@@ -1406,7 +1441,7 @@ mod tests {
             return;
         };
         let since = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        let path = write_session(&root, "proj", "new.jsonl", &head_naming(&recased));
+        let path = write_session(&root, "proj", "new.jsonl", &head_naming(&recased, 1_001));
         set_mtime(&path, since + Duration::from_secs(1));
 
         assert_eq!(
@@ -1442,13 +1477,150 @@ mod tests {
             &root,
             "proj",
             "good.jsonl",
-            r#"{"type":"user","cwd":"/work/proj","message":{"content":"hi"}}
-"#,
+            &head_naming(Path::new("/work/proj"), 1_001),
         );
         set_mtime(&good, since + Duration::from_secs(2));
 
         let found = provider(&root).find_new_session(Path::new("/work/proj"), since);
         assert_eq!(found, Some(SessionId("good".to_string())));
+    }
+
+    // --- A new pane's session is one that began after the launch ---
+
+    /// What the head of a transcript looks like before the first turn is
+    /// recorded: records with no `timestamp` or `cwd` of their own, then the
+    /// first dated one.
+    fn head_with_dated_record_after_undated_ones(cwd: &str, stamp: &str) -> String {
+        format!(
+            "{}\n{}\n{}\n",
+            r#"{"type":"mode","mode":"default"}"#,
+            r#"{"type":"file-history-snapshot","snapshot":{"timestamp":"1970-01-01T00:00:01.000Z"}}"#,
+            serde_json::json!({
+                "type": "user", "cwd": cwd, "timestamp": stamp, "message": {"content": "hi"}
+            })
+        )
+    }
+
+    #[test]
+    fn find_new_sessions_ignores_a_session_that_began_before_since_but_was_written_after() {
+        // A session open in the same directory since before the launch is
+        // written to at every turn, so its mtime passes `since`; it is not the
+        // new pane's. A fork that copied old records into a file made now has
+        // the same head and is told the same way.
+        let root = TempDir::new().unwrap();
+        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let older = write_session(
+            &root,
+            "proj",
+            "older.jsonl",
+            &head_naming(Path::new("/work/proj"), 900),
+        );
+        set_mtime(&older, since + Duration::from_secs(5));
+
+        assert!(
+            provider(&root)
+                .find_new_sessions(Path::new("/work/proj"), since)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn find_new_sessions_offers_the_new_session_and_not_the_older_one_beside_it() {
+        let root = TempDir::new().unwrap();
+        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let older = write_session(
+            &root,
+            "proj",
+            "older.jsonl",
+            &head_naming(Path::new("/work/proj"), 900),
+        );
+        set_mtime(&older, since + Duration::from_secs(9));
+        let new = write_session(
+            &root,
+            "proj",
+            "new.jsonl",
+            &head_with_dated_record_after_undated_ones("/work/proj", "1970-01-01T00:16:42.500Z"),
+        );
+        set_mtime(&new, since + Duration::from_secs(2));
+
+        assert_eq!(
+            provider(&root).find_new_sessions(Path::new("/work/proj"), since),
+            vec![SessionId("new".to_string())],
+            "the undated records before the first dated one do not hide it, and \
+             the older session's later mtime does not win"
+        );
+    }
+
+    #[test]
+    fn find_new_sessions_takes_a_session_whose_first_record_is_dated_at_since() {
+        let root = TempDir::new().unwrap();
+        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let at = write_session(
+            &root,
+            "proj",
+            "at.jsonl",
+            &head_naming(Path::new("/work/proj"), 1_000),
+        );
+        set_mtime(&at, since + Duration::from_secs(1));
+        let before = write_session(
+            &root,
+            "proj",
+            "before.jsonl",
+            &head_with_dated_record_after_undated_ones("/work/proj", "1970-01-01T00:16:39.999Z"),
+        );
+        set_mtime(&before, since + Duration::from_secs(1));
+
+        assert_eq!(
+            provider(&root).find_new_sessions(Path::new("/work/proj"), since),
+            vec![SessionId("at".to_string())],
+            "a millisecond before `since` is before it"
+        );
+    }
+
+    #[test]
+    fn find_new_sessions_ignores_a_head_with_no_readable_time() {
+        let root = TempDir::new().unwrap();
+        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let cwd = r#""cwd":"/work/proj","message":{"content":"hi"}"#;
+        let heads = [
+            ("no_time", format!(r#"{{"type":"user",{cwd}}}"#)),
+            (
+                "words",
+                format!(r#"{{"type":"user","timestamp":"just now",{cwd}}}"#),
+            ),
+            (
+                "not_a_string",
+                format!(r#"{{"type":"user","timestamp":1001,{cwd}}}"#),
+            ),
+            (
+                // A later record's time says when that record was written, not
+                // when the session began.
+                "later_one_readable",
+                format!(
+                    r#"{{"type":"user","timestamp":"just now",{cwd}}}
+{{"type":"user","timestamp":"1970-01-01T00:16:50.000Z",{cwd}}}"#
+                ),
+            ),
+            (
+                "only_a_title",
+                r#"{"type":"custom-title","customTitle":"t"}"#.to_string(),
+            ),
+        ];
+        for (name, head) in &heads {
+            let path = write_session(
+                &root,
+                "proj",
+                &format!("{name}.jsonl"),
+                &format!("{head}\n"),
+            );
+            set_mtime(&path, since + Duration::from_secs(1));
+        }
+
+        assert!(
+            provider(&root)
+                .find_new_sessions(Path::new("/work/proj"), since)
+                .is_empty()
+        );
     }
 
     /// Pads `content` with a filler `user` record whose message is a long

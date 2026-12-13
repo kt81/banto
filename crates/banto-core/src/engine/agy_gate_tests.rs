@@ -174,9 +174,13 @@ fn an_answer_that_never_comes_does_not_hold_every_later_attempt() {
     // Past it, with nothing having come back, the next attempt asks anew.
     let late = start + AGY_READ_GIVE_UP + Duration::from_secs(1);
     assert_eq!(attempt(&mut state, &mut app, late), [Cmd::ReadAgyInstall]);
-    // Whichever answer comes replays every attempt that was held.
+    // Whichever answer comes replays every attempt that was held. The first
+    // opens the Director, the others find that open out, and the Worker follows
+    // the Director's spawn.
     let cmds = read(&mut state, &mut app, AgyInstall::Ready);
-    assert!(opens(&cmds) >= 2, "{cmds:?}");
+    assert_eq!(opens(&cmds), 1, "{cmds:?}");
+    let cmds = with_the_staged_directors_spawn(&mut state, &mut app, &config(), cmds, late);
+    assert_eq!(opens(&cmds), 2, "{cmds:?}");
 }
 
 #[test]
@@ -185,6 +189,7 @@ fn staging_an_agy_director_that_is_installed_opens_it_and_its_workers() {
     let mut app = app_of(AgentKind::Agy);
     assert_eq!(stage(&mut state, &mut app), [Cmd::ReadAgyInstall]);
     let cmds = read(&mut state, &mut app, AgyInstall::Ready);
+    let cmds = with_the_staged_directors_spawn(&mut state, &mut app, &config(), cmds, now());
     assert_eq!(opens(&cmds), 2, "{cmds:?}");
     assert!(state.status.is_none(), "{:?}", state.status);
 }

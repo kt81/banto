@@ -109,7 +109,10 @@ or a solo pane's own process now reports another session id; `held_by_row=yes|no
 `RekeyPty` (with `handle=yes|no`), and the store intents that set,
 clear or remove a member's session or row, or record an interrupt's outcome
 (`Store intent=RecordInterruptOutcome`, with `outcome=`, and `why=` only on the folded
-outcomes). Every Cmd line carries `by=<the Event that produced it>`.
+outcomes). Every Cmd line carries `by=<the Event that produced it>`: for a `HangUpPty` held back
+because the pane was under a second old (`HANGUP_MIN_PANE_AGE`), that is the event that
+sent it, nearly always a tick, and not the request that asked for the end (an operator's
+keypress, for one, is never logged).
 Input, pane output, the bytes sent to a pane, ticks, quiescence samples and row loads
 are never written, nor is any Event or Cmd not named here. A Goinkyo line,
 `goinkyo brigade=<id> row=… director=… roster=… guard=… pane=… opening=…`, is written

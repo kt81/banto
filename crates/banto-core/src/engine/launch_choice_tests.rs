@@ -296,6 +296,7 @@ fn restaging_a_brigade_resumes_every_member_with_no_model_and_no_effort() {
         },
         now(),
     );
+    let cmds = with_the_staged_directors_spawn(&mut state, &mut app, &configured(), cmds, now());
 
     assert!(
         !cmds
@@ -681,6 +682,7 @@ fn a_worker_that_died_before_its_session_existed_is_created_again_from_the_defau
             },
             now(),
         );
+        let first = with_the_staged_directors_spawn(&mut state, &mut app, &brigade, first, now());
         let first = answer_catalog(&mut state, &mut app, &brigade, first, &catalog());
         let created: Vec<Launch> = launches(&first)
             .into_iter()
@@ -753,6 +755,7 @@ fn a_fresh_goinkyo_is_created_with_its_model_and_effort_and_a_resumed_one_with_n
         },
         now(),
     );
+    let cmds = with_the_staged_directors_spawn(&mut state, &mut app, &brigade, cmds, now());
     let goinkyo = launches(&cmds)
         .into_iter()
         .find(|launch| launch.role == Some(BrigadeRole::Goinkyo))
@@ -2299,8 +2302,9 @@ fn the_formations_workers_skip_a_member_that_already_has_a_pane_when_the_directo
 // --- a member whose open is already in flight --------------------------------
 
 /// Re-stage brigade 1 from a roster in which `worker-1` has session `w1`,
-/// answering nothing: the resume it issues stays in flight. Returns what the
-/// staging issued.
+/// answering nothing: with the Director hosted, the resume it issues stays in
+/// flight; with no Director pane it issues the Director's open alone. Returns
+/// what the staging issued.
 fn restage_leaving_the_resume_in_flight(
     state: &mut EmporiumState,
     app: &mut App,
@@ -2431,21 +2435,20 @@ fn the_formations_workers_skip_a_member_whose_resume_is_in_flight_when_the_direc
         },
         now(),
     );
-    // The Director has been asked for and has not arrived; a re-stage meanwhile
-    // resumes worker-1 under its session key and leaves it in flight.
-    // The store's roster has both Workers; worker-2 has no session yet.
-    let staged = restage_with_roster_tail(
-        &mut state,
-        &mut app,
-        &brigade,
-        vec![("worker-2".to_string(), BrigadeRole::Worker, None)],
-    );
-    assert_eq!(opens_for(&staged, "worker-1"), 1);
-    assert_eq!(opens_for(&staged, "worker-2"), 1, "created by the staging");
-    assert_eq!(
-        opens_for(&staged, "director"),
-        0,
-        "the Director's own open is in flight too: {staged:?}"
+    // The Director has been asked for and has not arrived, and worker-1's resume
+    // is out under its session key. Written by hand: a staging issues no resume
+    // while the Director has no pane.
+    let resume = SessionKey::from_id("w1");
+    state
+        .member_tokens
+        .insert(resume.clone(), "worker-1".to_string());
+    state.member_brigades.insert(resume.clone(), 1);
+    state.pending_opens.insert(
+        resume,
+        PendingOpen::BrigadeMember {
+            brigade_id: 1,
+            first_turn: None,
+        },
     );
 
     let cmds = update(
@@ -2458,9 +2461,67 @@ fn the_formations_workers_skip_a_member_whose_resume_is_in_flight_when_the_direc
         },
         now(),
     );
-    // Neither Worker is opened a second time by the Director's arrival.
     assert_eq!(opens_for(&cmds, "worker-1"), 0, "{cmds:?}");
-    assert_eq!(opens_for(&cmds, "worker-2"), 0, "{cmds:?}");
+    assert_eq!(opens_for(&cmds, "worker-2"), 1, "{cmds:?}");
+}
+
+#[test]
+fn a_restage_while_the_formations_director_is_in_flight_opens_nobody() {
+    let brigade = BrigadeConfig {
+        workers: 2,
+        ..configured()
+    };
+    let mut state = EmporiumState::new(PrefixKey::default());
+    let mut app = App::new(vec![row("dir", AgentKind::ClaudeCode)]);
+    update(
+        &mut state,
+        &mut app,
+        &brigade,
+        Event::BrigadeFormed {
+            director_row_id: "dir".to_string(),
+            name: "cell".to_string(),
+            cwd: PathBuf::from("/work"),
+            worker_agent: AgentKind::ClaudeCode,
+            worker_model: "opus".to_string(),
+            worker_effort: "low".to_string(),
+            result: Ok((1, vec!["worker-1".to_string(), "worker-2".to_string()])),
+        },
+        now(),
+    );
+    state.pending_membership = Some((PendingMembership::Activate, "dir".to_string()));
+    let staged = update(
+        &mut state,
+        &mut app,
+        &brigade,
+        Event::MembershipResolved {
+            session_id: "dir".to_string(),
+            membership: Some((1, "director".to_string(), BrigadeRole::Director)),
+            members: Some(vec![
+                ("director".to_string(), BrigadeRole::Director, s("dir")),
+                ("worker-1".to_string(), BrigadeRole::Worker, None),
+                ("worker-2".to_string(), BrigadeRole::Worker, None),
+            ]),
+            layout: None,
+            names: Vec::new(),
+            worker_rows: Vec::new(),
+        },
+        now(),
+    );
+    assert!(launches(&staged).is_empty(), "{staged:?}");
+
+    // The formation opens its Workers when its Director arrives, each once.
+    let cmds = update(
+        &mut state,
+        &mut app,
+        &brigade,
+        Event::Spawned {
+            key: SessionKey::from_id("dir"),
+            agent: None,
+        },
+        now(),
+    );
+    assert_eq!(opens_for(&cmds, "worker-1"), 1, "{cmds:?}");
+    assert_eq!(opens_for(&cmds, "worker-2"), 1, "{cmds:?}");
 }
 
 #[test]
@@ -2539,9 +2600,11 @@ fn a_member_with_an_open_in_flight_is_not_created_again_by_restage_add_worker_or
     let mut app = App::new(vec![]);
     state.member_order.insert(1, vec!["worker-1".to_string()]);
 
-    // Re-stage twice: the second issues no second open for the same key and
-    // does not report that nothing could be opened.
+    // Re-stage twice, the Director's spawn answered and the Worker's not: the
+    // second issues no second open for the same key and does not report that
+    // nothing could be opened.
     let first = restage_leaving_the_resume_in_flight(&mut state, &mut app, &brigade);
+    let first = with_the_staged_directors_spawn(&mut state, &mut app, &brigade, first, now());
     assert_eq!(opens_for(&first, "worker-1"), 1);
     let second = restage_leaving_the_resume_in_flight(&mut state, &mut app, &brigade);
     assert_eq!(opens_for(&second, "worker-1"), 0, "{second:?}");
@@ -2986,6 +3049,7 @@ fn a_resumed_codex_goinkyo_gets_neither_model_nor_effort_and_asks_for_no_catalog
         },
         now(),
     );
+    let cmds = with_the_staged_directors_spawn(&mut state, &mut app, &brigade, cmds, now());
     let goinkyo = launches(&cmds)
         .into_iter()
         .find(|launch| launch.role == Some(BrigadeRole::Goinkyo))

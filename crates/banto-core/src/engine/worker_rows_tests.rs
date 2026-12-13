@@ -99,6 +99,7 @@ fn observe(scene: &mut Scene, rows: Vec<WorkerRowFact>) -> Vec<Cmd> {
 fn staged() -> Scene {
     let mut scene = Scene::two_brigades(true);
     scene.stage_one();
+    scene.run_a_while();
     let cmds = observe(&mut scene, existing());
     assert!(cmds.is_empty(), "{cmds:?}");
     scene
@@ -705,12 +706,18 @@ fn a_row_removed_while_its_open_is_in_flight_ends_the_pane_when_it_lands() {
         key: key.clone(),
         agent: None,
     });
-    assert_eq!(hang_ups(&landed), [key], "{landed:?}");
+    assert!(
+        hang_ups(&landed).is_empty(),
+        "a pane that has just landed is held to its minimum age: {landed:?}"
+    );
     assert!(
         !scene.order().iter().any(|token| token == THIRD),
         "{:?}",
         scene.order()
     );
+    scene.run_a_while();
+    let later = observe(&mut scene, existing());
+    assert_eq!(hang_ups(&later), [key], "{later:?}");
 }
 
 #[test]

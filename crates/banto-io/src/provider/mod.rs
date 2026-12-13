@@ -51,7 +51,10 @@ pub trait SessionProvider {
     /// `since` is compared against each file's filesystem mtime, which can
     /// have coarse resolution; callers should capture `since` a moment
     /// *before* launching the new session so a file created in the same
-    /// clock tick is not missed.
+    /// clock tick is not missed. An mtime says when a session was last written,
+    /// not when it began, so the Claude Code provider also requires the first
+    /// dated record of the transcript to be at or after `since`, and offers no
+    /// file whose head has none it can read.
     ///
     /// Read-only: unreadable or broken files are skipped, and a missing
     /// `projects` directory yields an empty result.

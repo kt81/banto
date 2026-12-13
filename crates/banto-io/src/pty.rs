@@ -27,14 +27,17 @@ pub struct PtyIo {
     /// Asks the child to shut down as if its terminal window closed — what
     /// dropping the master alone fails to convey on Unix. See [`Hangup`].
     pub hangup: Box<dyn Hangup>,
-    /// OS process id of the direct child, when the platform reports one.
+    /// OS process id of the direct child, as `portable-pty` reports it: `None`
+    /// only when the platform reports none. It is the process banto spawned,
+    /// whatever that is, and is not checked to be `claude`.
     /// `claude` writes `<claude_home>/sessions/<pid>.json` at startup, so
-    /// this is what lets a freshly-spawned session be identified before it
-    /// has written any session history (see
-    /// `banto::embedded::emporium::poll_discovery`). `None` whenever the
-    /// direct child isn't the `claude` process itself — a Windows `.cmd`
-    /// shim spawned through a shell, say — in which case id discovery falls
-    /// back to matching session files by cwd.
+    /// when the direct child is `claude` itself this is what lets a
+    /// freshly-spawned session be identified before it has written any
+    /// session history (see `banto::embedded::emporium::poll_discovery`).
+    /// When it is a wrapper — a Windows `.cmd` shim spawned through a shell,
+    /// say — no such file carries this pid, and id discovery falls back to
+    /// matching session files by cwd and birth time
+    /// (`SessionProvider::find_new_sessions_in`).
     pub pid: Option<u32>,
     /// Reports a confirmed child exit, carrying
     /// what `Child::wait()` reported (translated to banto-core's own plain
@@ -662,6 +665,10 @@ pub mod mock {
         /// and a child free to ignore it is exactly the case the shutdown
         /// sweep's deadline exists for.
         pub hangups: Arc<Mutex<u32>>,
+        /// When each [`super::Hangup::hangup`] call was made, so a test can
+        /// compare it with a clock it read itself instead of sampling the count
+        /// from another thread.
+        pub hangup_times: Arc<Mutex<Vec<std::time::Instant>>>,
         /// Set by `open`; not meant to be set by test setup directly (use
         /// [`Self::fire_exit`]) — `pub` only because struct-update syntax
         /// (`..Default::default()`) requires every field to be nameable
@@ -764,7 +771,7 @@ pub mod mock {
                 input: Box::new(CapturingWriter(self.captured.clone())),
                 resizer: Box::new(MockResizer(self.resizes.clone())),
                 killer: Box::new(MockKiller(self.kills.clone(), self.exit_sender.clone())),
-                hangup: Box::new(MockHangup(self.hangups.clone())),
+                hangup: Box::new(MockHangup(self.hangups.clone(), self.hangup_times.clone())),
                 pid: self.pid,
                 exited: exited_rx,
             })
@@ -792,10 +799,11 @@ pub mod mock {
         }
     }
 
-    struct MockHangup(Arc<Mutex<u32>>);
+    struct MockHangup(Arc<Mutex<u32>>, Arc<Mutex<Vec<std::time::Instant>>>);
 
     impl Hangup for MockHangup {
         fn hangup(&mut self) -> Result<()> {
+            self.1.lock().unwrap().push(std::time::Instant::now());
             *self.0.lock().unwrap() += 1;
             Ok(())
         }

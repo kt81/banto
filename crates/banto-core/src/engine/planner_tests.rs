@@ -545,6 +545,7 @@ fn a_planner_that_could_not_be_restarted_keeps_its_row_too() {
 #[test]
 fn a_planner_row_that_vanished_takes_its_pane_with_it() {
     let mut scene = identified();
+    scene.run_a_while();
     scene
         .joined
         .get_mut(&1)
@@ -580,6 +581,7 @@ fn report(cause: PlanCloseCause, export: Result<&str, &str>) -> PlanCloseReport 
 #[test]
 fn the_operators_close_ends_the_pane_at_once_and_says_where_the_plan_went() {
     let mut scene = identified();
+    scene.run_a_while();
     let cmds = scene.feed(Event::PlannerClosed {
         brigade_id: 1,
         result: Ok(Some(report(

@@ -193,8 +193,8 @@ pub enum Stage {
         director: Option<SessionKey>,
         /// Every staged pane, Director included. Order is display/geometry
         /// only now (`stage_tiles`'s master+stack layout, `FocusPane`'s
-        /// `1`-`9`) — a best-effort convention (`update_spawned`'s
-        /// `BrigadeMember` arm still inserts the Director's own key at the
+        /// `1`-`9`) — a best-effort convention ([`land_on_stage`] still
+        /// inserts the Director's own key at the
         /// front when it recognizes it, everyone else appended in arrival
         /// order), never a source of role truth. Past `panes[0]`, the
         /// operator's preferred order (`BrigadeLayout::stack_order`), then the
@@ -344,8 +344,43 @@ const PROCESS_START_GRACE: Duration = Duration::from_secs(10);
 /// told its console is closing about that long before it ends the process; it is
 /// also about six times the measured exit. A process that is still there at the
 /// deadline is not shutting down, and the kill is what the operator asked for.
-/// The shell's quit path waits for the same time (`SHUTDOWN_GRACE`).
+/// The shell's quit path waits for the same time (`SHUTDOWN_GRACE`), counted from
+/// its own hang-ups.
 pub const PANE_END_GRACE: Duration = Duration::from_secs(5);
+
+/// How old a pane must be, by the clock of the loop round that opened it, before
+/// banto hangs it up. A request to end a younger pane is recorded at once (it is
+/// ending, as far as everything else reads) and the hang-up is sent when the pane
+/// reaches this age; [`PANE_END_GRACE`] runs from that send, not from the request.
+/// The quit sweep holds its hang-ups the same way, by the handle's own clock.
+///
+/// The core's clock is the `now` of the round in which `Spawned` arrives, which
+/// the shell reads once before that round's opens run, so a pane opened late in a
+/// round is younger in fact: by the opens before it and the wait for input.
+/// Consecutive `OpenEmbedded` lines in the operator's pane log were 20–55 ms apart
+/// (read from timestamps, not measured for this). Only runs before 50 ms were
+/// unclean, so that is a smaller margin, not none.
+///
+/// The figure is not Claude's own ten seconds after which it counts a fullscreen
+/// start as healthy. It is where a hang-up stops being a failed start, measured on
+/// Windows 11 10.0.26300 with Claude 2.1.346, through banto-io's `PortablePtyHost`.
+/// The hang-up of a Claude 1 ms after it was spawned left 6 of 11 alive, killed
+/// by the force five seconds later; 4 of those 6 left `fullscreenBootPending` in
+/// `~/.claude.json` (the record [`PANE_END_GRACE`] describes: it is what turned
+/// fullscreen off machine-wide on 2026-12-13), and the other 5 of the 11 died with
+/// `0xC0000142`. After 50 ms, 5 of 5 ended at once with
+/// `0xC000013A` and left no record. After 150, 300, 600 and 1000 ms, 20 of 20
+/// ended with exit code 129 and left none, and the 0.63–3.25 s hang-ups of an
+/// earlier measurement (Claude 2.1.332), 16 of 16, removed an existing record.
+/// macOS and Linux were not measured.
+///
+/// One second, though only the runs before 50 ms were unclean: a Brigade opens
+/// several panes at once, and on a machine busy with that a process may take
+/// longer to reach the state a 150 ms hang-up found on an idle one. Panes
+/// started together were not measured. The cost is a close that takes up to two
+/// seconds longer: the age, then the tick that sends the hang-up
+/// ([`CLOSE_GIVE_UP`] has room for it).
+pub const HANGUP_MIN_PANE_AGE: Duration = Duration::from_secs(1);
 
 /// How long a close waits for its panes to be gone before it gives up and lets
 /// the brigade be used again. A pane that does not end is silent — the shell
@@ -356,9 +391,12 @@ pub const PANE_END_GRACE: Duration = Duration::from_secs(5);
 /// [`PANE_END_GRACE`] and, killed, went within 140–192 ms in banto's own pane
 /// log (`logs/panes.log`, read by the Goinkyo during the design consultation on
 /// 2026-11-20: six operator kills of idle panes; panes in the middle of a turn
-/// were not measured). So a close that settles at all does so in about five and
-/// a quarter seconds at worst, and ten leaves the same margin over the kill as
-/// before, not a derived value. Giving up does not end anything again: a pane
+/// were not measured). A pane younger than [`HANGUP_MIN_PANE_AGE`] is hung up
+/// only when it reaches that age. The hang-up and the kill are each sent by the
+/// next update, which with nothing else happening is the tick, once a second. So a
+/// close that settles at all does so in about eight and a quarter seconds at worst
+/// (1 + 1 + 5 + 1 + 0.19), and ten still leaves a margin over the kill, not a
+/// derived value. Giving up does not end anything again: a pane
 /// that outlived its hang-up and its kill will not be helped by a loop of them,
 /// and the operator is told how many are left.
 const CLOSE_GIVE_UP: Duration = Duration::from_secs(10);
@@ -1269,7 +1307,18 @@ enum PendingOpen {
         /// Same again, for the reasoning effort each of them is created with.
         worker_effort: String,
     },
-    /// One member (Director or Worker) of a brigade whose `Stage` already
+    /// The Director of a brigade being staged, which [`stage_brigade`] opens
+    /// alone: on success, the staging is run again from `read` and opens the
+    /// members it held back; on failure, none of them was opened. The same
+    /// order as a formation's ([`PendingOpen::BrigadeDirector`]), for the same
+    /// reason.
+    StagingDirector {
+        brigade_id: BrigadeId,
+        /// What the shell read for the staging that opened this Director, or
+        /// for a later one that found the open still in flight.
+        read: StagingRead,
+    },
+    /// One member other than the Director of a brigade whose `Stage` already
     /// exists (or is being built alongside this open): on success, append
     /// to `panes`.
     BrigadeMember {
@@ -2119,11 +2168,8 @@ pub struct EmporiumState {
     /// kill was issued is kept with it: unstaging removes that membership before
     /// the exit arrives, and the exit's log line still has to name it.
     expected_exits: HashMap<SessionKey, Option<(BrigadeId, MemberToken)>>,
-    /// Panes [`kill_pane`] has hung up and not yet seen leave, each with the
-    /// moment [`PANE_END_GRACE`] runs out. `None` is a hang-up requested during
-    /// the update being handled: [`force_overdue_hangups`] stamps it at the end of
-    /// that same update, so every caller of [`kill_pane`] is timed from the
-    /// event that asked without a clock having to be passed to it.
+    /// Panes [`kill_pane`] has been asked to end and not yet seen leave, and how
+    /// far each has got ([`Hangup`]).
     ///
     /// An entry goes with the exit it waits for (`update_pty_exited`), when a new
     /// process is spawned under its key (the old one's deadline must never end
@@ -2131,7 +2177,13 @@ pub struct EmporiumState {
     /// re-key. It is deliberately not tied to the pane's screen: a pane whose
     /// output was lost has no screen and is still a process that may have to be
     /// killed.
-    hangups: HashMap<SessionKey, Option<Instant>>,
+    hangups: HashMap<SessionKey, Hangup>,
+    /// The panes whose process is younger than [`HANGUP_MIN_PANE_AGE`], each with
+    /// the moment it stops being: put in by [`update_spawned`], taken out by the
+    /// head of every update once that moment has come
+    /// ([`Self::ripen_young_panes`]), carried by a re-key. A fact kept for
+    /// [`kill_pane`], which is called from many places and has no clock.
+    young_panes: HashMap<SessionKey, Instant>,
     /// When each member's pane was last restarted by [`update_pty_exited`],
     /// so a member that cannot stay up is not restarted forever. Never
     /// cleared on success: a member that dies once an hour should be
@@ -2152,11 +2204,32 @@ pub struct EmporiumState {
 /// without this it would be respawned as fast as the process can fail.
 const RELAUNCH_COOLDOWN: Duration = Duration::from_secs(60);
 
+/// How far a pane that [`kill_pane`] was asked to end has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hangup {
+    /// Asked for while the process was younger than [`HANGUP_MIN_PANE_AGE`]:
+    /// [`Cmd::HangUpPty`] has not been sent, and [`force_overdue_hangups`] sends it
+    /// at the moment held here, the one the pane stops being young. It is kept
+    /// here and not read back from [`EmporiumState::young_panes`] because the
+    /// process outlives the pane's state: unstaging and forgetting a pane drop the
+    /// fact while the child is still running. Everything that asks whether a pane
+    /// is ending already says yes.
+    Owed(Instant),
+    /// [`Cmd::HangUpPty`] sent, with the moment [`PANE_END_GRACE`] runs out. `None`
+    /// is a hang-up sent during the update being handled: [`force_overdue_hangups`]
+    /// stamps it at the end of that same update, so every caller of [`kill_pane`]
+    /// is timed from the event that asked without a clock having to be passed
+    /// to it.
+    Sent(Option<Instant>),
+}
+
 /// Ask for `key`'s pane to end, recording that banto is the one asking. The pane
 /// is hung up ([`Cmd::HangUpPty`]) and [`force_overdue_hangups`] kills it if it
-/// has not gone within [`PANE_END_GRACE`]. `None` when a hang-up of it is already
-/// on its way: one request, one deadline, and the expected-exit record is the
-/// same one either way.
+/// has not gone within [`PANE_END_GRACE`]. A pane whose process is younger than
+/// [`HANGUP_MIN_PANE_AGE`] is recorded the same way but not hung up yet
+/// ([`Hangup::Owed`]), so the return is `None` for it, and for a pane whose
+/// hang-up is already on its way: one request, one deadline, and the
+/// expected-exit record is the same one either way.
 ///
 /// Every end banto asks for goes through here. The alternative — reading the
 /// surrounding state at exit time — very nearly works for the callers that take
@@ -2186,23 +2259,44 @@ fn kill_pane(state: &mut EmporiumState, key: SessionKey) -> Option<Cmd> {
     if state.hangups.contains_key(&key) {
         return None;
     }
-    state.hangups.insert(key.clone(), None);
+    if let Some(&ripe_at) = state.young_panes.get(&key) {
+        state.hangups.insert(key, Hangup::Owed(ripe_at));
+        return None;
+    }
+    state.hangups.insert(key.clone(), Hangup::Sent(None));
     Some(Cmd::HangUpPty { key })
 }
 
-/// The kills owed by hang-ups whose [`PANE_END_GRACE`] has run out, and the
-/// stamping of the ones requested by the update being handled. Run at the end of
-/// every update, so the first event after the deadline issues the kill: the tick
-/// at the latest, and a pane's own output or a keypress sooner. Each pane is
-/// killed once; the record of its hang-up goes with the kill, and what it asked
-/// for ([`expected_exits`](EmporiumState::expected_exits)) stays until the exit.
+/// The hang-ups held for a young pane that has ripened, the kills owed by
+/// hang-ups whose [`PANE_END_GRACE`] has run out, and the stamping of the hang-ups
+/// sent by the update being handled. Run at the end of every update, so the first
+/// event after the age or the deadline issues the command: the tick at the latest,
+/// and a pane's own output or a keypress sooner. A held hang-up is stamped when it
+/// is sent, so the grace is the child's whole time to leave after it was told to,
+/// not what is left of it after the wait for the age. Each pane is killed once;
+/// the record of its hang-up goes with the kill, and what it asked for
+/// ([`expected_exits`](EmporiumState::expected_exits)) stays until the exit.
 fn force_overdue_hangups(state: &mut EmporiumState, now: Instant) -> Vec<Cmd> {
     if state.hangups.is_empty() {
         return Vec::new();
     }
+    let mut ripe: Vec<SessionKey> = state
+        .hangups
+        .iter()
+        .filter(|(_, hangup)| matches!(hangup, Hangup::Owed(ripe_at) if now >= *ripe_at))
+        .map(|(key, _)| key.clone())
+        .collect();
+    ripe.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    for key in &ripe {
+        state
+            .hangups
+            .insert(key.clone(), Hangup::Sent(Some(now + PANE_END_GRACE)));
+    }
     let mut overdue = Vec::new();
-    for (key, deadline) in &mut state.hangups {
-        if now >= *deadline.get_or_insert(now + PANE_END_GRACE) {
+    for (key, hangup) in &mut state.hangups {
+        if let Hangup::Sent(deadline) = hangup
+            && now >= *deadline.get_or_insert(now + PANE_END_GRACE)
+        {
             overdue.push(key.clone());
         }
     }
@@ -2210,9 +2304,9 @@ fn force_overdue_hangups(state: &mut EmporiumState, now: Instant) -> Vec<Cmd> {
     for key in &overdue {
         state.hangups.remove(key);
     }
-    overdue
-        .into_iter()
-        .map(|key| Cmd::KillPty { key })
+    ripe.into_iter()
+        .map(|key| Cmd::HangUpPty { key })
+        .chain(overdue.into_iter().map(|key| Cmd::KillPty { key }))
         .collect()
 }
 
@@ -2333,6 +2427,7 @@ impl EmporiumState {
             last_attention_bell: None,
             expected_exits: HashMap::new(),
             hangups: HashMap::new(),
+            young_panes: HashMap::new(),
             last_relaunch: HashMap::new(),
             spawn_order: HashMap::new(),
             next_spawn: 0,
@@ -2415,6 +2510,9 @@ impl EmporiumState {
         if self.starting_up.remove(old_key) {
             self.starting_up.insert(new_key.clone());
         }
+        if let Some(ripe_at) = self.young_panes.remove(old_key) {
+            self.young_panes.insert(new_key.clone(), ripe_at);
+        }
         if self.codex_turn_ran.remove(old_key) {
             self.codex_turn_ran.insert(new_key.clone());
         }
@@ -2464,8 +2562,8 @@ impl EmporiumState {
         if let Some(record) = self.expected_exits.remove(old_key) {
             self.expected_exits.insert(new_key.clone(), record);
         }
-        if let Some(deadline) = self.hangups.remove(old_key) {
-            self.hangups.insert(new_key.clone(), deadline);
+        if let Some(hangup) = self.hangups.remove(old_key) {
+            self.hangups.insert(new_key.clone(), hangup);
         }
         if let Some(value) = self.last_relaunch.remove(old_key) {
             self.last_relaunch.insert(new_key.clone(), value);
@@ -2530,6 +2628,7 @@ impl EmporiumState {
         self.last_prompted.remove(key);
         self.process_started.remove(key);
         self.starting_up.remove(key);
+        self.young_panes.remove(key);
         self.codex_turn_ran.remove(key);
         self.unbriefed_told.remove(key);
         self.latched_attention_panes.remove(key);
@@ -2960,6 +3059,7 @@ impl EmporiumState {
                 matches!(
                     pending,
                     PendingOpen::BrigadeDirector { brigade_id: id, .. }
+                        | PendingOpen::StagingDirector { brigade_id: id, .. }
                         | PendingOpen::BrigadeMember { brigade_id: id, .. }
                         if *id == brigade_id
                 )
@@ -3951,6 +4051,12 @@ impl EmporiumState {
         self.process_started
             .get(key)
             .is_none_or(|started| now.saturating_duration_since(*started) >= PROCESS_START_GRACE)
+    }
+
+    /// Takes the panes that have reached [`HANGUP_MIN_PANE_AGE`] out of
+    /// [`Self::young_panes`], at the head of every update.
+    fn ripen_young_panes(&mut self, now: Instant) {
+        self.young_panes.retain(|_, ripe_at| now < *ripe_at);
     }
 
     /// Whether anything was written into `key`'s pane to start or continue a
@@ -5917,6 +6023,7 @@ pub fn update(
     ev: Event,
     now: Instant,
 ) -> Vec<Cmd> {
+    state.ripen_young_panes(now);
     if let Event::AgyInstallRead { install } = ev {
         state.agy_install = Some(install);
         state.agy_read_asked_at = None;
@@ -6024,7 +6131,7 @@ pub fn update(
             app.modal_new_session_dirs_listed(&dir, names);
             Vec::new()
         }
-        Event::Spawned { key, agent } => update_spawned(state, brigade, key, agent, now),
+        Event::Spawned { key, agent } => update_spawned(state, app, brigade, key, agent, now),
         Event::SpawnFailed {
             key,
             error,
@@ -9548,6 +9655,7 @@ fn update_membership_resolved(
                     read.members.as_deref().unwrap_or_default(),
                     &read,
                     brigade,
+                    true,
                 )
             }
             // Spelled out rather than `_`, same reasoning as the
@@ -10080,7 +10188,8 @@ fn member_has_pane(state: &EmporiumState, brigade_id: BrigadeId, token: &str) ->
 fn opening_member<'a>(state: &'a EmporiumState, key: &SessionKey) -> Option<(BrigadeId, &'a str)> {
     match state.pending_opens.get(key)? {
         PendingOpen::Solo => None,
-        PendingOpen::BrigadeDirector { brigade_id, .. } => Some((*brigade_id, DIRECTOR_TOKEN)),
+        PendingOpen::BrigadeDirector { brigade_id, .. }
+        | PendingOpen::StagingDirector { brigade_id, .. } => Some((*brigade_id, DIRECTOR_TOKEN)),
         PendingOpen::BrigadeMember { brigade_id, .. } => state
             .member_tokens
             .get(key)
@@ -10233,6 +10342,25 @@ fn collapse_if_stored(
 /// which is never started from nothing: one with no live pane, no open in
 /// flight and no row in the list stops the staging before anything is written
 /// or opened ([`director_is_unreachable`]).
+///
+/// The Director first. While the roster's Director has no pane, this opens
+/// nobody but the Director, and that open carries `read`
+/// ([`PendingOpen::StagingDirector`]) so that its `Spawned` runs this same
+/// function again, where the Director is found live and the others are opened.
+/// A second staging that finds the Director's open in flight opens nobody.
+/// Opened in one batch with it, the others came up beside a Director the shell
+/// could still refuse, and the close that followed hung each of them up a
+/// millisecond after its spawn. On 2026-12-13 three stagings in a row did that
+/// to a new Claude Worker (one was still alive at the forced kill,
+/// [`PANE_END_GRACE`]), and Claude 2.1.346 then turned its fullscreen renderer
+/// off for the machine. Since then no pane is hung up before it is
+/// [`HANGUP_MIN_PANE_AGE`] old, which would cover that case as well; the order is
+/// what keeps a refused Director from ending anything at all.
+///
+/// `show` is whether the brigade takes the stage. The run that follows the
+/// Director's spawn passes whether it still has it: an operator who went
+/// elsewhere meanwhile keeps what they are looking at, and the members open
+/// behind it.
 fn stage_brigade(
     state: &mut EmporiumState,
     app: &App,
@@ -10240,6 +10368,7 @@ fn stage_brigade(
     members: &[(MemberToken, BrigadeRole, Option<String>)],
     read: &StagingRead,
     brigade: &BrigadeConfig,
+    show: bool,
 ) -> Vec<Cmd> {
     if refuse_while_closing(state, app, brigade_id) {
         return Vec::new();
@@ -10343,6 +10472,23 @@ fn stage_brigade(
     // Members whose resume is already in flight: not issued again, and they
     // arrive as ordinary spawns.
     let mut opening = 0;
+    // The roster's Director has no pane: hosted neither as the member nor under
+    // its session id. Whether its open goes out below, is already out, or cannot
+    // be made, nobody else is opened by this run.
+    let awaiting_director = members.iter().any(|(token, role, session_id)| {
+        *role == BrigadeRole::Director
+            && live_panes_of(state, brigade_id, token).is_empty()
+            && !session_id
+                .as_deref()
+                .is_some_and(|id| state.screens.contains_key(&SessionKey::from_id(id)))
+    });
+    // What the Director's spawn stages from: the roster this run walks, with what
+    // was read beside it.
+    let held_read = || StagingRead {
+        members: Some(members.to_vec()),
+        worker_rows: read.worker_rows.clone(),
+        layout: read.layout.clone(),
+    };
     for (token, role, session_id) in members {
         // First, whatever the member's roster entry or session list say: if core
         // already holds a live pane for this member, that pane is its tile and
@@ -10378,6 +10524,11 @@ fn stage_brigade(
             panes.push(survivor);
             continue;
         }
+        // Left for the run the Director's spawn starts, untouched: not counted
+        // as missing, no session cleared, no guard lifted.
+        if awaiting_director && *role != BrigadeRole::Director {
+            continue;
+        }
         let resolved_row = session_id.as_deref().and_then(|sid| app.row_for_id(sid));
         match resolved_row {
             Some(row) if row.agent.role_refusal(*role).is_some() => {
@@ -10390,7 +10541,12 @@ fn stage_brigade(
                 // already running, and its refusal would clear the first's
                 // pending entry out from under that open's arrival, which
                 // `update_spawned` then appends to this stage.
-                if state.pending_opens.contains_key(&key) {
+                if let Some(pending) = state.pending_opens.get_mut(&key) {
+                    // The Director's, from an earlier staging: its spawn stages
+                    // from this newer read.
+                    if let PendingOpen::StagingDirector { read: held, .. } = pending {
+                        *held = held_read();
+                    }
                     opening += 1;
                     continue;
                 }
@@ -10416,12 +10572,20 @@ fn stage_brigade(
                 } else {
                     state.pending_opens.insert(
                         key.clone(),
-                        // Resuming a known id: nothing to discover, and no
-                        // first prompt (`Cmd::OpenEmbedded::first_prompt`
-                        // belongs to a creation).
-                        PendingOpen::BrigadeMember {
-                            brigade_id,
-                            first_turn: None,
+                        match role {
+                            BrigadeRole::Director => PendingOpen::StagingDirector {
+                                brigade_id,
+                                read: held_read(),
+                            },
+                            // Resuming a known id: nothing to discover, and no
+                            // first prompt (`Cmd::OpenEmbedded::first_prompt`
+                            // belongs to a creation).
+                            BrigadeRole::Worker | BrigadeRole::Goinkyo | BrigadeRole::Planner => {
+                                PendingOpen::BrigadeMember {
+                                    brigade_id,
+                                    first_turn: None,
+                                }
+                            }
                         },
                     );
                     let launch = RoleLaunch::of(*role, row.agent, brigade);
@@ -10615,13 +10779,15 @@ fn stage_brigade(
         });
         return Vec::new();
     }
-    state.stage = Stage::Brigade {
-        id: brigade_id,
-        director,
-        panes,
-        focused: 0,
-    };
-    state.focus = Focus::Pane;
+    if show {
+        state.stage = Stage::Brigade {
+            id: brigade_id,
+            director,
+            panes,
+            focused: 0,
+        };
+        state.focus = Focus::Pane;
+    }
     if missing > 0 {
         state.status = Some(format!("brigade staged ({missing} member(s) not found)"));
     }
@@ -11884,6 +12050,7 @@ fn update_paste(state: &mut EmporiumState, app: &mut App, text: String, now: Ins
 
 fn update_spawned(
     state: &mut EmporiumState,
+    app: &App,
     brigade: &BrigadeConfig,
     key: SessionKey,
     agent: Option<AgentKind>,
@@ -11924,6 +12091,9 @@ fn update_spawned(
     state.last_prompted.remove(&key);
     state.process_started.insert(key.clone(), now);
     state.starting_up.insert(key.clone());
+    state
+        .young_panes
+        .insert(key.clone(), now + HANGUP_MIN_PANE_AGE);
     // A watch from the process that held this key before is not this one's.
     state.first_turn_watch.remove(&key);
     // A turn the previous process ran is not one this process ran, and what was
@@ -11940,7 +12110,8 @@ fn update_spawned(
         return Vec::new();
     };
     // Asked for before a close or a disband, reported after it: the brigade has
-    // no pane to gain, so this one is ended at once instead of being staged. It
+    // no pane to gain, so this one is ended instead of being staged (its hang-up
+    // waits until it is [`HANGUP_MIN_PANE_AGE`] old, as it has just landed). It
     // was not hosted when the kills were chosen, and landing would make it a pane
     // of a brigade that is closed or gone. A closing brigade ends everything it
     // opens, a Director included. A disbanded one ends only what its token names a
@@ -11950,6 +12121,7 @@ fn update_spawned(
     // gets them here, which is what makes its pane count as the brigade's until
     // its exit arrives, so that exit folds into the close like the others.
     if let PendingOpen::BrigadeDirector { brigade_id, .. }
+    | PendingOpen::StagingDirector { brigade_id, .. }
     | PendingOpen::BrigadeMember { brigade_id, .. } = &pending
     {
         let closing = state.closing.contains_key(brigade_id);
@@ -12036,31 +12208,31 @@ fn update_spawned(
                 })
                 .collect()
         }
+        PendingOpen::StagingDirector { brigade_id, read } => {
+            // Landed before the staging is run again, which can still turn
+            // away (an unidentified Codex pane, a process not yet gone) and
+            // then leaves the stage as it is.
+            let showing = land_on_stage(state, brigade_id, &key);
+            // Disbanded while this open was out: the pane stays as a single
+            // session, and the others would be ended as they arrived.
+            if state.disbanding.contains(&brigade_id) {
+                return Vec::new();
+            }
+            stage_brigade(
+                state,
+                app,
+                brigade_id,
+                read.members.as_deref().unwrap_or_default(),
+                &read,
+                brigade,
+                showing,
+            )
+        }
         PendingOpen::BrigadeMember {
             brigade_id,
             first_turn,
         } => {
-            if let Stage::Brigade {
-                id,
-                director,
-                panes,
-                ..
-            } = &mut state.stage
-                && *id == brigade_id
-                && !panes.contains(&key)
-            {
-                // Best-effort Director-first ordering (display only — see
-                // `Stage::Brigade::panes`'s own doc): if this arrival is
-                // the Director's own key, put it back at the front rather
-                // than wherever it landed in arrival order. Where everyone
-                // else belongs is not decided here: `apply_stack_order`
-                // places them at the end of this same `update`.
-                if director.as_ref() == Some(&key) {
-                    panes.insert(0, key.clone());
-                } else {
-                    panes.push(key.clone());
-                }
-            }
+            land_on_stage(state, brigade_id, &key);
             if let Some(agent) = first_turn {
                 // The first prompt is on the command line: it was given at
                 // this moment, and so counts as work given to this process
@@ -12075,6 +12247,37 @@ fn update_spawned(
             Vec::new()
         }
     }
+}
+
+/// Put a member's newly spawned pane among the staged panes of `brigade_id`, if
+/// that brigade is the one on stage, and answer whether it is.
+fn land_on_stage(state: &mut EmporiumState, brigade_id: BrigadeId, key: &SessionKey) -> bool {
+    let Stage::Brigade {
+        id,
+        director,
+        panes,
+        ..
+    } = &mut state.stage
+    else {
+        return false;
+    };
+    if *id != brigade_id {
+        return false;
+    }
+    if !panes.contains(key) {
+        // Best-effort Director-first ordering (display only — see
+        // `Stage::Brigade::panes`'s own doc): if this arrival is
+        // the Director's own key, put it back at the front rather
+        // than wherever it landed in arrival order. Where everyone
+        // else belongs is not decided here: `apply_stack_order`
+        // places them at the end of this same `update`.
+        if director.as_ref() == Some(key) {
+            panes.insert(0, key.clone());
+        } else {
+            panes.push(key.clone());
+        }
+    }
+    true
 }
 
 /// The product the Worker picker opens on: the one last confirmed, else the
@@ -12608,6 +12811,19 @@ fn update_spawn_failed(
             now,
             Some(format!("its Director failed to open: {error}")),
         );
+    }
+    // A Director that staging opened alone leaves nothing to close, and it is
+    // the close that takes a brigade off the stage: the stage staging set would
+    // stay, with no pane and the focus on it (the freeze [`EmporiumState::unstage`]
+    // describes). Told by the stage and not by whose open failed, so that no
+    // route to a brigade's stage with no pane and none coming has to be known
+    // here.
+    if let Stage::Brigade { id, panes, .. } = &state.stage
+        && panes.is_empty()
+        && state.pending_opens_of(*id) == 0
+    {
+        state.stage = Stage::Empty;
+        state.settle_focus();
     }
     state.set_status(format!("failed to open: {error}"), now);
     Vec::new()
@@ -13457,6 +13673,15 @@ fn update_discovery_result(
     now: Instant,
 ) -> Vec<Cmd> {
     if !state.screens.contains_key(&old_key) {
+        return Vec::new();
+    }
+    // A pane banto has already hung up is going away, and what discovery found
+    // for it cannot be trusted to be its own: the result is read from the disk
+    // some moments after the child was told to end, and a Claude pane that never
+    // had a turn has no transcript of its own to find. It happened once: a result
+    // 116 ms after `HangUpPty` stored another banto's session as a Worker's.
+    // Neither the re-key nor the member's session is written for it.
+    if pane_is_ending(state, &old_key) {
         return Vec::new();
     }
     let new_key = SessionKey::from_id(&session_id);
@@ -16151,6 +16376,42 @@ fn update_goinkyo_awaiting_spawn(
     vec![open]
 }
 
+/// Test support: `cmds` followed by what the spawn of the Director that `cmds`
+/// opens for a staging produces, which is where a staging's other members are
+/// opened ([`stage_brigade`]). The shell answers an open in the same turn of
+/// its loop, so a test that asks what a staging opens asks for both.
+#[cfg(test)]
+fn with_the_staged_directors_spawn(
+    state: &mut EmporiumState,
+    app: &mut App,
+    brigade: &BrigadeConfig,
+    mut cmds: Vec<Cmd>,
+    now: Instant,
+) -> Vec<Cmd> {
+    let directors: Vec<(SessionKey, AgentKind)> = cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::OpenEmbedded { key, target, .. }
+                if matches!(
+                    state.pending_opens.get(key),
+                    Some(PendingOpen::StagingDirector { .. })
+                ) =>
+            {
+                Some((key.clone(), target.agent))
+            }
+            _ => None,
+        })
+        .collect();
+    for (key, agent) in directors {
+        let spawned = Event::Spawned {
+            key,
+            agent: Some(agent),
+        };
+        cmds.extend(update(state, app, brigade, spawned, now));
+    }
+    cmds
+}
+
 #[cfg(test)]
 mod display_name_tests;
 
@@ -16217,6 +16478,9 @@ mod planner_tests;
 mod worker_rows_tests;
 
 #[cfg(test)]
+mod staging_order_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
@@ -16232,6 +16496,21 @@ mod tests {
     #[allow(clippy::disallowed_methods)]
     fn test_instant() -> Instant {
         Instant::now()
+    }
+
+    /// A tick once a pane spawned at about [`test_instant`] is old enough to be
+    /// hung up ([`HANGUP_MIN_PANE_AGE`]): the first update that sends a held hang-up.
+    fn tick_when_ripe(state: &mut EmporiumState, app: &mut App) -> Vec<Cmd> {
+        update(
+            state,
+            app,
+            &brigade_config(),
+            Event::Tick {
+                relay: Vec::new(),
+                brigades: Vec::new(),
+            },
+            test_instant() + HANGUP_MIN_PANE_AGE + Duration::from_millis(10),
+        )
     }
 
     /// What a route that starts an agy Director does on its way: it holds its
@@ -16471,6 +16750,98 @@ mod tests {
             cmd,
             Cmd::RekeyPty { .. } | Cmd::Store(StoreIntent::SetMemberSession { .. })
         )));
+    }
+
+    /// A Worker's pane, as the shell opens it: under a placeholder key until
+    /// discovery names its session.
+    fn discovering_worker_pane(state: &mut EmporiumState) -> SessionKey {
+        let key = SessionKey::new_worker(1, "worker-1");
+        state.screens.insert(key.clone(), Screen::new(24, 80));
+        key
+    }
+
+    fn discovered(key: &SessionKey, session_id: &str) -> Event {
+        Event::DiscoveryResult {
+            key: key.clone(),
+            session_id: session_id.into(),
+            member: Some((1, "worker-1".into())),
+        }
+    }
+
+    #[test]
+    fn a_discovery_for_a_pane_that_is_still_open_records_the_members_session() {
+        // The other half of the two tests below: without it they would pass
+        // for a discovery that never recorded anything.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let key = discovering_worker_pane(&mut state);
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            discovered(&key, "found"),
+            test_instant(),
+        );
+        assert!(cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::Store(StoreIntent::SetMemberSession { session_id, .. }) if session_id == "found"
+        )));
+        assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::RekeyPty { .. })));
+    }
+
+    #[test]
+    fn a_discovery_for_a_pane_banto_has_hung_up_records_no_member_session() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let key = discovering_worker_pane(&mut state);
+        state.hangups.insert(key.clone(), Hangup::Sent(None));
+        state.expected_exits.insert(key.clone(), None);
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            discovered(&key, "someone-elses"),
+            test_instant(),
+        );
+        assert!(
+            !cmds.iter().any(|cmd| matches!(
+                cmd,
+                Cmd::RekeyPty { .. } | Cmd::Store(StoreIntent::SetMemberSession { .. })
+            )),
+            "got {cmds:?}"
+        );
+        assert!(
+            state.screens.contains_key(&key),
+            "the pane stays under the key its exit will arrive with"
+        );
+        assert!(
+            !state
+                .screens
+                .contains_key(&SessionKey::from_id("someone-elses"))
+        );
+    }
+
+    #[test]
+    fn a_discovery_for_a_pane_with_only_its_exit_expected_records_no_member_session() {
+        // `expected_exits` outlives `hangups` (the kill removes the latter and
+        // the exit the former), so either one alone says the pane is ending.
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = app_with(vec![]);
+        let key = discovering_worker_pane(&mut state);
+        state.expected_exits.insert(key.clone(), None);
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            discovered(&key, "someone-elses"),
+            test_instant(),
+        );
+        assert!(
+            !cmds
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::Store(StoreIntent::SetMemberSession { .. }))),
+            "got {cmds:?}"
+        );
     }
 
     #[test]
@@ -17794,7 +18165,8 @@ mod tests {
             },
             now,
         );
-        through_agy_gate(&mut state, &mut app, brigade, cmds, AgyInstall::Ready)
+        let cmds = through_agy_gate(&mut state, &mut app, brigade, cmds, AgyInstall::Ready);
+        with_the_staged_directors_spawn(&mut state, &mut app, brigade, cmds, now)
     }
 
     #[test]
@@ -18251,6 +18623,13 @@ mod tests {
             cmds,
             AgyInstall::Ready,
         );
+        let cmds = with_the_staged_directors_spawn(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            cmds,
+            test_instant(),
+        );
         (cmds, state)
     }
 
@@ -18382,6 +18761,7 @@ mod tests {
             },
             now,
         );
+        let cmds = with_the_staged_directors_spawn(&mut state, &mut app, &brigade, cmds, now);
 
         assert!(
             cmds.iter().any(|cmd| matches!(
@@ -18453,6 +18833,7 @@ mod tests {
                 &members,
                 &StagingRead::default(),
                 &brigade_config(),
+                true,
             );
 
             assert!(
@@ -18497,6 +18878,7 @@ mod tests {
             &members,
             &StagingRead::default(),
             &brigade_config(),
+            true,
         );
 
         match &state.stage {
@@ -18558,6 +18940,8 @@ mod tests {
             },
             test_instant(),
         );
+        let cmds =
+            with_the_staged_directors_spawn(&mut state, &mut app, &brigade, cmds, test_instant());
 
         // Resumed under its own id, as the Goinkyo of brigade 1 ...
         let opens: Vec<_> = cmds
@@ -18654,6 +19038,7 @@ mod tests {
             },
             now,
         );
+        let cmds = with_the_staged_directors_spawn(&mut state, &mut app, &brigade, cmds, now);
 
         assert!(
             !cmds
@@ -18752,6 +19137,8 @@ mod tests {
             },
             test_instant(),
         );
+        let cmds =
+            with_the_staged_directors_spawn(&mut state, &mut app, &brigade, cmds, test_instant());
 
         let worker_target = cmds.iter().find_map(|cmd| match cmd {
             Cmd::OpenEmbedded { target, .. } if target.id.is_empty() => Some(target),
@@ -18792,6 +19179,8 @@ mod tests {
             },
             test_instant(),
         );
+        let cmds =
+            with_the_staged_directors_spawn(&mut state, &mut app, &brigade, cmds, test_instant());
         // A Codex Worker's creation meets the catalog first.
         let cmds = launch_choice_tests::answer_catalog(
             &mut state,
@@ -19405,6 +19794,13 @@ mod tests {
                 names: Vec::new(),
                 worker_rows: Vec::new(),
             },
+            test_instant(),
+        );
+        let cmds = with_the_staged_directors_spawn(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            cmds,
             test_instant(),
         );
         assert_eq!(autocompact_of_open(&cmds, "dir"), None);
@@ -32246,7 +32642,7 @@ mod tests {
                 reason: Some(PtyExitReason::Code(1)),
             });
         assert_eq!(state.goinkyo_pane.get(&7), Some(&key));
-        let app = app_with(vec![row("dir")]);
+        let mut app = app_with(vec![row("dir")]);
         let members = vec![
             (
                 DIRECTOR_TOKEN.to_string(),
@@ -32255,13 +32651,23 @@ mod tests {
             ),
             (GOINKYO_TOKEN.to_string(), BrigadeRole::Goinkyo, None),
         ];
-        stage_brigade(
+        let cmds = stage_brigade(
             &mut state,
             &app,
             7,
             &members,
             &StagingRead::default(),
             &brigade_config(),
+            true,
+        );
+        // Lifted once the Director is back, with the rest of the staging.
+        assert_eq!(state.goinkyo_pane.get(&7), Some(&key));
+        with_the_staged_directors_spawn(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            cmds,
+            test_instant(),
         );
         assert!(!state.goinkyo_pane.contains_key(&7));
         assert_eq!(opens_over_ticks(&mut state, &mut app_with(vec![]), 3), 1);
@@ -32497,10 +32903,21 @@ mod tests {
             test_instant(),
         );
         assert!(
-            landed
+            !landed
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { .. })),
+            "a pane that has just landed is held to its minimum age: {landed:?}"
+        );
+        assert!(
+            state.expected_exits.contains_key(&key) && state.hangups.contains_key(&key),
+            "the pane of an ended consultation is ending"
+        );
+        let later = tick_when_ripe(&mut state, &mut app);
+        assert!(
+            later
                 .iter()
                 .any(|cmd| matches!(cmd, Cmd::HangUpPty { key: ended } if *ended == key)),
-            "the pane of an ended consultation is ended: {landed:?}"
+            "the pane of an ended consultation is ended: {later:?}"
         );
     }
 
@@ -32568,10 +32985,17 @@ mod tests {
             test_instant(),
         );
         assert!(
-            landed
+            !landed
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { .. })),
+            "a pane that has just landed is held to its minimum age: {landed:?}"
+        );
+        let later = tick_when_ripe(&mut state, &mut app);
+        assert!(
+            later
                 .iter()
                 .any(|cmd| matches!(cmd, Cmd::HangUpPty { key: ended } if *ended == key)),
-            "{landed:?}"
+            "{later:?}"
         );
 
         // With its guard entry in place the same landing is left alone.
@@ -32664,7 +33088,7 @@ mod tests {
             Event::GoinkyoAwaitingSpawn {
                 observation: GoinkyoObservation::NoGoinkyo { brigade_id: 6 },
             },
-            test_instant(),
+            test_instant() + HANGUP_MIN_PANE_AGE,
         );
         assert!(
             matches!(&end_cmds[..], [Cmd::HangUpPty { key }, Cmd::Reload] if *key == goinkyo_key),
@@ -32803,7 +33227,7 @@ mod tests {
             &mut app,
             &brigade,
             awaiting_spawn(6),
-            test_instant(),
+            test_instant() + HANGUP_MIN_PANE_AGE,
         );
 
         assert_eq!(
@@ -32903,7 +33327,7 @@ mod tests {
             &mut app,
             &brigade,
             awaiting_spawn(6),
-            test_instant(),
+            test_instant() + HANGUP_MIN_PANE_AGE,
         );
         assert_eq!(
             cmds,
@@ -35465,6 +35889,7 @@ mod tests {
             &members,
             &StagingRead::default(),
             &brigade_config(),
+            true,
         );
         assert!(
             cmds.is_empty(),
@@ -35881,7 +36306,10 @@ mod tests {
 
         for pane in [&worker, &goinkyo] {
             let landed = spawned(&mut state, &mut app, pane);
-            assert_eq!(killed_keys(&landed), vec![pane.clone()], "{landed:?}");
+            assert!(
+                killed_keys(&landed).is_empty(),
+                "a pane that has just landed is held to its minimum age: {landed:?}"
+            );
             assert!(
                 !landed
                     .iter()
@@ -35892,6 +36320,12 @@ mod tests {
             assert!(!state.pending_opens.contains_key(pane));
         }
         assert!(matches!(&state.stage, Stage::Solo(key) if *key == solo));
+        let later = tick_when_ripe(&mut state, &mut app);
+        let mut ended = killed_keys(&later);
+        ended.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let mut both = vec![worker.clone(), goinkyo.clone()];
+        both.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        assert_eq!(ended, both, "{later:?}");
 
         // Its exit is one banto asked for: nobody is removed, nothing reopens.
         let exited = update(

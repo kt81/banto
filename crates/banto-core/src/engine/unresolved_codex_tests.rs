@@ -1325,7 +1325,9 @@ fn a_waiting_worker_is_named_with_its_brigade_and_told_to_wait_before_the_close(
 #[test]
 fn once_identified_the_row_shows_the_pane_and_x_ends_it() {
     let (mut state, mut app, pending) = row_listed_pane_unidentified();
-    let at = now();
+    // A pane that has been up for a while: a younger one is hung up only when it
+    // reaches `HANGUP_MIN_PANE_AGE`.
+    let at = now() + HANGUP_MIN_PANE_AGE;
     feed(
         &mut state,
         &mut app,
@@ -1389,7 +1391,7 @@ fn prefix_x_inside_an_unidentified_pane_that_is_on_the_stage_closes_it() {
     // Back on the stage: only what the stage held when it was opened.
     state.stage = Stage::Solo(pending.clone());
     state.focus = Focus::Pane;
-    let at = now();
+    let at = now() + HANGUP_MIN_PANE_AGE;
     input(
         &mut state,
         &mut app,

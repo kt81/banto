@@ -281,9 +281,18 @@ fn overlapping_facts_are_decided_in_the_documented_order() {
     let codex = codex(&rig);
     let cmds = tick(&mut rig, vec![codex.clone()], vec![request(3)]);
     assert_eq!(recorded(&cmds), [(3, RelayManual, None)]);
-    rig.state.hangups.insert(rig.worker.clone(), None);
+    rig.state
+        .hangups
+        .insert(rig.worker.clone(), Hangup::Sent(None));
     let cmds = tick(&mut rig, vec![codex.clone()], vec![request(4)]);
     assert_eq!(recorded(&cmds), [(4, NoPane, Some(InterruptWhy::Ending))]);
+    // A hang-up still held back for a young pane is as much an ending as one sent.
+    rig.state.hangups.insert(
+        rig.worker.clone(),
+        Hangup::Owed(rig.at + HANGUP_MIN_PANE_AGE),
+    );
+    let cmds = tick(&mut rig, vec![codex.clone()], vec![request(5)]);
+    assert_eq!(recorded(&cmds), [(5, NoPane, Some(InterruptWhy::Ending))]);
     rig.config.relay = RelayMode::Auto;
     rig.state.hangups.clear();
     let cmds = tick(&mut rig, vec![codex], vec![request(6)]);
@@ -335,7 +344,9 @@ fn a_member_with_no_live_pane_is_answered_with_the_reason() {
 
     // Its pane is being ended.
     let mut rig = self::rig();
-    rig.state.hangups.insert(rig.worker.clone(), Some(rig.at));
+    rig.state
+        .hangups
+        .insert(rig.worker.clone(), Hangup::Sent(Some(rig.at)));
     let obs = claude(&rig, running_turn());
     let cmds = tick(&mut rig, vec![obs], vec![request(1)]);
     assert_eq!(recorded(&cmds), [(1, NoPane, Some(Ending))]);

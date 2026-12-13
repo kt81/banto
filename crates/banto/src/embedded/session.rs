@@ -49,6 +49,10 @@ pub(crate) struct PtyHandle {
     /// child writes can be dated earlier than it. Moves with the handle when its
     /// pane is rekeyed, and is why a relaunch has a later one.
     spawned_at: std::time::SystemTime,
+    /// The monotonic twin of `spawned_at`, for the one question of how long the
+    /// child has been running: the quit sweep holds its hang-up until a child is
+    /// old enough ([`banto_core::engine::HANGUP_MIN_PANE_AGE`]).
+    started: Instant,
     /// A confirmed exit is shared by `poll`, `exit_reason`, and `has_exited`
     /// after any one of them consumes it. `Unknown` is not an exit.
     exit_reason: Option<PtyExitReason>,
@@ -82,9 +86,15 @@ impl PtyHandle {
         cols: u16,
     ) -> Result<Self> {
         let spawned_at = std::time::SystemTime::now();
+        let io = host.open(argv, cwd, env, env_remove, rows, cols)?;
+        // Read after the open, unlike `spawned_at`: an age is only ever compared
+        // with a minimum, and the open's own time is better left out of it than
+        // counted, since a child cannot be older than it is.
+        let started = Instant::now();
         Ok(Self {
-            io: host.open(argv, cwd, env, env_remove, rows, cols)?,
+            io,
             spawned_at,
+            started,
             exit_reason: None,
             output_lost_since: None,
             output_loss_reported: false,
@@ -270,6 +280,11 @@ impl PtyHandle {
     pub(crate) fn has_exited(&mut self) -> bool {
         self.latch_exit();
         self.exit_reason.is_some()
+    }
+
+    /// How long ago the child was started, by the clock the open was made on.
+    pub(crate) fn age(&self) -> Duration {
+        self.started.elapsed()
     }
 }
 
