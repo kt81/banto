@@ -1397,8 +1397,9 @@ grow and pushes them into it on a shrink (xterm's way; `shrinking_pushes_the_top
 and `growing_pulls_rows_back_out_of_the_scrollback_and_the_cursor_goes_with_its_row`
 in `banto-core`'s `screen.rs` pin it, and the grow test says what flips if a form that
 does not pull rows back is chosen). The fork banto used before cut the bottom rows on
-a shrink and lost rows there. Agent panes (Claude Code, Codex) were not measured, so
-whether they lose rows on a grow is unknown. It is left as it is.
+a shrink and lost rows there. A Claude Code pane holding more than a screen of
+history, grown afterwards on Windows and checked by eye, showed no missing rows; Codex
+was not tried. It is left as it is.
 
 **Scrollback** was on that unverified list and turned out to fail outright: a
 Codex pane kept no scrollback at all. Fixed by depending on
