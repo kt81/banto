@@ -371,6 +371,8 @@ pub struct HookStdin {
     /// `executionNum` of a `Stop`: how many times this turn has been continued
     /// already (0 on the first). `None` when absent or not a whole number.
     pub execution_num: Option<i64>,
+    /// Whether the turn is fully idle; absent or non-boolean means unknown.
+    pub fully_idle: Option<bool>,
 }
 
 /// Reads [`HookStdin`] leniently: anything missing, mistyped or not JSON is `None`
@@ -387,6 +389,7 @@ pub fn parse_stdin(stdin: &Value) -> HookStdin {
             .and_then(Value::as_str)
             .map(str::to_string),
         execution_num: stdin.get("executionNum").and_then(Value::as_i64),
+        fully_idle: stdin.get("fullyIdle").and_then(Value::as_bool),
     }
 }
 
@@ -456,6 +459,8 @@ pub struct Facts<'a> {
     pub others_can_report: bool,
     /// [`HookStdin::execution_num`].
     pub execution_num: Option<i64>,
+    /// The idle status supplied by the hook.
+    pub fully_idle: Option<bool>,
 }
 
 /// What a briefing mark records.
@@ -595,6 +600,14 @@ pub fn decide(
     facts: Facts<'_>,
     marks: &HookMarks,
 ) -> Outcome {
+    if event == HookEvent::Stop && facts.fully_idle == Some(false) {
+        return Outcome {
+            output: json!({}),
+            write: MarkWrite::default(),
+            end_hold: false,
+            wait: false,
+        };
+    }
     let mut write = MarkWrite::default();
     let mut steps = Vec::new();
     let nudge = facts.unseen_newest > marks.nudged_id.unwrap_or(0);
@@ -658,6 +671,7 @@ mod tests {
             hold_armed: false,
             others_can_report: false,
             execution_num: Some(0),
+            fully_idle: None,
         }
     }
 
@@ -861,6 +875,70 @@ mod tests {
         assert!(!is_banto_manifest(""));
     }
 
+    #[test]
+    fn non_idle_stop_leaves_mail_and_hold_untouched() {
+        for unseen in [0, 5] {
+            let f = Facts {
+                unseen_newest: unseen,
+                others_can_report: true,
+                hold_armed: true,
+                fully_idle: Some(false),
+                ..facts(None, unseen)
+            };
+            let out = decide(HookEvent::Stop, CONVERSATION, NOW, f, &HookMarks::default());
+            assert_eq!(out.output, json!({}));
+            assert!(out.write.is_empty());
+            assert!(!out.end_hold && !out.wait);
+        }
+        for idle in [None, Some(true)] {
+            let f = Facts {
+                others_can_report: true,
+                fully_idle: idle,
+                ..facts(None, 0)
+            };
+            assert!(decide(HookEvent::Stop, CONVERSATION, NOW, f, &HookMarks::default()).wait);
+            let f = Facts {
+                fully_idle: idle,
+                ..facts(None, 5)
+            };
+            assert_eq!(
+                decide(HookEvent::Stop, CONVERSATION, NOW, f, &HookMarks::default()).output["decision"],
+                "continue"
+            );
+        }
+        let f = Facts {
+            fully_idle: Some(false),
+            hold_armed: true,
+            ..facts(None, 5)
+        };
+        let out = decide(
+            HookEvent::PreInvocation,
+            CONVERSATION,
+            NOW,
+            f,
+            &HookMarks::default(),
+        );
+        assert!(out.end_hold);
+        assert_eq!(out.write.nudged_id, Some(5));
+        assert!(out.output.get("injectSteps").is_some());
+    }
+
+    #[test]
+    fn fully_idle_parses_only_booleans() {
+        for value in [json!("false"), json!(0), Value::Null, json!([])] {
+            assert_eq!(parse_stdin(&json!({"fullyIdle": value})).fully_idle, None);
+        }
+        assert_eq!(parse_stdin(&json!({})).fully_idle, None);
+        assert_eq!(
+            parse_stdin(&json!({"fullyIdle": false})).fully_idle,
+            Some(false)
+        );
+        assert_eq!(
+            parse_stdin(&json!({"fullyIdle": true})).fully_idle,
+            Some(true)
+        );
+    }
+
     /// A `Stop` of a turn continued `execution_num` times before, in a Brigade
     /// with `others` members that can report, with `unseen` newest unread.
     fn stop_with(unseen: i64, others: bool, execution_num: Option<i64>) -> Outcome {
@@ -874,6 +952,7 @@ mod tests {
                 hold_armed: false,
                 others_can_report: others,
                 execution_num,
+                fully_idle: None,
             },
             &HookMarks::default(),
         )
@@ -911,6 +990,7 @@ mod tests {
                 hold_armed: false,
                 others_can_report: true,
                 execution_num: Some(0),
+                fully_idle: None,
             },
             &marks,
         );
@@ -933,6 +1013,7 @@ mod tests {
             hold_armed: true,
             others_can_report: true,
             execution_num: Some(0),
+            fully_idle: None,
         };
         let pre = decide(
             HookEvent::PreInvocation,
@@ -1108,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn stdin_is_read_by_its_two_fields_and_leniently() {
+    fn stdin_is_read_leniently() {
         let stdin = parse_stdin(&json!({
             "hookEventName": "PreInvocation",
             "conversationId": CONVERSATION,
@@ -1143,6 +1224,7 @@ mod tests {
             event: Some(event),
             conversation_id: Some(conversation.to_string()),
             execution_num: Some(0),
+            fully_idle: None,
         }
     }
 
@@ -1189,12 +1271,14 @@ mod tests {
             event: Some(HookEvent::Stop),
             conversation_id: None,
             execution_num: None,
+            fully_idle: None,
         };
         assert_eq!(applies(&no_id, director, &pane()), None);
         let no_event = HookStdin {
             event: None,
             conversation_id: Some(CONVERSATION.to_string()),
             execution_num: None,
+            fully_idle: None,
         };
         assert_eq!(applies(&no_event, director, &pane()), None);
     }

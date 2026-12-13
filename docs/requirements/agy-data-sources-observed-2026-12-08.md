@@ -334,6 +334,11 @@ is given. The sections marked 1.5.27 were measured on 2026-12-09 and 2026-12-10.
   Upstream issue #2332 reports a hook's stderr in a Chinese code page (CP936)
   stopping the turn.
 
+## Parent Stop while a sub-agent is active (2026-12-13)
+
+On Windows with agy 1.5.30, a parent Stop carried fullyIdle false while a
+sub-agent was running, and fullyIdle true when it had finished.
+
 ## A Stop hook that waits (1.5.27)
 
 Measured 2026-12-09 with a plugin whose `Stop` hook waited for a marker file while a
@@ -472,7 +477,7 @@ the writer closes it, reads the index by `stat` on the tick for that reason (its
 file, "What banto does with it"). Windows has no such read, because nothing here
 measured a delay there; whether it needs one is open.
 
-Linux (macOS: its own file); a paid plan; any agy version but 1.5.26 and 1.5.27 (and 1.5.27 only
+Linux (macOS: its own file); a paid plan; agy versions other than 1.5.26, 1.5.27 and 1.5.30 (the latter two only
 where a section says so); whether a running agy reads again a server or a plugin
 that was added after it started; a hook that waits for the full 86400 s; `/exit`
 typed during a hook's wait; a real report's steps being followed after a

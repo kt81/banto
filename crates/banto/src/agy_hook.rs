@@ -201,6 +201,7 @@ pub(crate) fn fire(
                         .any(|member| member.role != BrigadeRole::Director)
                 }),
             execution_num: stdin.execution_num,
+            fully_idle: stdin.fully_idle,
         },
         &current,
     );

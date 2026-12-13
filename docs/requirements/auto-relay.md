@@ -17,6 +17,9 @@ panes", **Attention**).
 
 ## Waking an agy Director
 
+A Stop with fullyIdle set to false answers `{}` without waiting, continuing or
+marking mail. A missing or non-boolean fullyIdle is treated as true.
+
 A line typed into an agy turn that is running is queued, and does not start a new turn (observed:
 "A Stop hook that waits" in the agy observation document), so an agy Director cannot be woken from outside
 while its turn is open. It is woken from inside: its Stop hook does not return. When a turn ends with no unread mail, the Brigade has another

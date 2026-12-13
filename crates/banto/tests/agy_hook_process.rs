@@ -114,6 +114,59 @@ fn said(answer: &Value) -> Option<&str> {
 }
 
 #[test]
+fn non_idle_stop_preserves_mail_for_idle_stop() {
+    let world = World::new();
+    world.mail_for_the_director();
+    let store = banto_io::store::Store::open_current(&world.db).unwrap();
+    let before = store.hook_marks(world.brigade, "director").unwrap();
+    let stop = |idle| {
+        json!({"hookEventName": "Stop", "conversationId": CONVERSATION,
+                             "executionNum": 0, "fullyIdle": idle})
+        .to_string()
+    };
+    assert_eq!(answer(&run(world.hook(), &stop(false))), json!({}));
+    assert_eq!(store.hook_marks(world.brigade, "director").unwrap(), before);
+    assert_eq!(
+        answer(&run(world.hook(), &stop(true))),
+        json!({"decision": "continue", "reason": RELAY_NUDGE_LINE})
+    );
+}
+
+#[test]
+fn non_idle_stop_with_no_mail_exits_without_waiting() {
+    let world = World::new();
+    let input = json!({"hookEventName": "Stop", "conversationId": CONVERSATION,
+                       "executionNum": 0, "fullyIdle": false})
+    .to_string();
+    let mut child = world
+        .hook()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("non-idle Stop entered the wait");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(answer(&child.wait_with_output().unwrap()), json!({}));
+}
+
+#[test]
 fn a_directors_hooks_say_each_thing_once_across_processes() {
     let world = World::new();
     let pre = stdin_of("PreInvocation", CONVERSATION);
