@@ -18,7 +18,7 @@ name: Audit
 # the version of a `cargo install`. The job has contents: read and nothing else, no
 # secrets and no artifacts, so an unpinned tool has little to take.
 #
-# Not covered: crossterm and vt100-psmux come from git (our forks), and an advisory on the
+# Not covered: crossterm and vt100 come from git (our forks), and an advisory on the
 # crates.io crate of the same name is not matched against them. A green run says nothing
 # about those two.
 #

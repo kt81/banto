@@ -68,6 +68,11 @@ measured limit of the rollout alone (a command left running reads as idle) are i
    tile is reachable by shrinking the terminal or stacking Workers. The published
    0.16.13 no longer has that panic, but moving to it was backed out for its emoji
    widths, so the fork stays pinned. Behaviour and measurements: **Size floor**.
+   *Update (2026-12-13):* the pin is now doy's `vt100` 0.18.1 plus banto's patch
+   branch, which carries doy's fix for the VS16 wrap (doy PR #56). A sweep over 1 to
+   6 rows and columns finds no panic at any size, one row included. The floor stays
+   at 2 × 2 as a margin: see the **Size floor** paragraph of "The emporium: hosted
+   panes".
 8. **`shell` shows busy in the session list and in `banto list`.** *Why:* a session
    whose turn had ended with a command still running read "alive", and a restart
    ended that command unawares. The list stays as decided here; tiles say `idle`

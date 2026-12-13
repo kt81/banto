@@ -748,25 +748,32 @@ drawn clipped: rows and columns beyond the tile are dropped, so its top-left sho
 The PTY is told the size the screen took, not the tile's; the one place either is
 resized is `resize_staged_tiles`, so the two cannot differ. A collapsed tile keeps
 the size it had and is floored when it opens again; an off-stage pane keeps the size
-it has. *Why, measured:* the pinned `vt100` panics on wrapped text in a one-row
-screen, in release builds too (an overflow in `Grid::col_wrap`, then `unwrap()`), a
-one-column screen underflows `cols - width` for a wide glyph in a debug build, and a
-screen with no rows or no columns panics outright; a sweep of 27 input classes over
-sizes 0 to 4 on each axis found nothing at two rows and two columns or more. A
-one-row tile is reachable by shrinking the terminal to 4 rows or by stacking 6
-Workers on a 24-row terminal. *Where the pin lives:* `vt100` is `vt100-psmux`,
-pinned in the root `Cargo.toml` (`[patch.crates-io]`) to one commit of `kt81/psmux`,
-branch `banto/vt100-patches`, rev `3a8186e` (the two fixes it carries are explained
-in the comment beside the pin). *A fact for the future:* the published crate 0.16.13
-(2026-10-13) no longer has this one-row panic (read in its source and run in a
-throwaway crate: no panic for one row or more and one column or more, debug and
-release; zero rows or zero columns still panic in a debug build). Moving to it was
-tried on 2026-11-16 and backed out: it counts one skin-toned emoji and one flag that
-were tested as a two-cell cluster each, while a pane's PTY stream captured on
-Windows that day moved the cursor past each as if it took four cells (assuming the
-label after it was meant to stay aligned), and the skin-toned row was drawn with the
-spaces after its emoji gone (the comment beside the pin has the code points and the
-rest). The fork stays pinned.
+it has. *Why, measured:* the `vt100` banto used until 2026-12 (the psmux fork, from
+0.16.9) panicked on wrapped text in a one-row screen, in release builds too (an
+overflow in `Grid::col_wrap`, then `unwrap()`), underflowed `cols - width` for a wide
+glyph in a one-column screen in a debug build, and panicked outright on a screen with
+no rows or no columns; a sweep of 27 input classes over sizes 0 to 4 on each axis
+found nothing at two rows and two columns or more. A one-row tile is reachable by
+shrinking the terminal to 4 rows or by stacking 6 Workers on a 24-row terminal.
+*Since the move to doy's `vt100` 0.18.1 (with PR #56 on banto's branch)* the sweep
+(run on 2026-12-13 over sizes 1 to 6, in a debug and a release build) finds no panic at
+any size, one row and one column included; v0.18.1 alone still panicked on a VS16
+sequence in one column and, on a screen that scrolls with the wrap, in any width
+(`a_vs16_emoji_widened_in_the_last_column_of_the_last_row_does_not_panic`). Zero rows
+or columns cannot be asked for, since `vt100` takes `NonZeroU16`s. The floor stays at
+2 x 2: it is a margin kept, and lowering it is a layout question (the rows a pane is
+drawn with), not one the sweep answers. `floor_tests` in `banto-core`'s `screen.rs`
+re-runs the sweep, so a parser change that brings a panic back is noticed.
+*Where the pin lives:* `vt100` is doy/vt100-rust 0.18.1 plus the commits
+on banto's branch of it (what they are, and why, is in the comment beside the pin
+in the root `Cargo.toml`), at the rev `Cargo.lock` records. *A fact for the future:*
+a move to the published `vt100-psmux` 0.16.13 was tried on 2026-11-16 and backed out: it
+counted one skin-toned emoji and one flag as a two-cell cluster each, while a pane's
+PTY stream captured on Windows that day moved the cursor past each as if it took four
+cells (assuming the label after it was meant to stay aligned), and the skin-toned row
+was drawn with the spaces after its emoji gone. The 0.18.1 base counts them as the
+old fork did (the thumbs-up with a skin tone four cells, the flag two), which
+`a_thumbs_up_with_a_skin_tone_takes_four_cells` and `a_flag_takes_two_cells` pin.
 
 **Is it idle? (the quit question).** Quitting ends every hosted process, but the
 operator quits when everything is idle and, with the old rule (ask whenever anything
@@ -1378,6 +1385,18 @@ reaches the child's own SGR mouse mode instead of banto's own pane-scroll,
 tested by `wheel_over_a_pane_that_wants_sgr_mouse_is_forwarded_not_consumed`
 (`crates/banto-core/src/engine.rs`).
 
+**A resize loses rows under ConPTY (reviewed 2026-12-13, PR #8).** ConPTY redraws
+the whole screen from the top after a resize, so the rows a pane's screen takes in
+or gives up decide which of a child's rows survive. Measured in the review with
+`cmd` and PowerShell printing L1 to L60 and the pane then grown from 20 to 30 rows:
+10 rows were lost. The `vt100` 0.18.1 grid pulls rows back out of its scrollback on a
+grow and pushes them into it on a shrink (xterm's way; `shrinking_pushes_the_top_rows_into_the_scrollback_and_keeps_the_cursor_row`
+and `growing_pulls_rows_back_out_of_the_scrollback_and_the_cursor_goes_with_its_row`
+in `banto-core`'s `screen.rs` pin it, and the grow test says what flips if a form that
+does not pull rows back is chosen). The fork banto used before cut the bottom rows on
+a shrink and lost rows there. Agent panes (Claude Code, Codex) were not measured, so
+whether they lose rows on a grow is unknown. It is left as it is.
+
 **Scrollback** was on that unverified list and turned out to fail outright: a
 Codex pane kept no scrollback at all. Fixed by depending on
 `portable-pty-psmux`, a fork of `portable-pty`, rather than the crates.io
@@ -1396,7 +1415,7 @@ no toggle and remain untested. See `crates/banto-io/src/pty.rs`'s
 needs to know about.
 
 
-**Known and not fixed (2026-12-02).** Two limits found in review, neither seen in use:
+**Known and not fixed (2026-12-02, one added 2026-12-13).** Limits found in review, none seen in use:
 
 - *An OSC that never ends is buffered without a limit.* The vt100 fork depends on
   `vte` 0.15.0 with its default `std` feature, where the OSC buffer is an unbounded
@@ -1419,3 +1438,14 @@ needs to know about.
   flush or a suspended `_mcp`, `_hook` or `_wake` holding the lock is the way it
   could happen; neither has been observed. Moving writes off the loop, a shorter
   UI-only timeout and WAL were weighed and not taken.
+- *The link table holds 65,535 links per pane, and does not shrink (2026-12-13, PR #8).*
+  A cell carries its OSC 8 link as a `u16` number into the pane's table, one entry for
+  each distinct URI and id pair. Once the table has 65,535 entries a link it does not
+  hold is not added, and the text under it is drawn without a link; a link it does
+  hold still works. Numbers are not given back (clearing the links keeps the table's
+  length), so a pane stays at its limit until it is rebuilt, by RIS or a new pane. A
+  child that opens one URI with a fresh `id=` each time gets there: the review
+  measured 13.9 s of cumulative parse time to fill it (release build), since each
+  open searches the table linearly. Before the patch on banto's branch of `vt100`
+  that stops the table at the limit, it also kept growing past it. Needs a broken or
+  hostile child; left as is.

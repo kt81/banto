@@ -120,7 +120,7 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-width",
- "vt100-psmux",
+ "vt100",
 ]
 
 [[package]]
@@ -134,7 +134,7 @@ dependencies = [
  "toml",
  "unicode-segmentation",
  "unicode-width",
- "vt100-psmux",
+ "vt100",
 ]
 
 [[package]]
@@ -167,7 +167,7 @@ dependencies = [
  "critical-section",
  "ratatui",
  "unicode-width",
- "vt100-psmux",
+ "vt100",
 ]
 
 [[package]]
@@ -2163,9 +2163,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "vt100-psmux"
-version = "0.16.9"
-source = "git+https://github.com/kt81/psmux?branch=banto%2Fvt100-patches#3a8186e3bd45526ef6b50948302910da638311ef"
+name = "vt100"
+version = "0.18.1"
+source = "git+https://github.com/kt81/vt100-rust?branch=banto%2Fpatches#838c3ae6106e0c778cd3b184450c20c6fcd383d1"
 dependencies = [
  "itoa",
  "unicode-width",

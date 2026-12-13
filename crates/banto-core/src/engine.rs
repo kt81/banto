@@ -8111,8 +8111,9 @@ fn resize_staged_tiles(state: &mut EmporiumState) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     for ((key, rect), collapsed) in geometry.tiles.into_iter().zip(geometry.collapsed) {
         // A collapsed member's child keeps the size it had: the grid's resize
-        // truncates rather than reflows, and a child repainting into a
-        // grid a few rows high would destroy the screen the operator comes back to
+        // pushes the rows that no longer fit into the scrollback and cuts the
+        // columns without reflowing them, and a child repainting into a grid
+        // a few rows high would destroy the screen the operator comes back to
         // (an off-stage pane lives the same way). It is sized by this same
         // pass the moment it expands.
         if collapsed {
@@ -8218,7 +8219,7 @@ fn emit_focus_transitions(state: &mut EmporiumState) -> Vec<Cmd> {
 /// OSC 52 clipboard fallback, `clipboard_copy.rs`'s `OSC52_MAX_RAW_BYTES`,
 /// bounds its raw payload the same order of magnitude), and it's the default
 /// Windows Terminal's own maintainers discussed when they added support.
-/// Bounding here — not just trusting `vt100-psmux`'s own parse-time
+/// Bounding here — not just trusting `vt100`'s own parse-time
 /// filtering — is deliberate: forwarding to the host terminal is a new trust
 /// boundary this crate is choosing to cross (arbitrary child output now
 /// reaching the operator's *real* terminal), not a restatement of the
@@ -8227,12 +8228,12 @@ const MAX_OSC52_SEQUENCE_LEN: usize = 100_000;
 
 /// The xterm-family OSC 52 selection alphabet: `c`/`p`/`q`/`s`
 /// (clipboard/primary/secondary/select) and cut buffers `0`-`7`. Matches
-/// `vt100-psmux`'s own `CLIPBOARD_SELECTOR` (`crates/vt100-psmux/src/
-/// perform.rs`) byte for byte, checked independently rather than trusted —
+/// `vt100`'s own `CLIPBOARD_SELECTOR` (`src/perform.rs`) byte for byte,
+/// checked independently rather than trusted —
 /// see [`MAX_OSC52_SEQUENCE_LEN`]'s doc for why.
 const CLIPBOARD_SELECTORS: &[u8] = b"cpqs01234567";
 
-/// Base64 alphabet plus `=` padding, matching `vt100-psmux`'s own `BASE64`
+/// Base64 alphabet plus `=` padding, matching `vt100`'s own `BASE64`
 /// constant byte for byte — same independent-check reasoning as
 /// [`CLIPBOARD_SELECTORS`].
 const BASE64_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
@@ -22301,7 +22302,7 @@ mod tests {
     /// border: the rule, a blank, the label in an RGB colour, a blank and one
     /// rule cell.
     fn draw_prompt_block(screen: &mut Screen, typed: Option<&str>, label: Option<&str>) {
-        let (rows, cols) = screen.screen().size();
+        let (rows, cols) = screen.size();
         let rule = "\u{2500}".repeat(cols as usize);
         let top = match label {
             Some(label) => format!(
@@ -25064,7 +25065,7 @@ mod tests {
         let mut sizes: Vec<_> = state
             .screens
             .iter()
-            .map(|(key, screen)| (key.as_str().to_string(), screen.screen().size()))
+            .map(|(key, screen)| (key.as_str().to_string(), screen.size()))
             .collect();
         sizes.sort();
         sizes
@@ -37211,10 +37212,10 @@ mod tests {
 
     #[test]
     fn a_clipboard_read_request_is_not_forwarded() {
-        // `]52;c;?` is a read request, not a copy — `vt100-psmux` only
-        // stages `Screen::take_clipboard`'s slot from the copy path
-        // (`set_clipboard`), never from a `?` query, so this reaches
-        // `update` as ordinary output with nothing to drain.
+        // `]52;c;?` is a read request, not a copy — `vt100` calls
+        // `paste_from_clipboard` for it, which `PaneModes` does not take, and
+        // only `copy_to_clipboard` fills `Screen::take_clipboard`'s slot, so
+        // this reaches `update` as ordinary output with nothing to drain.
         let mut state = EmporiumState::new(PrefixKey::default());
         let key = SessionKey::from_id("sess-1");
         state.screens.insert(key.clone(), Screen::new(24, 80));

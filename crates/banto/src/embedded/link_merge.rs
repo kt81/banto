@@ -161,6 +161,10 @@ mod tests {
     const W: u16 = 120;
     const H: u16 = 40;
 
+    fn nz(n: u16) -> std::num::NonZeroU16 {
+        std::num::NonZeroU16::new(n).unwrap()
+    }
+
     #[derive(Clone)]
     struct Shared(Rc<RefCell<Vec<u8>>>);
 
@@ -174,9 +178,11 @@ mod tests {
         }
     }
 
-    /// A terminal that, unlike `vt100`, keeps an OSC 8 link open across SGR:
-    /// Windows Terminal does not end a link on `SGR 0`, and ratatui sends one
-    /// after every draw. It follows only what ratatui-crossterm emits
+    /// A terminal that keeps an OSC 8 link open across SGR, as Windows
+    /// Terminal does (it does not end a link on `SGR 0`, and ratatui sends one
+    /// after every draw). banto's `vt100` keeps the link apart from the SGR
+    /// attributes too, so the model is not a stricter terminal than the pane's
+    /// own emulator, only the host's. It follows only what ratatui-crossterm emits
     /// (absolute cursor moves, printed text, OSC 8) and remembers, per screen
     /// cell, the character last printed there and the link that was open.
     struct Model {
@@ -288,7 +294,7 @@ mod tests {
                 term,
                 out,
                 model: Model::new(),
-                pane: vt100::Parser::new(H, W - sidebar, 0),
+                pane: vt100::Parser::new(nz(H), nz(W - sidebar), 0),
                 sidebar,
             }
         }
@@ -361,11 +367,10 @@ mod tests {
                         } else {
                             cell
                         };
-                        let id = owner.hyperlink_id();
-                        let link = screen
-                            .hyperlink_uri(id)
-                            .filter(|_| id != 0)
-                            .map(str::to_string);
+                        let link = owner
+                            .hyperlink_id()
+                            .and_then(|id| screen.hyperlink(id))
+                            .map(|link| link.uri.clone());
                         let text = if cell.is_wide_continuation() {
                             '\0'
                         } else {
@@ -598,7 +603,7 @@ mod tests {
 
     /// Cells taken out of a painted row by hand, to see what merges.
     fn painted_row(text: &str) -> Buffer {
-        let mut parser = vt100::Parser::new(2, 20, 0);
+        let mut parser = vt100::Parser::new(nz(2), nz(20), 0);
         parser.process(text.as_bytes());
         let area = Rect::new(0, 0, 20, 2);
         let mut buf = Buffer::empty(area);
