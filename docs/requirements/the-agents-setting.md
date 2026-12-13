@@ -116,6 +116,12 @@ without a shell, so each form names its own (`banto_core::agy_hook::AgyShell`):
   start has none of them, and both commands end at once having done nothing. The
   measurements are in "agy data sources" ("MCP servers and when a first turn can use
   them", "Hooks, injected steps and tool approval").
+- A newer banto plugin in the same major version, with this platform's hooks and
+  script present, is usable by an older banto. Install preserves it and repairs the
+  MCP registration if needed. An incomplete newer plugin or a newer major version
+  is not ready, and an older banto will not overwrite it. For the same plugin version,
+  all three files must match; an older or unrecognizable version is not ready.
+  Uninstall removes any version carrying banto's mark.
 - `banto agy uninstall` runs `agy mcp remove banto` and removes the plugin folder,
   `plugins/` if that leaves it empty, and the copies agy made under
   `antigravity-cli/mcp/banto` and `antigravity-cli/plugin_data/banto`. `banto agy check`

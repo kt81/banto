@@ -184,6 +184,9 @@ fn check(layout: &Layout, facts: &Facts, agy: Option<&Agy<'_>>) -> Report {
     };
     let plugin = match facts.plugin {
         PluginState::Current => "banto's plugin is installed".to_string(),
+        PluginState::Newer => "a newer banto plugin is installed".into(),
+        PluginState::NewerIncomplete => "a newer banto plugin is incomplete".into(),
+        PluginState::NewerMajor => "a newer major version of the banto plugin is installed".into(),
         PluginState::Absent => "banto's plugin is not installed".into(),
         PluginState::Stale => "banto's plugin differs from this banto's".into(),
         PluginState::Foreign => "a plugin named banto that is not banto's".into(),
@@ -278,6 +281,8 @@ fn install(layout: &Layout, shell: AgyShell, facts: &Facts, agy: Option<&Agy<'_>
             "plugin:       written to {}\n",
             layout.plugin_dir().display()
         ));
+    } else if facts.plugin == PluginState::Newer {
+        text.push_str("plugin:       newer banto plugin preserved\n");
     } else {
         text.push_str("plugin:       already in place\n");
     }
@@ -389,7 +394,7 @@ fn refused(name: &str, refusal: Refusal, layout: &Layout) -> Report {
         Refusal::ForeignRegistration | Refusal::UnreadableConfig => {
             text.push_str(&format!("  in {}\n", layout.mcp_config().display()));
         }
-        Refusal::ForeignPlugin => {
+        Refusal::ForeignPlugin | Refusal::NewerPluginIncomplete | Refusal::NewerPluginMajor => {
             text.push_str(&format!("  at {}\n", layout.plugin_dir().display()));
         }
         Refusal::AgyNotFound if name == "uninstall" => {
@@ -788,6 +793,91 @@ mod tests {
         let said = go(Action::Check, &gemini, &fake);
         assert_eq!(said.code, 1);
         assert!(said.stdout.contains("not banto's"), "{said:?}");
+    }
+
+    #[test]
+    fn newer_plugin_is_preserved_by_install_and_removed_by_uninstall() {
+        for shell in [AgyShell::Cmd, AgyShell::Sh] {
+            let (_keep, gemini, layout) = home();
+            let fake = FakeAgy::new(&layout);
+            assert_eq!(go_as(shell, Action::Install, &gemini, &fake).code, 0);
+            let manifest = layout.plugin_dir().join("plugin.json");
+            std::fs::write(
+                &manifest,
+                banto_core::agy_hook::PLUGIN_JSON.replace("1.0.0", "1.1.0"),
+            )
+            .unwrap();
+            std::fs::write(layout.plugin_dir().join("hooks.json"), "future hooks").unwrap();
+            let script = layout
+                .plugin_dir()
+                .join("scripts")
+                .join(shell.hook_script_name());
+            std::fs::write(&script, "future script").unwrap();
+            let before = snapshot(&gemini);
+            let calls = fake.calls();
+            let check = go_as(shell, Action::Check, &gemini, &fake);
+            assert_eq!(check.code, 0, "{check:?}");
+            let install = go_as(shell, Action::Install, &gemini, &fake);
+            assert_eq!(install.code, 0, "{install:?}");
+            assert!(install.stdout.contains("newer banto plugin"), "{install:?}");
+            assert_eq!(snapshot(&gemini), before);
+            assert_eq!(fake.calls(), calls);
+            for disabled in [false, true] {
+                let mut config = fake.load();
+                if disabled {
+                    config["mcpServers"]["banto"]["disabled"] = json!(true);
+                } else {
+                    config["mcpServers"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("banto");
+                }
+                fake.save(config);
+                let plugin_before = snapshot(&layout.plugin_dir());
+                let calls_before = fake.calls();
+                assert_eq!(go_as(shell, Action::Check, &gemini, &fake).code, 1);
+                let installed = go_as(shell, Action::Install, &gemini, &fake);
+                assert_eq!(installed.code, 0, "{installed:?}");
+                assert!(installed.stdout.contains("registered:"), "{installed:?}");
+                assert!(
+                    installed.stdout.contains("newer banto plugin preserved"),
+                    "{installed:?}"
+                );
+                assert_eq!(fake.calls(), calls_before + 1);
+                assert_eq!(snapshot(&layout.plugin_dir()), plugin_before);
+                assert_eq!(go_as(shell, Action::Check, &gemini, &fake).code, 0);
+            }
+            std::fs::write(
+                &manifest,
+                banto_core::agy_hook::PLUGIN_JSON.replace("1.0.0", "2.0.0"),
+            )
+            .unwrap();
+            let major_before = snapshot(&gemini);
+            let major_check = go_as(shell, Action::Check, &gemini, &fake);
+            assert_eq!(major_check.code, 1);
+            assert!(
+                major_check.stdout.contains("newer banto"),
+                "{major_check:?}"
+            );
+            assert_eq!(go_as(shell, Action::Install, &gemini, &fake).code, 1);
+            assert_eq!(snapshot(&gemini), major_before);
+            assert_eq!(go_as(shell, Action::Uninstall, &gemini, &fake).code, 0);
+            assert!(!layout.plugin_dir().exists());
+
+            assert_eq!(go_as(shell, Action::Install, &gemini, &fake).code, 0);
+            std::fs::write(
+                &manifest,
+                banto_core::agy_hook::PLUGIN_JSON.replace("1.0.0", "1.1.0"),
+            )
+            .unwrap();
+            std::fs::remove_file(&script).unwrap();
+            let incomplete = snapshot(&gemini);
+            assert_eq!(go_as(shell, Action::Check, &gemini, &fake).code, 1);
+            assert_eq!(go_as(shell, Action::Install, &gemini, &fake).code, 1);
+            assert_eq!(snapshot(&gemini), incomplete);
+            assert_eq!(go_as(shell, Action::Uninstall, &gemini, &fake).code, 0);
+            assert!(!layout.plugin_dir().exists());
+        }
     }
 
     #[test]

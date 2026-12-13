@@ -244,6 +244,12 @@ pub const PLUGIN_NAME: &str = "banto";
 /// `description` only (measured 2026-12-08); an unknown field is untested.
 pub const PLUGIN_DESCRIPTION_MARK: &str = "banto brigade hooks for agy";
 
+/// Within a major version, updates add hook events only and keep the MCP
+/// registration unchanged: it has no version to distinguish a new form. Scripts
+/// keep calling BANTO_AGY_HOOK and older _agy_hook processes ignore unknown events
+/// with {}. This assumes agy 1.5.30 accepts {} as allow for PreToolUse.
+pub const PLUGIN_VERSION: &str = "1.0.0";
+
 /// `plugin.json`.
 pub const PLUGIN_JSON: &str = concat!(
     "{\"name\":\"banto\",\"version\":\"1.0.0\",",
@@ -1186,6 +1192,18 @@ mod tests {
             assert_eq!(pane_env(shell, Path::new("/banto"), "", LAUNCHED), None);
             assert_eq!(pane_env(shell, Path::new("/banto"), "a\nb", LAUNCHED), None);
         }
+    }
+
+    #[test]
+    fn plugin_version_pins_the_files_for_both_shells() {
+        assert_eq!(PLUGIN_VERSION, "1.0.0");
+        assert_eq!(fingerprint(PLUGIN_JSON), "644b328129bd829a");
+        assert_eq!(fingerprint(HOOKS_JSON), "59203548b11a49bf");
+        assert_eq!(fingerprint(HOOK_CMD), "473c0a0e8d8b517c");
+        assert_eq!(fingerprint(HOOKS_JSON_SH), "41297273cd615b2b");
+        assert_eq!(fingerprint(HOOK_SH), "e1d1d203b4b4253f");
+        let manifest: Value = serde_json::from_str(PLUGIN_JSON).unwrap();
+        assert_eq!(manifest["version"], PLUGIN_VERSION);
     }
 
     #[test]

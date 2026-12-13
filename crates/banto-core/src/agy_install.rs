@@ -14,7 +14,9 @@
 
 use serde_json::Value;
 
-use crate::agy_hook::{AgyShell, ENV_AGY_MCP, MCP_SERVER_NAME, PLUGIN_JSON, is_banto_manifest};
+use crate::agy_hook::{
+    AgyShell, ENV_AGY_MCP, MCP_SERVER_NAME, PLUGIN_JSON, PLUGIN_VERSION, is_banto_manifest,
+};
 use crate::config::AgyInstall;
 
 /// The `command` of banto's registration for [`AgyShell::Cmd`]. agy starts a
@@ -196,6 +198,12 @@ pub enum PluginState {
     /// Banto's manifest, and the three files are byte for byte what `install` writes
     /// on this platform.
     Current,
+    /// A newer compatible banto plugin with the files this shell needs.
+    Newer,
+    /// A newer major version whose compatibility is not promised.
+    NewerMajor,
+    /// A newer banto manifest whose required files are missing or unreadable.
+    NewerIncomplete,
     /// Banto's manifest, but a file is missing or differs (an older banto wrote it,
     /// another platform's banto wrote it, an install stopped halfway, or someone
     /// edited it); or the directory is empty;
@@ -206,6 +214,26 @@ pub enum PluginState {
     /// A directory named `banto` that does not carry banto's manifest mark, or that
     /// is not a plain directory: not banto's to touch.
     Foreign,
+}
+
+fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.');
+    let mut component = || {
+        let part = parts.next()?;
+        if part.is_empty()
+            || (part.len() > 1 && part.starts_with('0'))
+            || !part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let result = (component()?, component()?, component()?);
+    if parts.next().is_some() {
+        None
+    } else {
+        Some(result)
+    }
 }
 
 pub fn classify_plugin(shell: AgyShell, dir: &PluginDir) -> PluginState {
@@ -231,6 +259,20 @@ pub fn classify_plugin(shell: AgyShell, dir: &PluginDir) -> PluginState {
     let Some(manifest) = dir.plugin_json.as_deref().filter(|m| is_banto_manifest(m)) else {
         return PluginState::Foreign;
     };
+    let installed = serde_json::from_str::<Value>(manifest)
+        .ok()
+        .and_then(|value| value.get("version")?.as_str().and_then(parse_version));
+    if let Some((found, expected)) = installed.zip(parse_version(PLUGIN_VERSION))
+        && found > expected
+    {
+        return if found.0 > expected.0 {
+            PluginState::NewerMajor
+        } else if dir.hooks_json.is_some() && dir.hook_script.is_some() {
+            PluginState::Newer
+        } else {
+            PluginState::NewerIncomplete
+        };
+    }
     let same = |found: &Option<String>, wanted: &str| found.as_deref() == Some(wanted);
     if manifest == PLUGIN_JSON
         && same(&dir.hooks_json, shell.hooks_json())
@@ -269,7 +311,7 @@ impl Facts {
         if self.shell.is_none() {
             AgyInstall::Unsupported
         } else if self.registration == (Registration::Banto { disabled: false })
-            && self.plugin == PluginState::Current
+            && matches!(self.plugin, PluginState::Current | PluginState::Newer)
         {
             AgyInstall::Ready
         } else {
@@ -295,7 +337,9 @@ impl Facts {
             Registration::Unreadable => Some(Problem::UnreadableConfig),
         });
         problems.extend(match self.plugin {
-            PluginState::Current => None,
+            PluginState::Current | PluginState::Newer => None,
+            PluginState::NewerIncomplete => Some(Problem::NewerPluginIncomplete),
+            PluginState::NewerMajor => Some(Problem::NewerPluginMajor),
             PluginState::Absent => Some(Problem::PluginMissing),
             PluginState::Stale => Some(Problem::PluginDiffers),
             PluginState::Foreign => Some(Problem::ForeignPlugin),
@@ -317,6 +361,8 @@ pub enum Problem {
     UnreadableConfig,
     PluginMissing,
     PluginDiffers,
+    NewerPluginIncomplete,
+    NewerPluginMajor,
     ForeignPlugin,
 }
 
@@ -351,6 +397,12 @@ impl Problem {
             Problem::PluginDiffers => {
                 "banto's agy plugin differs from this banto's; run `banto agy install` to rewrite it"
             }
+            Problem::NewerPluginIncomplete => {
+                "a newer banto plugin is incomplete; use a newer banto to repair it"
+            }
+            Problem::NewerPluginMajor => {
+                "the installed banto plugin needs a newer banto with the same major version"
+            }
             Problem::ForeignPlugin => {
                 "agy's plugins directory has a `banto` that is not banto's plugin; `banto agy install` will not touch it"
             }
@@ -367,6 +419,8 @@ pub enum Refusal {
     UnreadableConfig,
     ForeignRegistration,
     ForeignPlugin,
+    NewerPluginIncomplete,
+    NewerPluginMajor,
 }
 
 impl Refusal {
@@ -379,6 +433,8 @@ impl Refusal {
                 "agy already has an MCP server named `banto` that is not the one banto registers, \
                  and `agy mcp add` would replace it; nothing was changed"
             }
+            Refusal::NewerPluginIncomplete => Problem::NewerPluginIncomplete.sentence(),
+            Refusal::NewerPluginMajor => Problem::NewerPluginMajor.sentence(),
             Refusal::ForeignPlugin => {
                 "the plugins directory already has a `banto` that is not banto's plugin; \
                  nothing was changed"
@@ -400,9 +456,15 @@ pub struct InstallPlan {
 /// nothing. Every refusal is decided before the first change.
 pub fn plan_install(facts: &Facts) -> Result<InstallPlan, Refusal> {
     refuse_what_is_not_banto(facts)?;
+    if facts.plugin == PluginState::NewerIncomplete {
+        return Err(Refusal::NewerPluginIncomplete);
+    }
+    if facts.plugin == PluginState::NewerMajor {
+        return Err(Refusal::NewerPluginMajor);
+    }
     let plan = InstallPlan {
         register: facts.registration != (Registration::Banto { disabled: false }),
-        write_plugin: facts.plugin != PluginState::Current,
+        write_plugin: !matches!(facts.plugin, PluginState::Current | PluginState::Newer),
     };
     if plan.register && !facts.agy_found {
         return Err(Refusal::AgyNotFound);
@@ -677,10 +739,84 @@ mod tests {
     }
 
     #[test]
-    fn the_manifest_mark_with_another_version_is_still_banto_s_to_rewrite() {
-        let mut newer = current_dir();
-        newer.plugin_json = Some(PLUGIN_JSON.replace("1.0.0", "9.9.9"));
-        assert_eq!(classify_plugin(AgyShell::Cmd, &newer), PluginState::Stale);
+    fn plugin_version_controls_compatibility_and_preserves_incomplete_newer() {
+        for shell in [AgyShell::Cmd, AgyShell::Sh] {
+            let mut dir = current_dir();
+            dir.hooks_json = Some(shell.hooks_json().into());
+            dir.hook_script = Some(shell.hook_script().into());
+            assert_eq!(classify_plugin(shell, &dir), PluginState::Current);
+            for version in ["0.9.9", "1", "1.0", "1.0.0-alpha", "01.0.0", "bad"] {
+                dir.plugin_json = Some(PLUGIN_JSON.replace("1.0.0", version));
+                assert_eq!(
+                    classify_plugin(shell, &dir),
+                    PluginState::Stale,
+                    "{version}"
+                );
+            }
+            dir.plugin_json = Some(PLUGIN_JSON.replace("1.0.0", "1.1.0"));
+            dir.hooks_json = Some("new hooks".into());
+            dir.hook_script = Some("new script".into());
+            assert_eq!(classify_plugin(shell, &dir), PluginState::Newer);
+            let ready = facts(BANTO, PluginState::Newer);
+            assert_eq!(ready.install(), AgyInstall::Ready);
+            assert!(ready.problems().is_empty());
+            assert_eq!(
+                plan_install(&ready).unwrap(),
+                InstallPlan {
+                    register: false,
+                    write_plugin: false
+                }
+            );
+            assert!(plan_uninstall(&ready).unwrap().remove_plugin);
+            for registration in [Registration::Absent, Registration::Banto { disabled: true }] {
+                let f = facts(registration, PluginState::Newer);
+                assert_eq!(f.install(), AgyInstall::NotInstalled);
+                assert_eq!(
+                    plan_install(&f),
+                    Ok(InstallPlan {
+                        register: true,
+                        write_plugin: false
+                    })
+                );
+                let mut no_agy = f;
+                no_agy.agy_found = false;
+                assert_eq!(plan_install(&no_agy), Err(Refusal::AgyNotFound));
+            }
+            let mut incompatible = dir.clone();
+            incompatible.plugin_json = Some(PLUGIN_JSON.replace("1.0.0", "2.0.0"));
+            assert_eq!(
+                classify_plugin(shell, &incompatible),
+                PluginState::NewerMajor
+            );
+            let major = facts(BANTO, PluginState::NewerMajor);
+            assert_eq!(major.install(), AgyInstall::NotInstalled);
+            assert_eq!(plan_install(&major), Err(Refusal::NewerPluginMajor));
+            assert!(plan_uninstall(&major).unwrap().remove_plugin);
+            for missing_script in [false, true] {
+                let mut incomplete = dir.clone();
+                if missing_script {
+                    incomplete.hook_script = None;
+                } else {
+                    incomplete.hooks_json = None;
+                }
+                assert_eq!(
+                    classify_plugin(shell, &incomplete),
+                    PluginState::NewerIncomplete
+                );
+                assert_eq!(
+                    plan_install(&facts(BANTO, PluginState::NewerIncomplete)),
+                    Err(Refusal::NewerPluginIncomplete)
+                );
+                assert!(
+                    plan_uninstall(&facts(BANTO, PluginState::NewerIncomplete))
+                        .unwrap()
+                        .remove_plugin
+                );
+            }
+            dir.plugin_json =
+                Some(r#"{"name":"banto","version":"2.0.0","description":"mine"}"#.into());
+            assert_eq!(classify_plugin(shell, &dir), PluginState::Foreign);
+        }
     }
 
     #[test]
