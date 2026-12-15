@@ -37,6 +37,7 @@
 pub mod agy_bind;
 pub mod agy_hook;
 pub mod agy_install;
+pub mod agy_trust;
 pub mod app;
 pub mod archiving;
 pub mod codex_model;
@@ -61,3 +62,5 @@ pub mod replay;
 pub mod screen;
 pub mod search;
 pub mod status;
+
+pub mod agy_idle;

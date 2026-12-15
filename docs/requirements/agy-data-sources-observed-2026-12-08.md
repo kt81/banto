@@ -7,7 +7,8 @@ as far as it was measured. Everything here was observed on one machine: agy
 conversations. Counts are given where they matter; most facts rest on one to
 three runs and say so. Nothing here was measured on Linux (macOS has its own file,
 `agy-data-sources-observed-macos-2026-12-10.md`, which is the one to read where the
-two disagree), and nothing was measured with a signed-in paid plan. The readers are `banto_io::agy_home`,
+two disagree). The 2026-12-13 measurements below used a signed-in paid plan;
+the earlier measurements used the free tier. The readers are `banto_io::agy_home`,
 `banto_io::agy_index` and `banto_io::agy_presence`. The list uses them on Windows and macOS
 (see "What the list does with it"), and so do a resume and a new session; the facts
 about MCP servers, hooks and the pane's reports are what a Brigade's Director
@@ -469,6 +470,56 @@ where they are.
   on a one-second tick and reloads when a reading differs from the list's (the macOS
   file, "What banto does with it"). Windows has no such tick, because it is unmeasured.
 
+## Further observations (2026-12-13, Windows 11, agy 1.5.30)
+
+These runs used Google AI Pro and `--model gemini-4-hydrogen-high`. Counts
+and timings describe these runs.
+
+- **CLI (M0):** `agy models` returned effort-baked slugs including
+  `gemini-4-hydrogen-high`; `--effort` produced an error log. `--mode` accepted
+  `accept-edits`, `auto` and `plan`. `--settings` was session-only and not saved.
+- **Create and resume (M1, M-C):** Create `-i` with lazy `agy mcp add`,
+  `--settings` allow and a 1583-byte briefing succeeded 2/2 times. Together
+  with three shorter-briefing creates on 1.5.27 (LR8), that is 5/5 across
+  versions. Resume `--conversation <id> -i` failed 1/2; one conversation
+  failed 2/2, with no hook and `call_mcp_tool` undeclared. Resuming that
+  conversation without `-i` and typing after launch let its hook and MCP
+  call work.
+- **Identity and idle (M2, M-A):** The parent's first `PreInvocation` and
+  `Stop` had `conversationId == rootConversationId`; a subagent's differed,
+  with `rootConversationId` identifying the parent. Parent `Stop` reported
+  `fullyIdle=false` while a subagent or background command ran, and `true`
+  when work completed.
+- **Unattended work (M-A):** In a trusted miniature Rust git repository, in
+  default and auto mode with `--settings` allowing `mcp(labprobe/*)`, edits,
+  `cargo test`, a five-second background command and an MCP call completed with
+  zero approval screens and zero OSC 7501 `blocked:kind=permission` reports.
+- **Stop limit (M-B, R1, R2, R4):** `--settings` rejected both
+  `maxStopHookContinuations` and `max_stop_hook_continuations` as unknown
+  settings (exit 1). Neither `PreInvocation` `userMessage` injection nor
+  `PostInvocation` `force_continue` reset `Stop` `executionNum` in these
+  runs. These observations do not establish whether the ten-continuation
+  limit measured on 1.5.27 also applies on 1.5.30.
+- **PostInvocation (M3-a, R3, P3):** On Windows 1.5.30 `{}` did nothing and
+  execution proceeded to normal termination. During a 60-second hold with a
+  20-second background command, at about +18 seconds
+  `brain/<conv>/.system_generated/messages/<uuid>.json` with
+  `sender="<conv>/task-N"` and zero-byte `messages/undelivered/<uuid>`
+  were written; the existing `tasks/task-N.log` changed. There was no
+  disconnect in 60 seconds, and the next invocation began about 0.2 seconds
+  after release. The watcher stopped at release, so it did not establish when
+  `read.json` was written.
+- **Continuation and waiting (P4, P2-a, P2-b):** P4 passed 200 consecutive
+  `force_continue` calls at 2.56 seconds average. The test stopped at its
+  safety cutoff of 200, not an observed limit; the following `Stop` at
+  `executionNum=0` could continue. P2-a held `PostInvocation` for 31 minutes
+  (1860 seconds) with `timeout: 86400` without disconnect; OSC 7501 remained
+  `working`. `systemMessage` with `force_continue` reached `check_messages`
+  6.6 seconds after release without a `>` utterance on screen. P2-b queued input during a
+  15-second hold; `Stop(fullyIdle=true)` followed `{}` release by 0.21
+  seconds and the input ran at +0.44 seconds as a new turn with
+  `executionNum=0`.
+
 ## Not covered
 
 A turn's end that the watch misses, on Windows: one of the two watched runs above
@@ -477,7 +528,7 @@ the writer closes it, reads the index by `stat` on the tick for that reason (its
 file, "What banto does with it"). Windows has no such read, because nothing here
 measured a delay there; whether it needs one is open.
 
-Linux (macOS: its own file); a paid plan; agy versions other than 1.5.26, 1.5.27 and 1.5.30 (the latter two only
+Linux (macOS: its own file); paid plans other than Google AI Pro; agy versions other than 1.5.26, 1.5.27 and 1.5.30 (the latter two only
 where a section says so); whether a running agy reads again a server or a plugin
 that was added after it started; a hook that waits for the full 86400 s; `/exit`
 typed during a hook's wait; a real report's steps being followed after a
@@ -487,3 +538,13 @@ effect on the one-byte read; the approval prompt for a lazy tool called without 
 allow rule; two prompts sent from
 two agy processes into one conversation; the first of two agy processes on one conversation
 exiting before the second (on Windows; macOS has one run of it, in its own file).
+
+
+Further unmeasured: a `PostInvocation` hold for the full 24 hours; thousands of
+calls within one execution up to `MAX_INVOCATIONS`; whether briefing survives
+compaction in one never-ending execution; a subagent finishing during a hold;
+parent-to-child folder inheritance of `trustedWorkspaces`; and `PostInvocation`
+returning `{}` on macOS, including the behavior of the 1.1.0 plugin there.
+
+The supplied run records do not establish the 67-database scan, metadata sizes,
+trusted workspace path format, or subagent message files.

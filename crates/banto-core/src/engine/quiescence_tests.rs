@@ -129,6 +129,8 @@ fn observed(state: &EmporiumState, relay: Vec<RelayObservation>) -> Vec<RelayObs
                 agent: None,
                 briefed_since_launch: None,
                 waiter_armed: false,
+                worker_hold: None,
+                agy_stop_reason: None,
             })
         })
         .filter(|default| !relay.iter().any(|given| given.key == default.key))
@@ -4758,6 +4760,8 @@ fn a_recent_relay_wake_counts_the_pane() {
         agent: None,
         briefed_since_launch: None,
         waiter_armed: false,
+        worker_hold: None,
+        agy_stop_reason: None,
     };
     let tick_with_mail = |state: &mut EmporiumState, app: &mut App, when: Instant| {
         send(
@@ -5097,6 +5101,8 @@ fn mail_for(brigade: BrigadeId, token: &str, member: &SessionKey) -> RelayObserv
         agent: None,
         briefed_since_launch: None,
         waiter_armed: false,
+        worker_hold: None,
+        agy_stop_reason: None,
     }
 }
 
@@ -5173,7 +5179,7 @@ fn the_settle_counts_from_the_nudge_not_from_when_the_worker_went_idle() {
         &mut state,
         &mut app,
         &all_idle,
-        || director_mail(false, &director),
+        || agy_mail(false, &director),
         nudged_at + SECOND,
         enter_at + 2 * BRIGADE_QUIET_SETTLE,
     );
@@ -5214,7 +5220,7 @@ fn a_wake_on_the_tick_that_would_complete_the_stretch_does_not_ring_on_that_tick
         &mut state,
         &mut app,
         &all_idle,
-        || director_mail(false, &director),
+        || agy_mail(false, &director),
         deadline + SECOND,
         enter_at + 2 * BRIGADE_QUIET_SETTLE,
     );
@@ -6288,7 +6294,7 @@ fn what_banto_wrote_to_the_old_process_in_the_same_drain_is_not_work_given_to_th
 // --- a brigade is not quiet while mail the relay will deliver is unread ------------------
 
 /// The Director's relay entry: mail waiting (or, with `unread` false, read).
-fn director_mail(unread: bool, director: &SessionKey) -> Vec<RelayObservation> {
+fn agy_mail(unread: bool, director: &SessionKey) -> Vec<RelayObservation> {
     let mut observation = mail_for(1, DIRECTOR_TOKEN, director);
     observation.has_unseen = unread;
     vec![observation]
@@ -6319,7 +6325,7 @@ fn a_relay_that_has_given_up_on_the_mail_no_longer_holds_the_ring() {
             &mut state,
             &mut app,
             &all_idle,
-            director_mail(true, &director),
+            agy_mail(true, &director),
             when,
         );
         assert!(
@@ -6359,7 +6365,7 @@ fn mail_the_relay_will_not_deliver_because_it_is_off_does_not_hold_the_ring() {
             when,
         );
         let brigades = listed(&state);
-        let relay = observed(&state, director_mail(true, &director));
+        let relay = observed(&state, agy_mail(true, &director));
         let cmds = update(
             &mut state,
             &mut app,
@@ -6670,7 +6676,7 @@ fn during_a_roster_outage_no_brigade_rings_and_the_stretch_starts_over_afterward
         &mut state,
         &mut app,
         &all_idle,
-        director_mail(false, &director),
+        agy_mail(false, &director),
         idle_from,
     );
     // ... then the roster cannot be read, for much longer than the settle, with
@@ -6694,7 +6700,7 @@ fn during_a_roster_outage_no_brigade_rings_and_the_stretch_starts_over_afterward
         &mut state,
         &mut app,
         &all_idle,
-        || director_mail(false, &director),
+        || agy_mail(false, &director),
         outage_end,
         outage_end + 2 * BRIGADE_QUIET_SETTLE,
     );
@@ -6712,7 +6718,7 @@ fn a_brigade_that_stops_appearing_in_the_observations_never_rings() {
         &mut state,
         &mut app,
         &all_idle,
-        director_mail(false, &director),
+        agy_mail(false, &director),
         idle_from,
     );
     for secs in 1..=60 {
@@ -6747,7 +6753,7 @@ fn mail_observed_before_an_outage_holds_nothing_afterwards_unless_it_is_observed
             &mut state,
             &mut app,
             &all_idle,
-            director_mail(true, &director),
+            agy_mail(true, &director),
             idle_from,
         );
         // The roster cannot be read for three settles.
@@ -6769,7 +6775,7 @@ fn mail_observed_before_an_outage_holds_nothing_afterwards_unless_it_is_observed
         &mut state,
         &mut app,
         &all_idle,
-        || director_mail(false, &director),
+        || agy_mail(false, &director),
         outage_end,
         outage_end + 2 * BRIGADE_QUIET_SETTLE,
     );
@@ -6783,7 +6789,7 @@ fn mail_observed_before_an_outage_holds_nothing_afterwards_unless_it_is_observed
         &mut state,
         &mut app,
         &all_idle,
-        || director_mail(true, &director),
+        || agy_mail(true, &director),
         outage_end,
         outage_end + 2 * BRIGADE_QUIET_SETTLE,
     );
@@ -6806,7 +6812,7 @@ fn unanswered_mail_holds_the_ring_through_the_relays_retries_and_releases_it_aft
             &mut state,
             &mut app,
             &all_idle,
-            director_mail(true, &director),
+            agy_mail(true, &director),
             when,
         );
         if issued_to(&cmds, 1, DIRECTOR_TOKEN) {
@@ -6845,7 +6851,7 @@ fn switching_the_relay_to_manual_in_the_middle_of_a_hold_releases_the_ring_after
             &mut state,
             &mut app,
             &all_idle,
-            director_mail(true, &director),
+            agy_mail(true, &director),
             idle_from + secs * SECOND,
         );
         assert!(!rang(&cmds), "held at +{secs}s: {cmds:?}");
@@ -6873,7 +6879,7 @@ fn switching_the_relay_to_manual_in_the_middle_of_a_hold_releases_the_ring_after
             when,
         );
         let brigades = listed(&state);
-        let relay = observed(&state, director_mail(true, &director));
+        let relay = observed(&state, agy_mail(true, &director));
         let cmds = update(
             &mut state,
             &mut app,
@@ -7091,7 +7097,7 @@ fn switching_the_relay_back_to_automatic_resumes_the_hold_on_pending_mail() {
             when,
         );
         let brigades = listed(state);
-        let relay = observed(state, director_mail(true, &director));
+        let relay = observed(state, agy_mail(true, &director));
         update(state, app, config, Event::Tick { relay, brigades }, when)
     };
 
@@ -7116,7 +7122,7 @@ fn switching_the_relay_back_to_automatic_resumes_the_hold_on_pending_mail() {
         &mut state,
         &mut app,
         &all_idle,
-        || director_mail(false, &director),
+        || agy_mail(false, &director),
         read_at,
         read_at + 2 * BRIGADE_QUIET_SETTLE,
     );
@@ -8252,6 +8258,8 @@ fn observed_as(
         agent,
         briefed_since_launch: None,
         waiter_armed: false,
+        worker_hold: None,
+        agy_stop_reason: None,
     }
 }
 
@@ -9993,6 +10001,8 @@ fn a_marked_directors_row_does_not_change_what_the_relay_decides() {
             agent: None,
             briefed_since_launch: None,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         };
         let idle = [(&director, Idle), (&worker, Idle)];
         let mut written = Vec::new();
@@ -10477,6 +10487,8 @@ fn a_goinkyos_glance_line_does_not_outlive_its_consultation() {
         agent: None,
         briefed_since_launch: None,
         waiter_armed: false,
+        worker_hold: None,
+        agy_stop_reason: None,
     };
     let at = t0();
     let brigades = listed(&state);
@@ -11261,6 +11273,8 @@ fn the_relay_types_nothing_into_a_pane_of_a_brigade_being_closed() {
             agent: None,
             briefed_since_launch: None,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         };
         let idle = [(&director, Idle), (&worker, Idle)];
         let mut written = Vec::new();
@@ -12593,6 +12607,8 @@ fn director_observation(
         agent: Some(agent),
         briefed_since_launch: None,
         waiter_armed: false,
+        worker_hold: None,
+        agy_stop_reason: None,
     }
 }
 
@@ -12930,6 +12946,8 @@ fn the_quiet_bell_stays_silent_while_the_notice_stands() {
 fn held_observation(director: &SessionKey, newest: Option<i64>) -> RelayObservation {
     RelayObservation {
         waiter_armed: true,
+        worker_hold: None,
+        agy_stop_reason: None,
         ..director_observation(director, AgentKind::Agy, newest)
     }
 }
@@ -12969,7 +12987,7 @@ fn a_working_agy_director_reads_idle_only_while_its_hook_is_held() {
         at,
     );
     assert_eq!(state.pane_word(&app, &director), Some(Busy));
-    assert!(!state.agy_director_waits(&app, &director));
+    assert!(!state.agy_waits(&app, &director));
     assert_eq!(state.quiescence_of(&app, &director), NotIdle);
 
     // Working and the hold armed: idle, and the one place that says so is the
@@ -12982,7 +13000,7 @@ fn a_working_agy_director_reads_idle_only_while_its_hook_is_held() {
         held_observation(&director, None),
         at + SECOND,
     );
-    assert!(state.agy_director_waits(&app, &director));
+    assert!(state.agy_waits(&app, &director));
     assert_eq!(state.quiescence_of(&app, &director), Idle);
     assert_eq!(state.pane_word(&app, &director), Some(Alive));
 
@@ -12999,18 +13017,20 @@ fn a_working_agy_director_reads_idle_only_while_its_hook_is_held() {
 }
 
 #[test]
-fn only_an_agy_directors_hold_counts() {
+fn a_hold_counts_only_for_an_agy_pane() {
     let (mut state, mut app, director, worker, at) = quiet_fixture();
     // A Claude Director with the flag set (the shell never sets it) is not held.
     report_state(&mut state, &mut app, &director, "working", at);
     let claude = RelayObservation {
         waiter_armed: true,
+        worker_hold: None,
+        agy_stop_reason: None,
         ..director_observation(&director, AgentKind::ClaudeCode, None)
     };
     agy_step(&mut state, &mut app, RelayMode::Auto, &[], claude, at);
-    assert!(!state.agy_director_waits(&app, &director));
-    // Nor is a Worker's pane.
-    assert!(!state.agy_director_waits(&app, &worker));
+    assert!(!state.agy_waits(&app, &director));
+    // Nor is a Worker's pane that no observation says is agy.
+    assert!(!state.agy_waits(&app, &worker));
 }
 
 #[test]
@@ -13215,7 +13235,7 @@ fn the_operators_enter_into_a_held_pane_ends_the_hold_and_no_other_key_does() {
         held_observation(&director, None),
         at + SECOND,
     );
-    assert!(state.agy_director_waits(&app, &director));
+    assert!(state.agy_waits(&app, &director));
     let typed = press(&mut state, &mut app, KeyCode::Char('a'), at + SECOND);
     assert!(end_holds(&typed).is_empty(), "{typed:?}");
     let newline = press_with(
@@ -13238,7 +13258,7 @@ fn the_operators_enter_into_a_held_pane_ends_the_hold_and_no_other_key_does() {
 }
 
 #[test]
-fn an_agy_directors_pane_ending_ends_its_hold_and_a_worker_s_does_not() {
+fn an_agy_directors_pane_ending_ends_its_hold_and_a_non_agy_workers_does_not() {
     let (mut state, mut app, director, worker, at) = quiet_fixture();
     report_state(&mut state, &mut app, &director, "working", at);
     agy_step(
@@ -13331,7 +13351,7 @@ fn an_agy_director_with_unread_mail_is_the_notices_in_every_relay_mode_and_not_m
             !state.mail_pending(&app, &director, true, &observed),
             "{relay:?}: nothing is about to deliver it"
         );
-        assert!(state.agy_director_notice(&app, &director).is_some());
+        assert!(state.agy_notice(&app, &director).is_some());
     }
     // Held open for mail it is delivered to, and counts like any member.
     let (mut state, mut app, director, _worker, at) = quiet_fixture();
@@ -13348,7 +13368,7 @@ fn an_agy_director_with_unread_mail_is_the_notices_in_every_relay_mode_and_not_m
         unread: HashMap::from([(director.clone(), (1, DIRECTOR_TOKEN.to_string()))]),
         ..Default::default()
     };
-    assert!(state.agy_director_waits(&app, &director));
+    assert!(state.agy_waits(&app, &director));
     assert!(state.mail_pending(&app, &director, true, &observed));
 }
 
@@ -13441,7 +13461,7 @@ fn a_brigade_being_closed_has_no_notice() {
     state.closing.insert(1, (at + SECOND).into());
     let cmds = agy_step(&mut state, &mut app, manual, &[], mail(), at + 2 * SECOND);
     assert!(!rang(&cmds), "{cmds:?}");
-    assert_eq!(state.agy_director_notice(&app, &director), None);
+    assert_eq!(state.agy_notice(&app, &director), None);
     assert!(!state.attention_panes().contains(&director));
 }
 
@@ -13519,8 +13539,8 @@ fn a_rekeyed_director_keeps_what_it_rang_for_and_its_hold() {
     );
     let renamed = key("dir-after-discovery");
     state.rekey_pane_state(&director, &renamed);
-    assert!(state.agy_director_waits(&app, &renamed));
-    assert!(!state.agy_director_waits(&app, &director));
+    assert!(state.agy_waits(&app, &renamed));
+    assert!(!state.agy_waits(&app, &director));
 }
 
 #[test]
@@ -13543,10 +13563,10 @@ fn a_directors_pane_that_ends_forgets_the_bundle_it_rang_for_and_a_reopened_one_
         at + 3 * SECOND,
     );
     assert!(
-        !state.director_rung.contains_key(&director),
+        !state.agy_rung.contains_key(&director),
         "dropped with the pane"
     );
-    assert_eq!(state.agy_director_notice(&app, &director), None);
+    assert_eq!(state.agy_notice(&app, &director), None);
 
     // The same Director is opened again from the list, with the mail still unread.
     // A Director that ends closes its Brigade; the close has run its course by the
@@ -13563,4 +13583,639 @@ fn a_directors_pane_that_ends_forgets_the_bundle_it_rang_for_and_a_reopened_one_
         waits_on_director(&reopened),
         "a new process, owed the same line, is announced again: {cmds:?}"
     );
+}
+
+// --- an agy Worker: holds, waits and the notice are a member's, not the Director's --------------
+
+const HOLD: AgyHoldRef = AgyHoldRef {
+    launched_at_ms: 1_000,
+    generation: 2,
+};
+
+/// `worker-1`'s observation as the shell reads an agy Worker with no hold: the
+/// pane `worker`, mail `newest` unread if any.
+fn worker_observation(worker: &SessionKey, newest: Option<i64>) -> RelayObservation {
+    RelayObservation {
+        token: "worker-1".to_string(),
+        key: worker.clone(),
+        ..director_observation(worker, AgentKind::Agy, newest)
+    }
+}
+
+/// [`worker_observation`] with the hold armed and named, as the shell reads it.
+fn held_worker(worker: &SessionKey, newest: Option<i64>) -> RelayObservation {
+    RelayObservation {
+        waiter_armed: true,
+        worker_hold: Some(HOLD),
+        ..worker_observation(worker, newest)
+    }
+}
+
+/// One second of the shell's work with several members observed.
+fn agy_steps(
+    state: &mut EmporiumState,
+    app: &mut App,
+    relay: RelayMode,
+    observations: Vec<RelayObservation>,
+    at: Instant,
+) -> Vec<Cmd> {
+    let config = BrigadeConfig {
+        relay,
+        ..BrigadeConfig::default()
+    };
+    let mut cmds = update(
+        state,
+        app,
+        &config,
+        Event::QuiescenceSampled {
+            samples: Vec::new(),
+        },
+        at,
+    );
+    let brigades = listed(state);
+    let relay = observed(state, observations);
+    cmds.extend(update(
+        state,
+        app,
+        &config,
+        Event::Tick { relay, brigades },
+        at,
+    ));
+    cmds
+}
+
+fn end_worker_holds(cmds: &[Cmd]) -> Vec<(BrigadeId, String, AgyHoldRef)> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::Store(StoreIntent::EndAgyWorkerHold {
+                brigade_id,
+                token,
+                hold,
+            }) => Some((*brigade_id, token.clone(), *hold)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn told_turns(cmds: &[Cmd]) -> Vec<(String, Option<bool>)> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::Store(StoreIntent::SetAgyTurnOpen { token, open, .. }) => {
+                Some((token.clone(), *open))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn issues_wake_for(cmds: &[Cmd], who: &str) -> bool {
+    cmds.iter().any(|cmd| {
+        matches!(cmd, Cmd::Store(StoreIntent::IssueWake { brigade_id: 1, token })
+            if token == who)
+    })
+}
+
+#[test]
+fn a_held_agy_worker_reads_idle_and_quiet_and_only_a_held_one_is_woken() {
+    use crate::model::Activity::{Alive, Busy};
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &worker, "working", at);
+
+    // Working alone: working, and not woken for the mail it has.
+    let mut woke = false;
+    for second in 0..4 {
+        woke |= issues_wake_for(
+            &agy_steps(
+                &mut state,
+                &mut app,
+                auto,
+                vec![worker_observation(&worker, Some(7))],
+                at + Duration::from_secs(second),
+            ),
+            "worker-1",
+        );
+    }
+    assert!(!woke, "a turn that is not held is not woken");
+    assert!(!state.agy_waits(&app, &worker));
+    assert_eq!(state.pane_word(&app, &worker), Some(Busy));
+    assert_eq!(state.quiescence_of(&app, &worker), NotIdle);
+
+    // Working under its armed hold: idle on every surface that reads the pane, and
+    // woken for its mail as any idle member is.
+    let mut woke = false;
+    for second in 10..14 {
+        woke |= issues_wake_for(
+            &agy_steps(
+                &mut state,
+                &mut app,
+                auto,
+                vec![held_worker(&worker, Some(7))],
+                at + Duration::from_secs(second),
+            ),
+            "worker-1",
+        );
+    }
+    assert!(woke, "a held Worker with mail is woken");
+    assert!(state.agy_waits(&app, &worker));
+    assert_eq!(state.quiescence_of(&app, &worker), Idle);
+    assert_eq!(state.pane_word(&app, &worker), Some(Alive));
+    assert_eq!(state.agy_no_open_turn(&app, &worker), Some(false));
+
+    // Held and nothing unread: nothing to wake it for.
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &worker, "working", at);
+    for second in 0..4 {
+        let cmds = agy_steps(
+            &mut state,
+            &mut app,
+            auto,
+            vec![held_worker(&worker, None)],
+            at + Duration::from_secs(second),
+        );
+        assert!(!issues_wake_for(&cmds, "worker-1"), "{cmds:?}");
+    }
+}
+
+#[test]
+fn the_quiet_rule_ends_a_directors_hold_and_never_a_workers() {
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    let auto = RelayMode::Auto;
+    report_state(&mut state, &mut app, &director, "working", at);
+    report_state(&mut state, &mut app, &worker, "working", at);
+    let (mut director_ended, mut worker_ended) = (None, false);
+    for second in 0..=(BRIGADE_QUIET_SETTLE.as_secs() + 5) {
+        let cmds = agy_steps(
+            &mut state,
+            &mut app,
+            auto,
+            vec![
+                held_observation(&director, None),
+                held_worker(&worker, None),
+            ],
+            at + Duration::from_secs(second),
+        );
+        if end_holds(&cmds) == [1] && director_ended.is_none() {
+            director_ended = Some(second);
+        }
+        worker_ended |= !end_worker_holds(&cmds).is_empty();
+    }
+    let director_ended = director_ended.expect("the brigade is quiet: the Director's hold ends");
+    assert!(director_ended >= BRIGADE_QUIET_SETTLE.as_secs() - 1);
+    assert!(
+        !worker_ended,
+        "the Worker's hold is its own: only its turn, an Enter, the relay or the pane ends it"
+    );
+    assert_eq!(state.quiescence_of(&app, &worker), Idle);
+}
+
+#[test]
+fn a_held_agy_worker_does_not_keep_the_brigade_from_going_quiet() {
+    // The pane of a held Worker reports `working` the whole time, so its sample
+    // says NotIdle; the brigade still settles as it does around an idle Worker.
+    // A brigade is judged only in a tick that observed its Director.
+    let run = |held: bool| {
+        let (mut state, mut app, director, worker, at) = quiet_fixture();
+        report_state(&mut state, &mut app, &worker, "working", at);
+        let mut causes = Vec::new();
+        for second in 0..=(BRIGADE_QUIET_SETTLE.as_secs() + 3) {
+            let at = at + Duration::from_secs(second);
+            let relay = vec![
+                director_observation(&director, AgentKind::ClaudeCode, None),
+                if held && second > 0 {
+                    held_worker(&worker, None)
+                } else {
+                    worker_observation(&worker, None)
+                },
+            ];
+            let director_reads = if second == 0 { NotIdle } else { Idle };
+            causes.extend(bell_causes(&sample_with_relay(
+                &mut state,
+                &mut app,
+                &[(&director, director_reads), (&worker, NotIdle)],
+                relay,
+                at,
+            )));
+        }
+        (causes, director)
+    };
+    let (causes, director) = run(true);
+    assert_eq!(
+        causes,
+        vec![BellCause::QuietRecorded {
+            brigade: 1,
+            director
+        }]
+    );
+    let (causes, _) = run(false);
+    assert!(
+        causes.is_empty(),
+        "a Worker mid-turn is not quiet: {causes:?}"
+    );
+}
+
+#[test]
+fn an_agy_worker_under_the_notice_lets_the_held_directors_hook_end_without_a_second_ring() {
+    // The Worker's turn is over and nothing will start it, so the brigade is as
+    // quiet as around any idle member and the Director's `Stop` hook has nothing
+    // left to wait for. Only the ring is withheld: the notice told the operator.
+    for (what, mail, stop) in [
+        ("unread mail", Some(7), None),
+        ("an abnormal stop", None, Some("ERROR".to_string())),
+    ] {
+        let (mut state, mut app, director, worker, at) = quiet_fixture();
+        let observations = |worker_mail: Option<i64>, worker_stop: Option<String>| {
+            vec![
+                held_observation(&director, None),
+                RelayObservation {
+                    agy_stop_reason: worker_stop,
+                    ..worker_observation(&worker, worker_mail)
+                },
+            ]
+        };
+        // Both read idle first (the brigade has been seen idle), then work.
+        report_state(&mut state, &mut app, &director, "idle", at);
+        report_state(&mut state, &mut app, &worker, "idle", at);
+        agy_steps(
+            &mut state,
+            &mut app,
+            RelayMode::Auto,
+            observations(None, None),
+            at,
+        );
+        report_state(&mut state, &mut app, &director, "working", at + SECOND);
+        report_state(&mut state, &mut app, &worker, "working", at + SECOND);
+        agy_steps(
+            &mut state,
+            &mut app,
+            RelayMode::Auto,
+            observations(None, None),
+            at + SECOND,
+        );
+        assert!(state.agy_waits(&app, &director), "{what}: the hook is held");
+        // The Worker's turn ends on the unread mail, or on an abnormal stop.
+        report_state(&mut state, &mut app, &worker, "idle", at + 2 * SECOND);
+        let mut ended = false;
+        let mut quiet_rings = Vec::new();
+        for second in 2..=(BRIGADE_QUIET_SETTLE.as_secs() + 6) {
+            let cmds = agy_steps(
+                &mut state,
+                &mut app,
+                RelayMode::Auto,
+                observations(mail, stop.clone()),
+                at + Duration::from_secs(second),
+            );
+            if second == 2 {
+                assert!(
+                    state.agy_notice(&app, &worker).is_some(),
+                    "{what}: the Worker stands under the notice"
+                );
+            }
+            ended |= end_holds(&cmds) == [1];
+            quiet_rings.extend(bell_causes(&cmds).into_iter().filter(|cause| {
+                matches!(
+                    cause,
+                    BellCause::QuietRecorded { .. } | BellCause::QuietFocused { .. }
+                )
+            }));
+        }
+        assert!(ended, "{what}: the Director's hold ends on the settle");
+        assert!(
+            quiet_rings.is_empty(),
+            "{what}: no second ring: {quiet_rings:?}"
+        );
+    }
+}
+
+/// The Worker's tile in focus, as it is when the operator types into it.
+fn focus_worker(state: &mut EmporiumState, worker: &SessionKey) {
+    if let Stage::Brigade { focused, .. } = &mut state.stage {
+        *focused = 1;
+    }
+    state.focus = Focus::Pane;
+    assert_eq!(state.stage.focused_key(), Some(worker));
+}
+
+#[test]
+fn a_plain_enter_into_a_held_worker_ends_its_hold_by_generation_and_no_other_key_does() {
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &worker, "working", at);
+    focus_worker(&mut state, &worker);
+
+    // Not held yet: Enter is only a key.
+    let cmds = press(&mut state, &mut app, KeyCode::Enter, at);
+    assert!(end_worker_holds(&cmds).is_empty(), "{cmds:?}");
+
+    agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![held_worker(&worker, None)],
+        at + SECOND,
+    );
+    assert!(state.agy_waits(&app, &worker));
+    for (code, mods, what) in [
+        (KeyCode::Char('a'), Modifiers::NONE, "a letter"),
+        (KeyCode::Enter, Modifiers::SHIFT, "Shift+Enter, a new line"),
+    ] {
+        let cmds = press_with(&mut state, &mut app, code, mods, at + SECOND);
+        assert!(end_worker_holds(&cmds).is_empty(), "{what}: {cmds:?}");
+    }
+    let sent = press(&mut state, &mut app, KeyCode::Enter, at + SECOND);
+    assert_eq!(
+        end_worker_holds(&sent),
+        [(1, "worker-1".to_string(), HOLD)],
+        "{sent:?}"
+    );
+    assert!(
+        end_holds(&sent).is_empty(),
+        "never the Director's write: {sent:?}"
+    );
+    assert!(
+        matches!(sent[0], Cmd::WritePty { .. }),
+        "the key still reaches the pane first: {sent:?}"
+    );
+}
+
+#[test]
+fn a_workers_hold_ends_with_a_manual_relay_a_closing_brigade_a_pane_that_stops_working_or_a_pane_that_ends()
+ {
+    let held = |state: &mut EmporiumState, app: &mut App, worker: &SessionKey, at, mode| {
+        agy_steps(state, app, mode, vec![held_worker(worker, None)], at)
+    };
+    let expect = |cmds: &[Cmd], why: &str| {
+        assert_eq!(
+            end_worker_holds(cmds),
+            [(1, "worker-1".to_string(), HOLD)],
+            "{why}: {cmds:?}"
+        );
+        assert!(end_holds(cmds).is_empty(), "{why}: {cmds:?}");
+    };
+
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &worker, "working", at);
+    let cmds = held(&mut state, &mut app, &worker, at, RelayMode::Auto);
+    assert!(end_worker_holds(&cmds).is_empty(), "{cmds:?}");
+    let cmds = held(
+        &mut state,
+        &mut app,
+        &worker,
+        at + SECOND,
+        RelayMode::Manual,
+    );
+    expect(&cmds, "a manual relay");
+    state.closing.insert(1, at.into());
+    let cmds = held(
+        &mut state,
+        &mut app,
+        &worker,
+        at + 2 * SECOND,
+        RelayMode::Auto,
+    );
+    expect(&cmds, "a closing brigade");
+
+    // An Esc: the pane stops reporting working while the hold is still armed.
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &worker, "working", at);
+    held(&mut state, &mut app, &worker, at, RelayMode::Auto);
+    report_state(&mut state, &mut app, &worker, "idle", at + SECOND);
+    let cmds = held(&mut state, &mut app, &worker, at + SECOND, RelayMode::Auto);
+    expect(&cmds, "the pane no longer reports working");
+
+    // The pane ends with the hook held: the waiter goes with it or is left behind.
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &worker, "working", at);
+    held(&mut state, &mut app, &worker, at, RelayMode::Auto);
+    let cmds = send(
+        &mut state,
+        &mut app,
+        Event::PtyExited {
+            key: worker.clone(),
+            reason: Some(PtyExitReason::Code(0)),
+        },
+        at + SECOND,
+    );
+    expect(&cmds, "the pane ending");
+    assert_eq!(
+        told_turns(&cmds),
+        [("worker-1".to_string(), None)],
+        "what the pane said of its turn is taken back with it: {cmds:?}"
+    );
+}
+
+#[test]
+fn an_agy_worker_with_no_open_turn_stands_under_the_notice_and_says_so_to_the_store() {
+    use crate::model::Activity::{Alive, Busy, Waiting};
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+
+    // Resumed and not typed into: idle, and no turn. Nothing is unread, so it is
+    // not waiting on the operator, but the store is told.
+    report_state(&mut state, &mut app, &worker, "idle", at);
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![worker_observation(&worker, None)],
+        at + SECOND,
+    );
+    assert_eq!(told_turns(&cmds), [("worker-1".to_string(), Some(false))]);
+    assert_eq!(state.agy_no_open_turn(&app, &worker), Some(true));
+    assert_eq!(state.pane_word(&app, &worker), Some(Alive));
+    // Said once, not every tick.
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![worker_observation(&worker, None)],
+        at + 2 * SECOND,
+    );
+    assert_eq!(told_turns(&cmds), Vec::new());
+
+    // Mail arrives for a Worker nothing can start: the operator is told, once.
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![worker_observation(&worker, Some(7))],
+        at + 3 * SECOND,
+    );
+    assert_eq!(bell_causes(&cmds), waits_on_director(&worker), "{cmds:?}");
+    assert_eq!(state.pane_word(&app, &worker), Some(Waiting));
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![worker_observation(&worker, Some(7))],
+        at + 6 * SECOND,
+    );
+    assert!(!rang(&cmds), "{cmds:?}");
+
+    // The operator types a line: a turn is open again, and the store hears it.
+    let cmds = report_state(&mut state, &mut app, &worker, "working", at + 7 * SECOND);
+    assert!(told_turns(&cmds).is_empty(), "the tick says it: {cmds:?}");
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![worker_observation(&worker, None)],
+        at + 8 * SECOND,
+    );
+    assert_eq!(told_turns(&cmds), [("worker-1".to_string(), Some(true))]);
+    assert_eq!(state.pane_word(&app, &worker), Some(Busy));
+    assert_eq!(state.agy_no_open_turn(&app, &worker), Some(false));
+}
+
+#[test]
+fn only_a_hosted_agy_workers_pane_can_have_no_open_turn() {
+    let (mut state, mut app, director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &worker, "idle", at);
+    report_state(&mut state, &mut app, &director, "idle", at);
+    // No observation says either is agy: no claim.
+    assert_eq!(state.agy_no_open_turn(&app, &worker), None);
+    // A Director, even an agy one, is not a Worker: its behaviour is the notice's.
+    agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![director_observation(&director, AgentKind::Agy, None)],
+        at + SECOND,
+    );
+    assert_eq!(state.agy_no_open_turn(&app, &director), None);
+    // A Claude Worker with a report that says idle (the flag is nothing to it).
+    agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![RelayObservation {
+            agent: Some(AgentKind::ClaudeCode),
+            ..worker_observation(&worker, Some(7))
+        }],
+        at + 2 * SECOND,
+    );
+    assert_eq!(state.agy_no_open_turn(&app, &worker), None);
+}
+
+#[test]
+fn an_abnormal_stop_is_a_notice_of_its_own_and_goes_with_the_next_turn() {
+    use crate::model::Activity::{Alive, Busy, Waiting};
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    let manual = RelayMode::Manual;
+    let stopped = || RelayObservation {
+        agy_stop_reason: Some("ERROR".to_string()),
+        ..worker_observation(&worker, None)
+    };
+    report_state(&mut state, &mut app, &worker, "working", at);
+    agy_steps(&mut state, &mut app, manual, vec![stopped()], at);
+    assert_eq!(
+        state.pane_word(&app, &worker),
+        Some(Busy),
+        "a turn that is running has not ended abnormally"
+    );
+
+    report_state(&mut state, &mut app, &worker, "idle", at + SECOND);
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![stopped()],
+        at + 2 * SECOND,
+    );
+    assert_eq!(state.pane_word(&app, &worker), Some(Waiting));
+    assert_eq!(bell_causes(&cmds), waits_on_director(&worker), "{cmds:?}");
+    // The same end, tick after tick: marked, silent.
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![stopped()],
+        at + 5 * SECOND,
+    );
+    assert!(!rang(&cmds), "{cmds:?}");
+    assert_eq!(state.pane_word(&app, &worker), Some(Waiting));
+
+    // The next turn starts and ends normally: the store has cleared the word, so
+    // the tick reads none, and nothing stands.
+    report_state(&mut state, &mut app, &worker, "working", at + 6 * SECOND);
+    agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![worker_observation(&worker, None)],
+        at + 7 * SECOND,
+    );
+    report_state(&mut state, &mut app, &worker, "idle", at + 8 * SECOND);
+    agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![worker_observation(&worker, None)],
+        at + 9 * SECOND,
+    );
+    assert_eq!(state.pane_word(&app, &worker), Some(Alive));
+
+    // Another abnormal end rings again: a new one.
+    report_state(&mut state, &mut app, &worker, "working", at + 10 * SECOND);
+    agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![worker_observation(&worker, None)],
+        at + 11 * SECOND,
+    );
+    report_state(&mut state, &mut app, &worker, "error", at + 12 * SECOND);
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        manual,
+        vec![stopped()],
+        at + 13 * SECOND,
+    );
+    assert_eq!(bell_causes(&cmds), waits_on_director(&worker), "{cmds:?}");
+}
+
+#[test]
+fn a_brigade_that_is_closing_has_no_agy_notice_of_either_kind() {
+    let (mut state, mut app, _director, worker, at) = quiet_fixture();
+    report_state(&mut state, &mut app, &worker, "idle", at);
+    state.closing.insert(1, at.into());
+    agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![RelayObservation {
+            agy_stop_reason: Some("ERROR".to_string()),
+            ..worker_observation(&worker, Some(7))
+        }],
+        at + SECOND,
+    );
+    assert_eq!(state.agy_notice(&app, &worker), None);
+}
+
+#[test]
+fn a_hold_read_on_a_pane_that_is_not_agy_is_ignored() {
+    // Nothing but an agy pane holds a hook for mail: a Claude or Codex Worker
+    // observed with a hold (a store row left over, a wrong read) is a working
+    // Worker, and nothing is ever ended for it.
+    for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+        let (mut state, mut app, _director, worker, at) = quiet_fixture();
+        report_state(&mut state, &mut app, &worker, "working", at);
+        let held = RelayObservation {
+            agent: Some(agent),
+            ..held_worker(&worker, None)
+        };
+        for second in 0..(BRIGADE_QUIET_SETTLE.as_secs() + 3) {
+            let cmds = agy_steps(
+                &mut state,
+                &mut app,
+                RelayMode::Manual,
+                vec![held.clone()],
+                at + Duration::from_secs(second),
+            );
+            assert!(end_worker_holds(&cmds).is_empty(), "{agent:?}: {cmds:?}");
+            assert!(told_turns(&cmds).is_empty(), "{agent:?}: {cmds:?}");
+        }
+        assert!(!state.agy_waits(&app, &worker), "{agent:?}");
+        assert_eq!(state.agy_no_open_turn(&app, &worker), None, "{agent:?}");
+    }
 }

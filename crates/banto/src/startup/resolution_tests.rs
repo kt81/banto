@@ -1295,7 +1295,7 @@ fn the_refusal_for_a_value_a_key_does_not_take_has_this_shape() {
         refusal_for("agents = \"codex\"\n[brigade]\nworker_agent = \"claud\"\n"),
         "banto: config file <FILE> could not be used:\n\
          TOML parse error at line 3, column 16\n  |\n3 | worker_agent = \"claud\"\n  |                ^^^^^^^\n\
-         `worker_agent` does not take \"claud\"; it takes \"inherit\", \"claude\", \"codex\" or \"select\"\n\
+         `worker_agent` does not take \"claud\"; it takes \"inherit\", \"claude\", \"codex\", \"agy\" or \"select\"\n\
          banto did not start. Fix the file and run banto again."
     );
 }

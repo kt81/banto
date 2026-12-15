@@ -745,15 +745,15 @@ mod tests {
             dir.hooks_json = Some(shell.hooks_json().into());
             dir.hook_script = Some(shell.hook_script().into());
             assert_eq!(classify_plugin(shell, &dir), PluginState::Current);
-            for version in ["0.9.9", "1", "1.0", "1.0.0-alpha", "01.0.0", "bad"] {
-                dir.plugin_json = Some(PLUGIN_JSON.replace("1.0.0", version));
+            for version in ["0.9.9", "1.0.0", "1", "1.0", "1.0.0-alpha", "01.0.0", "bad"] {
+                dir.plugin_json = Some(PLUGIN_JSON.replace("1.1.0", version));
                 assert_eq!(
                     classify_plugin(shell, &dir),
                     PluginState::Stale,
                     "{version}"
                 );
             }
-            dir.plugin_json = Some(PLUGIN_JSON.replace("1.0.0", "1.1.0"));
+            dir.plugin_json = Some(PLUGIN_JSON.replace("1.1.0", "1.2.0"));
             dir.hooks_json = Some("new hooks".into());
             dir.hook_script = Some("new script".into());
             assert_eq!(classify_plugin(shell, &dir), PluginState::Newer);
@@ -783,7 +783,7 @@ mod tests {
                 assert_eq!(plan_install(&no_agy), Err(Refusal::AgyNotFound));
             }
             let mut incompatible = dir.clone();
-            incompatible.plugin_json = Some(PLUGIN_JSON.replace("1.0.0", "2.0.0"));
+            incompatible.plugin_json = Some(PLUGIN_JSON.replace("1.1.0", "2.0.0"));
             assert_eq!(
                 classify_plugin(shell, &incompatible),
                 PluginState::NewerMajor

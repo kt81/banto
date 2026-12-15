@@ -40,9 +40,9 @@ use crate::key_encode::{
     wrap_bracketed_paste,
 };
 use crate::member_name;
-use crate::model::{Activity, newest_worker_product};
+use crate::model::{Activity, newest_worker_product_here};
 use crate::model::{
-    AgentKind, BANTO_SENDER, BrigadeId, BrigadeRole, DIRECTOR_TOKEN, GOINKYO_TOKEN,
+    AgentKind, AgyHoldRef, BANTO_SENDER, BrigadeId, BrigadeRole, DIRECTOR_TOKEN, GOINKYO_TOKEN,
     InterruptOutcome, InterruptWhy, MemberGlance, MemberToken, MessageGlance, PLANNER_TOKEN,
     ProductUnreadable, PtyExitReason, Quiescence, SessionRow, SessionToOpen, StoredLayout,
     UnseenBatch,
@@ -261,6 +261,19 @@ impl Stage {
 /// eligible for a nudge.
 const RELAY_IDLE_STREAK_REQUIRED: u32 = 2;
 /// Minimum gap between nudges to the same member.
+/// The id an agy member's notice stands on when it stands on no mail but on the
+/// abnormal end of its last turn ([`EmporiumState::agy_notice`]): what the ring
+/// remembers it by. Message ids start at 1, so it names no bundle.
+const STOP_NOTICE: i64 = -1;
+
+/// `worker-` and a number: a Worker's token, as opposed to the Director's, the
+/// Planner's and the Goinkyo's.
+fn is_worker_token(token: &str) -> bool {
+    token
+        .strip_prefix("worker-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 const RELAY_NUDGE_COOLDOWN: Duration = Duration::from_secs(60);
 /// Give up nudging a member after this many attempts on one unseen batch. A batch is
 /// literal: what is waiting for the member past its read cursor. It is the same
@@ -813,14 +826,27 @@ pub struct RelayObservation {
     /// that records itself in the row, so only its absence means anything.
     #[serde(default)]
     pub briefed_since_launch: Option<bool>,
-    /// An agy Director whose `Stop` hook is held open waiting for mail: the store
-    /// has a waiter generation armed as a hold and no newer one
-    /// (`Store::hold_armed`). `false` for every other member and when the shell did
-    /// not read it. Whether that means the member can be woken is the core's
-    /// ([`EmporiumState::agy_director_waits`]): the pane's own report has to say it
-    /// is working too.
+    /// An agy member whose hook (a Director's `Stop`, a Worker's `Stop` or
+    /// `PostInvocation`) is held open waiting for mail: the store has a waiter
+    /// generation armed as a hold and no newer one (`Store::hold_armed`,
+    /// `Store::agy_worker_view`). `false` for every other member and when the shell
+    /// did not read it. Whether that means the member can be woken is the core's
+    /// ([`EmporiumState::agy_waits`]): the pane's own report has to say it is
+    /// working too.
     #[serde(default)]
     pub waiter_armed: bool,
+    /// The hold of an agy Worker's launch that `waiter_armed` stands for, as the
+    /// store names it; `None` for a Director (its hold is ended by member, not by
+    /// generation) and for every member with no hold. What a release of a Worker's
+    /// hold is fenced by ([`StoreIntent::EndAgyWorkerHold`]).
+    #[serde(default)]
+    pub worker_hold: Option<AgyHoldRef>,
+    /// The abnormal `terminationReason` an agy Worker's last `Stop` recorded, as the
+    /// store keeps it (the agent's own word for it, which the hook stores only
+    /// when it is not the ordinary "no tool call"). `None` for a normal stop, a
+    /// new turn and every other member.
+    #[serde(default)]
+    pub agy_stop_reason: Option<String>,
 }
 
 /// What a Claude member's live file said this tick, classified as the session
@@ -1283,6 +1309,26 @@ struct FirstTurnWatch {
     told: bool,
 }
 
+/// How an agy Worker was created, kept so that it can be created once more.
+/// `launched_at_ms` is the shell's stamp ([`Event::AgyLaunchStamped`]): until it
+/// arrives, or when the shell had none, the pane's exit has nothing to ask the
+/// store about.
+struct AgyCreation {
+    cwd: PathBuf,
+    model: String,
+    effort: String,
+    launched_at_ms: Option<i64>,
+}
+
+/// A store read in flight for an unidentified agy Worker whose process is gone:
+/// what the answer is matched against, and what a fresh creation is made with.
+struct AgyUnboundCheck {
+    brigade_id: BrigadeId,
+    token: MemberToken,
+    launched_at_ms: i64,
+    creation: AgyCreation,
+}
+
 /// Why an in-flight `Cmd::OpenEmbedded` was requested, so `Spawned`/
 /// `SpawnFailed` know what to do with the result.
 enum PendingOpen {
@@ -1591,6 +1637,7 @@ impl PendingKeys {
 }
 
 pub struct EmporiumState {
+    agy_worker_supported: bool,
     pub screens: HashMap<SessionKey, crate::screen::Screen>,
     /// The product actually launched, available before session discovery.
     launch_agents: HashMap<SessionKey, AgentKind>,
@@ -1881,6 +1928,24 @@ pub struct EmporiumState {
     /// without this mark the tick would try again every second. A Worker's token
     /// is never reused in its brigade, so the pair names one launch for good.
     launched_workers: HashSet<(BrigadeId, MemberToken)>,
+    /// What a new agy Worker was created with, by its placeholder key, so that the
+    /// creation can be made again, and with the launch time the shell stamped on it.
+    /// Dropped with the pane's other state ([`Self::unstage`]) and when the pane is
+    /// identified, since a Worker with a conversation is resumed and never created.
+    agy_creations: HashMap<SessionKey, AgyCreation>,
+    /// The store reads asked for unidentified agy Workers whose process is gone,
+    /// until they are answered. Counted as an open in flight
+    /// ([`member_open_or_opening`]): between the question and the answer the
+    /// Worker has no pane, and nothing may create one.
+    agy_unbound_checks: HashMap<SessionKey, AgyUnboundCheck>,
+    /// Panes banto hung up on purpose to restart a Worker whose first turn never
+    /// bound a conversation ([`agy_first_turn_timeout`]). At their exit, which
+    /// [`kill_pane`] records as asked for, they are still looked into instead of
+    /// being read as banto ending the member.
+    agy_restart_hangups: HashSet<SessionKey>,
+    /// The agy Workers that have had their one fresh creation after a launch that
+    /// bound nothing. A second failure gives up, whatever the cooldown says.
+    agy_creation_retried: HashSet<(BrigadeId, MemberToken)>,
     /// Worker rows with no product that no launch was attempted for, because the
     /// brigade has no Worker to take one from ([`no_worker_product`]). The tick
     /// finds such a row again at every reading, so this is what keeps the
@@ -2137,20 +2202,34 @@ pub struct EmporiumState {
     /// `None` seeds the first refresh silently; thereafter this is the prior
     /// visible-mark set used to detect attention edges.
     previous_ring_set: Option<HashSet<SessionKey>>,
-    /// For each hosted Director pane, the newest message id of the mail addressed
-    /// to it that the latest tick observed unread: only what that tick saw, replaced
-    /// whole every tick, so a tick that observed nothing leaves none
-    /// ([`Self::agy_director_notice`]).
-    director_mail: HashMap<SessionKey, i64>,
-    /// The hosted Director panes whose latest observation found an armed hold on
-    /// their `Stop` hook, replaced whole every tick like [`Self::director_mail`].
-    /// What the pane's own report is read against ([`Self::agy_director_waits`]).
-    director_hold: HashSet<SessionKey>,
-    /// The unread bundle (its newest message id) each agy Director's notice has
-    /// already gone into the ring set for. What lets a Director whose turns keep
-    /// ending on the same unread mail ring once, not once per turn. Memory only,
+    /// For each hosted agy pane of a Director or a Worker, the newest message id of
+    /// the mail addressed to it that the latest tick observed unread: only what that
+    /// tick saw, replaced whole every tick, so a tick that observed nothing leaves
+    /// none ([`Self::agy_notice`]).
+    agy_mail: HashMap<SessionKey, i64>,
+    /// The hosted agy panes whose latest observation found an armed hold on their
+    /// hook, replaced whole every tick like [`Self::agy_mail`]. What the pane's own
+    /// report is read against ([`Self::agy_waits`]).
+    agy_hold: HashSet<SessionKey>,
+    /// Which hold of an agy Worker `agy_hold` stands for, by launch and
+    /// generation, as the latest tick read it: what ends it without ending a
+    /// newer one ([`StoreIntent::EndAgyWorkerHold`]). A Director's hold has no
+    /// such name and is not here.
+    agy_worker_hold: HashMap<SessionKey, AgyHoldRef>,
+    /// The abnormal stop the latest tick found recorded for each hosted agy Worker
+    /// (`terminationReason` other than the ordinary end of a turn), replaced whole
+    /// every tick. Part of [`Self::agy_notice`].
+    agy_stop: HashMap<SessionKey, String>,
+    /// What each hosted agy Worker's pane was last told to the store as having
+    /// about its turn ([`StoreIntent::SetAgyTurnOpen`]), so that only a change is
+    /// written. Memory only: a new process says it again at its first tick.
+    agy_turn_told: HashMap<SessionKey, bool>,
+    /// The unread bundle (its newest message id) each agy member's notice has
+    /// already gone into the ring set for, or [`STOP_NOTICE`] for an abnormal stop.
+    /// What lets a member whose turns keep ending on the same unread mail ring once,
+    /// not once per turn. Memory only,
     /// like the relay's own state; the pane's rekey carries it and its end ends it.
-    director_rung: HashMap<SessionKey, i64>,
+    agy_rung: HashMap<SessionKey, i64>,
     /// The panes the last ring-set computation left out because their notice had
     /// rung already: a change here is a change of the ring set that the list's
     /// generation does not see ([`refresh_waiting_display`]).
@@ -2313,6 +2392,7 @@ fn force_overdue_hangups(state: &mut EmporiumState, now: Instant) -> Vec<Cmd> {
 impl EmporiumState {
     pub fn new(prefix: PrefixKey) -> Self {
         Self {
+            agy_worker_supported: false,
             screens: HashMap::new(),
             launch_agents: HashMap::new(),
             agy_binders: HashMap::new(),
@@ -2374,6 +2454,10 @@ impl EmporiumState {
             removing_exited: HashSet::new(),
             worker_reads: HashMap::new(),
             launched_workers: HashSet::new(),
+            agy_creations: HashMap::new(),
+            agy_unbound_checks: HashMap::new(),
+            agy_restart_hangups: HashSet::new(),
+            agy_creation_retried: HashSet::new(),
             unopened_said: HashSet::new(),
             agy_install: None,
             agy_install_fresh: false,
@@ -2420,9 +2504,12 @@ impl EmporiumState {
             ring_list_waiting: HashSet::new(),
             ring_list_generation: 0,
             previous_ring_set: None,
-            director_mail: HashMap::new(),
-            director_hold: HashSet::new(),
-            director_rung: HashMap::new(),
+            agy_mail: HashMap::new(),
+            agy_hold: HashSet::new(),
+            agy_worker_hold: HashMap::new(),
+            agy_stop: HashMap::new(),
+            agy_turn_told: HashMap::new(),
+            agy_rung: HashMap::new(),
             ring_silent: HashSet::new(),
             last_attention_bell: None,
             expected_exits: HashMap::new(),
@@ -2482,6 +2569,9 @@ impl EmporiumState {
         }
         // Whatever the new key is, it is not waiting to be found.
         self.agy_binders.remove(old_key);
+        // A Worker with a conversation is resumed, never created again.
+        self.agy_creations.remove(old_key);
+        self.agy_restart_hangups.remove(old_key);
         match &mut self.stage {
             Stage::Solo(key) if key == old_key => *key = new_key.clone(),
             Stage::Brigade {
@@ -2548,16 +2638,25 @@ impl EmporiumState {
         {
             previous.insert(new_key.clone());
         }
-        if let Some(newest) = self.director_rung.remove(old_key) {
-            self.director_rung.insert(new_key.clone(), newest);
+        if let Some(newest) = self.agy_rung.remove(old_key) {
+            self.agy_rung.insert(new_key.clone(), newest);
         }
         // What the last tick saw of an agy Director goes with its key too: until the
         // next tick says it again, the pane would read as neither held nor owed mail.
-        if let Some(newest) = self.director_mail.remove(old_key) {
-            self.director_mail.insert(new_key.clone(), newest);
+        if let Some(newest) = self.agy_mail.remove(old_key) {
+            self.agy_mail.insert(new_key.clone(), newest);
         }
-        if self.director_hold.remove(old_key) {
-            self.director_hold.insert(new_key.clone());
+        if self.agy_hold.remove(old_key) {
+            self.agy_hold.insert(new_key.clone());
+        }
+        if let Some(hold) = self.agy_worker_hold.remove(old_key) {
+            self.agy_worker_hold.insert(new_key.clone(), hold);
+        }
+        if let Some(reason) = self.agy_stop.remove(old_key) {
+            self.agy_stop.insert(new_key.clone(), reason);
+        }
+        if let Some(told) = self.agy_turn_told.remove(old_key) {
+            self.agy_turn_told.insert(new_key.clone(), told);
         }
         if let Some(record) = self.expected_exits.remove(old_key) {
             self.expected_exits.insert(new_key.clone(), record);
@@ -2633,6 +2732,9 @@ impl EmporiumState {
         self.unbriefed_told.remove(key);
         self.latched_attention_panes.remove(key);
         self.first_turn_watch.remove(key);
+        self.agy_creations.remove(key);
+        self.agy_unbound_checks.remove(key);
+        self.agy_restart_hangups.remove(key);
         self.settle_focus();
     }
 
@@ -3699,23 +3801,21 @@ impl EmporiumState {
     /// live file. agy is in because its report is the only thing banto reads of
     /// the pane's state.
     ///
-    /// The ONE place an agy Director whose `Stop` hook is held open for mail reads
-    /// `idle` and not `working` ([`Self::agy_director_waits`]): agy reports
+    /// The ONE place an agy member (a Director or a Worker) whose hook is held open
+    /// for mail reads `idle` and not `working` ([`Self::agy_waits`]): agy reports
     /// `working` the whole time the hook is held, and every surface that reads a
     /// pane's state (the list rows' overlay, the tile's word, the quit question, the
     /// quiet bell, the relay) comes through here, so they agree. What the pane itself
     /// said is [`Self::placed_report`].
     fn pane_report(&self, app: &App, key: &SessionKey) -> Option<ReportedState> {
         match self.placed_report(app, key)? {
-            ReportedState::Working if self.agy_director_waits(app, key) => {
-                Some(ReportedState::Idle)
-            }
+            ReportedState::Working if self.agy_waits(app, key) => Some(ReportedState::Idle),
             report => Some(report),
         }
     }
 
     /// What the pane said of itself, for a pane known to be a Codex or agy one;
-    /// [`Self::pane_report`] without the held Director's reading.
+    /// [`Self::pane_report`] without the held member's reading.
     ///
     /// An agy pane inside [`PROCESS_START_GRACE`] has said nothing as far as this
     /// goes when its report is `blocked kind=auth`: agy 1.5.28 on macOS sends that
@@ -3741,9 +3841,10 @@ impl EmporiumState {
     }
 
     /// The activity a hosted Codex or agy pane's own report gives it: blocked is
-    /// Waiting, working is Busy (a held agy Director reads idle, [`Self::pane_report`]),
-    /// and an agy Director that has finished a turn with
-    /// mail unread is Waiting too ([`Self::agy_director_notice`]); anything else
+    /// Waiting, working is Busy (a held agy member reads idle, [`Self::pane_report`]),
+    /// and an agy member that has finished a turn with
+    /// mail unread, or a Worker whose turn ended abnormally, is Waiting too
+    /// ([`Self::agy_notice`]); anything else
     /// (idle, done, error, nothing reported, not known to be either) is `None` and
     /// leaves the row's activity, if any, to say. The one decision behind every
     /// surface that shows a pane's activity:
@@ -3758,38 +3859,36 @@ impl EmporiumState {
         match self.pane_report(app, key)? {
             report if report.is_blocked() => Some(Activity::Waiting),
             ReportedState::Working => Some(Activity::Busy),
-            _ if self.agy_director_notice(app, key).is_some() => Some(Activity::Waiting),
+            _ if self.agy_notice(app, key).is_some() => Some(Activity::Waiting),
             _ => None,
         }
     }
 
-    /// The unread bundle (the newest message id) an agy Director's pane is holding
-    /// the operator up for, when it is: the pane's own report says its turn has
-    /// ended (`idle` or `done`) and the latest tick saw mail addressed to it
-    /// unread. The relay wakes an agy Director only while its `Stop` hook waits
-    /// ([`Self::agy_director_waits`]), and a turn that ended is not that: after the
-    /// wait ended (its own limit, an Esc, the cap of ten continuations, a release)
-    /// nothing but the operator's next line makes it read, and the notice is how
-    /// they learn it should.
+    /// What an agy member's pane is holding the operator up for, when it is: the
+    /// unread bundle (the newest message id) when the pane's own report says its
+    /// turn has ended (`idle` or `done`) and the latest tick saw mail addressed to
+    /// it unread, or [`STOP_NOTICE`] for a Worker whose last turn ended abnormally
+    /// ([`Self::agy_stop`]) and which has no turn open. The relay wakes an agy
+    /// member only while its hook waits ([`Self::agy_waits`]), and a turn that ended
+    /// is not that: after the wait ended (its own limit, an Esc, the cap of ten
+    /// continuations, a release) nothing but the operator's next line makes it
+    /// read, and the notice is how they learn it should.
     ///
     /// The ONE place that is decided: the tile word, the marks and count, the
     /// bell ([`refresh_waiting_display`], which also keeps a bundle that has rung
-    /// out of the ring set: shown, counted and marked still, so a Director whose
+    /// out of the ring set: shown, counted and marked still, so a member whose
     /// turns keep ending on the same unread mail rings once and newer mail rings
     /// again) and the quiet-brigade bell ([`update_brigade_quiet`], and
-    /// [`EmporiumState::mail_pending`], which leaves an agy Director to it) all ask
+    /// [`EmporiumState::mail_pending`], which leaves an agy member to it) all ask
     /// it, and the first turn that starts ends it (the report is `working`: the
     /// turn may read the mail, or end without reading it, and then the notice
-    /// stands again). A Claude or Codex Director, and a Worker, never has one: the
-    /// product is what rules them out here, not the relay's mode, which may be manual
-    /// or off.
+    /// stands again). A Claude or Codex member never has one: the product is what
+    /// rules them out here, not the relay's mode, which may be manual or off.
     ///
     /// A Brigade that is being closed has none: its panes are ending on purpose, and
     /// a bundle arriving in the middle of it is no news.
-    fn agy_director_notice(&self, app: &App, key: &SessionKey) -> Option<i64> {
-        let newest = *self.director_mail.get(key)?;
-        if self.member_tokens.get(key).map(String::as_str) != Some(DIRECTOR_TOKEN)
-            || self.pane_agent(app, key) != Some(AgentKind::Agy)
+    fn agy_notice(&self, app: &App, key: &SessionKey) -> Option<i64> {
+        if self.pane_agent(app, key) != Some(AgentKind::Agy)
             || self
                 .member_brigades
                 .get(key)
@@ -3797,28 +3896,64 @@ impl EmporiumState {
         {
             return None;
         }
-        // What the pane itself said: a Director held open for mail reads idle from
+        // What the pane itself said: a member held open for mail reads idle from
         // `pane_report`, and is exactly the one the relay is about to wake.
-        matches!(
-            self.placed_report(app, key)?,
-            ReportedState::Idle | ReportedState::Done
-        )
-        .then_some(newest)
+        let report = self.placed_report(app, key)?;
+        if matches!(report, ReportedState::Idle | ReportedState::Done)
+            && let Some(&newest) = self.agy_mail.get(key)
+        {
+            return Some(newest);
+        }
+        // An abnormal end says nothing about mail; the turn is over and the word the
+        // agent gave for it is what the operator needs. An error report is a turn
+        // that is over too, for this one.
+        (self.agy_stop.contains_key(key)
+            && matches!(
+                report,
+                ReportedState::Idle | ReportedState::Done | ReportedState::Error
+            ))
+        .then_some(STOP_NOTICE)
     }
 
-    /// Whether `key` is an agy Director whose `Stop` hook is held open for mail
-    /// and whose pane says it is working: the one reading under which the relay may
-    /// wake an agy pane and its tile says `idle`. Both halves are needed. The pane
-    /// reports `working` the whole time the hook is held (agy shows "Generating…"
-    /// until the hook answers), so that alone says nothing; an armed hold with a
-    /// pane that reports anything else is a hold nobody is waiting on any more
-    /// ([`release_stale_holds`]). Read off what the pane itself said
-    /// ([`Self::placed_report`]), and turned into `idle` by [`Self::pane_report`].
-    pub fn agy_director_waits(&self, app: &App, key: &SessionKey) -> bool {
-        self.director_hold.contains(key)
-            && self.member_tokens.get(key).map(String::as_str) == Some(DIRECTOR_TOKEN)
+    /// Whether `key` is an agy member (a Director or a Worker) whose hook is held
+    /// open for mail and whose pane says it is working: the one reading under which
+    /// the relay may wake an agy pane and its tile says `idle`. Both halves are
+    /// needed. The pane reports `working` the whole time the hook is held (agy
+    /// shows "Generating…" until the hook answers), so that alone says nothing; an
+    /// armed hold with a pane that reports anything else is a hold nobody is
+    /// waiting on any more ([`release_stale_holds`]). Read off what the pane itself
+    /// said ([`Self::placed_report`]), and turned into `idle` by
+    /// [`Self::pane_report`].
+    pub fn agy_waits(&self, app: &App, key: &SessionKey) -> bool {
+        self.agy_hold.contains(key)
             && self.pane_agent(app, key) == Some(AgentKind::Agy)
             && self.placed_report(app, key) == Some(ReportedState::Working)
+    }
+
+    /// Whether an agy Worker's pane has no turn open: it has reported that its turn
+    /// is over (`idle`, `done` or `error`) and no hook is held for mail. Nothing
+    /// from outside the pane starts it: a message queued for it waits until the
+    /// operator types a line there, and `interrupt_worker` has nothing to
+    /// interrupt. The state of a Worker that was resumed and not yet typed into,
+    /// after an Esc, after an empty Enter, and after a limit or a deadline.
+    /// `None` when that is not known: not an agy Worker, or its pane has said
+    /// nothing yet. A pane blocked on a question or a permission has a turn open.
+    pub fn agy_no_open_turn(&self, app: &App, key: &SessionKey) -> Option<bool> {
+        if !self
+            .member_tokens
+            .get(key)
+            .is_some_and(|token| is_worker_token(token))
+            || self.pane_agent(app, key) != Some(AgentKind::Agy)
+        {
+            return None;
+        }
+        if self.agy_waits(app, key) {
+            return Some(false);
+        }
+        Some(matches!(
+            self.placed_report(app, key)?,
+            ReportedState::Idle | ReportedState::Done | ReportedState::Error
+        ))
     }
 
     /// The activity every surface shows for `key`'s pane, `None` when nothing is
@@ -4121,11 +4256,11 @@ impl EmporiumState {
     /// can cover. A member this tick did not observe has no mail as far as the
     /// bell knows.
     ///
-    /// An agy Director counts only while its Stop hook is held open
-    /// ([`Self::agy_director_waits`]), the one time the relay will deliver to it.
+    /// An agy member counts only while its hook is held open
+    /// ([`Self::agy_waits`]), the one time the relay will deliver to it.
     /// Otherwise nothing is about to, the relay skips it so its attempts never rise,
     /// and the answer above would be true for as long as it has unread mail, in
-    /// automatic relay and not in manual: what says so is [`Self::agy_director_notice`],
+    /// automatic relay and not in manual: what says so is [`Self::agy_notice`],
     /// in one place and for every mode.
     fn mail_pending(
         &self,
@@ -4134,7 +4269,7 @@ impl EmporiumState {
         relay_auto: bool,
         observed: &TickObservations,
     ) -> bool {
-        if self.pane_agent(app, key) == Some(AgentKind::Agy) && !self.agy_director_waits(app, key) {
+        if self.pane_agent(app, key) == Some(AgentKind::Agy) && !self.agy_waits(app, key) {
             return false;
         }
         relay_auto
@@ -4222,6 +4357,11 @@ impl EmporiumState {
     }
 
     /// Whether every host bell also writes a desktop notification (OSC 777).
+    /// Set the shell's agy Worker availability fact.
+    pub fn set_agy_worker_supported(&mut self, supported: bool) {
+        self.agy_worker_supported = supported;
+    }
+
     pub fn set_host_notify(&mut self, on: bool) {
         self.host_notify = on;
     }
@@ -4895,13 +5035,32 @@ pub enum StoreIntent {
         brigade_id: BrigadeId,
         token: MemberToken,
     },
-    /// Ends the hold of an agy Director's `Stop` hook, if one is armed
+    /// Ends the hold of an agy Director's hook, if one is armed
     /// (`Store::end_hold`): the waiter sees its generation superseded and answers
     /// `{}`. Nobody waits on it and one that finds nothing to end is not a failure,
     /// so several rules may ask for the same release.
     EndHold {
         brigade_id: BrigadeId,
         token: MemberToken,
+    },
+    /// Ends the hold of an agy Worker's hook (`Store::end_agy_worker_hold`), the one
+    /// that was seen (`hold`), and marks it so the `Stop` that follows the end does
+    /// not catch the Worker again: an Enter's own turn, or the operator's Esc, must
+    /// not be answered by a new wait. Fenced by launch and generation, so a hold a
+    /// newer turn armed is left alone, and one that finds nothing to end is not a
+    /// failure, as for [`Self::EndHold`].
+    EndAgyWorkerHold {
+        brigade_id: BrigadeId,
+        token: MemberToken,
+        hold: AgyHoldRef,
+    },
+    /// Says whether an agy Worker's pane has a turn open
+    /// (`Store::set_agy_turn_open`), for the processes that cannot see the pane:
+    /// `brigade_status` and `send_to_peer`. `None` takes the word back.
+    SetAgyTurnOpen {
+        brigade_id: BrigadeId,
+        token: MemberToken,
+        open: Option<bool>,
     },
     SetPin {
         id: String,
@@ -5237,6 +5396,22 @@ pub enum Cmd {
     /// an earlier one: the operator may have run `banto agy install` in another
     /// terminal since, and the next attempt has to see it.
     ReadAgyInstall,
+    /// Read trust before writing a new agy Worker row.
+    ReadAgyWorkspaceTrust {
+        intent: Box<StoreIntent>,
+        cwd: PathBuf,
+    },
+    /// Read which conversation the store bound to the agy Worker launched at
+    /// `launched_at_ms`; the shell answers with [`Event::AgyWorkerBindingRead`].
+    /// Asked once an unidentified agy Worker's process is confirmed gone
+    /// ([`agy_exit_check`]): the hook may have bound it in the moments before the
+    /// pane ended, and a creation made without asking would start a second
+    /// conversation for a Worker that already has one.
+    ReadAgyWorkerBinding {
+        brigade_id: BrigadeId,
+        token: MemberToken,
+        launched_at_ms: i64,
+    },
     /// Append `message` to the queue of the Codex session `session_id` with `codex
     /// queue --thread <id> --message <text>` (`banto_io::codex_queue`) instead of
     /// typing it into the pane: an official input, so no key is sent and nothing
@@ -5723,6 +5898,29 @@ pub enum Event {
     AgyInstallRead {
         install: AgyInstall,
     },
+    /// The shell's trust reading for a pending Worker creation.
+    AgyWorkspaceTrustRead {
+        intent: Box<StoreIntent>,
+        trusted: Option<bool>,
+    },
+    /// The launch time the shell gave a new agy Worker's process
+    /// (`BANTO_AGY_LAUNCHED_AT_MS`), sent just before its `Spawned`. A separate
+    /// event and not a field of `Spawned`, which every open of every agent
+    /// answers with: only an agy creation has a launch time to report.
+    AgyLaunchStamped {
+        key: SessionKey,
+        launched_at_ms: i64,
+    },
+    /// The shell's answer to `Cmd::ReadAgyWorkerBinding`: the conversation the
+    /// store bound to the launch, `None` when it bound none, or the plain reason
+    /// the store could not be read. The three are different answers and the core
+    /// treats them so ([`update_agy_worker_binding_read`]).
+    AgyWorkerBindingRead {
+        brigade_id: BrigadeId,
+        token: MemberToken,
+        launched_at_ms: i64,
+        result: Result<Option<String>, String>,
+    },
     /// The shell's answer to `Cmd::ReadCodexCatalog`: the command's standard
     /// output, or the plain reason it could not be had (not found, a non-zero
     /// exit, a timeout). The core parses it (`crate::codex_model`) so the
@@ -5971,6 +6169,48 @@ pub enum Event {
 /// banto restart, a re-opened Director). Judged from the event and the state alone,
 /// before any handler has touched either.
 fn wants_agy_install(state: &EmporiumState, app: &App, ev: &Event) -> bool {
+    if state.agy_worker_supported {
+        match ev {
+            Event::WorkerAdded {
+                worker_agent: AgentKind::Agy,
+                ..
+            }
+            | Event::BrigadeFormed {
+                worker_agent: AgentKind::Agy,
+                ..
+            } => return true,
+            Event::WorkersObserved { observation }
+                if observation
+                    .rows
+                    .iter()
+                    .any(|row| row.agent == Some(AgentKind::Agy)) =>
+            {
+                return true;
+            }
+            Event::AgyWorkspaceTrustRead { intent, .. }
+                if matches!(
+                    intent.as_ref(),
+                    StoreIntent::FormBrigade {
+                        worker_agent: AgentKind::Agy,
+                        ..
+                    } | StoreIntent::AddWorker {
+                        worker_agent: AgentKind::Agy,
+                        ..
+                    }
+                ) =>
+            {
+                return true;
+            }
+            Event::MembershipResolved { worker_rows, .. }
+                if worker_rows
+                    .iter()
+                    .any(|row| row.agent == Some(AgentKind::Agy)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
     let Event::MembershipResolved {
         session_id,
         membership,
@@ -6052,6 +6292,19 @@ pub fn update(
             vec![Cmd::ReadAgyInstall]
         };
     }
+    if let Event::AgyWorkspaceTrustRead { intent, trusted } = ev {
+        return if trusted == Some(false) {
+            state.set_status(
+                "agy has not trusted this workspace; trust it in agy and try again",
+                now,
+            );
+            Vec::new()
+        } else if state.agy_worker_supported && refuse_agy_director(state, now) {
+            Vec::new()
+        } else {
+            vec![Cmd::Store(*intent)]
+        };
+    }
     // What the Codex and agy panes reported is laid over the list at the end of every
     // update, recomputed from the current rows and facts. Output is the one event
     // that cannot change what it is computed from except through the pane's own
@@ -6107,7 +6360,8 @@ pub fn update(
             // just changed what it reports has no notice until then. Without this a
             // turn that read everything shows `waiting` for the one tick before.
             if overlay_may_have_changed {
-                state.director_mail.remove(&key);
+                state.agy_mail.remove(&key);
+                state.agy_stop.remove(&key);
             }
             if rang && effective_focused_pane(state).as_ref() != Some(&key) {
                 state.latched_attention_panes.insert(key.clone());
@@ -6332,7 +6586,29 @@ pub fn update(
             hook_launchable,
         } => update_codex_trust_checked(state, app, primed, hook_launchable, now),
         // Answered at the top of `update`, which has to replay what it held.
-        Event::AgyInstallRead { .. } => Vec::new(),
+        Event::AgyInstallRead { .. } | Event::AgyWorkspaceTrustRead { .. } => Vec::new(),
+        Event::AgyLaunchStamped {
+            key,
+            launched_at_ms,
+        } => {
+            if let Some(creation) = state.agy_creations.get_mut(&key) {
+                creation.launched_at_ms = Some(launched_at_ms);
+            }
+            Vec::new()
+        }
+        Event::AgyWorkerBindingRead {
+            brigade_id,
+            token,
+            launched_at_ms,
+            result,
+        } => update_agy_worker_binding_read(
+            state,
+            app,
+            brigade,
+            (brigade_id, token, launched_at_ms),
+            result,
+            now,
+        ),
         Event::CodexCatalogRead { round, result } => {
             update_codex_catalog_read(state, round, result, now)
         }
@@ -6510,7 +6786,13 @@ pub fn update(
             brigade: Some((_, _, role)),
             ..
         } = cmd
-            && let Some(why) = target.agent.role_refusal(*role)
+            && let Some(why) = if *role == BrigadeRole::Worker
+                && !target.agent.can_work_here(state.agy_worker_supported)
+            {
+                Some("agy Workers are not supported by this build yet".to_string())
+            } else {
+                target.agent.role_refusal(*role)
+            }
         {
             not_members.push((key.clone(), why));
             return false;
@@ -6604,7 +6886,36 @@ pub fn update(
     cmds.extend(refresh_reading(state, app));
     cmds.extend(refresh_waiting_display(state, app, now));
     cmds.extend(emit_focus_transitions(state));
-    cmds
+    read_agy_trust_before_store(cmds)
+}
+
+fn read_agy_trust_before_store(cmds: Vec<Cmd>) -> Vec<Cmd> {
+    cmds.into_iter()
+        .map(|cmd| match cmd {
+            Cmd::Store(
+                intent @ (StoreIntent::FormBrigade {
+                    worker_agent: AgentKind::Agy,
+                    ..
+                }
+                | StoreIntent::AddWorker {
+                    worker_agent: AgentKind::Agy,
+                    ..
+                }),
+            ) => {
+                let cwd = match &intent {
+                    StoreIntent::FormBrigade { cwd, .. } | StoreIntent::AddWorker { cwd, .. } => {
+                        cwd.clone()
+                    }
+                    _ => unreachable!(),
+                };
+                Cmd::ReadAgyWorkspaceTrust {
+                    intent: Box::new(intent),
+                    cwd,
+                }
+            }
+            other => other,
+        })
+        .collect()
 }
 
 /// Keep a waiting quit honest: gone once its window has run out, once the focus
@@ -6640,11 +6951,15 @@ struct TickObservations {
     /// Brigades whose Director was observed.
     directors: HashSet<BrigadeId>,
     /// The newest unread message id of each observed Director with mail waiting
-    /// ([`EmporiumState::director_mail`]).
-    director_mail: HashMap<SessionKey, i64>,
+    /// ([`EmporiumState::agy_mail`]).
+    agy_mail: HashMap<SessionKey, i64>,
     /// The observed Directors whose `Stop` hook is held open
-    /// ([`EmporiumState::director_hold`]).
-    director_hold: HashSet<SessionKey>,
+    /// ([`EmporiumState::agy_hold`]).
+    agy_hold: HashSet<SessionKey>,
+    /// ([`EmporiumState::agy_worker_hold`]).
+    agy_worker_hold: HashMap<SessionKey, AgyHoldRef>,
+    /// ([`EmporiumState::agy_stop`]).
+    agy_stop: HashMap<SessionKey, String>,
 }
 
 impl TickObservations {
@@ -6675,14 +6990,35 @@ impl TickObservations {
                     (observation.brigade_id, observation.token.clone()),
                 );
             }
-            if observation.token == DIRECTOR_TOKEN {
+            let is_director = observation.token == DIRECTOR_TOKEN;
+            if is_director {
                 observed.directors.insert(observation.brigade_id);
+            }
+            // A Director's holds and mail are read whatever the observation says of
+            // its product (the notice and the wait ask the pane's own); a Worker's
+            // only when it is an agy one, so that a Claude or Codex Worker never has
+            // a record that could be mistaken for one. The Planner and the Goinkyo
+            // are neither: they are not woken through a hold.
+            if is_director
+                || (is_worker_token(&observation.token)
+                    && observation.agent == Some(AgentKind::Agy))
+            {
                 if observation.waiter_armed {
-                    observed.director_hold.insert(observation.key.clone());
+                    observed.agy_hold.insert(observation.key.clone());
+                }
+                if let Some(hold) = observation.worker_hold {
+                    observed
+                        .agy_worker_hold
+                        .insert(observation.key.clone(), hold);
+                }
+                if let Some(reason) = &observation.agy_stop_reason {
+                    observed
+                        .agy_stop
+                        .insert(observation.key.clone(), reason.clone());
                 }
                 if observation.has_unseen {
                     observed
-                        .director_mail
+                        .agy_mail
                         .insert(observation.key.clone(), observation.unseen_batch.newest);
                 }
             }
@@ -6840,58 +7176,70 @@ fn answer_request_on_enter(
     vec![Cmd::Store(StoreIntent::ClearRequest { brigade_id, seq })]
 }
 
-/// An operator's plain Enter forwarded into a waiting agy Director's pane ends its
-/// `Stop` hook's hold. The operator is writing to a turn that is held open for
-/// mail, and what they send starts the next turn, which would end the hold itself
-/// at its first model call: ending it here is the same thing a moment sooner and
-/// leaves no tick in which the tile says `idle` over a pane that is being typed
-/// into. Only the key that sends what was typed ([`InputEffect::Submits`]), as for
-/// a request, and only a pane that is waiting ([`EmporiumState::agy_director_waits`]):
-/// any other key is the operator editing a line.
+/// An operator's plain Enter forwarded into a waiting agy member's pane ends its
+/// hook's hold. The operator is writing to a turn that is held open for mail, and
+/// what they send starts the next turn, which would end the hold itself at its
+/// first model call: ending it here is the same thing a moment sooner and leaves
+/// no tick in which the tile says `idle` over a pane that is being typed into.
+/// Only the key that sends what was typed ([`InputEffect::Submits`]), as for a
+/// request, and only a pane that is waiting ([`EmporiumState::agy_waits`]): any
+/// other key is the operator editing a line.
 fn release_hold_on_enter(
     state: &EmporiumState,
     app: &App,
-    director: &SessionKey,
+    member: &SessionKey,
     effect: InputEffect,
 ) -> Vec<Cmd> {
-    if effect != InputEffect::Submits || !state.agy_director_waits(app, director) {
+    if effect != InputEffect::Submits || !state.agy_waits(app, member) {
         return Vec::new();
     }
-    let Some(&brigade_id) = state.member_brigades.get(director) else {
-        return Vec::new();
-    };
-    vec![Cmd::Store(StoreIntent::EndHold {
+    end_hold_cmd(state, member).into_iter().collect()
+}
+
+/// The write that ends `key`'s hold. A Director's is ended by member; a Worker's by
+/// the generation the tick saw, which also marks it so that the `Stop` following
+/// the end (an Enter's turn ends about 0.2 s later, an Esc's at once) is not caught
+/// by a new wait ([`StoreIntent::EndAgyWorkerHold`]). A Worker whose hold the tick
+/// did not name has nothing to end here: the hook that holds is a newer one, which
+/// the next tick reads.
+fn end_hold_cmd(state: &EmporiumState, key: &SessionKey) -> Option<Cmd> {
+    let brigade_id = *state.member_brigades.get(key)?;
+    let token = state.member_tokens.get(key)?;
+    if token == DIRECTOR_TOKEN {
+        return Some(Cmd::Store(StoreIntent::EndHold {
+            brigade_id,
+            token: token.clone(),
+        }));
+    }
+    let hold = *state.agy_worker_hold.get(key)?;
+    Some(Cmd::Store(StoreIntent::EndAgyWorkerHold {
         brigade_id,
-        token: DIRECTOR_TOKEN.to_string(),
-    })]
+        token: token.clone(),
+        hold,
+    }))
 }
 
 /// The holds that end by a rule and not by the brigade's going quiet
-/// ([`update_brigade_quiet`]): the hold is armed and the pane no longer reports
-/// working (the turn ended another way, and nobody is waiting on the hook), the
-/// relay is not automatic (nothing would wake it), or the brigade is being closed.
-/// Asked every tick, so a release that was lost is asked again.
+/// ([`update_brigade_quiet`], which ends a Director's only): the hold is armed and
+/// the pane no longer reports working (the turn ended another way, and nobody is
+/// waiting on the hook), the relay is not automatic (nothing would wake it), or the
+/// brigade is being closed. Asked every tick, so a release that was lost is asked
+/// again.
 fn release_stale_holds(state: &EmporiumState, app: &App, relay_auto: bool) -> Vec<Cmd> {
-    let mut releases: Vec<BrigadeId> = state
-        .director_hold
+    let mut stale: Vec<&SessionKey> = state
+        .agy_hold
         .iter()
-        .filter_map(|key| {
-            let brigade_id = *state.member_brigades.get(key)?;
-            let ends = !state.agy_director_waits(app, key)
-                || !relay_auto
-                || state.closing.contains_key(&brigade_id);
-            ends.then_some(brigade_id)
+        .filter(|key| {
+            let Some(brigade_id) = state.member_brigades.get(*key) else {
+                return false;
+            };
+            !state.agy_waits(app, key) || !relay_auto || state.closing.contains_key(brigade_id)
         })
         .collect();
-    releases.sort_unstable();
-    releases
+    stale.sort_unstable_by_key(|key| (state.member_brigades.get(*key), key.as_str()));
+    stale
         .into_iter()
-        .map(|brigade_id| {
-            Cmd::Store(StoreIntent::EndHold {
-                brigade_id,
-                token: DIRECTOR_TOKEN.to_string(),
-            })
-        })
+        .filter_map(|key| end_hold_cmd(state, key))
         .collect()
 }
 
@@ -6981,9 +7329,15 @@ struct QuietWatch {
 /// hosted.
 ///
 /// An agy Director that has ended a turn with mail unread
-/// ([`EmporiumState::agy_director_notice`]) reads as unknown the same way, though
+/// ([`EmporiumState::agy_notice`]) reads as unknown the same way, though
 /// nothing will start it: the operator has been told, and the quiet bell would
 /// tell them again.
+///
+/// An agy Worker under the notice is not unknown: its turn is over and nothing
+/// will start it, so the brigade settles around it as around any idle member,
+/// and the Director's held `Stop` hook ends on that settle. Only the ring is
+/// withheld, for the same reason as the Director's. Reading it as unknown
+/// would keep a held Director waiting for as long as the notice stood.
 ///
 /// A member whose first prompt is not yet confirmed as a turn
 /// ([`EmporiumState::first_turn_owed`]) reads as unknown while it sits idle: the
@@ -7017,6 +7371,9 @@ fn update_brigade_quiet(
     struct Hosted {
         director: Option<SessionKey>,
         readings: QuietReadings,
+        /// An agy Worker stands under the notice: the settle still counts, the
+        /// ring does not.
+        notice_told: bool,
     }
     let mut hosted: HashMap<BrigadeId, Hosted> = HashMap::new();
     let mut solo: HashMap<u64, (SessionKey, QuietReadings)> = HashMap::new();
@@ -7026,18 +7383,25 @@ fn update_brigade_quiet(
         if let Some(&brigade_id) = state.member_brigades.get(key) {
             let brigade = hosted.entry(brigade_id).or_default();
             let sampled = state.quiescence_of(app, key);
+            let is_director =
+                state.member_tokens.get(key).map(String::as_str) == Some(DIRECTOR_TOKEN);
+            let under_notice = sampled == Quiescence::Idle && state.agy_notice(app, key).is_some();
             // A member that reads idle while its first turn is still expected, or
             // while mail is waiting that the relay will deliver, is not idle in the
             // sense that matters: it is about to be started. An agy Director whose
             // turn has ended on unread mail is not quiet either, though nothing
             // will start it: the notice it stands under ([`EmporiumState::
-            // agy_director_notice`]) has already told the operator, so the quiet
-            // bell would ring a second time about the same thing.
+            // agy_notice`]) has already told the operator, so the quiet
+            // bell would ring a second time about the same thing. A Worker
+            // under the notice is idle for the settle and silent for the ring
+            // ([`Hosted::notice_told`]): as unknown it would keep the
+            // Director's held hook from ever ending.
+            brigade.notice_told |= under_notice && !is_director;
             brigade.readings.members.push(
                 if sampled == Quiescence::Idle
                     && (state.first_turn_owed(key)
                         || state.mail_pending(app, key, relay_auto, observed)
-                        || state.agy_director_notice(app, key).is_some())
+                        || (under_notice && is_director))
                 {
                     Quiescence::Unknown
                 } else {
@@ -7059,7 +7423,7 @@ fn update_brigade_quiet(
                 .readings
                 .last_prompted
                 .max(state.last_prompted.get(key).copied());
-            if state.member_tokens.get(key).map(String::as_str) == Some(DIRECTOR_TOKEN) {
+            if is_director {
                 brigade.director = Some(key.clone());
             }
         }
@@ -7138,15 +7502,18 @@ fn update_brigade_quiet(
         }
         let spent = state.request_spent.contains(&brigade_id);
         let watch = state.brigade_quiet.entry(brigade_id).or_default();
+        let notice_told = brigade.notice_told;
         let verdict = judge_quiet(watch, now, brigade.readings, spent);
         // The others have settled with the Director's hold open for mail: nothing
         // is coming for it, so the hold ends and its turn with it. Judged by the
         // same stretch the bell is, the held Director reading as idle in it
         // ([`EmporiumState::quiescence_of`]), and whether or not the bell was due.
-        if !matches!(verdict, QuietVerdict::Nothing) && state.agy_director_waits(app, &director) {
+        if !matches!(verdict, QuietVerdict::Nothing) && state.agy_waits(app, &director) {
             cmds_end_hold.push(brigade_id);
         }
         match verdict {
+            // The settle is spent without a ring: a Worker's notice told it.
+            QuietVerdict::Fired if notice_told => {}
             QuietVerdict::Fired => fired.push((brigade_id, director)),
             QuietVerdict::Swallowed => swallowed.push(brigade_id),
             QuietVerdict::Settled | QuietVerdict::Nothing => {}
@@ -7937,13 +8304,21 @@ fn refresh_waiting_display(state: &mut EmporiumState, app: &App, now: Instant) -
     // notices standing now: the first stay out of the ring set below, the second
     // are marked as rung once this refresh has put them in.
     let standing: Vec<(SessionKey, i64)> = state
-        .director_mail
+        .agy_mail
         .keys()
-        .filter_map(|key| Some((key.clone(), state.agy_director_notice(app, key)?)))
+        .chain(state.agy_stop.keys())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .filter_map(|key| Some((key.clone(), state.agy_notice(app, key)?)))
+        .collect();
+    let standing_stops: Vec<SessionKey> = standing
+        .iter()
+        .filter(|(_, newest)| *newest == STOP_NOTICE)
+        .map(|(key, _)| key.clone())
         .collect();
     let silent: HashSet<SessionKey> = standing
         .iter()
-        .filter(|(key, newest)| state.director_rung.get(key) == Some(newest))
+        .filter(|(key, newest)| state.agy_rung.get(key) == Some(newest))
         .map(|(key, _)| key.clone())
         .collect();
     // A bundle that stops being silent (newer mail came in under a notice that
@@ -8016,7 +8391,7 @@ fn refresh_waiting_display(state: &mut EmporiumState, app: &App, now: Instant) -
     // person, so its mark stays (it is the one thing on screen that explains a
     // brigade that does not move, and "dialog open" is a catch-all that a dialog
     // the product opens by itself reads as too), but it is the operator's own
-    // doing and they are looking at it; and minus an agy Director's notice that
+    // doing and they are looking at it; and minus an agy member's notice that
     // has rung for the unread bundle it stands on. A pane that is latched (a BEL)
     // rings whatever else it is. When the reason changes while the
     // session stays Waiting it enters this set, and rings, at that moment: a
@@ -8088,11 +8463,15 @@ fn refresh_waiting_display(state: &mut EmporiumState, app: &App, now: Instant) -
         })
         .collect();
     for (key, newest) in in_set {
-        state.director_rung.insert(key, newest);
+        state.agy_rung.insert(key, newest);
     }
-    state
-        .director_rung
-        .retain(|key, _| state.screens.contains_key(key));
+    // An abnormal end rings once per end: its memory goes when its notice does, so
+    // that the next one (a new turn clears the word the store holds) rings again.
+    // A bundle's memory stays through the turns that end on it.
+    let stopped: HashSet<&SessionKey> = standing_stops.iter().collect();
+    state.agy_rung.retain(|key, newest| {
+        state.screens.contains_key(key) && (*newest != STOP_NOTICE || stopped.contains(key))
+    });
 
     // A pane on a tile before a row of the list, a BEL before a wait, then the
     // lowest id.
@@ -9063,6 +9442,13 @@ fn confirm_worker_agent_modal(state: &mut EmporiumState, app: &mut App) -> Vec<C
     // The picker offers only products that can be a Worker, so this cannot be
     // reached by a key. It is the check for a picker opened on anything else,
     // and the pending addition or formation is left as it was.
+    if !worker_agent.can_work_here(app.agy_worker_supported()) {
+        app.close_modal();
+        state.pending_worker_addition = None;
+        state.pending_brigade_formation = None;
+        state.status = Some("agy Workers are not supported by this build yet".to_string());
+        return Vec::new();
+    }
     if let Some(why) = worker_agent.role_refusal(BrigadeRole::Worker) {
         app.close_modal();
         state.pending_worker_addition = None;
@@ -9807,8 +10193,13 @@ fn begin_brigade_formation(
     }
     // `select`, and `inherit` under a Director whose product cannot be a Worker
     // (agy): there is a screen here, so the operator is asked.
-    let followed = resolve_worker_agent(brigade.worker_agent, row.agent, None)
-        .filter(|_| brigade.worker_agent != WorkerAgentSetting::Select);
+    let followed = resolve_worker_agent_here(
+        brigade.worker_agent,
+        row.agent,
+        None,
+        app.agy_worker_supported(),
+    )
+    .filter(|_| brigade.worker_agent != WorkerAgentSetting::Select);
     let Some(worker_agent) = followed else {
         state.pending_brigade_formation = Some(PendingBrigadeFormation {
             director_row_id: row.id.clone(),
@@ -9819,11 +10210,19 @@ fn begin_brigade_formation(
         });
         app.open_worker_agent_modal(
             WorkerPickerFor::FormBrigade,
-            picker_start_agent(state.last_worker_agent, row.agent),
+            picker_start_agent(
+                state.last_worker_agent,
+                row.agent,
+                app.agy_worker_supported(),
+            ),
             WorkerDefaults::of(brigade),
         );
         return Vec::new();
     };
+    if !worker_agent.can_work_here(app.agy_worker_supported()) {
+        state.status = Some("agy Workers are not supported by this build yet".to_string());
+        return Vec::new();
+    }
     let worker_model = brigade
         .worker_model_for(worker_agent)
         .unwrap_or("")
@@ -10215,6 +10614,13 @@ fn member_open_or_opening(
         || state.pending_opens.keys().any(|key| {
             Some(key) != except && opening_member(state, key) == Some((brigade_id, token))
         })
+        // An agy Worker whose process is gone and whose binding is being read has
+        // no pane and no open, and is neither: whatever the read finds decides
+        // whether it is resumed or created, so nothing else may create it.
+        || state
+            .agy_unbound_checks
+            .values()
+            .any(|check| check.brigade_id == brigade_id && check.token == token)
 }
 
 /// Which of several live panes for one member survives: the one whose key is the
@@ -10441,7 +10847,7 @@ fn stage_brigade(
     // records no product takes the product the brigade's Workers use now; a stage
     // has no screen to ask on, so with none to take it from, that Worker is not
     // opened.
-    let fresh_worker_agent = resolve_worker_agent(
+    let fresh_worker_agent = resolve_worker_agent_here(
         brigade.worker_agent,
         director_agent,
         workers_product_now(
@@ -10450,7 +10856,9 @@ fn stage_brigade(
                 .filter(|(_, role, _)| *role == BrigadeRole::Worker)
                 .map(|(token, _, _)| token),
             &read.worker_rows,
+            app.agy_worker_supported(),
         ),
+        app.agy_worker_supported(),
     );
 
     // The store's roster is in the order the members joined: the one record of
@@ -10531,6 +10939,12 @@ fn stage_brigade(
         }
         let resolved_row = session_id.as_deref().and_then(|sid| app.row_for_id(sid));
         match resolved_row {
+            Some(row)
+                if *role == BrigadeRole::Worker
+                    && !row.agent.can_work_here(state.agy_worker_supported) =>
+            {
+                refused.push("agy Workers are not supported by this build yet".to_string());
+            }
             Some(row) if row.agent.role_refusal(*role).is_some() => {
                 refused.extend(row.agent.role_refusal(*role));
             }
@@ -10638,6 +11052,10 @@ fn stage_brigade(
                         refused.push(no_worker_product(director_agent));
                         continue;
                     };
+                    if !agent.can_work_here(state.agy_worker_supported) {
+                        refused.push("agy Workers are not supported by this build yet".to_string());
+                        continue;
+                    }
                     if let Some(why) = agent.role_refusal(BrigadeRole::Worker) {
                         refused.push(why);
                         continue;
@@ -10854,17 +11272,30 @@ fn add_worker(state: &mut EmporiumState, app: &mut App, brigade: &BrigadeConfig)
     // more Worker, not an already-running brigade).
     // Also when `inherit` follows a Director whose product cannot be a Worker
     // (agy): the picker is there, so the operator is asked rather than refused.
-    let followed = resolve_worker_agent(brigade.worker_agent, director_agent, None)
-        .filter(|_| brigade.worker_agent != WorkerAgentSetting::Select);
+    let followed = resolve_worker_agent_here(
+        brigade.worker_agent,
+        director_agent,
+        None,
+        app.agy_worker_supported(),
+    )
+    .filter(|_| brigade.worker_agent != WorkerAgentSetting::Select);
     let Some(worker_agent) = followed else {
         state.pending_worker_addition = Some(PendingWorkerAddition { brigade_id, cwd });
         app.open_worker_agent_modal(
             WorkerPickerFor::AddWorker,
-            picker_start_agent(state.last_worker_agent, director_agent),
+            picker_start_agent(
+                state.last_worker_agent,
+                director_agent,
+                app.agy_worker_supported(),
+            ),
             WorkerDefaults::of(brigade),
         );
         return Vec::new();
     };
+    if !worker_agent.can_work_here(app.agy_worker_supported()) {
+        state.status = Some("agy Workers are not supported by this build yet".to_string());
+        return Vec::new();
+    }
     let worker_model = brigade
         .worker_model_for(worker_agent)
         .unwrap_or("")
@@ -12284,12 +12715,16 @@ fn land_on_stage(state: &mut EmporiumState, brigade_id: BrigadeId, key: &Session
 /// Director's own. The stored value is whatever a past or hand-edited
 /// database holds, so one a brigade cannot hold is passed over, and the
 /// first product that can be is the last resort.
-fn picker_start_agent(remembered: Option<AgentKind>, director_agent: AgentKind) -> AgentKind {
+fn picker_start_agent(
+    remembered: Option<AgentKind>,
+    director_agent: AgentKind,
+    agy_worker_supported: bool,
+) -> AgentKind {
     remembered
         .into_iter()
         .chain([director_agent])
         .chain(AgentKind::for_role(BrigadeRole::Worker))
-        .find(|agent| agent.can_be(BrigadeRole::Worker))
+        .find(|agent| agent.can_work_here(agy_worker_supported))
         .unwrap_or(AgentKind::ClaudeCode)
 }
 
@@ -12310,12 +12745,22 @@ fn picker_start_agent(remembered: Option<AgentKind>, director_agent: AgentKind) 
 /// there the operator is asked instead. `None` back is a screenless caller with
 /// no Worker to take a product from: it has nothing to start and says so
 /// ([`no_worker_product`]).
+#[cfg(test)]
 fn resolve_worker_agent(
     setting: WorkerAgentSetting,
     director_agent: AgentKind,
     workers: Option<AgentKind>,
 ) -> Option<AgentKind> {
-    setting.follow(director_agent, workers)
+    resolve_worker_agent_here(setting, director_agent, workers, false)
+}
+
+fn resolve_worker_agent_here(
+    setting: WorkerAgentSetting,
+    director_agent: AgentKind,
+    workers: Option<AgentKind>,
+    agy_worker_supported: bool,
+) -> Option<AgentKind> {
+    setting.follow_here(director_agent, workers, agy_worker_supported)
 }
 
 /// The product the brigade's Workers use now ([`newest_worker_product`]): of the
@@ -12327,16 +12772,23 @@ fn resolve_worker_agent(
 fn workers_product_now<'a>(
     joined: impl IntoIterator<Item = &'a MemberToken>,
     rows: &[WorkerRowFact],
+    agy_worker_supported: bool,
 ) -> Option<AgentKind> {
     let mut joined = joined.into_iter().peekable();
     if joined.peek().is_none() {
-        return newest_worker_product(rows.iter().map(|row| (BrigadeRole::Worker, row.agent)));
+        return newest_worker_product_here(
+            rows.iter().map(|row| (BrigadeRole::Worker, row.agent)),
+            agy_worker_supported,
+        );
     }
-    newest_worker_product(joined.filter_map(|token| {
-        rows.iter()
-            .find(|row| row.token == *token)
-            .map(|row| (BrigadeRole::Worker, row.agent))
-    }))
+    newest_worker_product_here(
+        joined.filter_map(|token| {
+            rows.iter()
+                .find(|row| row.token == *token)
+                .map(|row| (BrigadeRole::Worker, row.agent))
+        }),
+        agy_worker_supported,
+    )
 }
 
 /// The sentence for a screenless route that [`resolve_worker_agent`] answered
@@ -12398,6 +12850,10 @@ fn open_worker(
         model,
         effort,
     } = choice;
+    if !agent.can_work_here(state.agy_worker_supported) {
+        state.status = Some("agy Workers are not supported by this build yet".to_string());
+        return Vec::new();
+    }
     let key = SessionKey::new_worker(brigade_id, token);
     // Never a second creation: a member with a pane or an open in flight, under
     // any key, has its session or is getting one.
@@ -12422,8 +12878,8 @@ fn open_worker(
         PendingOpen::BrigadeMember {
             brigade_id,
             first_turn: match agent {
-                AgentKind::ClaudeCode | AgentKind::Agy => None,
-                AgentKind::Codex => Some(agent),
+                AgentKind::ClaudeCode => None,
+                AgentKind::Agy | AgentKind::Codex => Some(agent),
             },
         },
     );
@@ -12431,6 +12887,19 @@ fn open_worker(
         crate::config::flag_value(model).unwrap_or(""),
         crate::config::flag_value(effort).unwrap_or(""),
     );
+    if agent == AgentKind::Agy {
+        // A creation made again replaces the one before it, launch time and all:
+        // the stamp that belongs to this process arrives with its own spawn.
+        state.agy_creations.insert(
+            key.clone(),
+            AgyCreation {
+                cwd: cwd.to_path_buf(),
+                model: model.to_string(),
+                effort: effort.to_string(),
+                launched_at_ms: None,
+            },
+        );
+    }
     let open = Cmd::OpenEmbedded {
         key,
         target: SessionToOpen {
@@ -13380,17 +13849,23 @@ fn update_pty_exited(
     // process with it, or leaves one that nothing reads: either way the mark that
     // says someone waits has to go, and the tick that would end it observes no
     // such pane. Read before the maps below move.
-    let release = (state.member_tokens.get(&key).map(String::as_str) == Some(DIRECTOR_TOKEN)
-        && state.pane_agent(app, &key) == Some(AgentKind::Agy))
-    .then(|| state.member_brigades.get(&key).copied())
-    .flatten()
-    .map(|brigade_id| {
-        Cmd::Store(StoreIntent::EndHold {
-            brigade_id,
-            token: DIRECTOR_TOKEN.to_string(),
-        })
-    });
+    let release = (state.pane_agent(app, &key) == Some(AgentKind::Agy))
+        .then(|| end_hold_cmd(state, &key))
+        .flatten();
     let mut cmds: Vec<Cmd> = release.into_iter().collect();
+    // The pane that said a Worker had a turn open or not is gone: the word goes with
+    // it, so `brigade_status` falls back to what it can read itself.
+    if let (Some(brigade_id), Some(token)) = (
+        state.member_brigades.get(&key).copied(),
+        state.member_tokens.get(&key).cloned(),
+    ) && state.agy_turn_told.remove(&key).is_some()
+    {
+        cmds.push(Cmd::Store(StoreIntent::SetAgyTurnOpen {
+            brigade_id,
+            token,
+            open: None,
+        }));
+    }
     cmds.extend(update_pty_exited_inner(
         state,
         app,
@@ -13425,6 +13900,9 @@ fn update_pty_exited_inner(
     // Worker that left on its own, so that if it cannot be relaunched it leaves
     // the brigade instead of lingering in the roster with no tile.
     let leaving = unrequested_worker_exit(state, app, &key, banto_asked);
+    if let Some(cmds) = agy_exit_check(state, app, &key, banto_asked, output_was_lost) {
+        return cmds;
+    }
     let gave_up = match relaunch_member(state, app, brigade, &key, banto_asked, now) {
         Some(ExitHandling::Relaunch(cmd)) => return vec![*cmd],
         Some(ExitHandling::Held) => return Vec::new(),
@@ -13516,6 +13994,284 @@ fn update_pty_exited_inner(
         }
         None => Vec::new(),
     }
+}
+
+/// What an unidentified agy Worker's confirmed exit asks, instead of leaving the
+/// tile and the member to the ordinary exit path: which conversation, if any, the
+/// store bound to its launch. The hook binds in the moments around a first turn,
+/// so a pane that ends before discovery has seen it may well have one, and a
+/// creation made without asking would start a second conversation for a Worker
+/// that already has the first (invariant 4: a resume of an id the store holds is
+/// the only way back to it).
+///
+/// Entered only for a process **known** to have exited: this runs for
+/// `Event::PtyExited`, never for `PtyOutputLost`, whose process may be alive
+/// (`output_was_lost` is the later exit of such a pane, and it is left alone: its
+/// tile went with the loss). The exit must also be banto's to read: one banto
+/// asked for is somebody's decision (dismiss, disband, close), except the hang-up
+/// [`agy_first_turn_timeout`] marked, which is banto restarting the pane and still
+/// has to be looked into. The tile stays staged and the member's maps stay until
+/// the answer, as a Worker's relaunch leaves them; [`member_open_or_opening`]
+/// counts the read as an open, so nothing creates the Worker meanwhile.
+///
+/// `None` when this is not such an exit, or the launch has no time to ask about
+/// (the shell stamped none): the ordinary exit path runs, which for an
+/// unidentified agy Worker removes nobody ([`unrequested_worker_exit`]).
+fn agy_exit_check(
+    state: &mut EmporiumState,
+    app: &App,
+    key: &SessionKey,
+    banto_asked: bool,
+    output_was_lost: bool,
+) -> Option<Vec<Cmd>> {
+    if output_was_lost
+        || app.should_quit()
+        || !key.is_synthetic()
+        || state.launch_agents.get(key) != Some(&AgentKind::Agy)
+        || !state.screens.contains_key(key)
+    {
+        return None;
+    }
+    // Taken whether or not the exit goes on: the mark is for this exit only.
+    let restart = state.agy_restart_hangups.remove(key);
+    if banto_asked && !restart {
+        return None;
+    }
+    let launched_at_ms = state.agy_creations.get(key)?.launched_at_ms?;
+    let (brigade_id, token) = departing_worker(state, key)?;
+    let creation = state.agy_creations.remove(key)?;
+    state.screens.remove(key);
+    state.launch_agents.remove(key);
+    state.quiescence.remove(key);
+    // A turn that did not start is the pane's, and it is gone.
+    state.first_turn_watch.remove(key);
+    state.agy_unbound_checks.insert(
+        key.clone(),
+        AgyUnboundCheck {
+            brigade_id,
+            token: token.clone(),
+            launched_at_ms,
+            creation,
+        },
+    );
+    Some(vec![Cmd::ReadAgyWorkerBinding {
+        brigade_id,
+        token,
+        launched_at_ms,
+    }])
+}
+
+/// The answer to [`Cmd::ReadAgyWorkerBinding`] for an unidentified agy Worker
+/// whose process is gone. Three answers, three outcomes:
+///
+/// - **a conversation**: the Worker had one all along. Its key becomes that id,
+///   the member's row records it, and the pane is *resumed*, with no first prompt
+///   (a creation here would be a second conversation). Not done if something
+///   already holds the id ([`conversation_is_held`]): the tile closes and the row
+///   keeps what the store holds.
+/// - **none**: nothing was ever bound, so there is nothing to resume. One fresh
+///   creation per member ([`EmporiumState::agy_creation_retried`]), and not within
+///   [`RELAUNCH_COOLDOWN`] of a restart; otherwise the tile closes with one notice.
+/// - **a read error**: nothing is known, and a creation could be a second
+///   conversation. No pane is made, one notice is given, and the tile closes.
+///
+/// No outcome removes the member's row: a Worker banto could not start is a
+/// decision for the operator or the Director, and restaging opens it again.
+fn update_agy_worker_binding_read(
+    state: &mut EmporiumState,
+    app: &App,
+    brigade: &BrigadeConfig,
+    (brigade_id, token, launched_at_ms): (BrigadeId, MemberToken, i64),
+    result: Result<Option<String>, String>,
+    now: Instant,
+) -> Vec<Cmd> {
+    let Some(key) = state
+        .agy_unbound_checks
+        .iter()
+        .find(|(_, check)| {
+            check.brigade_id == brigade_id
+                && check.token == token
+                && check.launched_at_ms == launched_at_ms
+        })
+        .map(|(key, _)| key.clone())
+    else {
+        return Vec::new();
+    };
+    let check = state
+        .agy_unbound_checks
+        .remove(&key)
+        .expect("found just above");
+    let call = state.member_call(Some(brigade_id), &token);
+    // The brigade can be closed, disbanded or the member dismissed while the
+    // read was out: then there is nothing to start, and nothing to say.
+    if app.should_quit() || departing_worker(state, &key).is_none() {
+        state.unstage(&key);
+        return Vec::new();
+    }
+    match result {
+        Err(error) => {
+            state.unstage(&key);
+            state.set_status(
+                format!(
+                    "{call}: could not read which conversation agy bound ({error}) \u{2014} not started again; it stays in the brigade"
+                ),
+                now,
+            );
+            Vec::new()
+        }
+        Ok(Some(conversation)) => {
+            let new_key = SessionKey::from_id(&conversation);
+            if conversation_is_held(state, &new_key, false) {
+                state.unstage(&key);
+                state.set_status(
+                    format!(
+                        "{call}: its conversation is open elsewhere \u{2014} left closed; it stays in the brigade"
+                    ),
+                    now,
+                );
+                return Vec::new();
+            }
+            // The process is gone, so there is no handle to move: no `RekeyPty`.
+            state.rekey_pane_state(&key, &new_key);
+            state.last_relaunch.insert(new_key.clone(), now);
+            state.relaunching.insert(new_key.clone());
+            state.pending_opens.insert(
+                new_key.clone(),
+                PendingOpen::BrigadeMember {
+                    brigade_id,
+                    // A conversation that exists is resumed: the first prompt
+                    // belongs to a creation only.
+                    first_turn: None,
+                },
+            );
+            state.set_status(
+                format!("{call}: resuming the conversation its launch bound"),
+                now,
+            );
+            let launch = RoleLaunch::of(BrigadeRole::Worker, AgentKind::Agy, brigade);
+            vec![
+                Cmd::Store(StoreIntent::SetMemberSession {
+                    brigade_id,
+                    token: token.clone(),
+                    session_id: conversation.clone(),
+                }),
+                Cmd::OpenEmbedded {
+                    key: new_key,
+                    target: SessionToOpen {
+                        id: conversation,
+                        agent: AgentKind::Agy,
+                        title: format!("worker {token}"),
+                        cwd: check.creation.cwd,
+                    },
+                    brigade: Some((brigade_id, token, BrigadeRole::Worker)),
+                    model: None,
+                    effort: None,
+                    permission_mode: launch.permission_mode,
+                    disallowed_tools: launch.disallowed_tools,
+                    autocompact: launch.autocompact,
+                    first_prompt: None,
+                },
+            ]
+        }
+        Ok(None) => {
+            let member = (brigade_id, token.clone());
+            let cooling = state
+                .last_relaunch
+                .get(&key)
+                .is_some_and(|at| now.saturating_duration_since(*at) < RELAUNCH_COOLDOWN);
+            if state.agy_creation_retried.contains(&member) || cooling {
+                state.unstage(&key);
+                state.set_status(
+                    format!(
+                        "{call}: agy bound no conversation to its launch, and it was already started once more \u{2014} left closed; it stays in the brigade"
+                    ),
+                    now,
+                );
+                return Vec::new();
+            }
+            state.agy_creation_retried.insert(member);
+            state.last_relaunch.insert(key.clone(), now);
+            let AgyCreation {
+                cwd, model, effort, ..
+            } = check.creation;
+            let launch = RoleLaunch::of(BrigadeRole::Worker, AgentKind::Agy, brigade);
+            let cmds = open_worker(
+                state,
+                brigade_id,
+                &token,
+                &cwd,
+                WorkerChoice {
+                    agent: AgentKind::Agy,
+                    model: &model,
+                    effort: &effort,
+                },
+                launch,
+            );
+            if cmds.is_empty() {
+                // Refused (agy Workers are not supported here): not made, and said.
+                state.unstage(&key);
+                return cmds;
+            }
+            state.set_status(
+                format!(
+                    "{call}: agy bound no conversation to its launch \u{2014} starting it once more"
+                ),
+                now,
+            );
+            cmds
+        }
+    }
+}
+
+/// The restart for an agy Worker whose first turn never bound a conversation:
+/// the notice (once per launch, the watch's `told`), and — when the launch can
+/// be asked about ([`AgyCreation::launched_at_ms`]) — a hang-up of the pane, marked
+/// ([`EmporiumState::agy_restart_hangups`]) so that its confirmed exit reads the
+/// store ([`agy_exit_check`]) before anything is started. The pane is never
+/// replaced while its process may be alive: a creation made beside a live agy that
+/// was only slow to bind would be a second conversation. Whether the restart is
+/// then a resume, a fresh creation or nothing is the store's answer, and a second
+/// timeout after the one fresh creation ends in the same place with nothing left
+/// to start ([`update_agy_worker_binding_read`]).
+fn agy_first_turn_timeout(
+    state: &mut EmporiumState,
+    app: &App,
+    key: &SessionKey,
+    now: Instant,
+) -> Vec<Cmd> {
+    let name = state.pane_label(app, key);
+    let member = state
+        .member_brigades
+        .get(key)
+        .copied()
+        .zip(state.member_tokens.get(key).cloned());
+    let retry_left = member
+        .as_ref()
+        .is_some_and(|member| !state.agy_creation_retried.contains(member));
+    let askable = state.screens.contains_key(key)
+        && !pane_is_ending(state, key)
+        && state
+            .agy_creations
+            .get(key)
+            .is_some_and(|creation| creation.launched_at_ms.is_some());
+    let secs = FIRST_TURN_NOTICE_AFTER.as_secs();
+    let text = match (askable, retry_left) {
+        (false, _) => format!(
+            "{name}: agy bound no conversation {secs}s after launch \u{2014} answer what the pane shows, or type its first line yourself"
+        ),
+        (true, true) => format!(
+            "{name}: agy bound no conversation {secs}s after launch \u{2014} closing the pane to start it once more"
+        ),
+        (true, false) => format!(
+            "{name}: agy bound no conversation {secs}s after launch, again \u{2014} closing the pane and leaving it closed"
+        ),
+    };
+    state.set_status(text, now);
+    if !askable {
+        return Vec::new();
+    }
+    state.agy_restart_hangups.insert(key.clone());
+    kill_pane(state, key.clone()).into_iter().collect()
 }
 
 /// A pane whose output is lost while its process is not known to have exited.
@@ -13622,6 +14378,9 @@ fn unrequested_worker_exit(
     banto_asked: bool,
 ) -> Option<(BrigadeId, MemberToken)> {
     if banto_asked || app.should_quit() || !state.screens.contains_key(key) {
+        return None;
+    }
+    if key.is_synthetic() && state.launch_agents.get(key) == Some(&AgentKind::Agy) {
         return None;
     }
     departing_worker(state, key)
@@ -13737,8 +14496,8 @@ fn update_discovery_result(
         .first_turn_watch
         .get(&new_key)
         .is_some_and(|watch| match watch.agent {
-            AgentKind::ClaudeCode | AgentKind::Agy => false,
-            AgentKind::Codex => true,
+            AgentKind::ClaudeCode => false,
+            AgentKind::Agy | AgentKind::Codex => true,
         })
     {
         state.first_turn_watch.remove(&new_key);
@@ -13794,10 +14553,13 @@ fn update_agy_index_read(
         |id| conversation_is_held(state, &SessionKey::from_id(id), false),
         // Any key or paste counts, whatever it was: a pane nobody typed into
         // cannot have made a conversation.
-        |pane| state.last_given_input.contains_key(pane),
+        |pane| state.last_given_input.contains_key(pane) || state.member_tokens.contains_key(pane),
     );
     let mut cmds = Vec::new();
     for (key, id) in bound {
+        if state.member_tokens.contains_key(&key) {
+            continue;
+        }
         state.agy_binders.remove(&key);
         cmds.extend(update_discovery_result(state, key, id, None, now));
     }
@@ -14603,7 +15365,7 @@ fn decide_interrupts(
         let obs = relay
             .iter()
             .find(|obs| obs.brigade_id == brigade_id && obs.token == fact.member);
-        let (outcome, why) = judge_interrupt(state, config, brigade_id, &fact, obs);
+        let (outcome, why) = judge_interrupt(state, app, config, brigade_id, &fact, obs);
         if outcome == InterruptOutcome::Armed {
             if let Some(relay_state) = state.relay_states.get_mut(&member) {
                 relay_state.nudge = NudgeState::default();
@@ -14638,10 +15400,15 @@ fn decide_interrupts(
 ///    any more, or the pane has a hang-up queued.
 /// 3. `relay-manual`: a Worker launched under a manual relay has no gate.
 /// 4. `codex`: no gate for Codex; its message goes as ordinary mail.
-/// 5. `no-pane` again, for a pane whose product is not known yet.
-/// 6. `armed`: a Claude pane with the relay on.
+/// 5. `agy`: no gate for agy either, and a turn open (working, or its hook held
+///    for mail); its message is told to it before its next model call, or wakes
+///    it. `agy-no-turn` when the pane has no turn open: nothing from outside starts
+///    one, so the message waits until a line is typed in the pane.
+/// 6. `no-pane` again, for a pane whose product is not known yet.
+/// 7. `armed`: a Claude pane with the relay on.
 fn judge_interrupt(
     state: &EmporiumState,
+    app: &App,
     config: &BrigadeConfig,
     brigade_id: BrigadeId,
     fact: &InterruptFact,
@@ -14676,9 +15443,15 @@ fn judge_interrupt(
     }
     match obs.agent {
         Some(AgentKind::Codex) => (Out::Codex, None),
+        // A pane that has not said anything yet is read as open: there is nothing
+        // to say about its turn, and the word is `agy`, which claims no more than
+        // that nothing is refused.
+        Some(AgentKind::Agy) if state.agy_no_open_turn(app, &obs.key) == Some(true) => {
+            (Out::AgyNoTurn, None)
+        }
+        Some(AgentKind::Agy) => (Out::Agy, None),
         Some(AgentKind::ClaudeCode) => (Out::Armed, None),
-        // Not a Brigade product, so no member's pane is ever agy's.
-        Some(AgentKind::Agy) | None => (Out::NoPane, Some(Why::Starting)),
+        None => (Out::NoPane, Some(Why::Starting)),
     }
 }
 
@@ -14830,6 +15603,10 @@ fn say_unread_interrupt(
         Some(Out::Gated) => ", a tool call was refused",
         Some(Out::Capped) => ", went on past the refusals",
         Some(Out::Codex) => ", a Codex turn cannot be interrupted",
+        Some(Out::Agy) => ", agy has no gate, so it hears it before its next model call",
+        Some(Out::AgyNoTurn) => {
+            ", it has no open turn and reads it when a line is typed in its pane"
+        }
         Some(Out::RelayManual) => ", relay is manual",
         Some(Out::NoPane | Out::Read) => "",
     };
@@ -14936,8 +15713,10 @@ fn update_tick(
     // could not resolve this tick does not erase one it could before.
     // What the bell may know this tick: exactly what was observed in it.
     let observed = TickObservations::from_relay(&relay, state);
-    state.director_mail = observed.director_mail.clone();
-    state.director_hold = observed.director_hold.clone();
+    state.agy_mail = observed.agy_mail.clone();
+    state.agy_hold = observed.agy_hold.clone();
+    state.agy_worker_hold = observed.agy_worker_hold.clone();
+    state.agy_stop = observed.agy_stop.clone();
     // What a member's live file said is only what THIS tick saw: a member the
     // tick did not observe (a roster that could not be read, a member without a
     // session yet) has no word until one is seen, rather than the last one.
@@ -14960,7 +15739,7 @@ fn update_tick(
 
     // Members banto started with a first prompt: confirmed, or told about, from
     // what this tick observed.
-    update_first_turn_watch(state, app, &relay, now);
+    cmds.extend(update_first_turn_watch(state, app, &relay, now));
 
     // Before the relay below: the nudge state a new interrupt resets is the one
     // the relay then reads.
@@ -15001,7 +15780,7 @@ fn update_tick(
                 // open for it: the wake is a store write the waiter reads, as
                 // Claude's is, and typing into the pane would be a turn the model
                 // did not ask for. Anything else it has is the notice.
-                Some(AgentKind::Agy) if state.agy_director_waits(app, &obs.key) => {}
+                Some(AgentKind::Agy) if state.agy_waits(app, &obs.key) => {}
                 Some(AgentKind::Agy) => continue,
             }
             let member = (obs.brigade_id, obs.token.clone());
@@ -15009,7 +15788,7 @@ fn update_tick(
                 Some(false)
             } else if obs.agent == Some(AgentKind::Agy) {
                 // The hook is held and the pane says working: the idle reading
-                // that stands for it ([`EmporiumState::agy_director_waits`]).
+                // that stands for it ([`EmporiumState::agy_waits`]).
                 Some(true)
             } else {
                 obs.is_idle_this_tick
@@ -15108,6 +15887,8 @@ fn update_tick(
         brigade.relay == RelayMode::Auto,
     ));
 
+    cmds.extend(tell_agy_turns(state, app));
+
     // A brigade is not called quiet in the second its relay wakes a member.
     cmds.extend(update_brigade_quiet(
         state,
@@ -15117,6 +15898,43 @@ fn update_tick(
         &observed,
     ));
 
+    cmds
+}
+
+/// Say to the store, for each hosted agy Worker, whether its pane has a turn open
+/// ([`EmporiumState::agy_no_open_turn`]), when that changed since it was last said.
+///
+/// The one fact `brigade_status`, `send_to_peer` and `interrupt_worker` need and the
+/// processes they run in cannot read: only the UI sees the pane's own report, and
+/// the hooks write nothing when a turn ends without one (an Esc, a resume, a limit).
+/// A pane that has said nothing yet says nothing here, and neither does a Worker
+/// whose brigade is closing. What the store holds is taken back when the pane ends
+/// ([`update_pty_exited`]) and at a launch (the shell).
+fn tell_agy_turns(state: &mut EmporiumState, app: &App) -> Vec<Cmd> {
+    let mut keys: Vec<SessionKey> = state.screens.keys().cloned().collect();
+    keys.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let mut cmds = Vec::new();
+    for key in keys {
+        let Some(no_turn) = state.agy_no_open_turn(app, &key) else {
+            continue;
+        };
+        let open = !no_turn;
+        if state.agy_turn_told.get(&key) == Some(&open) {
+            continue;
+        }
+        let (Some(&brigade_id), Some(token)) = (
+            state.member_brigades.get(&key),
+            state.member_tokens.get(&key).cloned(),
+        ) else {
+            continue;
+        };
+        state.agy_turn_told.insert(key, open);
+        cmds.push(Cmd::Store(StoreIntent::SetAgyTurnOpen {
+            brigade_id,
+            token,
+            open: Some(open),
+        }));
+    }
     cmds
 }
 
@@ -15512,7 +16330,8 @@ fn update_first_turn_watch(
     app: &App,
     relay: &[RelayObservation],
     now: Instant,
-) {
+) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
     let mut confirmed = Vec::new();
     let mut ran = Vec::new();
     for (key, watch) in &state.first_turn_watch {
@@ -15528,7 +16347,7 @@ fn update_first_turn_watch(
                     confirmed.push(key.clone());
                 }
             }
-            // Only a Brigade Worker's first turn is watched, and agy is not one.
+            // An agy Worker is confirmed only by its store binding.
             AgentKind::Agy => {}
             AgentKind::Codex => {
                 if state.screens.get(key).is_some_and(|screen| {
@@ -15589,6 +16408,20 @@ fn update_first_turn_watch(
         if state.status.is_some() {
             break;
         }
+        if state
+            .first_turn_watch
+            .get(&key)
+            .is_some_and(|watch| watch.agent == AgentKind::Agy)
+        {
+            // An agy Worker's watch ends only by its store binding, so a turn
+            // that never bound one is a launch that failed, not a prompt left
+            // unanswered: its own notice, and a restart rather than a wait.
+            if let Some(watch) = state.first_turn_watch.get_mut(&key) {
+                watch.told = true;
+            }
+            cmds.extend(agy_first_turn_timeout(state, app, &key, now));
+            continue;
+        }
         let name = state.pane_label(app, &key);
         let text = if turn_ran {
             format!(
@@ -15605,6 +16438,7 @@ fn update_first_turn_watch(
         }
         state.set_status(text, now);
     }
+    cmds
 }
 
 /// Lets go of everything banto holds for `brigade_id`'s Planner once its Plan is
@@ -16000,10 +16834,11 @@ fn update_workers_observed(
             // for the rest.
             adopt_stored_layout(state, brigade_id, layout.as_ref());
             let director_product = director_agent.unwrap_or(AgentKind::ClaudeCode);
-            let fallback_agent = resolve_worker_agent(
+            let fallback_agent = resolve_worker_agent_here(
                 brigade.worker_agent,
                 director_product,
-                workers_product_now(workers_joined.iter(), &rows),
+                workers_product_now(workers_joined.iter(), &rows, state.agy_worker_supported),
+                state.agy_worker_supported,
             );
             for row in fresh {
                 // A row with no product under a Director Workers cannot follow
@@ -16443,6 +17278,9 @@ mod agy_gate_tests;
 mod agy_new_session_tests;
 
 #[cfg(test)]
+mod agy_worker_launch_tests;
+
+#[cfg(test)]
 mod quiescence_tests;
 
 #[cfg(test)]
@@ -16490,6 +17328,41 @@ mod tests {
     use crate::screen::Screen;
 
     use super::*;
+
+    #[test]
+    fn agy_creation_waits_for_trust_before_any_store_write() {
+        let intent = StoreIntent::AddWorker {
+            brigade_id: 1,
+            cwd: PathBuf::from("/work"),
+            worker_agent: AgentKind::Agy,
+            worker_model: String::new(),
+            worker_effort: String::new(),
+        };
+        let cmds = read_agy_trust_before_store(vec![Cmd::Store(intent.clone())]);
+        assert!(
+            matches!(&cmds[..], [Cmd::ReadAgyWorkspaceTrust { cwd, .. }] if cwd == &PathBuf::from("/work"))
+        );
+        for trusted in [Some(false), Some(true), None] {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let mut app = App::new(vec![]);
+            let cmds = update(
+                &mut state,
+                &mut app,
+                &BrigadeConfig::default(),
+                Event::AgyWorkspaceTrustRead {
+                    intent: Box::new(intent.clone()),
+                    trusted,
+                },
+                test_instant(),
+            );
+            if trusted == Some(false) {
+                assert!(cmds.is_empty());
+                assert!(state.status.as_deref().unwrap().contains("not trusted"));
+            } else {
+                assert_eq!(cmds, [Cmd::Store(intent.clone())]);
+            }
+        }
+    }
 
     /// See `app::tests::test_instant`'s doc for why this exists and why it's
     /// not the clock access DISCIPLINE.md §3 forbids.
@@ -16563,6 +17436,109 @@ mod tests {
         SessionRow {
             preview: Some("[banto] first message".to_string()),
             ..row(id)
+        }
+    }
+
+    #[test]
+    fn forming_an_agy_worker_respects_availability_before_store() {
+        let target = row("director");
+        let config = BrigadeConfig {
+            worker_agent: WorkerAgentSetting::Agy,
+            ..Default::default()
+        };
+        for supported in [false, true] {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let mut app = app_with(vec![target.clone()]).with_agy_worker_supported(supported);
+            let cmds = read_agy_trust_before_store(begin_brigade_formation(
+                &mut state, &mut app, &config, &target,
+            ));
+            if supported {
+                assert!(matches!(&cmds[..], [Cmd::ReadAgyWorkspaceTrust { .. }]));
+            } else {
+                assert!(cmds.is_empty());
+                assert!(state.status.as_deref().unwrap().contains("not supported"));
+            }
+        }
+    }
+
+    #[test]
+    fn agy_worker_formation_and_addition_request_install_for_each_director_product() {
+        for director_agent in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy] {
+            let mut director = row("director");
+            director.agent = director_agent;
+            for formed in [false, true] {
+                let mut state = EmporiumState::new(PrefixKey::default());
+                state.set_agy_worker_supported(true);
+                let mut app = app_with(vec![director.clone()]);
+                let event = if formed {
+                    Event::BrigadeFormed {
+                        director_row_id: director.id.clone(),
+                        name: "synthetic".into(),
+                        cwd: PathBuf::from("/work"),
+                        worker_agent: AgentKind::Agy,
+                        worker_model: String::new(),
+                        worker_effort: String::new(),
+                        result: Ok((1, vec!["worker-1".into()])),
+                    }
+                } else {
+                    Event::WorkerAdded {
+                        brigade_id: 1,
+                        cwd: PathBuf::from("/work"),
+                        worker_agent: AgentKind::Agy,
+                        worker_model: String::new(),
+                        worker_effort: String::new(),
+                        result: Ok("worker-1".into()),
+                    }
+                };
+                let commands = update(
+                    &mut state,
+                    &mut app,
+                    &brigade_config(),
+                    event,
+                    test_instant(),
+                );
+                assert!(
+                    matches!(&commands[..], [Cmd::ReadAgyInstall]),
+                    "{director_agent:?} {formed}: {commands:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn staging_an_agy_worker_requests_install_for_each_director_product() {
+        for director_agent in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy] {
+            let mut director = row("director");
+            director.agent = director_agent;
+            let mut state = EmporiumState::new(PrefixKey::default());
+            state.set_agy_worker_supported(true);
+            let mut app = app_with(vec![director.clone()]);
+            state.pending_membership = Some((PendingMembership::Activate, director.id.clone()));
+            let event = Event::MembershipResolved {
+                session_id: director.id.clone(),
+                membership: Some((1, DIRECTOR_TOKEN.into(), BrigadeRole::Director)),
+                members: None,
+                layout: None,
+                names: vec![],
+                worker_rows: vec![WorkerRowFact {
+                    token: "worker-1".into(),
+                    has_session: true,
+                    agent: Some(AgentKind::Agy),
+                    model: None,
+                    effort: None,
+                }],
+            };
+            let commands = update(
+                &mut state,
+                &mut app,
+                &brigade_config(),
+                event,
+                test_instant(),
+            );
+            assert!(
+                matches!(&commands[..], [Cmd::ReadAgyInstall]),
+                "{director_agent:?}: {commands:?}"
+            );
         }
     }
 
@@ -18350,8 +19326,8 @@ mod tests {
             // whose row names agy, and the missing Worker product for the one
             // whose row names none under an agy Director.
             let said = match route {
-                "goinkyo" => "agy can only be a Brigade's Director, not its Goinkyo",
-                "planner" => "agy can only be a Brigade's Director, not its Planner",
+                "goinkyo" => "agy can only be a Brigade's Director or Worker, not its Goinkyo",
+                "planner" => "agy can only be a Brigade's Director or Worker, not its Planner",
                 _ => "a Worker's product cannot follow this Brigade's Director",
             };
             assert!(
@@ -20179,6 +21155,8 @@ mod tests {
                 claude_effort: "high".to_string(),
                 codex_model: "gpt-5.6-terra".to_string(),
                 codex_effort: "high".to_string(),
+                agy_model: String::new(),
+                agy_effort: String::new(),
             },
         );
 
@@ -20238,6 +21216,8 @@ mod tests {
                 claude_effort: "high".to_string(),
                 codex_model: "gpt-5.6-terra".to_string(),
                 codex_effort: "high".to_string(),
+                agy_model: String::new(),
+                agy_effort: String::new(),
             },
         );
         app.modal_toggle_agent(); // Codex -> Claude, re-seeds the model input
@@ -20290,6 +21270,8 @@ mod tests {
                 claude_effort: "high".to_string(),
                 codex_model: "gpt-5.6-terra".to_string(),
                 codex_effort: "high".to_string(),
+                agy_model: String::new(),
+                agy_effort: String::new(),
             },
         );
         app.modal_toggle_agent(); // Claude -> Codex
@@ -20435,6 +21417,8 @@ mod tests {
                 claude_effort: String::new(),
                 codex_model: String::new(),
                 codex_effort: String::new(),
+                agy_model: String::new(),
+                agy_effort: String::new(),
             },
         );
 
@@ -20466,6 +21450,8 @@ mod tests {
                 claude_effort: String::new(),
                 codex_model: String::new(),
                 codex_effort: String::new(),
+                agy_model: String::new(),
+                agy_effort: String::new(),
             },
         );
 
@@ -20521,6 +21507,8 @@ mod tests {
                 claude_effort: "high".to_string(),
                 codex_model: "gpt-5.6-terra".to_string(),
                 codex_effort: "high".to_string(),
+                agy_model: String::new(),
+                agy_effort: String::new(),
             },
         );
         app.modal_push_char('!'); // edit the seeded Claude default, no toggle
@@ -20568,6 +21556,8 @@ mod tests {
                 claude_effort: String::new(),
                 codex_model: String::new(),
                 codex_effort: String::new(),
+                agy_model: String::new(),
+                agy_effort: String::new(),
             },
         );
         app.modal_toggle_agent(); // Claude -> Codex
@@ -20600,6 +21590,8 @@ mod tests {
                 claude_effort: String::new(),
                 codex_model: String::new(),
                 codex_effort: String::new(),
+                agy_model: String::new(),
+                agy_effort: String::new(),
             },
         );
 
@@ -21740,6 +22732,8 @@ mod tests {
             agent: None,
             briefed_since_launch: None,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         };
         // Isolates the WritePty cmds from any incidental ResizePty (the
         // fresh 24x80 `Screen`s almost certainly don't match the pane
@@ -21902,6 +22896,132 @@ mod tests {
             t0,
         );
         (state, app, brigade, key, t0)
+    }
+
+    #[test]
+    fn an_agy_worker_is_watched_and_only_its_store_binding_ends_the_watch() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        state.set_agy_worker_supported(true);
+        let mut app = app_with(vec![]);
+        let brigade = brigade_config();
+        let cmds = open_worker(
+            &mut state,
+            1,
+            "worker-1",
+            std::path::Path::new("/work"),
+            WorkerChoice {
+                agent: AgentKind::Agy,
+                model: "",
+                effort: "",
+            },
+            RoleLaunch::default(),
+        );
+        assert!(
+            matches!(&cmds[..], [Cmd::OpenEmbedded { target, .. }] if target.id.is_empty() && target.agent == AgentKind::Agy)
+        );
+        let key = SessionKey::new_worker(1, "worker-1");
+        let now = test_instant();
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: key.clone(),
+                agent: Some(AgentKind::Agy),
+            },
+            now,
+        );
+        assert!(state.first_turn_watch.contains_key(&key));
+        let commands = update_discovery_result(
+            &mut state,
+            key.clone(),
+            "synthetic-conversation".into(),
+            Some((1, "worker-1".into())),
+            now,
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, Cmd::Store(StoreIntent::SetMemberSession { .. })))
+        );
+        assert!(state.first_turn_watch.is_empty());
+    }
+
+    #[test]
+    fn an_unidentified_agy_worker_exit_does_not_dismiss_its_member() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        state.set_agy_worker_supported(true);
+        let mut app = app_with(vec![]);
+        let brigade = brigade_config();
+        let key = SessionKey::new_worker(1, "worker-1");
+        open_worker(
+            &mut state,
+            1,
+            "worker-1",
+            std::path::Path::new("/work"),
+            WorkerChoice {
+                agent: AgentKind::Agy,
+                model: "",
+                effort: "",
+            },
+            RoleLaunch::default(),
+        );
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: key.clone(),
+                agent: Some(AgentKind::Agy),
+            },
+            test_instant(),
+        );
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::PtyExited { key, reason: None },
+            test_instant(),
+        );
+        assert!(
+            !cmds
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::Store(StoreIntent::DismissExitedWorker { .. })))
+        );
+    }
+
+    #[test]
+    fn agy_member_binder_cannot_claim_and_blocks_the_solo_claim() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let member = SessionKey::new_worker(1, "worker-1");
+        let solo = SessionKey::from_id("synthetic-solo");
+        for key in [&member, &solo] {
+            let mut binder = crate::agy_bind::AgyBinder::new();
+            binder.note_read(&[], false);
+            binder.fix();
+            state.agy_binders.insert(key.clone(), binder);
+        }
+        state
+            .member_tokens
+            .insert(member.clone(), "worker-1".into());
+        state.last_given_input.insert(solo.clone(), test_instant());
+        let row = crate::agy_bind::AgySeen {
+            id: "synthetic-conversation".into(),
+            open: true,
+            panes: vec![member.clone(), solo.clone()],
+        };
+        assert!(
+            update_agy_index_read(
+                &mut state,
+                &[member.clone(), solo.clone()],
+                &[row],
+                &[],
+                test_instant()
+            )
+            .is_empty()
+        );
+        assert!(state.agy_binders.contains_key(&member));
+        assert!(state.agy_binders.contains_key(&solo));
     }
 
     #[test]
@@ -22598,6 +23718,8 @@ mod tests {
             agent: None,
             briefed_since_launch: None,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         };
         now += Duration::from_millis(10);
         update(
@@ -22772,6 +23894,8 @@ mod tests {
                     agent: seen.agent,
                     briefed_since_launch: None,
                     waiter_armed: false,
+                    worker_hold: None,
+                    agy_stop_reason: None,
                 }],
                 brigades: Vec::new(),
             },
@@ -22837,6 +23961,8 @@ mod tests {
                         glance: None,
                         briefed_since_launch: None,
                         waiter_armed: false,
+                        worker_hold: None,
+                        agy_stop_reason: None,
                     }],
                     brigades: Vec::new(),
                 },
@@ -23019,6 +24145,8 @@ mod tests {
                     agent,
                     briefed_since_launch: None,
                     waiter_armed: false,
+                    worker_hold: None,
+                    agy_stop_reason: None,
                 }],
                 brigades: Vec::new(),
             },
@@ -24111,6 +25239,8 @@ mod tests {
             agent: CODEX,
             briefed_since_launch: None,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         };
         update(
             state,
@@ -24974,6 +26104,8 @@ mod tests {
             agent: Some(AgentKind::ClaudeCode),
             briefed_since_launch: None,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         }
     }
 
@@ -25068,6 +26200,8 @@ mod tests {
             live: None,
             briefed_since_launch,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         }
     }
 
@@ -29363,6 +30497,8 @@ mod tests {
                         glance: Some(said_by(Some("worker-3"), "stage 2 is done")),
                         briefed_since_launch: None,
                         waiter_armed: false,
+                        worker_hold: None,
+                        agy_stop_reason: None,
                     }],
                     // The roster's names, as the gather sends them: the sender's,
                     // and the nudged member's (a stand-in for a Worker: the core
@@ -29485,6 +30621,8 @@ mod tests {
                     agent: CLAUDE,
                     briefed_since_launch: None,
                     waiter_armed: false,
+                    worker_hold: None,
+                    agy_stop_reason: None,
                 }],
                 brigades: Vec::new(),
             },
@@ -30010,6 +31148,8 @@ mod tests {
             glance,
             briefed_since_launch: None,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         }
     }
 

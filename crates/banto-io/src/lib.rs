@@ -38,6 +38,7 @@ pub mod agy_home;
 pub mod agy_index;
 pub mod agy_install;
 pub mod agy_presence;
+pub mod agy_trust;
 pub mod brigade_log;
 pub mod claude_home;
 pub mod claude_model;
@@ -62,3 +63,5 @@ pub(crate) mod sqlite_ro;
 pub mod status;
 pub mod store;
 pub mod watch;
+
+pub mod agy_idle;

@@ -40,8 +40,9 @@ agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows and macOS, 
 the conversation index agy keeps under `~/.gemini`. Its conversations are listed and
 resumed like the other two, and a new one can be started from the new-session dialog
 (which offers only the products `agents` enables). In a Brigade it can be the Director
-and nothing else, on Windows and macOS, once you have set it up
-([agy as a Director](#agy-as-a-director-alpha)); what was measured, and what was not,
+(Windows and macOS) and, on Windows, a Worker, once you have set it up
+([agy as a Director](#agy-as-a-director-alpha), [agy as a Worker](#agy-as-a-worker-alpha-windows));
+what was measured, and what was not,
 is in [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)
 (Windows) and [on macOS](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md).
 banto sees an agy conversation as open by the lock agy holds on it, and a second agy on
@@ -133,9 +134,9 @@ trusted.
 
 ### agy as a Director (alpha)
 
-Windows and macOS only. An agy session can be a Brigade's **Director** and nothing else:
-`worker_agent`, `goinkyo_agent`, `planner_agent` and a profile's `agent` do not take
-`agy`. agy reads MCP servers and hooks from its own home, so banto's side is put there
+Windows and macOS only. An agy session can be a Brigade's **Director**, and on Windows a
+**Worker** ([below](#agy-as-a-worker-alpha-windows)); `goinkyo_agent` and `planner_agent`
+do not take `agy`. agy reads MCP servers and hooks from its own home, so banto's side is put there
 once, by you:
 
 ```sh
@@ -191,6 +192,49 @@ that mail can wake it, for a limited time:
 - A line that starts with `/` runs at once. banto ends the wait on any plain Enter, so
   this ends it too (read from the code; not run).
 
+### agy as a Worker (alpha, Windows)
+
+On Windows an agy session can also be a Brigade's **Worker**. `worker_agent = "agy"`, a
+profile's `agent = "agy"`, the picker and the Director's `add_workers` take it, and the
+default `worker_agent = "inherit"` under an agy Director now gives agy Workers. The word is
+accepted on every OS so that a config file can move between machines, but a Worker is only
+started on Windows: macOS can have an agy Director and no agy Worker. A Goinkyo or a Planner
+is never agy. Model, effort and mode are set in `[brigade.agy]` (see
+[Configuration](#configuration)); all three are passed on a new conversation only, as
+written, and an empty value passes nothing.
+
+What to do or know:
+
+- **After updating banto, close agy and run `banto agy install` again.** The plugin is now
+  version 1.1.0, which adds a `PostInvocation` hook. Version 1.0.0 reads as out of date, so
+  until you reinstall, an agy *Director* is refused too (on Windows and macOS), even if you
+  use no agy Worker.
+- **banto reads `~/.gemini/antigravity-cli/settings.json` (never writes it) before it creates
+  an agy Worker.** If the Worker's folder, or a folder above it, is not in `trustedWorkspaces`,
+  the Worker is not created and banto says so; trust the folder in agy first. A file banto
+  cannot read as expected does not stop the Worker.
+- **A resumed agy Worker has no open turn.** After a banto restart, nothing can start it from
+  outside, so mail to it waits. Its tile says
+  `no turn`, and the Director's `brigade_status` and `send_to_peer` say so too. Type one line
+  into its pane, or have the Director replace it. This is needed once per resumed Worker
+  after each restart.
+- While it has nothing running, a Worker waits in agy's `PostInvocation` hook, and mail wakes
+  it; `Stop` is the back-stop (agy cuts `Stop` continuations at 10 per turn, measured on
+  agy 1.5.27). `interrupt_worker` has nothing to cut in agy: its text is ordinary mail, and
+  says when the Worker has no open turn.
+
+What was measured, on one machine (Windows 11, agy 1.5.30, Google AI Pro), and what was not
+([details](docs/requirements/agy-data-sources-observed-2026-12-08.md), "Further observations
+(2026-12-13)"):
+
+- Measured: a `PostInvocation` hook that returned `force_continue` 200 times in a row; one hold
+  of 31 minutes with a 24-hour `timeout`, without a disconnect.
+- Not measured: a hold of the full 24 hours; thousands of continuations in one run; whether the
+  briefing survives agy's compaction; a sub-agent that finishes during a hold; whether a trusted
+  parent folder covers a child folder in agy itself.
+- **Not confirmed on a real machine:** a Claude Code or Codex Director with an agy Worker, and
+  plugin 1.1.0 on macOS (its hook is the same file, but `PostInvocation` was not tried there).
+
 ### Commands
 
 ```sh
@@ -200,7 +244,7 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
-banto agy install        # Windows, macOS: set agy up as a Director; also `uninstall` and `check`
+banto agy install        # Windows, macOS: set agy up for Brigades (Director; Worker on Windows); also `uninstall` and `check`
 ```
 
 A script or an agent archives sessions by reading `banto list --json`, narrowing the
@@ -259,7 +303,8 @@ API. The trade: banto speaks two agents and has no server that outlives it.
 commands you run by hand, `banto agy install` and `banto agy uninstall` (see
 [agy as a Director](#agy-as-a-director-alpha)). Session files,
 live-state files, history, Codex's `threads` and `logs` sqlite databases, agy's
-conversation index and presence files: all strictly read-only. banto's own files live under:
+conversation index and presence files, and, for an agy Worker, agy's `settings.json` trust
+list and the message and transcript files of its own conversation: all strictly read-only. banto's own files live under:
 
 - Config: `dirs::config_dir()/banto/config.toml` (Windows: `%APPDATA%\banto\`) by
   default; see [Configuration](#configuration) for the resolution order.
@@ -469,7 +514,7 @@ remove banto's data too, delete its config directory and its data directory
 `banto.db.before-v<N>` copies, and the working files); `data_dir`, `BANTO_DATA_DIR`,
 `--data-dir` or `db_path` may have put them elsewhere. Sessions stay where their agents keep them,
 and Codex's `trusted_hash` for banto's hook in `<codex home>/config.toml` is harmless.
-If you set agy up as a Director, run `banto agy uninstall` first (before deleting the
+If you set agy up for Brigades, run `banto agy uninstall` first (before deleting the
 binary), with agy closed.
 
 ## Keys
@@ -544,8 +589,8 @@ data_dir = "D:/banto-data"
 
 # "all" (default) | a comma-separated list of "claude", "codex" and "agy": which products
 # banto indexes. agy is listed on Windows and macOS, and can be a Brigade's Director
-# (Windows and macOS), never anything else: worker_agent, goinkyo_agent, planner_agent and a
-# profile's agent do not take it.
+# (Windows and macOS) and a Worker (Windows only; the word is accepted everywhere), never a
+# Goinkyo or a Planner: goinkyo_agent and planner_agent do not take it.
 agents = "all"
 
 [agent_binaries]      # a product's binary, when it is not on the PATH
@@ -560,7 +605,7 @@ week_days = 7
 [brigade]           # Director/Worker brigades
 workers = 1         # Workers auto-spawned per brigade (1..=8)
 max_workers = 16    # add_workers stops at this many Workers in a brigade
-worker_agent = "inherit"   # "inherit" (the Director's product) | "claude" | "codex" | "select" (a picker: agent, model, effort)
+worker_agent = "inherit"   # "inherit" (the Director's product) | "claude" | "codex" | "agy" | "select" (a picker: agent, model, effort)
 # A Worker's auto-compact window, passed on every launch: "auto", an integer
 # 100000..=1000000, or "" (no flag). Codex takes only a token count. Directors and Goinkyo never get it.
 worker_autocompact = 250000
@@ -630,6 +675,11 @@ goinkyo_model = "sol"            # a Codex Goinkyo's model; "" = Codex's own def
 goinkyo_effort = "xhigh"         # a Codex Goinkyo's -c model_reasoning_effort; "" = none
 planner_model = "sol"            # a Codex Planner's model; "" = Codex's own default
 planner_effort = "xhigh"         # a Codex Planner's -c model_reasoning_effort; "" = none
+
+[brigade.agy]                    # an agy Worker (Windows); passed as written, to a new conversation only
+worker_model = ""                # --model; "" = agy's own default
+worker_effort = ""               # --effort; "" = none
+worker_mode = "auto"             # --mode; "" = none
 
 [keys]
 prefix = "C-b"      # pane prefix chord; a backslash is written 'C-\' or "C-\\" in TOML

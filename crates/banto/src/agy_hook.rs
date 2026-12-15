@@ -1,4 +1,4 @@
-//! `banto _agy_hook`: what agy's `PreInvocation` and `Stop` hooks run in a pane
+//! `banto _agy_hook`: what agy's hooks run in a pane
 //! banto started. The decisions and the shapes are `banto_core::agy_hook`'s, and
 //! its module doc is the account of why agy is wired through variables and what
 //! "said once" means; this is the reading of stdin, the environment and the store
@@ -27,6 +27,7 @@
 //! call, the UI, a newer waiter), or when its own poll count runs out.
 
 use std::io::{Read, Write};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -34,7 +35,7 @@ use serde_json::{Value, json};
 use banto_core::agy_hook::{self as pure, Facts, HookEvent, HookMarks, MarkWrite, PaneEnv};
 use banto_core::config::Config;
 use banto_core::model::{AgentKind, BrigadeId, BrigadeRole};
-use banto_io::store::Store;
+use banto_io::store::{AgyBindOutcome, AgyWorkerMarkWrite, Store};
 
 use crate::hook::{HookIdentity, load_leniently, read_identity};
 
@@ -47,7 +48,13 @@ pub(crate) trait MarkStore {
     /// exist to stop.
     fn read(&self, brigade_id: BrigadeId, token: &str) -> Option<HookMarks>;
     /// Records `write` in one go; `false` when it could not be.
-    fn write(&self, brigade_id: BrigadeId, token: &str, write: &MarkWrite) -> bool;
+    fn write(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        write: &MarkWrite,
+        launch: Option<i64>,
+    ) -> bool;
 }
 
 /// The marks in banto's database (`brigade_members`, migration v27).
@@ -57,10 +64,24 @@ impl MarkStore for StoreMarks<'_> {
     fn read(&self, brigade_id: BrigadeId, token: &str) -> Option<HookMarks> {
         self.0.hook_marks(brigade_id, token).ok().flatten()
     }
-    fn write(&self, brigade_id: BrigadeId, token: &str, write: &MarkWrite) -> bool {
-        self.0
-            .write_hook_marks(brigade_id, token, write)
-            .unwrap_or(false)
+    fn write(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        write: &MarkWrite,
+        launch: Option<i64>,
+    ) -> bool {
+        match launch {
+            Some(at) => self.0.write_agy_hook_marks(
+                brigade_id,
+                token,
+                at,
+                write,
+                &AgyWorkerMarkWrite::default(),
+            ),
+            None => self.0.write_hook_marks(brigade_id, token, write),
+        }
+        .unwrap_or(false)
     }
 }
 
@@ -92,7 +113,7 @@ pub fn run_hook() {
     let identity = read_identity(|key| std::env::var(key).ok());
     let pane = PaneEnv::read(|key| std::env::var(key).ok());
     // Cheaply first: nearly every call of a hook is in an agy that is not a
-    // brigade's Director (the plugin is installed for all of them), and those
+    // brigade member (the plugin is installed for all of them), and those
     // must not open a database.
     let output = if pure::applies(&pure::parse_stdin(&stdin), identity.role, &pane).is_none() {
         json!({})
@@ -160,6 +181,33 @@ pub(crate) fn fire(
     else {
         return json!({});
     };
+    if role == BrigadeRole::Worker {
+        match store.bind_agy_conversation(brigade_id, token, launched_at_ms, conversation) {
+            Ok(AgyBindOutcome::Bound(binding) | AgyBindOutcome::Existing(binding))
+                if binding.conversation_id == conversation => {}
+            _ => return json!({}),
+        }
+    }
+    if role == BrigadeRole::Worker {
+        if event == HookEvent::PreInvocation {
+            if !store
+                .begin_agy_worker_invocation(brigade_id, token, launched_at_ms)
+                .unwrap_or(false)
+            {
+                return json!({});
+            }
+        } else {
+            return fire_worker(
+                event,
+                &stdin,
+                store,
+                brigade_id,
+                token,
+                launched_at_ms,
+                timing,
+            );
+        }
+    }
     let Some(current) = marks.read(brigade_id, token) else {
         return json!({});
     };
@@ -192,9 +240,11 @@ pub(crate) fn fire(
             unseen_newest: unseen.newest,
             // Each read only on the event that uses it: a model call asks whether a
             // hold is armed and nothing else, a `Stop` asks who could report.
-            hold_armed: event == HookEvent::PreInvocation
+            hold_armed: role == BrigadeRole::Director
+                && event == HookEvent::PreInvocation
                 && store.hold_armed(brigade_id, token).unwrap_or(false),
-            others_can_report: event == HookEvent::Stop
+            others_can_report: role == BrigadeRole::Director
+                && event == HookEvent::Stop
                 && store.brigade_members(brigade_id).is_ok_and(|members| {
                     members
                         .iter()
@@ -205,7 +255,14 @@ pub(crate) fn fire(
         },
         &current,
     );
-    if !outcome.write.is_empty() && !marks.write(brigade_id, token, &outcome.write) {
+    if !outcome.write.is_empty()
+        && !marks.write(
+            brigade_id,
+            token,
+            &outcome.write,
+            (role == BrigadeRole::Worker).then_some(launched_at_ms),
+        )
+    {
         return json!({});
     }
     // The model is being called, so no `Stop` of this member is waiting any more:
@@ -224,6 +281,176 @@ pub(crate) fn fire(
         return hold_open(store, marks, brigade_id, token, role, timing).unwrap_or(outcome.output);
     }
     outcome.output
+}
+
+fn fire_worker(
+    event: HookEvent,
+    input: &pure::HookStdin,
+    store: &Store,
+    brigade: BrigadeId,
+    token: &str,
+    launch: i64,
+    timing: &Timing<'_>,
+) -> Value {
+    let Ok(Some(worker)) = store.agy_worker_marks(brigade, token) else {
+        return json!({});
+    };
+    let Ok(Some(marks)) = store.hook_marks(brigade, token) else {
+        return json!({});
+    };
+    let Ok(unseen) = store.unseen_batch(brigade, token, BrigadeRole::Worker) else {
+        return json!({});
+    };
+    let idle = if event == HookEvent::PostInvocation {
+        input.transcript_path.as_deref().map(|transcript| {
+            let artifact = input.artifact_directory_path.as_deref().unwrap_or("");
+            let mut snapshot =
+                banto_io::agy_idle::read_idle(Path::new(transcript), Path::new(artifact));
+            snapshot.conversation = input.conversation_id.clone().unwrap_or_default();
+            if input.artifact_directory_path.is_none() {
+                snapshot.subagents = Err(());
+            }
+            banto_core::agy_idle::decide(&snapshot)
+        })
+    } else {
+        None
+    };
+    if event == HookEvent::Stop
+        && input.fully_idle != Some(false)
+        && !worker.no_recatch
+        && let Some(reason) = input
+            .termination_reason
+            .as_deref()
+            .filter(|r| *r != "NO_TOOL_CALL")
+        && !store
+            .set_agy_stop_reason(brigade, token, launch, reason)
+            .unwrap_or(false)
+    {
+        return json!({});
+    }
+    let action = pure::worker_action(
+        event,
+        pure::WorkerFacts {
+            idle: idle.as_ref(),
+            newest: unseen.newest,
+            nudged: marks.nudged_id.unwrap_or(0),
+            stop_nudged: worker.stop_nudged_id.unwrap_or(0),
+            no_recatch: worker.no_recatch,
+            fully_idle: input.fully_idle,
+            execution: input.execution_num,
+            reason: input.termination_reason.as_deref(),
+        },
+    );
+    match action {
+        pure::WorkerAction::Nothing => json!({}),
+        pure::WorkerAction::NudgePost(id) => worker_nudge(store, brigade, token, launch, id, false),
+        pure::WorkerAction::NudgeStop(id) => worker_nudge(store, brigade, token, launch, id, true),
+        pure::WorkerAction::WaitPost => worker_hold(
+            store,
+            brigade,
+            token,
+            launch,
+            timing,
+            input.artifact_directory_path.as_deref(),
+            true,
+        ),
+        pure::WorkerAction::WaitStop => {
+            worker_hold(store, brigade, token, launch, timing, None, false)
+        }
+    }
+}
+
+fn worker_nudge(
+    store: &Store,
+    brigade: BrigadeId,
+    token: &str,
+    launch: i64,
+    id: i64,
+    stop: bool,
+) -> Value {
+    let write = MarkWrite {
+        briefing: None,
+        nudged_id: Some(id),
+    };
+    let worker = AgyWorkerMarkWrite {
+        no_recatch: None,
+        stop_nudged_id: stop.then_some(id),
+    };
+    if store
+        .write_agy_hook_marks(brigade, token, launch, &write, &worker)
+        .unwrap_or(false)
+    {
+        if stop {
+            json!({"decision": "continue", "reason": banto_core::engine::RELAY_NUDGE_LINE})
+        } else {
+            pure::post_nudge()
+        }
+    } else {
+        json!({})
+    }
+}
+
+fn worker_hold(
+    store: &Store,
+    brigade: BrigadeId,
+    token: &str,
+    launch: i64,
+    timing: &Timing<'_>,
+    artifact: Option<&str>,
+    post: bool,
+) -> Value {
+    let Ok(Some(generation)) = store.arm_agy_worker_hold(brigade, token, launch) else {
+        return json!({});
+    };
+    loop {
+        match store.poll_agy_worker_wake(brigade, token, launch, generation) {
+            Ok(Some(true)) => {
+                if let Ok(unseen) = store.unseen_batch(brigade, token, BrigadeRole::Worker)
+                    && unseen.newest > 0
+                {
+                    if store
+                        .end_own_agy_worker_hold(brigade, token, launch, generation)
+                        .unwrap_or(false)
+                    {
+                        let answer =
+                            worker_nudge(store, brigade, token, launch, unseen.newest, !post);
+                        if answer == json!({}) {
+                            let _ = store
+                                .mark_ended_agy_worker_hold(brigade, token, launch, generation);
+                        }
+                        return answer;
+                    }
+                    let _ = store.mark_ended_agy_worker_hold(brigade, token, launch, generation);
+                    return json!({});
+                }
+            }
+            Ok(Some(false)) => {}
+            Ok(None) => {
+                let _ = store.mark_ended_agy_worker_hold(brigade, token, launch, generation);
+                return json!({});
+            }
+            Err(_) => break,
+        }
+        if post
+            && artifact.is_some_and(|path| {
+                banto_core::agy_idle::pending(&banto_io::agy_idle::read_messages(Path::new(path)))
+            })
+        {
+            if !store
+                .end_own_agy_worker_hold(brigade, token, launch, generation)
+                .unwrap_or(false)
+            {
+                let _ = store.mark_ended_agy_worker_hold(brigade, token, launch, generation);
+            }
+            return json!({});
+        }
+        if (timing.elapsed)() >= timing.deadline {
+            break;
+        }
+        (timing.between)();
+    }
+    let _ = store.end_agy_worker_hold(brigade, token, launch, generation);
+    json!({})
 }
 
 /// A `Stop` held open until the member has mail, and no longer than `waiter`
@@ -276,7 +503,7 @@ fn hold_open(
     }
     let _ = store.end_own_hold(brigade_id, token, generation);
     match answer {
-        Some(woken) if marks.write(brigade_id, token, &woken.write) => Some(woken.output),
+        Some(woken) if marks.write(brigade_id, token, &woken.write, None) => Some(woken.output),
         _ => Some(json!({})),
     }
 }
@@ -316,7 +543,13 @@ mod tests {
                     .unwrap_or_default(),
             )
         }
-        fn write(&self, brigade_id: BrigadeId, token: &str, write: &MarkWrite) -> bool {
+        fn write(
+            &self,
+            brigade_id: BrigadeId,
+            token: &str,
+            write: &MarkWrite,
+            _launch: Option<i64>,
+        ) -> bool {
             if self.cannot_write {
                 return false;
             }
@@ -430,6 +663,48 @@ mod tests {
                 body,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn worker_losing_its_launch_before_write_says_nothing() {
+        struct Rebound<'a>(&'a Store);
+        impl MarkStore for Rebound<'_> {
+            fn read(&self, brigade: BrigadeId, token: &str) -> Option<HookMarks> {
+                StoreMarks(self.0).read(brigade, token)
+            }
+            fn write(
+                &self,
+                brigade: BrigadeId,
+                token: &str,
+                write: &MarkWrite,
+                launch: Option<i64>,
+            ) -> bool {
+                self.0
+                    .bind_agy_conversation(brigade, token, 1001, "new-root")
+                    .unwrap();
+                StoreMarks(self.0).write(brigade, token, write, launch)
+            }
+        }
+        let (store, mut identity) = director_in_a_cell();
+        identity.token = Some("worker-1".to_string());
+        identity.role = Some(BrigadeRole::Worker);
+        let before = store
+            .hook_marks(identity.brigade_id.unwrap(), "worker-1")
+            .unwrap();
+        let result = fire_with(
+            "PreInvocation",
+            CONVERSATION,
+            &identity,
+            Some(&store),
+            &Rebound(&store),
+        );
+        assert_eq!(result, json!({}));
+        assert_eq!(
+            store
+                .hook_marks(identity.brigade_id.unwrap(), "worker-1")
+                .unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -673,12 +948,12 @@ mod tests {
     }
 
     #[test]
-    fn what_is_not_a_directors_pane_in_a_database_is_left_alone() {
+    fn what_is_not_a_supported_pane_in_a_database_is_left_alone() {
         let (store, identity) = director_in_a_cell();
         let marks = Memory::default();
         let worker = HookIdentity {
             token: Some("worker-1".to_string()),
-            role: Some(BrigadeRole::Worker),
+            role: Some(BrigadeRole::Goinkyo),
             ..identity
         };
         assert_eq!(

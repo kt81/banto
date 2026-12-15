@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use banto_core::engine::Event;
 
 use banto_core::agy_hook::{AgyShell, pane_env};
-use banto_core::config::{AgyInstall, CodexHookFacts, MemberRefusal, member_refusal};
+use banto_core::config::{AgyInstall, CodexHookFacts, MemberRefusal, member_refusal_here};
 use banto_core::model::{AgentKind, BrigadeRole};
 
 use crate::launch::AgyDirector;
@@ -70,6 +70,11 @@ pub(crate) fn agy_shell_here() -> Option<AgyShell> {
     } else {
         None
     }
+}
+
+/// Whether this build can start agy Workers on this machine.
+pub(crate) fn agy_worker_supported_here() -> bool {
+    false
 }
 
 /// [`AgyInstallSource`] over one thread that takes each reading in turn.
@@ -171,32 +176,56 @@ pub(crate) fn director(
     shell: Option<AgyShell>,
     pane: PaneStart<'_>,
 ) -> Result<AgyDirector, String> {
+    director_here(
+        role,
+        enabled,
+        home_resolved,
+        install,
+        shell,
+        pane,
+        agy_worker_supported_here(),
+    )
+}
+
+fn director_here(
+    role: BrigadeRole,
+    enabled: &BTreeSet<AgentKind>,
+    home_resolved: bool,
+    install: AgyInstall,
+    shell: Option<AgyShell>,
+    pane: PaneStart<'_>,
+    agy_worker_supported: bool,
+) -> Result<AgyDirector, String> {
     let PaneStart {
         exe,
         conversation,
         launched_at_ms,
     } = pane;
+    if role == BrigadeRole::Worker && !agy_worker_supported {
+        return Err("agy Workers are not supported by this build yet".to_string());
+    }
     if let Some(why) = AgentKind::Agy.role_refusal(role) {
         return Err(why);
     }
-    if let Some(refusal) = member_refusal(
+    if let Some(refusal) = member_refusal_here(
         AgentKind::Agy,
         role,
         enabled,
         home_resolved,
         CodexHookFacts::NOT_CODEX,
         install,
+        agy_worker_supported,
     ) {
         return Err(refusal_sentence(refusal));
     }
     let Some(shell) = shell else {
         return Err(refusal_sentence(MemberRefusal::AgyUnsupportedHere));
     };
-    let Some(conversation) = conversation.filter(|id| !id.is_empty()) else {
+    if role == BrigadeRole::Director && conversation.is_none_or(str::is_empty) {
         return Err("an agy Director is started on a conversation, and this one has no id".into());
-    };
-    match pane_env(shell, exe, conversation, launched_at_ms) {
-        Some(env) => Ok(AgyDirector { env }),
+    }
+    match pane_env(shell, exe, conversation.unwrap_or(""), launched_at_ms) {
+        Some(env) => Ok(AgyDirector { env, worker: None }),
         None => Err(match shell {
             AgyShell::Cmd => format!(
                 "banto's path ({}) or the conversation id cannot be carried in an agy \
@@ -231,7 +260,8 @@ fn refusal_sentence(refusal: MemberRefusal) -> String {
         | MemberRefusal::CodexHookNotLaunchable
         | MemberRefusal::CodexHookNotPrimed
         | MemberRefusal::AgyNotInstalled
-        | MemberRefusal::AgyUnsupportedHere => {
+        | MemberRefusal::AgyUnsupportedHere
+        | MemberRefusal::AgyWorkerUnsupportedHere => {
             "agy cannot be started as a Brigade's Director".to_string()
         }
     }
@@ -445,7 +475,40 @@ mod tests {
                 },
             )
             .unwrap_err();
-            assert!(said.contains("can only be a Brigade's Director"), "{said}");
+            if role == BrigadeRole::Worker {
+                assert!(said.contains("Workers are not supported"), "{said}");
+            } else {
+                assert!(said.contains("can only be a Brigade's Director"), "{said}");
+            }
+        }
+    }
+
+    #[test]
+    fn worker_creation_requires_availability_and_has_no_conversation_variable() {
+        for supported in [false, true] {
+            let result = director_here(
+                BrigadeRole::Worker,
+                &all(),
+                true,
+                AgyInstall::Ready,
+                Some(AgyShell::Cmd),
+                PaneStart {
+                    exe: Path::new("banto"),
+                    conversation: None,
+                    launched_at_ms: 1,
+                },
+                supported,
+            );
+            if supported {
+                let env = result.unwrap().env;
+                assert!(
+                    !env.iter()
+                        .any(|(key, _)| key == banto_core::agy_hook::ENV_AGY_CONVERSATION)
+                );
+                assert_eq!(env.len(), 3);
+            } else {
+                assert!(result.unwrap_err().contains("not supported"));
+            }
         }
     }
 

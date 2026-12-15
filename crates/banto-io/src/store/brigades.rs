@@ -29,15 +29,61 @@ use banto_core::agy_hook::{HookMarks, MarkWrite};
 use banto_core::display_text::display_safe;
 use banto_core::member_name;
 use banto_core::model::{
-    AgentKind, Brigade, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole, InboxPage,
-    InterruptOutcome, MemberToken, MessageGlance, SessionId, StoredLayout, StoredMemberLayout,
-    UnseenBatch,
+    AgentKind, AgyHoldRef, Brigade, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole,
+    InboxPage, InterruptOutcome, MemberToken, MessageGlance, SessionId, StoredLayout,
+    StoredMemberLayout, UnseenBatch,
 };
 
 use super::archive::archive_on;
 use super::consultations::record_on;
 use super::plans::{PlanClosed, PlanClosing, close_open_plan_on};
 use super::{Store, StoreError, system_time_to_unix_ms, unix_ms_to_system_time};
+
+/// The conversation bound by a root hook for one agy launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyBinding {
+    pub launched_at_ms: i64,
+    pub conversation_id: String,
+}
+
+/// The result of attempting to bind a member's launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgyBindOutcome {
+    Bound(AgyBinding),
+    Existing(AgyBinding),
+    Stale(AgyBinding),
+    Missing,
+}
+
+/// Worker-specific hook marks for the currently bound launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyWorkerMarks {
+    pub binding: Option<AgyBinding>,
+    pub no_recatch: bool,
+    pub stop_nudged_id: Option<i64>,
+    pub stop_reason: Option<String>,
+}
+
+/// What the UI tick and `brigade_status` read of one agy Worker beyond its hook
+/// marks: the hold its hooks have open now, the abnormal `terminationReason` its
+/// last `Stop` carried, and what the UI last said about whether the pane has a turn
+/// open ([`Store::set_agy_turn_open`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyWorkerView {
+    /// The newest waiter of the member is a hold of the bound launch.
+    pub hold: Option<AgyHoldRef>,
+    pub stop_reason: Option<String>,
+    /// `None` is "not said": nothing hosts the member, or its pane has reported
+    /// nothing yet.
+    pub turn_open: Option<bool>,
+}
+
+/// Fields omitted from a write retain their current values.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgyWorkerMarkWrite {
+    pub no_recatch: Option<bool>,
+    pub stop_nudged_id: Option<i64>,
+}
 
 /// What `brigades.request_text` holds while a Director's request is open. A
 /// constant: the request is the fact that the brigade is waiting on the operator's
@@ -1104,6 +1150,322 @@ impl Store {
             ],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Bind once per launch, refusing older hook processes under the same write lock.
+    pub fn bind_agy_conversation(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launched_at_ms: i64,
+        conversation_id: &str,
+    ) -> Result<AgyBindOutcome, StoreError> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let existing: Option<(Option<i64>, Option<String>)> = tx
+            .query_row(
+                "SELECT agy_bound_launched_at_ms, agy_bound_conversation FROM brigade_members
+             WHERE brigade_id = ?1 AND member_token = ?2",
+                params![brigade_id, token],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((bound_at, bound_conversation)) = existing else {
+            return Ok(AgyBindOutcome::Missing);
+        };
+        if let (Some(at), Some(conversation)) = (bound_at, bound_conversation) {
+            let binding = AgyBinding {
+                launched_at_ms: at,
+                conversation_id: conversation,
+            };
+            if launched_at_ms < at {
+                return Ok(AgyBindOutcome::Stale(binding));
+            }
+            if launched_at_ms == at {
+                return Ok(AgyBindOutcome::Existing(binding));
+            }
+        }
+        tx.execute(
+            "UPDATE brigade_members SET agy_bound_launched_at_ms = ?1,
+             agy_bound_conversation = ?2, agy_no_recatch = 0, agy_stop_reason = NULL
+             WHERE brigade_id = ?3 AND member_token = ?4",
+            params![launched_at_ms, conversation_id, brigade_id, token],
+        )?;
+        tx.commit()?;
+        Ok(AgyBindOutcome::Bound(AgyBinding {
+            launched_at_ms,
+            conversation_id: conversation_id.to_string(),
+        }))
+    }
+
+    /// Read the current binding and Worker marks; None means no member row.
+    pub fn agy_worker_marks(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+    ) -> Result<Option<AgyWorkerMarks>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT agy_bound_launched_at_ms, agy_bound_conversation,
+                    agy_no_recatch, agy_stop_nudged_id, agy_stop_reason
+             FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2",
+                params![brigade_id, token],
+                |row| {
+                    let at: Option<i64> = row.get(0)?;
+                    let conversation: Option<String> = row.get(1)?;
+                    Ok(AgyWorkerMarks {
+                        binding: at
+                            .zip(conversation)
+                            .map(|(launched_at_ms, conversation_id)| AgyBinding {
+                                launched_at_ms,
+                                conversation_id,
+                            }),
+                        no_recatch: row.get(2)?,
+                        stop_nudged_id: row.get(3)?,
+                        stop_reason: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Bindings for a brigade's UI tick, keyed by member token.
+    pub fn agy_bindings(
+        &self,
+        brigade_id: BrigadeId,
+    ) -> Result<Vec<(MemberToken, AgyBinding)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT member_token, agy_bound_launched_at_ms, agy_bound_conversation
+             FROM brigade_members WHERE brigade_id = ?1
+             AND agy_bound_launched_at_ms IS NOT NULL AND agy_bound_conversation IS NOT NULL
+             ORDER BY member_token",
+        )?;
+        let rows = stmt.query_map([brigade_id], |row| {
+            Ok((
+                row.get(0)?,
+                AgyBinding {
+                    launched_at_ms: row.get(1)?,
+                    conversation_id: row.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Atomically write Worker marks only if this launch is still current.
+    /// The Stop cursor, like the existing nudge cursor, never moves backwards.
+    pub fn write_agy_worker_marks(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launched_at_ms: i64,
+        write: &AgyWorkerMarkWrite,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE brigade_members SET
+             agy_no_recatch = COALESCE(?1, agy_no_recatch),
+             agy_stop_nudged_id = COALESCE(MAX(agy_stop_nudged_id, ?2), ?2, agy_stop_nudged_id)
+             WHERE brigade_id = ?3 AND member_token = ?4 AND agy_bound_launched_at_ms = ?5",
+            params![
+                write.no_recatch,
+                write.stop_nudged_id,
+                brigade_id,
+                token,
+                launched_at_ms
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Write both kinds of hook mark in one launch-fenced update.
+    pub fn write_agy_hook_marks(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launched_at_ms: i64,
+        write: &MarkWrite,
+        worker: &AgyWorkerMarkWrite,
+    ) -> Result<bool, StoreError> {
+        let briefing = write.briefing.as_ref();
+        let changed = self.conn.execute(
+            "UPDATE brigade_members SET
+                 briefed_at_ms = COALESCE(?1, briefed_at_ms),
+                 briefed_session_id = COALESCE(?2, briefed_session_id),
+                 briefing_hash = COALESCE(?3, briefing_hash),
+                 nudged_id = COALESCE(MAX(nudged_id, ?4), ?4, nudged_id),
+                 agy_no_recatch = COALESCE(?5, agy_no_recatch),
+                 agy_stop_nudged_id = COALESCE(MAX(agy_stop_nudged_id, ?6), ?6, agy_stop_nudged_id)
+             WHERE brigade_id = ?7 AND member_token = ?8 AND agy_bound_launched_at_ms = ?9",
+            params![
+                briefing.map(|mark| mark.at_ms),
+                briefing.map(|mark| mark.conversation.as_str()),
+                briefing.map(|mark| mark.hash.as_str()),
+                write.nudged_id,
+                worker.no_recatch,
+                worker.stop_nudged_id,
+                brigade_id,
+                token,
+                launched_at_ms,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Poll a Worker waiter without consuming a newer launch's wake.
+    pub fn poll_agy_worker_wake(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launch: i64,
+        generation: i64,
+    ) -> Result<Option<bool>, StoreError> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let state: Option<(i64, i64, i64)> = tx.query_row("SELECT wake_waiter, wake_issued, wake_received FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2 AND agy_bound_launched_at_ms = ?3", params![brigade_id, token, launch], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+        let Some((waiter, issued, received)) = state else {
+            return Ok(None);
+        };
+        if waiter != generation {
+            return Ok(None);
+        }
+        let unread = if issued > received {
+            tx.execute("UPDATE brigade_members SET wake_received = wake_issued WHERE brigade_id = ?1 AND member_token = ?2", params![brigade_id, token])?;
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM brigade_messages WHERE brigade_id = ?1 AND to_role = 'worker' AND id > COALESCE((SELECT last_seen_id FROM brigade_cursors WHERE brigade_id = ?1 AND member_token = ?2), 0) AND (to_member IS NULL OR to_member = ?2))", params![brigade_id, token], |row| row.get(0))?
+        } else {
+            false
+        };
+        tx.commit()?;
+        Ok(Some(unread))
+    }
+
+    /// End a Worker's own hold without changing a newer launch.
+    pub fn end_own_agy_worker_hold(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launch: i64,
+        generation: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute("UPDATE brigade_members SET wake_waiter = wake_waiter + 1 WHERE brigade_id = ?1 AND member_token = ?2 AND agy_bound_launched_at_ms = ?3 AND hold_generation = ?4 AND wake_waiter = ?4", params![brigade_id, token, launch, generation])? != 0)
+    }
+
+    /// Begin a Worker wait only while its launch remains bound.
+    pub fn arm_agy_worker_hold(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launch: i64,
+    ) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row("UPDATE brigade_members SET wake_waiter = wake_waiter + 1, hold_generation = wake_waiter + 1 WHERE brigade_id = ?1 AND member_token = ?2 AND agy_bound_launched_at_ms = ?3 RETURNING wake_waiter", params![brigade_id, token, launch], |r| r.get(0)).optional()?)
+    }
+
+    /// End an old Worker hold and clear its one-turn suppression, and the abnormal
+    /// stop it recorded, for a new call: a reason belongs to the turn that ended with
+    /// it, and a model call is a new turn.
+    pub fn begin_agy_worker_invocation(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launch: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute("UPDATE brigade_members SET wake_waiter = CASE WHEN hold_generation > 0 AND wake_waiter = hold_generation THEN wake_waiter + 1 ELSE wake_waiter END, hold_generation = 0, agy_no_recatch = 0, agy_stop_reason = NULL WHERE brigade_id = ?1 AND member_token = ?2 AND agy_bound_launched_at_ms = ?3", params![brigade_id, token, launch])? != 0)
+    }
+
+    /// Preserve an abnormal Stop reason for the member notice.
+    pub fn set_agy_stop_reason(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launch: i64,
+        reason: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute("UPDATE brigade_members SET agy_stop_reason = ?1 WHERE brigade_id = ?2 AND member_token = ?3 AND agy_bound_launched_at_ms = ?4", params![reason, brigade_id, token, launch])? != 0)
+    }
+
+    /// Mark an externally ended generation, unless a new invocation superseded it.
+    pub fn mark_ended_agy_worker_hold(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launch: i64,
+        generation: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute("UPDATE brigade_members SET agy_no_recatch = 1 WHERE brigade_id = ?1 AND member_token = ?2 AND agy_bound_launched_at_ms = ?3 AND hold_generation = ?4 AND wake_waiter != ?4", params![brigade_id, token, launch, generation])? != 0)
+    }
+
+    /// End exactly this hold and mark it so the ensuing Stop does not recatch it.
+    pub fn end_agy_worker_hold(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        launched_at_ms: i64,
+        generation: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE brigade_members SET wake_waiter = wake_waiter + 1, agy_no_recatch = 1
+             WHERE brigade_id = ?1 AND member_token = ?2 AND agy_bound_launched_at_ms = ?3
+             AND hold_generation = ?4 AND wake_waiter = ?4 AND hold_generation > 0",
+            params![brigade_id, token, launched_at_ms, generation],
+        )? != 0)
+    }
+
+    /// What the UI tick and `brigade_status` need of an agy Worker beyond its marks:
+    /// the open hold of its bound launch, if its newest waiter is one, its recorded
+    /// abnormal stop, and what the UI last said of its turn. `None` for no member
+    /// row.
+    pub fn agy_worker_view(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+    ) -> Result<Option<AgyWorkerView>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT agy_bound_launched_at_ms, hold_generation, wake_waiter,
+                    agy_stop_reason, agy_turn_open
+                 FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2",
+                params![brigade_id, token],
+                |row| {
+                    let launched: Option<i64> = row.get(0)?;
+                    let generation: i64 = row.get(1)?;
+                    let waiter: i64 = row.get(2)?;
+                    let open: Option<i64> = row.get(4)?;
+                    Ok(AgyWorkerView {
+                        hold: launched
+                            .filter(|_| generation > 0 && generation == waiter)
+                            .map(|launched_at_ms| AgyHoldRef {
+                                launched_at_ms,
+                                generation,
+                            }),
+                        stop_reason: row.get(3)?,
+                        turn_open: open.map(|value| value != 0),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Say whether an agy Worker's pane has a turn open: the one fact its hooks
+    /// cannot know, because a turn that ended without a hold (an Esc, a resume, a
+    /// limit) leaves them nothing to write. `None` takes the word back (the pane
+    /// ended, or was replaced). Written by the UI process only, from what the
+    /// pane itself reports, and read by `brigade_status` and `send_to_peer`.
+    pub fn set_agy_turn_open(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+        open: Option<bool>,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE brigade_members SET agy_turn_open = ?1
+             WHERE brigade_id = ?2 AND member_token = ?3",
+            params![open.map(i64::from), brigade_id, token],
+        )? != 0)
     }
 
     /// Returns the brigade a session belongs to, its token, and its
@@ -3345,6 +3707,57 @@ mod tests {
     }
 
     #[test]
+    fn stale_agy_waiter_cannot_consume_or_end_the_new_launch() {
+        let mut store = Store::open_in_memory().unwrap();
+        let brigade = store.create_brigade("synthetic").unwrap();
+        store
+            .add_brigade_member(brigade, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        store
+            .bind_agy_conversation(brigade, "worker-1", 1000, "first")
+            .unwrap();
+        let generation = store
+            .arm_agy_worker_hold(brigade, "worker-1", 1000)
+            .unwrap()
+            .unwrap();
+        store.issue_wake(brigade, "worker-1").unwrap();
+        store
+            .bind_agy_conversation(brigade, "worker-1", 1001, "second")
+            .unwrap();
+        assert_eq!(
+            store
+                .poll_agy_worker_wake(brigade, "worker-1", 1000, generation)
+                .unwrap(),
+            None
+        );
+        assert!(store.wake_pending(brigade, "worker-1").unwrap());
+        assert!(
+            !store
+                .end_own_agy_worker_hold(brigade, "worker-1", 1000, generation)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .mark_ended_agy_worker_hold(brigade, "worker-1", 1000, generation)
+                .unwrap()
+        );
+        assert!(
+            store
+                .set_agy_stop_reason(brigade, "worker-1", 1001, "ERROR")
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .agy_worker_marks(brigade, "worker-1")
+                .unwrap()
+                .unwrap()
+                .stop_reason
+                .as_deref(),
+            Some("ERROR")
+        );
+    }
+
+    #[test]
     fn a_hand_added_row_with_no_new_columns_reads_as_none() {
         // The columns a Director's request writes are NULL on every row made any
         // other way, and the roster reads that as "no choice recorded".
@@ -3783,6 +4196,298 @@ mod tests {
                 )
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn agy_binding_is_monotonic_and_worker_marks_are_launch_fenced() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        let binding = |at, id: &str| AgyBinding {
+            launched_at_ms: at,
+            conversation_id: id.to_string(),
+        };
+        assert_eq!(store.agy_worker_marks(br, "missing").unwrap(), None);
+        assert_eq!(
+            store.agy_worker_marks(br, "worker-1").unwrap().unwrap(),
+            AgyWorkerMarks {
+                binding: None,
+                no_recatch: false,
+                stop_nudged_id: None,
+                stop_reason: None
+            }
+        );
+        assert_eq!(
+            store
+                .bind_agy_conversation(br, "missing", 100, "a")
+                .unwrap(),
+            AgyBindOutcome::Missing
+        );
+        assert_eq!(
+            store
+                .bind_agy_conversation(br, "worker-1", 100, "a")
+                .unwrap(),
+            AgyBindOutcome::Bound(binding(100, "a"))
+        );
+        assert_eq!(
+            store
+                .bind_agy_conversation(br, "worker-1", 100, "other")
+                .unwrap(),
+            AgyBindOutcome::Existing(binding(100, "a"))
+        );
+        assert_eq!(
+            store
+                .bind_agy_conversation(br, "worker-1", 99, "old")
+                .unwrap(),
+            AgyBindOutcome::Stale(binding(100, "a"))
+        );
+        assert_eq!(
+            store.agy_bindings(br).unwrap(),
+            vec![("worker-1".to_string(), binding(100, "a"))]
+        );
+
+        let write = |no_recatch, stop_nudged_id| AgyWorkerMarkWrite {
+            no_recatch,
+            stop_nudged_id,
+        };
+        assert!(
+            store
+                .write_agy_worker_marks(br, "worker-1", 100, &write(Some(true), Some(12)))
+                .unwrap()
+        );
+        let marks = store.agy_worker_marks(br, "worker-1").unwrap().unwrap();
+        assert!(marks.no_recatch);
+        assert_eq!(marks.stop_nudged_id, Some(12));
+        assert!(
+            store
+                .write_agy_worker_marks(br, "worker-1", 100, &write(Some(false), Some(5)))
+                .unwrap()
+        );
+        let marks = store.agy_worker_marks(br, "worker-1").unwrap().unwrap();
+        assert!(!marks.no_recatch);
+        assert_eq!(marks.stop_nudged_id, Some(12));
+        assert!(
+            store
+                .write_agy_worker_marks(br, "worker-1", 100, &write(Some(true), None))
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .bind_agy_conversation(br, "worker-1", 101, "b")
+                .unwrap(),
+            AgyBindOutcome::Bound(binding(101, "b"))
+        );
+        assert!(
+            !store
+                .write_agy_worker_marks(br, "worker-1", 100, &write(Some(true), Some(99)))
+                .unwrap()
+        );
+        let marks = store.agy_worker_marks(br, "worker-1").unwrap().unwrap();
+        assert_eq!(marks.binding, Some(binding(101, "b")));
+        assert!(!marks.no_recatch);
+        assert_eq!(marks.stop_nudged_id, Some(12));
+        assert!(
+            store
+                .write_agy_worker_marks(br, "worker-1", 101, &write(None, Some(13)))
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .agy_worker_marks(br, "worker-1")
+                .unwrap()
+                .unwrap()
+                .stop_nudged_id,
+            Some(13)
+        );
+    }
+
+    #[test]
+    fn agy_mark_write_and_hold_release_cannot_cross_launches_or_generations() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        store
+            .bind_agy_conversation(br, "worker-1", 1, "one")
+            .unwrap();
+        let generation = store.arm_hold(br, "worker-1").unwrap().unwrap();
+        store
+            .bind_agy_conversation(br, "worker-1", 2, "two")
+            .unwrap();
+        assert!(
+            !store
+                .end_agy_worker_hold(br, "worker-1", 1, generation)
+                .unwrap()
+        );
+        let write = MarkWrite {
+            briefing: None,
+            nudged_id: Some(12),
+        };
+        let worker = AgyWorkerMarkWrite {
+            no_recatch: Some(true),
+            stop_nudged_id: Some(12),
+        };
+        assert!(
+            !store
+                .write_agy_hook_marks(br, "worker-1", 1, &write, &worker)
+                .unwrap()
+        );
+        assert_eq!(
+            store.hook_marks(br, "worker-1").unwrap().unwrap().nudged_id,
+            None
+        );
+        let new_generation = store.arm_hold(br, "worker-1").unwrap().unwrap();
+        assert!(
+            !store
+                .end_agy_worker_hold(br, "worker-1", 2, generation)
+                .unwrap()
+        );
+        assert!(
+            store
+                .end_agy_worker_hold(br, "worker-1", 2, new_generation)
+                .unwrap()
+        );
+        assert!(
+            store
+                .agy_worker_marks(br, "worker-1")
+                .unwrap()
+                .unwrap()
+                .no_recatch
+        );
+        assert!(
+            !store
+                .end_agy_worker_hold(br, "worker-1", 2, new_generation)
+                .unwrap()
+        );
+        assert!(
+            store
+                .write_agy_hook_marks(br, "worker-1", 2, &write, &worker)
+                .unwrap()
+        );
+        assert_eq!(
+            store.hook_marks(br, "worker-1").unwrap().unwrap().nudged_id,
+            Some(12)
+        );
+        assert_eq!(
+            store
+                .agy_worker_marks(br, "worker-1")
+                .unwrap()
+                .unwrap()
+                .stop_nudged_id,
+            Some(12)
+        );
+    }
+
+    #[test]
+    fn agy_worker_view_reads_the_open_hold_the_stop_and_the_turn_word() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        assert_eq!(store.agy_worker_view(br, "missing").unwrap(), None);
+        // Not bound to a launch: no hold is the Worker's, whatever the counters say.
+        let view = store.agy_worker_view(br, "worker-1").unwrap().unwrap();
+        assert_eq!(
+            view,
+            AgyWorkerView {
+                hold: None,
+                stop_reason: None,
+                turn_open: None
+            }
+        );
+
+        store
+            .bind_agy_conversation(br, "worker-1", 7, "one")
+            .unwrap();
+        let generation = store.arm_hold(br, "worker-1").unwrap().unwrap();
+        let view = store.agy_worker_view(br, "worker-1").unwrap().unwrap();
+        assert_eq!(
+            view.hold,
+            Some(AgyHoldRef {
+                launched_at_ms: 7,
+                generation
+            })
+        );
+
+        // Ending it from outside takes the hold out of the view, and a later wait
+        // is a new generation.
+        assert!(
+            store
+                .end_agy_worker_hold(br, "worker-1", 7, generation)
+                .unwrap()
+        );
+        assert_eq!(
+            store.agy_worker_view(br, "worker-1").unwrap().unwrap().hold,
+            None
+        );
+        let again = store.arm_hold(br, "worker-1").unwrap().unwrap();
+        assert!(again > generation);
+        assert_eq!(
+            store
+                .agy_worker_view(br, "worker-1")
+                .unwrap()
+                .unwrap()
+                .hold
+                .map(|hold| hold.generation),
+            Some(again)
+        );
+
+        // The turn word is the UI's: three states, and taking it back.
+        for open in [Some(true), Some(false), None] {
+            assert!(store.set_agy_turn_open(br, "worker-1", open).unwrap());
+            assert_eq!(
+                store
+                    .agy_worker_view(br, "worker-1")
+                    .unwrap()
+                    .unwrap()
+                    .turn_open,
+                open
+            );
+        }
+        assert!(!store.set_agy_turn_open(br, "missing", Some(true)).unwrap());
+    }
+
+    #[test]
+    fn an_abnormal_stop_is_forgotten_by_the_next_model_call_and_the_next_conversation() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        let reason = |store: &Store| {
+            store
+                .agy_worker_view(br, "worker-1")
+                .unwrap()
+                .unwrap()
+                .stop_reason
+        };
+        store
+            .bind_agy_conversation(br, "worker-1", 1, "one")
+            .unwrap();
+        assert!(
+            store
+                .set_agy_stop_reason(br, "worker-1", 1, "ERROR")
+                .unwrap()
+        );
+        assert_eq!(reason(&store).as_deref(), Some("ERROR"));
+        assert!(
+            store
+                .begin_agy_worker_invocation(br, "worker-1", 1)
+                .unwrap()
+        );
+        assert_eq!(reason(&store), None, "a model call is a new turn");
+
+        store
+            .set_agy_stop_reason(br, "worker-1", 1, "ERROR")
+            .unwrap();
+        store
+            .bind_agy_conversation(br, "worker-1", 2, "two")
+            .unwrap();
+        assert_eq!(reason(&store), None, "a new conversation is a new turn");
     }
 
     #[test]

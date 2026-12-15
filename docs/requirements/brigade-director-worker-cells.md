@@ -974,8 +974,10 @@ Codex's holds the model and effort of the Worker, the Goinkyo and the Planner.
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
 `[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
-**agy can be a Director and nothing else.** `AgentKind::can_be` is the one table of which
-product holds which role: Claude and Codex hold all four, agy only the Director. Every
+**agy can be a Director, and on Windows a Worker; nothing else.** `AgentKind::can_be` is the
+one table of which product holds which role as a *word*: Claude and Codex hold all four, agy
+the Director and the Worker (whether a Worker can be started on this machine is a second
+predicate, below). The next paragraphs say what a Director is; the Worker follows them. Every
 route that starts a Director (forming a brigade from an agy row, staging it again, a banto
 restart, re-opening it) ends in the same open, and the shell starts an agy Director there
 and nowhere else: `agy --settings <allow rule for banto's MCP tools> --conversation <id>`,
@@ -997,12 +999,12 @@ Worker is started. A reading is taken again for each attempt and never remembere
 `banto agy install` in another terminal is seen by the next attempt without a restart.
 The refusal at launch stays as the last guard, judged by the newest reading, in the
 same words. The reading is `banto agy check`'s: the MCP registration and the plugin's
-files, read at each ask, with no process started. `worker_agent`,
-`goinkyo_agent`, `planner_agent` and a worker profile's `agent` do not accept `"agy"`: the
-file is refused when it is read, with the reason ("agy can only be a Brigade's Director,
-not its Worker") and the products they do take. `inherit` under an agy Director gives the
-Goinkyo and the Planner Claude; if `agents` leaves Claude out the call is refused with a
-sentence naming `goinkyo_agent` or `planner_agent`. A Worker has no Director product to
+files, read at each ask, with no process started. `goinkyo_agent` and `planner_agent` do
+not accept `"agy"`: the file is refused when it is read, with the reason ("agy can only be a
+Brigade's Director or Worker, not its Goinkyo") and the products they do take.
+`worker_agent` and a worker profile's `agent` accept the word `"agy"` on every OS. `inherit`
+under an agy Director gives the Goinkyo and the Planner Claude; if `agents` leaves Claude out
+the call is refused with a sentence naming `goinkyo_agent` or `planner_agent`. A Worker has no Director product to
 follow, so where banto has a screen (forming a brigade, `b`) it asks with the picker, as
 `select` does. Where it has none (the Director's `add_workers` without `profile`,
 re-opening a Worker whose row records no product) `inherit` takes the product the
@@ -1010,6 +1012,50 @@ Brigade's Workers use now: that of the Worker added most recently, counting ever
 row in the roster (a minimized one too, a row with no recorded product not at all). With
 no such Worker it refuses and says to pass a profile or set `worker_agent`. `[agent_binaries]` takes an `agy` entry for solo sessions, like the other
 two. "The `agents` setting" says what agy is.
+
+**An agy Worker (Windows).** The keys (`[brigade.agy]` `worker_model`, `worker_effort`,
+`worker_mode`), the word-and-fact split, the trust pre-check and plugin 1.1.0 are in "The
+`agents` setting"; how it is woken, held and told is in `auto-relay.md` ("Waking an agy
+Worker"). What belongs to this file:
+- *Which product.* Under a Windows agy Director the default `inherit` now resolves to an
+  agy Worker (`WorkerAgentSetting::follow_here` with the shell's fact; the Director's own
+  product is what a Worker follows, as under a Claude or a Codex Director). On macOS it is
+  unchanged. A Claude or a Codex Director can also have an agy Worker, through
+  `worker_agent = "agy"`, a profile or the picker, on Windows; **that combination was not
+  run on a real machine** (the real-machine check is under an agy Director).
+- *The reading of the install, whatever the role.* Every route that opens an agy member
+  asks for the install reading first (`wants_agy_install`), not only a Director's: forming
+  a Brigade or adding a Worker whose product is agy, and observing or resolving a roster
+  that has an agy Worker row. The event is held and replayed with the answer, as for a
+  Director, and only while the shell's agy Worker fact is true. The Director's
+  `add_workers` reads the install in its own process (before, the answer was assumed to be
+  "installed").
+- *Opening.* A new Worker is opened with `-i` and the fixed first line, `--mode`,
+  `--model` and `--effort` as set, and `--settings`; the pane's `BANTO_AGY_CONVERSATION` is
+  empty. The first root hook of that launch binds `(launched_at_ms, conversation id)` in
+  the store, once, monotonically (a hook of an older launch binds nothing). The UI reads
+  the binding on its tick, and it is the one source of the member's conversation id: it is
+  given to the pane and then the row. A pane that started and has no binding for 15 s
+  (the first-turn watch) is told to the operator once and gets one new creation; a binding
+  that arrives late is adopted and resumed, not created again. `AgyBinder` (the list's
+  discovery of a new agy session) does not bind a member's pane, and counts only as a
+  possible owner of a conversation: two Workers created at once in one folder are told
+  apart by the hook's binding, not by `AgyBinder`.
+- *Resuming.* A restart of banto, a relaunch and a restage resume with `--conversation <id>`
+  and **no `-i`** (a resume with `-i` damaged the conversation in the runs that tried it,
+  `agy-data-sources-observed-2026-12-08.md`). A Worker whose launch ended before it was bound
+  is looked up in the store first; no binding means one fresh creation at most, then
+  `GaveUp` with the row kept; an unreadable store creates nothing.
+- *No open turn.* A resumed Worker has no turn, so nothing wakes it until a line is typed
+  into its pane (needed once per restart for each resumed Worker). The pane's own report
+  decides (`agy_no_open_turn`), and four places say it: the tile draws `no turn` beside
+  the word (`idle · no turn`, yellow, only beside a word, and never the word without
+  its mark: when the row is too narrow both go); `brigade_status` says `no open turn — type a line in its pane or replace
+  it` (with the abnormal reason of its last turn, as one safe word, when there is one);
+  the Director's `send_to_peer` reply carries a note naming each such Worker; and
+  `interrupt_worker` answers that nothing is interrupted and the message waits ("Waking an
+  agy Worker", `auto-relay.md`). Only the Director replaces (`add_workers` and
+  `remove_workers`) or the operator types.
 
 The flat spellings are still read. `worker_model`,
 `worker_effort`, `worker_permission_mode`, `goinkyo_model`, `goinkyo_effort`,

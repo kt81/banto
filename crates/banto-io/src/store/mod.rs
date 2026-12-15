@@ -32,8 +32,8 @@ pub use banto_core::model::{
     Brigade, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole, MemberToken,
 };
 pub use brigades::{
-    InterruptState, MAX_WORKER_NUMBER, MemberNaming, RequestDetail, UnreadInterrupt, WorkerSpec,
-    glance_line,
+    AgyBindOutcome, AgyBinding, AgyWorkerMarkWrite, AgyWorkerMarks, AgyWorkerView, InterruptState,
+    MAX_WORKER_NUMBER, MemberNaming, RequestDetail, UnreadInterrupt, WorkerSpec, glance_line,
 };
 pub use groups::{Group, GroupId};
 pub use ledger::LedgerRead;

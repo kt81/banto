@@ -209,6 +209,8 @@ impl Scene {
                     glance: None,
                     briefed_since_launch: None,
                     waiter_armed: false,
+                    worker_hold: None,
+                    agy_stop_reason: None,
                 })
             })
             .collect();

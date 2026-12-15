@@ -60,11 +60,11 @@ it and what it does not:
 - A conversation is a row; it reads *alive* while agy holds its presence lock and is
   shown by age otherwise. It is never *busy* or *waiting* from the list's side; an
   agy pane's own report (OSC 7501) gives the tile's word.
-- It can be a Brigade's Director and nothing else: `worker_agent`, `goinkyo_agent`,
-  `planner_agent` and a worker profile's `agent` refuse `"agy"` when the file is read,
-  with the reason and the products they do take. A Director is started only where agy's
-  side of a Brigade is installed (`banto agy install`) and only on Windows and macOS, and is
-  refused with a sentence otherwise ("Brigade, Director and Worker cells").
+- It can be a Brigade's Director, and on Windows a Worker ("agy as a Worker", below);
+  never a Goinkyo or a Planner: `goinkyo_agent` and `planner_agent` refuse `"agy"` when the
+  file is read, with the reason and the products they do take. A Director is started only
+  where agy's side of a Brigade is installed (`banto agy install`) and only on Windows and
+  macOS, and is refused with a sentence otherwise ("Brigade, Director and Worker cells").
 - Its binary comes from `[agent_binaries]` `agy`, as for the other two; `banto agy
   install`, `uninstall` and `check` find it the same way.
 - A new agy session can be started from the new-session dialog (below).
@@ -88,6 +88,66 @@ it and what it does not:
 - Measurements, the one-run caveats and what was not measured are in "agy data
   sources" (`agy-data-sources-observed-2026-12-08.md`), not repeated here. `~/.gemini` is
   an agent home and read-only like the other two (`AGENTS.md`, invariant 1).
+
+**agy as a Worker (Windows).** Added with plugin 1.1.0. What is a word and what is a
+fact are two predicates, on purpose:
+- *The word.* `AgentKind::can_be(Worker)` is true for agy, on every OS: `worker_agent =
+  "agy"`, a worker profile's `agent = "agy"`, the picker and `add_workers` accept the
+  word wherever they are read, so a config file moved between machines is not refused on
+  one of them. `goinkyo_agent` and `planner_agent` still refuse it.
+- *The fact.* Whether this machine can start an agy Worker is a boolean the shell hands
+  the core, from one function beside `agy_shell_here()` (`agy_worker_supported_here`);
+  `_mcp` and `_agy_mcp` are other processes and read the same function themselves. It is
+  true on **Windows only**: macOS can have an agy Director and no agy Worker, and Linux
+  neither. It is read where the answer would otherwise start something that is refused
+  at launch: `WorkerAgentSetting::follow_here` (so the default `inherit` under an agy
+  Director resolves to an agy Worker on Windows, and on macOS stays what it was: the product
+  of the newest Worker, or a refusal that says to pass a profile or set `worker_agent`),
+  the picker, `add_workers`'s count of what is possible, `newest_worker_product`, and
+  `member_refusal` (`AgyWorkerUnsupportedHere`, "agy Workers are not supported by this
+  build yet"). The core has no `cfg`; both arms of each are tested on every OS.
+- *Not yet switched on.* The fact is false in every build until the one that is meant to
+  enable it; with it false an agy Worker is refused on every route and an agy Director's
+  `inherit` opens what it opened before the Worker work (pinned by a test).
+
+`[brigade.agy]` holds what only an agy Worker reads, like `[brigade.claude]` and
+`[brigade.codex]`:
+
+| key | built-in | passed as |
+|---|---|---|
+| `worker_model` | `""` | `--model <value>`, as written |
+| `worker_effort` | `""` | `--effort <value>`, as written |
+| `worker_mode` | `"auto"` | `--mode <value>`, as written |
+
+None is validated (agy's own slugs, such as the `gemini-4-hydrogen-high` the observation
+document used, are for agy to accept or reject), an empty value passes no flag, and all
+three go only to a **new** conversation, never to a resume (a resume's `--conversation`
+carries its own, and `-i` is never added to one: a resume with `-i` failed in the runs
+where it was tried, "Create and resume" under "Further observations" in the observation
+document). `--effort` produced an error log in the one run that tried it on 1.5.30 (the
+same section); the built-in is empty.
+
+*A new agy Worker's launch.* `agy -i "<first line>" [--mode ..] [--model ..] [--effort ..]
+--settings <allow rule for banto's MCP tools>`, in the Worker's folder, with the
+`BANTO_AGY_*` variables, `BANTO_AGY_CONVERSATION` empty (a Worker is not opened on a
+conversation; the first root hook binds one). The first line is ASCII, without a quote, so
+that the one argument survives every launcher. A resume is `agy --settings ...
+--conversation <id>`, nothing typed.
+
+*The trust pre-check.* agy asks about an untrusted folder with a screen, which a Worker
+nobody is watching cannot answer, and `--settings` does not carry trust. Before the row of
+a **new** agy Worker is written, banto reads `~/.gemini/antigravity-cli/settings.json`
+(read-only, "Appendix A", `docs/DISCIPLINE.md`) and compares the Worker's folder with its
+`trustedWorkspaces`, in `banto_core::agy_trust::trusted_workspace`, on the strings
+alone (no `canonicalize`: on Windows it adds `\\?\` and would make everything differ): a
+leading `\\?\` is removed, separators are unified, a trailing one is removed, and on
+Windows case is ignored. A listed parent covers a child (agy's own inheritance was not
+measured). Only "read, and not listed" refuses, with `agy has not trusted this workspace;
+trust it in agy and try again`, and nothing is written. "Read" means valid JSON with the
+key, an array, every element a string; any other outcome (no file, a different shape) is
+unknown and the Worker is started, and the first-turn watch is what reports a Worker whose
+first turn never starts (for one that sits at the trust screen, say). A resume is not
+checked.
 
 **Setting agy up for a Director (`banto agy install`).** agy reads MCP servers and hooks
 from its own home and from nowhere banto can hand it per launch, so a Director needs them
@@ -122,6 +182,16 @@ without a shell, so each form names its own (`banto_core::agy_hook::AgyShell`):
   is not ready, and an older banto will not overwrite it. For the same plugin version,
   all three files must match; an older or unrecognizable version is not ready.
   Uninstall removes any version carrying banto's mark.
+- **Plugin 1.1.0** (`banto_core::agy_hook::PLUGIN_VERSION`) adds one hook event,
+  `PostInvocation` (`timeout` 86 400 s, in the `cmd` and the `sh` form of `hooks.json`),
+  which an agy Worker is held in ("Waking an agy Worker", `auto-relay.md`); it adds no
+  `PreToolUse`. The MCP registration is unchanged. The consequence for an operator:
+  **a 1.0.0 plugin reads as stale** (`PluginState::Stale`), so after updating banto, agy
+  has to be closed and `banto agy install` run again; until then an agy **Director** is
+  refused as when nothing is installed, on Windows and on macOS, even if no Worker is
+  ever asked for. `PostInvocation` answers `{}` to every caller that is not an agy Worker
+  of banto. That the 1.1.0 plugin works on macOS was not measured (the hook is the same
+  and `{}` on `PostInvocation` was observed on Windows only).
 - `banto agy uninstall` runs `agy mcp remove banto` and removes the plugin folder,
   `plugins/` if that leaves it empty, and the copies agy made under
   `antigravity-cli/mcp/banto` and `antigravity-cli/plugin_data/banto`. `banto agy check`
@@ -146,7 +216,7 @@ What an operator who sets agy up should be told, and where it is said (`README.m
 4. Whether a running agy reads the registration again after install or uninstall was not
    measured: close agy first.
 5. Every agy on the machine runs the plugin's `hook.cmd` (macOS: `hook.sh`), banto's or not: before each
-   model call (`PreInvocation`) and before each turn ends (`Stop`). Without the variable
+   model call (`PreInvocation`), after it (`PostInvocation`), and before each turn ends (`Stop`). `PostInvocation` answers `{}`. Without the variable
    it reads its stdin, prints `{}` and ends. What that costs a turn was not measured.
 6. An agy started from an agy Director's own shell inherits the environment, and with it
    the variables: this is an inference from the environment reaching an agy's hook and

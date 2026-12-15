@@ -460,6 +460,7 @@ pub fn run(
         // `agy_home` is `Some` only where agy is listed at all (`startup::agy_home_in`),
         // and a pane the list could never show again is not worth offering.
         .with_agy_listable(agy_home.is_some())
+        .with_agy_worker_supported(crate::agy_launch::agy_worker_supported_here())
         .with_home(settings.home.map(Path::to_path_buf));
     // Both are shown when both apply, the trust notice first: an untrusted hook
     // is a cell about to form with members nothing will ever brief, while an
@@ -582,6 +583,7 @@ struct DiscoveryTracker {
     /// bookkeeping, never seen by the core (see this struct's own doc) — is
     /// exactly where that one bit belongs.
     notified_untrusted: bool,
+    agy_launch_ms: Option<i64>,
 }
 
 /// How often the relay engine (and the pending-submit flush / status expiry
@@ -666,6 +668,7 @@ fn event_loop(
     let brigade = deps.brigade;
     let mut state = EmporiumState::new(PrefixKey::parse(&keys.prefix));
     state.set_host_notify(host_notify);
+    state.set_agy_worker_supported(crate::agy_launch::agy_worker_supported_here());
     let mut handles: HashMap<SessionKey, PtyHandle> = HashMap::new();
     let mut discovery: Vec<DiscoveryTracker> = Vec::new();
     let mut agy_index = agy_watch::AgyIndexWatch::default();
@@ -1442,6 +1445,33 @@ fn execute_cmd(
         Cmd::CheckCodexTrust => execute_check_codex_trust(deps),
         Cmd::ReadCodexCatalog { round } => execute_read_codex_catalog(round, deps),
         Cmd::ReadAgyInstall => deps.agy_install.ask(),
+        Cmd::ReadAgyWorkspaceTrust { intent, cwd } => {
+            let trusted = deps.agy_home.and_then(|home| {
+                cwd.to_str().and_then(|cwd| {
+                    banto_io::agy_trust::trusted_workspace(home, cwd, cfg!(windows))
+                })
+            });
+            vec![Event::AgyWorkspaceTrustRead { intent, trusted }]
+        }
+
+        Cmd::ReadAgyWorkerBinding {
+            brigade_id,
+            token,
+            launched_at_ms,
+        } => {
+            let result = deps
+                .store
+                .borrow()
+                .agy_bindings(brigade_id)
+                .map(|bindings| agy_binding_of_launch(bindings, &token, launched_at_ms))
+                .map_err(|err| err.to_string());
+            vec![Event::AgyWorkerBindingRead {
+                brigade_id,
+                token,
+                launched_at_ms,
+                result,
+            }]
+        }
         Cmd::QueueCodexMessage {
             key,
             session_id,
@@ -2024,9 +2054,13 @@ fn execute_open_embedded(
         if let launch::AgentLaunch::Agy { director, .. } = &mut launch {
             // The last guard: every route asked the core first, which refused
             // before it did anything, so what is judged here is the newest reading.
-            let wiring = deps
-                .agy_install
-                .last()
+            let last_install = deps.agy_install.last();
+            if last_install.is_none()
+                || last_install == Some(banto_core::config::AgyInstall::NotInstalled)
+            {
+                let _ = deps.agy_install.ask();
+            }
+            let wiring = last_install
                 .ok_or_else(|| "agy's install has not been checked yet; try again".to_string())
                 .and_then(|install| {
                     crate::agy_launch::director(
@@ -2043,13 +2077,25 @@ fn execute_open_embedded(
                     )
                 });
             match wiring {
-                Ok(wiring) => {
+                Ok(mut wiring) => {
+                    if *role == BrigadeRole::Worker && known_id.is_none() {
+                        wiring.worker = Some(launch::AgyWorkerStart {
+                            model: model.clone(),
+                            effort: effort.clone(),
+                            mode: deps.brigade.agy_worker_mode().map(str::to_string),
+                        });
+                    }
                     *director = Some(wiring);
                     // A process that held this Director's `Stop` open belonged to
                     // an agy this one replaces (closed and resumed in the middle of
                     // a wait: its mark outlives it). The new pane must not start
                     // out reading as waiting.
                     let _ = deps.store.borrow().end_hold(*brigade_id, token);
+                    // And what the last pane said of its turn is not this one's.
+                    let _ = deps
+                        .store
+                        .borrow()
+                        .set_agy_turn_open(*brigade_id, token, None);
                 }
                 Err(error) => {
                     return vec![Event::SpawnFailed {
@@ -2133,6 +2179,10 @@ fn execute_open_embedded(
     let mut env = brigade_env(brigade.as_ref(), deps.child);
     env.extend_from_slice(deps.pane_env);
     env.extend(launch.env());
+    let agy_launch_ms = env
+        .iter()
+        .find(|(key, _)| key == banto_core::agy_hook::ENV_AGY_LAUNCHED_AT_MS)
+        .and_then(|(_, value)| value.parse::<i64>().ok());
     let discovery_since = SystemTime::now();
     let mut codex_log_scan = match target.agent {
         AgentKind::ClaudeCode | AgentKind::Agy => None,
@@ -2177,12 +2227,26 @@ fn execute_open_embedded(
                     pid,
                     codex_log_scan,
                     notified_untrusted: false,
+                    agy_launch_ms,
                 });
             }
-            vec![Event::Spawned {
-                key,
-                agent: Some(target.agent),
-            }]
+            // Told first, so that the core knows the launch the pane belongs to by
+            // the time it hears the pane exists. Only a creation that has a time:
+            // a resume has its conversation already.
+            let stamp = (key.is_synthetic() && target.agent == AgentKind::Agy)
+                .then_some(agy_launch_ms)
+                .flatten()
+                .map(|launched_at_ms| Event::AgyLaunchStamped {
+                    key: key.clone(),
+                    launched_at_ms,
+                });
+            stamp
+                .into_iter()
+                .chain([Event::Spawned {
+                    key,
+                    agent: Some(target.agent),
+                }])
+                .collect()
         }
         Err(err) => vec![Event::SpawnFailed {
             key,
@@ -2191,6 +2255,21 @@ fn execute_open_embedded(
             os_error: os_error_of(&err),
         }],
     }
+}
+
+/// The conversation the store bound to the agy Worker `token` launched at
+/// `launched_at_ms`: exactly that launch, since a binding from an older launch of
+/// the same member is another process's conversation (`AgyBinder`'s own rule, and
+/// the one [`poll_discovery`] applies).
+fn agy_binding_of_launch(
+    bindings: Vec<(String, banto_io::store::AgyBinding)>,
+    token: &str,
+    launched_at_ms: i64,
+) -> Option<String> {
+    bindings
+        .into_iter()
+        .find(|(member, binding)| member == token && binding.launched_at_ms == launched_at_ms)
+        .map(|(_, binding)| binding.conversation_id)
 }
 
 /// The wall clock in Unix milliseconds, for the launch time an agy Director's
@@ -2364,6 +2443,29 @@ fn execute_store_intent_with(
             // whatever rule asks again (the ones that read the state every tick do;
             // the operator's Enter does not, and pressing it again releases).
             let _ = store.borrow().end_hold(brigade_id, &token);
+            Vec::new()
+        }
+        StoreIntent::EndAgyWorkerHold {
+            brigade_id,
+            token,
+            hold,
+        } => {
+            // As `EndHold`: asked again by whatever reads the state every tick, and
+            // a hold a newer turn armed since (another generation) is left alone.
+            let _ = store.borrow().end_agy_worker_hold(
+                brigade_id,
+                &token,
+                hold.launched_at_ms,
+                hold.generation,
+            );
+            Vec::new()
+        }
+        StoreIntent::SetAgyTurnOpen {
+            brigade_id,
+            token,
+            open,
+        } => {
+            let _ = store.borrow().set_agy_turn_open(brigade_id, &token, open);
             Vec::new()
         }
         StoreIntent::SetPin { id, pinned } => {
@@ -3148,6 +3250,21 @@ fn poll_discovery(
                     .find(|id| !claimed.contains(id) && !used_this_pass.contains(id))
             })
             .or_else(|| {
+                if tracker.agent != AgentKind::Agy {
+                    return None;
+                }
+                let (brigade, token) = tracker.member.as_ref()?;
+                let launched = tracker.agy_launch_ms?;
+                store
+                    .borrow()
+                    .agy_bindings(*brigade)
+                    .ok()?
+                    .into_iter()
+                    .find(|(member, binding)| member == token && binding.launched_at_ms == launched)
+                    .map(|(_, binding)| binding.conversation_id)
+                    .filter(|id| !claimed.contains(id) && !used_this_pass.contains(id))
+            })
+            .or_else(|| {
                 match tracker.agent {
                     AgentKind::ClaudeCode | AgentKind::Agy => None,
                     AgentKind::Codex => tracker.member.as_ref(),
@@ -3481,6 +3598,7 @@ fn gather_relay_observations_from(
             if let Some(t) = timings.as_deref_mut() {
                 t.relay_glance += glance_start.elapsed();
             }
+            let agy_hold = read_agy_hold(&store.borrow(), brigade.id, member, agent);
             observations.push(RelayObservation {
                 unseen_batch,
                 brigade_id: brigade.id,
@@ -3496,14 +3614,9 @@ fn gather_relay_observations_from(
                 live: live_status,
                 glance,
                 briefed_since_launch: None,
-                // Only an agy Director's hook can be held: one row read for it, none
-                // for any other member.
-                waiter_armed: agent == Some(AgentKind::Agy)
-                    && member.role == BrigadeRole::Director
-                    && store
-                        .borrow()
-                        .hold_armed(brigade.id, &member.token)
-                        .unwrap_or(false),
+                waiter_armed: agy_hold.armed,
+                worker_hold: agy_hold.worker,
+                agy_stop_reason: agy_hold.stop_reason,
             });
         }
     }
@@ -5247,6 +5360,50 @@ fn tile_status(state: &EmporiumState, app: &App, key: &SessionKey) -> StripData 
         // it is "not answered yet", not "not looked at yet".
         request: state.has_request(key),
         background: state.pane_background(app, key),
+        no_turn: state.agy_no_open_turn(app, key) == Some(true),
+    }
+}
+
+/// What an agy member's hold and last abnormal stop look like in the store, for
+/// one observation.
+struct AgyHoldRead {
+    armed: bool,
+    worker: Option<banto_core::model::AgyHoldRef>,
+    stop_reason: Option<String>,
+}
+
+/// One row read for an agy Director (its hold is ended by member, so the mark is
+/// all there is to say), one for an agy Worker (its hold is named by launch and
+/// generation, and it carries the stop reason of its last turn), none for any
+/// other member: nothing else holds a hook.
+fn read_agy_hold(
+    store: &Store,
+    brigade_id: BrigadeId,
+    member: &BrigadeMember,
+    agent: Option<AgentKind>,
+) -> AgyHoldRead {
+    let none = AgyHoldRead {
+        armed: false,
+        worker: None,
+        stop_reason: None,
+    };
+    if agent != Some(AgentKind::Agy) {
+        return none;
+    }
+    match member.role {
+        BrigadeRole::Director => AgyHoldRead {
+            armed: store.hold_armed(brigade_id, &member.token).unwrap_or(false),
+            ..none
+        },
+        BrigadeRole::Worker => match store.agy_worker_view(brigade_id, &member.token) {
+            Ok(Some(view)) => AgyHoldRead {
+                armed: view.hold.is_some(),
+                worker: view.hold,
+                stop_reason: view.stop_reason,
+            },
+            _ => none,
+        },
+        _ => none,
     }
 }
 
@@ -10003,6 +10160,8 @@ mod tests {
                     glance: None,
                     briefed_since_launch: None,
                     waiter_armed: false,
+                    worker_hold: None,
+                    agy_stop_reason: None,
                 }],
                 brigades: Vec::new(),
             },
@@ -10169,6 +10328,8 @@ mod tests {
                     glance: None,
                     briefed_since_launch: None,
                     waiter_armed: false,
+                    worker_hold: None,
+                    agy_stop_reason: None,
                 }],
                 brigades: Vec::new(),
             },
@@ -10293,6 +10454,8 @@ mod tests {
                                 glance: None,
                                 briefed_since_launch: None,
                                 waiter_armed: false,
+                                worker_hold: None,
+                                agy_stop_reason: None,
                             }]
                         })
                         .unwrap_or_default(),
@@ -11766,6 +11929,8 @@ mod tests {
                     glance: None,
                     briefed_since_launch: None,
                     waiter_armed: false,
+                    worker_hold: None,
+                    agy_stop_reason: None,
                 }],
                 brigades: Vec::new(),
             },
@@ -12530,6 +12695,8 @@ mod tests {
             live: None,
             briefed_since_launch: None,
             waiter_armed: false,
+            worker_hold: None,
+            agy_stop_reason: None,
         }
     }
 
@@ -13847,6 +14014,54 @@ mod tests {
     }
 
     #[test]
+    fn agy_workers_in_one_directory_adopt_only_their_own_current_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = ClaudeHome::new(dir.path().to_path_buf());
+        let provider = ClaudeCodeProvider::new(home.clone());
+        let mut db = Store::open_in_memory().unwrap();
+        let brigade = db.create_brigade("synthetic").unwrap();
+        for (token, launch, id) in [
+            ("worker-1", 100, "session-a"),
+            ("worker-2", 200, "session-b"),
+        ] {
+            db.add_brigade_member(brigade, token, BrigadeRole::Worker, None)
+                .unwrap();
+            db.bind_agy_conversation(brigade, token, launch, id)
+                .unwrap();
+        }
+        let store = RefCell::new(db);
+        let tracker = |token: &str, launch| DiscoveryTracker {
+            key: pending_key(token),
+            agent: AgentKind::Agy,
+            cwd: dir.path().to_path_buf(),
+            spawned: DirectorySpellings::of(dir.path()),
+            since: SystemTime::now(),
+            member: Some((brigade, token.to_owned())),
+            pid: None,
+            codex_log_scan: None,
+            notified_untrusted: false,
+            agy_launch_ms: Some(launch),
+        };
+        let mut stale = vec![tracker("worker-1", 99)];
+        assert!(
+            poll_discovery(&mut stale, &provider, &HashSet::new(), &[], &store, &home).is_empty()
+        );
+        let mut trackers = vec![tracker("worker-1", 100), tracker("worker-2", 200)];
+        let events = poll_discovery(
+            &mut trackers,
+            &provider,
+            &HashSet::new(),
+            &[],
+            &store,
+            &home,
+        );
+        assert!(
+            matches!(&events[..], [Event::DiscoveryResult { session_id: a, .. }, Event::DiscoveryResult { session_id: b, .. }] if a == "session-a" && b == "session-b")
+        );
+        assert!(trackers.is_empty());
+    }
+
+    #[test]
     fn a_worker_that_has_written_no_session_file_is_still_identified_by_its_pid() {
         // See poll_discovery's doc for the deadlock this covers.
         let claude_home = tempfile::tempdir().unwrap();
@@ -13865,6 +14080,7 @@ mod tests {
             pid: Some(4242),
             codex_log_scan: None,
             notified_untrusted: false,
+            agy_launch_ms: None,
         }];
         let store = RefCell::new(Store::open_in_memory().unwrap());
         let claude_home = ClaudeHome::new(claude_home.path().to_path_buf());
@@ -13915,6 +14131,7 @@ mod tests {
             pid: Some(4242),
             codex_log_scan: None,
             notified_untrusted: false,
+            agy_launch_ms: None,
         }];
         let store = RefCell::new(Store::open_in_memory().unwrap());
         let claude_home = ClaudeHome::new(claude_home.path().to_path_buf());
@@ -13961,6 +14178,7 @@ mod tests {
             pid: None,
             codex_log_scan: None,
             notified_untrusted: false,
+            agy_launch_ms: None,
         };
         let mut trackers = vec![tracker("worker-1"), tracker("worker-2")];
         let store = RefCell::new(Store::open_in_memory().unwrap());
@@ -14024,6 +14242,7 @@ mod tests {
             pid: None,
             codex_log_scan: None,
             notified_untrusted: false,
+            agy_launch_ms: None,
         }
     }
 
@@ -14392,6 +14611,7 @@ mod tests {
             pid: None,
             codex_log_scan: None,
             notified_untrusted: false,
+            agy_launch_ms: None,
         }];
 
         assert!(
@@ -14491,6 +14711,7 @@ mod tests {
             pid: None,
             codex_log_scan: None,
             notified_untrusted: false,
+            agy_launch_ms: None,
         }];
 
         assert!(
@@ -14564,6 +14785,7 @@ mod tests {
             pid: None,
             codex_log_scan: None,
             notified_untrusted: false,
+            agy_launch_ms: None,
         }];
 
         let events = poll_discovery(
@@ -14621,6 +14843,7 @@ mod tests {
             pid: None,
             codex_log_scan: None,
             notified_untrusted: false,
+            agy_launch_ms: None,
         }];
 
         assert!(
@@ -20805,7 +21028,7 @@ mod tests {
                 BrigadeRole::Worker,
                 "conv-9",
                 AgyInstall::Ready,
-                "can only be a Brigade's Director",
+                "Workers are not supported",
             ),
         ] {
             let (events, launches) = open_agy_member(role, id, install);
@@ -22417,6 +22640,8 @@ second line"
                         live: None,
                         briefed_since_launch: None,
                         waiter_armed: false,
+                        worker_hold: None,
+                        agy_stop_reason: None,
                     }],
                     brigades: Vec::new(),
                 },
@@ -22962,5 +23187,42 @@ mod build_commit_tests {
         );
         assert!(line.contains(&expected), "{line}");
         println!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod agy_binding_lookup_tests {
+    use super::agy_binding_of_launch;
+    use banto_io::store::AgyBinding;
+
+    fn bound(token: &str, launched_at_ms: i64, conversation: &str) -> (String, AgyBinding) {
+        (
+            token.to_string(),
+            AgyBinding {
+                launched_at_ms,
+                conversation_id: conversation.to_string(),
+            },
+        )
+    }
+
+    /// Only the member's own binding of exactly this launch counts: an older
+    /// launch of the same member and another member's binding of the same
+    /// instant are other processes' conversations.
+    #[test]
+    fn only_the_members_own_binding_of_exactly_this_launch_is_found() {
+        let bindings = vec![
+            bound("worker-1", 900, "synthetic-older"),
+            bound("worker-2", 1_000, "synthetic-neighbour"),
+            bound("worker-1", 1_000, "synthetic-mine"),
+        ];
+        assert_eq!(
+            agy_binding_of_launch(bindings.clone(), "worker-1", 1_000).as_deref(),
+            Some("synthetic-mine")
+        );
+        assert_eq!(
+            agy_binding_of_launch(bindings.clone(), "worker-1", 1_100),
+            None
+        );
+        assert_eq!(agy_binding_of_launch(bindings, "worker-3", 1_000), None);
     }
 }

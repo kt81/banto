@@ -139,6 +139,8 @@ pub enum WorkerAgentSetting {
     Claude,
     /// Always Codex, regardless of the Director's own product.
     Codex,
+    /// Always agy, regardless of the Director's product.
+    Agy,
 }
 
 impl WorkerAgentSetting {
@@ -162,27 +164,33 @@ impl WorkerAgentSetting {
         match product {
             AgentKind::ClaudeCode => Some(Self::Claude),
             AgentKind::Codex => Some(Self::Codex),
-            AgentKind::Agy => None,
+            AgentKind::Agy => Some(Self::Agy),
         }
     }
 
-    /// The product this setting gives the Workers of a Director running
-    /// `director`, for a route with no screen to ask on. `inherit` follows a
-    /// Director whose product can be a Worker; under one that cannot (agy) it
-    /// follows `workers`, the product the Brigade's Workers use now
-    /// ([`crate::model::newest_worker_product`]), and names none when there is
-    /// none. `select` reads as `inherit` here, the stand-in a route that cannot
-    /// show the picker has always used.
-    ///
-    /// A route that can show the picker passes `None` for `workers`, so for an agy
-    /// Director it answers `None` as it does for `select`, and the operator is
-    /// asked: the Workers' product is a default for a route that cannot ask.
+    /// Resolve the Worker product with agy unavailable, the current default.
+    /// Routes supplied the shell's fact use [`Self::follow_here`].
     pub fn follow(self, director: AgentKind, workers: Option<AgentKind>) -> Option<AgentKind> {
+        self.follow_here(director, workers, false)
+    }
+
+    /// Resolve with the shell's agy Worker availability fact.
+    pub fn follow_here(
+        self,
+        director: AgentKind,
+        workers: Option<AgentKind>,
+        agy_worker_supported: bool,
+    ) -> Option<AgentKind> {
         match self {
-            Self::Inherit | Self::Select if director.can_be(BrigadeRole::Worker) => Some(director),
-            Self::Inherit | Self::Select => workers,
+            Self::Inherit | Self::Select if director.can_work_here(agy_worker_supported) => {
+                Some(director)
+            }
+            Self::Inherit | Self::Select => {
+                workers.filter(|agent| agent.can_work_here(agy_worker_supported))
+            }
             Self::Claude => Some(AgentKind::ClaudeCode),
             Self::Codex => Some(AgentKind::Codex),
+            Self::Agy => Some(AgentKind::Agy),
         }
     }
 }
@@ -198,7 +206,7 @@ impl<'de> Deserialize<'de> for WorkerAgentSetting {
                 "worker_agent",
                 BrigadeRole::Worker,
                 &raw,
-                "\"inherit\", \"claude\", \"codex\" or \"select\"",
+                "\"inherit\", \"claude\", \"codex\", \"agy\" or \"select\"",
             )
         })
     }
@@ -322,6 +330,8 @@ pub enum MemberRefusal {
     AgyNotInstalled,
     /// banto starts an agy Director on Windows and macOS only.
     AgyUnsupportedHere,
+    /// This build does not start agy Workers on this machine.
+    AgyWorkerUnsupportedHere,
 }
 
 impl MemberRefusal {
@@ -336,6 +346,9 @@ impl MemberRefusal {
             ),
             Self::AgyUnsupportedHere => {
                 Some("agy can be a Brigade's Director on Windows and macOS only for now")
+            }
+            Self::AgyWorkerUnsupportedHere => {
+                Some("agy Workers are not supported by this build yet")
             }
             Self::NotForRole(..)
             | Self::NotEnabled(_)
@@ -413,8 +426,32 @@ pub fn member_refusal(
     codex_hook: CodexHookFacts,
     agy_install: AgyInstall,
 ) -> Option<MemberRefusal> {
+    member_refusal_here(
+        product,
+        role,
+        enabled,
+        home_resolved,
+        codex_hook,
+        agy_install,
+        false,
+    )
+}
+
+/// A member refusal using the shell's agy Worker availability fact.
+pub fn member_refusal_here(
+    product: AgentKind,
+    role: BrigadeRole,
+    enabled: &BTreeSet<AgentKind>,
+    home_resolved: bool,
+    codex_hook: CodexHookFacts,
+    agy_install: AgyInstall,
+    agy_worker_supported: bool,
+) -> Option<MemberRefusal> {
     if !product.can_be(role) {
         return Some(MemberRefusal::NotForRole(product, role));
+    }
+    if product == AgentKind::Agy && role == BrigadeRole::Worker && !agy_worker_supported {
+        return Some(MemberRefusal::AgyWorkerUnsupportedHere);
     }
     if product == AgentKind::Agy && agy_install == AgyInstall::Unsupported {
         return Some(MemberRefusal::AgyUnsupportedHere);
@@ -717,6 +754,25 @@ pub struct CodexBrigadeConfig {
     pub planner_effort: Option<String>,
 }
 
+/// Settings passed to a newly created agy Worker.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgyBrigadeConfig {
+    pub worker_model: String,
+    pub worker_effort: String,
+    pub worker_mode: String,
+}
+
+impl Default for AgyBrigadeConfig {
+    fn default() -> Self {
+        Self {
+            worker_model: String::new(),
+            worker_effort: String::new(),
+            worker_mode: "auto".to_string(),
+        }
+    }
+}
+
 /// A named Worker configuration. Model and effort are passed as written.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -980,6 +1036,8 @@ pub struct BrigadeConfig {
     /// `[brigade.codex]`: where the Codex-only settings live now.
     #[serde(deserialize_with = "codex_table")]
     pub codex: CodexBrigadeConfig,
+    /// `[brigade.agy]` settings for new Workers.
+    pub agy: AgyBrigadeConfig,
     /// The legacy keys the file wrote, in [`LEGACY_BRIGADE_KEYS`]' order. Not
     /// read by serde: a value only says it was set when it differs from the
     /// built-in, and this crate has no TOML parser to ask the file, so
@@ -1279,6 +1337,7 @@ impl Default for BrigadeConfig {
             goinkyo_disallowed_tools: "Edit,Write,NotebookEdit".to_string(),
             claude: ClaudeBrigadeConfig::default(),
             codex: CodexBrigadeConfig::default(),
+            agy: AgyBrigadeConfig::default(),
             legacy_keys: Vec::new(),
             goinkyo_consult: "design".to_string(),
             message_log: false,
@@ -1524,6 +1583,18 @@ impl BrigadeConfig {
         workers: Option<AgentKind>,
         enabled: &BTreeSet<AgentKind>,
     ) -> Result<ResolvedWorker, WorkerProfileError> {
+        self.resolve_worker_here(profile, director, workers, enabled, false)
+    }
+
+    /// Resolve a Worker using the shell's availability fact.
+    pub fn resolve_worker_here(
+        &self,
+        profile: Option<&str>,
+        director: AgentKind,
+        workers: Option<AgentKind>,
+        enabled: &BTreeSet<AgentKind>,
+        agy_worker_supported: bool,
+    ) -> Result<ResolvedWorker, WorkerProfileError> {
         let named = match profile {
             Some(name) if !valid_worker_profile_name(name) => {
                 return Err(WorkerProfileError::InvalidName(name.to_owned()));
@@ -1540,7 +1611,7 @@ impl BrigadeConfig {
             Some(profile) => profile.agent,
             None => self
                 .worker_agent
-                .follow(director, workers)
+                .follow_here(director, workers, agy_worker_supported)
                 .ok_or(WorkerProfileError::NoWorkerProduct(director))?,
         };
         if !enabled.contains(&agent) {
@@ -1592,9 +1663,7 @@ impl BrigadeConfig {
             AgentKind::Codex => {
                 table_then_legacy(&self.codex.worker_model, &self.worker_model_codex)
             }
-            // Not a Worker ([`AgentKind::can_be`]): a Worker never launches it,
-            // so there is nothing to pass.
-            AgentKind::Agy => return None,
+            AgentKind::Agy => &self.agy.worker_model,
         };
         flag_value(raw)
     }
@@ -1610,9 +1679,14 @@ impl BrigadeConfig {
             AgentKind::Codex => {
                 table_then_legacy(&self.codex.worker_effort, &self.worker_effort_codex)
             }
-            AgentKind::Agy => return None,
+            AgentKind::Agy => &self.agy.worker_effort,
         };
         flag_value(raw)
+    }
+
+    /// The mode a new agy Worker receives, or none when empty.
+    pub fn agy_worker_mode(&self) -> Option<&str> {
+        flag_value(&self.agy.worker_mode)
     }
 
     /// The value a Claude Worker's `--autocompact` gets: `auto`, or the
@@ -2966,13 +3040,8 @@ goinkyo_agent = 5
                 Some(MemberRefusal::CodexHookNotLaunchable)
             );
         }
-        // agy is refused first, before `agents` or the home is asked: no setting
-        // can make it anything but a Director.
-        for role in [
-            BrigadeRole::Worker,
-            BrigadeRole::Goinkyo,
-            BrigadeRole::Planner,
-        ] {
+        // Goinkyo and Planner are refused before `agents` or the home is asked.
+        for role in [BrigadeRole::Goinkyo, BrigadeRole::Planner] {
             assert_eq!(
                 member_refusal(
                     AgentKind::Agy,
@@ -3812,37 +3881,22 @@ data_dir = \"C:/synthetic/banto-data\"
     }
 
     #[test]
-    fn agy_is_a_product_but_only_a_directors_in_a_brigade() {
-        // Accepted where it only names a product...
+    fn agy_can_be_named_for_workers_but_not_goinkyo_or_planner() {
         assert_eq!(AgentKind::from_token("agy"), Some(AgentKind::Agy));
-        // ...and refused, with the reason and what is accepted, in every key
-        // that picks a Worker's, Goinkyo's or Planner's product.
+        assert_eq!(
+            parse("[brigade]\nworker_agent = \"agy\"\n")
+                .brigade
+                .worker_agent,
+            WorkerAgentSetting::Agy
+        );
         for (role, text) in [
-            (BrigadeRole::Worker, "[brigade]\nworker_agent = \"agy\"\n"),
             (BrigadeRole::Goinkyo, "[brigade]\ngoinkyo_agent = \"agy\"\n"),
             (BrigadeRole::Planner, "[brigade]\nplanner_agent = \"agy\"\n"),
-            (
-                BrigadeRole::Worker,
-                "[brigade.worker_profiles.fast]\nagent = \"agy\"\n",
-            ),
         ] {
-            let message = refusal(text).unwrap_or_else(|| panic!("{text:?} loaded"));
+            let message = refusal(text).unwrap();
             assert!(
-                message.contains(&format!(
-                    "agy can only be a Brigade's Director, not its {}",
-                    role.label()
-                )) && message.contains("claude")
-                    && message.contains("codex"),
-                "{text:?}: {message}"
-            );
-            // The text reaches the operator as one startup error: a literal
-            // `\n` or a source line's indentation inside the quotes once put a
-            // line break and a run of spaces in the middle of it.
-            let reason = toml::from_str::<Config>(text).unwrap_err();
-            let reason = reason.message();
-            assert!(
-                !reason.contains('\n') && !reason.contains("  "),
-                "{reason:?}"
+                message.contains(&format!("not its {}", role.label())),
+                "{message}"
             );
         }
     }
@@ -4763,6 +4817,7 @@ agent = \"{token}\"
             worker_profiles: _,
             claude: _,
             codex: _,
+            agy: _,
             worker_agent: _,
             worker_autocompact: _,
             relay: _,
@@ -4787,11 +4842,11 @@ agent = \"{token}\"
             worker_effort_codex: _,
             legacy_keys: _,
         } = built_in;
-        // 28 fields: the 16 plain keys, the two tables, the 9 legacy keys and
+        // 29 fields: the 16 plain keys, the three tables, the 9 legacy keys and
         // `legacy_keys`.
         assert_eq!(
-            PLAIN_BRIGADE_KEYS.len() + 2 + LEGACY_BRIGADE_KEYS.len() + 1,
-            28
+            PLAIN_BRIGADE_KEYS.len() + 3 + LEGACY_BRIGADE_KEYS.len() + 1,
+            29
         );
     }
 

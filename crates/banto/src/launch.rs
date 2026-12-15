@@ -256,7 +256,17 @@ pub(crate) enum AgentLaunch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgyDirector {
     pub(crate) env: Vec<(String, String)>,
+    pub(crate) worker: Option<AgyWorkerStart>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgyWorkerStart {
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) mode: Option<String>,
+}
+
+pub(crate) const AGY_WORKER_FIRST_PROMPT: &str = "Check your banto briefing and wait for work.";
 
 /// The two variables that make agy report its state in the output stream
 /// (`docs/requirements/agy-data-sources-observed-2026-12-08.md`, "What a pane
@@ -804,6 +814,21 @@ impl AgentLaunch {
                 conversation,
                 director,
             } => {
+                if conversation.is_none()
+                    && let Some(worker) =
+                        director.as_ref().and_then(|member| member.worker.as_ref())
+                {
+                    argv.extend(["-i".to_string(), AGY_WORKER_FIRST_PROMPT.to_string()]);
+                    for (flag, value) in [
+                        ("--mode", &worker.mode),
+                        ("--model", &worker.model),
+                        ("--effort", &worker.effort),
+                    ] {
+                        if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+                            argv.extend([flag.to_string(), value.clone()]);
+                        }
+                    }
+                }
                 if director.is_some() {
                     argv.push("--settings".to_string());
                     argv.push(banto_core::agy_hook::allow_settings());
@@ -2369,6 +2394,7 @@ mod tests {
     #[test]
     fn an_agy_director_adds_the_allow_rule_and_its_variables_and_still_no_prompt() {
         let director = AgyDirector {
+            worker: None,
             env: vec![(
                 "BANTO_AGY_MCP".to_string(),
                 "\"C:\\b.exe\" _agy_mcp".to_string(),
@@ -2397,6 +2423,54 @@ mod tests {
             "BANTO_AGY_MCP".to_string(),
             "\"C:\\b.exe\" _agy_mcp".to_string()
         )));
+    }
+
+    #[test]
+    fn an_agy_worker_gets_a_prompt_and_choices_only_on_creation() {
+        assert!(AGY_WORKER_FIRST_PROMPT.is_ascii());
+        assert!(!AGY_WORKER_FIRST_PROMPT.contains(['\"', '\'']));
+        let member = AgyDirector {
+            env: vec![],
+            worker: Some(AgyWorkerStart {
+                model: Some("model-x".to_string()),
+                effort: Some("high".to_string()),
+                mode: Some("auto".to_string()),
+            }),
+        };
+        let create = AgentLaunch::Agy {
+            conversation: None,
+            director: Some(member.clone()),
+        };
+        assert_eq!(
+            create.argv("agy"),
+            [
+                "agy",
+                "-i",
+                AGY_WORKER_FIRST_PROMPT,
+                "--mode",
+                "auto",
+                "--model",
+                "model-x",
+                "--effort",
+                "high",
+                "--settings",
+                r#"{"permissions":{"allow":["mcp(banto/*)"]}}"#
+            ]
+        );
+        let resume = AgentLaunch::Agy {
+            conversation: Some("conversation".to_string()),
+            director: Some(member),
+        };
+        assert_eq!(
+            resume.argv("agy"),
+            [
+                "agy",
+                "--settings",
+                r#"{"permissions":{"allow":["mcp(banto/*)"]}}"#,
+                "--conversation",
+                "conversation"
+            ]
+        );
     }
 
     #[test]

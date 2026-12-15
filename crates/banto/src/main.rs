@@ -740,6 +740,7 @@ fn serve_mcp(
         goinkyo: data_dir.as_ref().map(|dir| dir.goinkyo_dir()),
         planner: data_dir.as_ref().map(|dir| dir.planner_dir()),
         plans: data_dir.as_ref().map(|dir| dir.plans_dir()),
+        agy_home: resolved.agy_home(),
         config_file: match &resolved.config_file {
             startup::ConfigFile::File(path) => Some(path.clone()),
             startup::ConfigFile::None => None,

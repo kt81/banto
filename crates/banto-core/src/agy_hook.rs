@@ -22,10 +22,11 @@
 //!
 //! The variables belong to the pane's process, not to a conversation, and the
 //! hooks also run inside sub-agents and after the pane has moved to another
-//! conversation. So the pane also carries the id of the conversation it opened
-//! ([`ENV_AGY_CONVERSATION`]), and a hook answers only when the conversation on
-//! its stdin is that one. Without it a sub-agent would be briefed as the Director
-//! and would read, and so consume, the Director's mail.
+//! conversation. A Director pane carries the id of the conversation it opened
+//! ([`ENV_AGY_CONVERSATION`]), and its hook answers only for that conversation.
+//! A Worker hook instead requires the root conversation and binds its id to the
+//! pane launch; a resumed Worker must also match the id carried by its pane.
+//! These checks keep sub-agents from being treated as the brigade member.
 //!
 //! The briefing and the "mail is waiting" line go in as `systemMessage` steps,
 //! which agy keeps in the conversation's history for every later turn. Said on
@@ -180,19 +181,18 @@ pub fn command_line(exe: &Path, subcommand: &str) -> Option<String> {
 
 /// The variables an agy pane is started with so its MCP server and hooks find
 /// banto: the two commands ([`AgyShell::variable_value`]), the conversation it opens and when it was
-/// started. `None` when the executable cannot be carried or
-/// there is no conversation id to name, in which case the pane gets none of them
-/// and agy's hooks and MCP do nothing.
+/// started. An empty conversation is omitted for a fresh Worker. `None` means
+/// the executable or conversation id cannot be carried.
 pub fn pane_env(
     shell: AgyShell,
     exe: &Path,
     conversation: &str,
     launched_at_ms: i64,
 ) -> Option<Vec<(String, String)>> {
-    if conversation.is_empty() || conversation.chars().any(char::is_control) {
+    if conversation.chars().any(char::is_control) {
         return None;
     }
-    Some(vec![
+    let mut env = vec![
         (
             ENV_AGY_HOOK.to_string(),
             shell.variable_value(exe, SUBCOMMAND_HOOK)?,
@@ -201,12 +201,18 @@ pub fn pane_env(
             ENV_AGY_MCP.to_string(),
             shell.variable_value(exe, SUBCOMMAND_MCP)?,
         ),
-        (ENV_AGY_CONVERSATION.to_string(), conversation.to_string()),
         (
             ENV_AGY_LAUNCHED_AT_MS.to_string(),
             launched_at_ms.to_string(),
         ),
-    ])
+    ];
+    if !conversation.is_empty() {
+        env.insert(
+            2,
+            (ENV_AGY_CONVERSATION.to_string(), conversation.to_string()),
+        );
+    }
+    Some(env)
 }
 
 /// What the hook reads of the pane's own variables.
@@ -247,28 +253,23 @@ pub const PLUGIN_DESCRIPTION_MARK: &str = "banto brigade hooks for agy";
 /// Within a major version, updates add hook events only and keep the MCP
 /// registration unchanged: it has no version to distinguish a new form. Scripts
 /// keep calling BANTO_AGY_HOOK and older _agy_hook processes ignore unknown events
-/// with {}. This assumes agy 1.5.30 accepts {} as allow for PreToolUse.
-pub const PLUGIN_VERSION: &str = "1.0.0";
+/// with {}. This version adds PostInvocation only; it does not add PreToolUse.
+pub const PLUGIN_VERSION: &str = "1.1.0";
 
 /// `plugin.json`.
 pub const PLUGIN_JSON: &str = concat!(
-    "{\"name\":\"banto\",\"version\":\"1.0.0\",",
+    "{\"name\":\"banto\",\"version\":\"1.1.0\",",
     "\"description\":\"banto brigade hooks for agy. Written by `banto agy install`; ",
     "does nothing in an agy that banto did not start.\"}\n"
 );
 
-/// `hooks.json`. `PreInvocation` and `Stop` only. `PreToolUse` is left out on
-/// purpose: agy's own notes say a decision it does not recognize now lets the call
-/// through, and whether `{}` is one was never measured, so an answer meant to say
-/// nothing might be read as a refusal (see the observed-data document, "Hooks,
-/// injected steps and tool approval"); and nothing here needs to see a tool call. `SessionStart` is left out because
-/// agy does not fire it on a resume. `Stop` carries a `timeout`
-/// ([`STOP_TIMEOUT_SECS`]) because it can be held open for hours; written out here
-/// as a literal, which `concat!` cannot take from a constant, and a test holds the
-/// two equal.
+/// The hooks for model calls and turn endings. PostInvocation currently answers
+/// nothing; Stop and PostInvocation use the same long timeout for held calls.
+/// SessionStart is omitted because agy does not fire it on a resume.
 pub const HOOKS_JSON: &str = r#"{
   "banto": {
     "PreInvocation": [{"type": "command", "command": "scripts\\hook.cmd"}],
+    "PostInvocation": [{"type": "command", "command": "scripts\\hook.cmd", "timeout": 86400}],
     "Stop": [{"type": "command", "command": "scripts\\hook.cmd", "timeout": 86400}]
   }
 }
@@ -300,13 +301,14 @@ pub const HOOK_CMD: &str = concat!(
     "exit /b 0\r\n",
 );
 
-/// `hooks.json` for `sh`: the same two events and the same `timeout`, and the
+/// `hooks.json` for `sh`: the same events and timeouts, and the
 /// command is `/bin/sh scripts/hook.sh`, relative to the plugin's directory, which
 /// is the hook's working directory (measured on macOS with agy 1.5.28; `sh` itself
 /// is not looked up on a `PATH`).
 pub const HOOKS_JSON_SH: &str = r#"{
   "banto": {
     "PreInvocation": [{"type": "command", "command": "/bin/sh scripts/hook.sh"}],
+    "PostInvocation": [{"type": "command", "command": "/bin/sh scripts/hook.sh", "timeout": 86400}],
     "Stop": [{"type": "command", "command": "/bin/sh scripts/hook.sh", "timeout": 86400}]
   }
 }
@@ -352,11 +354,13 @@ pub fn is_banto_manifest(plugin_json: &str) -> bool {
 // What a hook answers.
 // ---------------------------------------------------------------------------
 
-/// The two hook events banto installs a hook for.
+/// The hook events banto installs a hook for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
     /// Before the model is called, on every model call of a turn, not once a turn.
     PreInvocation,
+    /// After the model is called.
+    PostInvocation,
     /// Before the agent loop ends a turn.
     Stop,
 }
@@ -368,12 +372,13 @@ pub struct HookStdin {
     /// `hookEventName`; `None` for an event banto installs no hook for, which a
     /// future agy might route to the same script.
     pub event: Option<HookEvent>,
-    /// `conversationId`. In a sub-agent it is the sub-agent's own, and
-    /// `rootConversationId` is the parent's; only the first is compared, so a
-    /// sub-agent is never taken for its parent. Measured for `SessionStart` only;
-    /// that `PreInvocation` and `Stop` inside a sub-agent say the same is inferred
-    /// (the observed-data document, "Hooks, injected steps and tool approval").
+    /// The conversation making this hook call.
     pub conversation_id: Option<String>,
+    /// The root conversation named by the hook.
+    pub root_conversation_id: Option<String>,
+    pub transcript_path: Option<String>,
+    pub artifact_directory_path: Option<String>,
+    pub termination_reason: Option<String>,
     /// `executionNum` of a `Stop`: how many times this turn has been continued
     /// already (0 on the first). `None` when absent or not a whole number.
     pub execution_num: Option<i64>,
@@ -387,6 +392,7 @@ pub fn parse_stdin(stdin: &Value) -> HookStdin {
     HookStdin {
         event: match stdin.get("hookEventName").and_then(Value::as_str) {
             Some("PreInvocation") => Some(HookEvent::PreInvocation),
+            Some("PostInvocation") => Some(HookEvent::PostInvocation),
             Some("Stop") => Some(HookEvent::Stop),
             _ => None,
         },
@@ -394,27 +400,52 @@ pub fn parse_stdin(stdin: &Value) -> HookStdin {
             .get("conversationId")
             .and_then(Value::as_str)
             .map(str::to_string),
+        root_conversation_id: stdin
+            .get("rootConversationId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        transcript_path: stdin
+            .get("transcriptPath")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        artifact_directory_path: stdin
+            .get("artifactDirectoryPath")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        termination_reason: stdin
+            .get("terminationReason")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         execution_num: stdin.get("executionNum").and_then(Value::as_i64),
         fully_idle: stdin.get("fullyIdle").and_then(Value::as_bool),
     }
 }
 
-/// The event to answer for, or `None` when the hook must print `{}` and look at
-/// nothing else: not a brigade Director, a pane that did not say which
-/// conversation it opened or when, an event that is not one of the two, or a
-/// conversation on stdin that is not the pane's. Pure and cheap, so the shell asks
-/// it before it opens the store.
-///
-/// Only a Director: agy as a Worker, Goinkyo or Planner is not offered yet, and a
-/// hook that answered for one would brief it as something it cannot be.
+/// The event to answer for, after checking the pane and conversation identity.
+/// A Worker must be a root call; the shell binds its launch before answering.
 pub fn applies(stdin: &HookStdin, role: Option<BrigadeRole>, pane: &PaneEnv) -> Option<HookEvent> {
-    if role != Some(BrigadeRole::Director) {
-        return None;
-    }
-    let conversation = pane.conversation.as_deref()?;
     pane.launched_at_ms?;
-    if stdin.conversation_id.as_deref() != Some(conversation) {
-        return None;
+    let conversation = stdin.conversation_id.as_deref()?;
+    match role? {
+        BrigadeRole::Director => {
+            if stdin.event == Some(HookEvent::PostInvocation) {
+                return None;
+            }
+            if pane.conversation.as_deref() != Some(conversation) {
+                return None;
+            }
+        }
+        BrigadeRole::Worker => {
+            if stdin.root_conversation_id.as_deref() != Some(conversation)
+                || pane
+                    .conversation
+                    .as_deref()
+                    .is_some_and(|id| id != conversation)
+            {
+                return None;
+            }
+        }
+        BrigadeRole::Goinkyo | BrigadeRole::Planner => return None,
     }
     stdin.event
 }
@@ -563,6 +594,75 @@ pub fn wake_answer(unseen_newest: i64) -> Option<Outcome> {
     })
 }
 
+/// Worker hook action, before the shell performs the fenced store operations.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WorkerAction {
+    Nothing,
+    NudgePost(i64),
+    NudgeStop(i64),
+    WaitPost,
+    WaitStop,
+}
+
+pub struct WorkerFacts<'a> {
+    pub idle: Option<&'a crate::agy_idle::Decision>,
+    pub newest: i64,
+    pub nudged: i64,
+    pub stop_nudged: i64,
+    pub no_recatch: bool,
+    pub fully_idle: Option<bool>,
+    pub execution: Option<i64>,
+    pub reason: Option<&'a str>,
+}
+
+pub fn worker_action(event: HookEvent, facts: WorkerFacts<'_>) -> WorkerAction {
+    let WorkerFacts {
+        idle,
+        newest,
+        nudged,
+        stop_nudged,
+        no_recatch,
+        fully_idle,
+        execution,
+        reason,
+    } = facts;
+    use crate::agy_idle::Decision;
+    match event {
+        HookEvent::PostInvocation => {
+            if matches!(idle, Some(Decision::ToolCallTurn)) {
+                WorkerAction::Nothing
+            } else if newest > nudged {
+                WorkerAction::NudgePost(newest)
+            } else if matches!(idle, Some(Decision::Idle)) {
+                WorkerAction::WaitPost
+            } else {
+                WorkerAction::Nothing
+            }
+        }
+        HookEvent::Stop => {
+            if fully_idle == Some(false) || no_recatch {
+                return WorkerAction::Nothing;
+            }
+            let normal = reason.is_none_or(|r| r == "NO_TOOL_CALL");
+            if !normal && execution != Some(0) {
+                return WorkerAction::Nothing;
+            }
+            if newest > stop_nudged && execution.is_some_and(|n| n < MAX_CONTINUATIONS) {
+                WorkerAction::NudgeStop(newest)
+            } else if normal && newest == 0 && execution.is_some_and(|n| n < MAX_CONTINUATIONS) {
+                WorkerAction::WaitStop
+            } else {
+                WorkerAction::Nothing
+            }
+        }
+        HookEvent::PreInvocation => WorkerAction::Nothing,
+    }
+}
+
+pub fn post_nudge() -> Value {
+    json!({"terminationBehavior": "force_continue", "injectSteps": [system_message(RELAY_NUDGE_LINE)]})
+}
+
 /// A stable 64-bit FNV-1a of `text`, in hex. Not `DefaultHasher`: its output is
 /// not promised across Rust versions, and a changed fingerprint is a briefing said
 /// twice.
@@ -606,7 +706,9 @@ pub fn decide(
     facts: Facts<'_>,
     marks: &HookMarks,
 ) -> Outcome {
-    if event == HookEvent::Stop && facts.fully_idle == Some(false) {
+    if event == HookEvent::PostInvocation
+        || (event == HookEvent::Stop && facts.fully_idle == Some(false))
+    {
         return Outcome {
             output: json!({}),
             write: MarkWrite::default(),
@@ -644,10 +746,10 @@ pub fn decide(
         HookEvent::PreInvocation if steps.is_empty() => json!({}),
         HookEvent::PreInvocation => json!({"injectSteps": steps}),
         HookEvent::Stop if nudge => json!({"decision": "continue", "reason": RELAY_NUDGE_LINE}),
-        HookEvent::Stop => json!({}),
+        HookEvent::Stop | HookEvent::PostInvocation => json!({}),
     };
     // Unread mail that was already said is not waited on either: the model had its
-    // line and went idle, which is the notice of `agy_director_notice`, not a turn
+    // line and went idle, which is the notice of `agy_notice`, not a turn
     // to hold open. A member nobody can report to would wait for nothing.
     let wait = event == HookEvent::Stop
         && facts.unseen_newest == 0
@@ -738,6 +840,92 @@ mod tests {
     }
 
     #[test]
+    fn worker_actions_follow_post_and_stop_priority() {
+        use crate::agy_idle::Decision;
+        let facts =
+            |idle, newest, nudged, stop_nudged, no_recatch, execution, reason| WorkerFacts {
+                idle,
+                newest,
+                nudged,
+                stop_nudged,
+                no_recatch,
+                fully_idle: None,
+                execution,
+                reason,
+            };
+        assert_eq!(
+            worker_action(
+                HookEvent::PostInvocation,
+                facts(Some(&Decision::ToolCallTurn), 5, 0, 0, false, Some(0), None)
+            ),
+            WorkerAction::Nothing
+        );
+        assert_eq!(
+            worker_action(
+                HookEvent::PostInvocation,
+                facts(Some(&Decision::Idle), 5, 0, 0, false, Some(0), None)
+            ),
+            WorkerAction::NudgePost(5)
+        );
+        assert_eq!(
+            worker_action(
+                HookEvent::PostInvocation,
+                facts(Some(&Decision::Idle), 0, 0, 0, false, Some(0), None)
+            ),
+            WorkerAction::WaitPost
+        );
+        assert_eq!(
+            worker_action(
+                HookEvent::PostInvocation,
+                facts(
+                    Some(&Decision::NotIdle("unknown")),
+                    0,
+                    0,
+                    0,
+                    false,
+                    Some(0),
+                    None
+                )
+            ),
+            WorkerAction::Nothing
+        );
+        assert_eq!(
+            worker_action(HookEvent::Stop, facts(None, 5, 5, 0, false, Some(0), None)),
+            WorkerAction::NudgeStop(5)
+        );
+        assert_eq!(
+            worker_action(HookEvent::Stop, facts(None, 5, 5, 0, true, Some(0), None)),
+            WorkerAction::Nothing
+        );
+        assert_eq!(
+            worker_action(HookEvent::Stop, facts(None, 5, 5, 5, false, Some(0), None)),
+            WorkerAction::Nothing
+        );
+        assert_eq!(
+            worker_action(
+                HookEvent::Stop,
+                facts(None, 5, 0, 0, false, Some(1), Some("ERROR"))
+            ),
+            WorkerAction::Nothing
+        );
+        assert_eq!(
+            worker_action(
+                HookEvent::Stop,
+                facts(None, 5, 0, 0, false, Some(0), Some("ERROR"))
+            ),
+            WorkerAction::NudgeStop(5)
+        );
+        assert_eq!(
+            worker_action(HookEvent::Stop, facts(None, 0, 0, 0, false, Some(10), None)),
+            WorkerAction::Nothing
+        );
+        assert_eq!(
+            worker_action(HookEvent::Stop, facts(None, 0, 0, 0, false, Some(0), None)),
+            WorkerAction::WaitStop
+        );
+    }
+
+    #[test]
     fn a_command_line_is_the_quoted_path_and_the_subcommand() {
         assert_eq!(
             command_line(
@@ -789,11 +977,10 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_with_no_conversation_to_name_gets_nothing() {
-        assert_eq!(
-            pane_env(AgyShell::Cmd, Path::new("banto"), "", LAUNCHED),
-            None
-        );
+    fn a_fresh_pane_gets_commands_without_a_conversation() {
+        let env = pane_env(AgyShell::Cmd, Path::new("banto"), "", LAUNCHED).unwrap();
+        assert_eq!(env.len(), 3);
+        assert!(!env.iter().any(|(key, _)| key == ENV_AGY_CONVERSATION));
         assert_eq!(
             pane_env(AgyShell::Cmd, Path::new("banto"), "a\nb", LAUNCHED),
             None
@@ -853,11 +1040,11 @@ mod tests {
     }
 
     #[test]
-    fn the_hooks_are_pre_invocation_and_stop_and_nothing_else() {
+    fn the_hooks_are_pre_post_and_stop_and_nothing_else() {
         let hooks: Value = serde_json::from_str(HOOKS_JSON).unwrap();
         let events: Vec<&String> = hooks["banto"].as_object().unwrap().keys().collect();
-        assert_eq!(events, ["PreInvocation", "Stop"]);
-        for event in ["PreInvocation", "Stop"] {
+        assert_eq!(events, ["PostInvocation", "PreInvocation", "Stop"]);
+        for event in ["PostInvocation", "PreInvocation", "Stop"] {
             assert_eq!(
                 hooks["banto"][event][0]["command"], r"scripts\hook.cmd",
                 "{event}"
@@ -879,6 +1066,41 @@ mod tests {
         assert!(!is_banto_manifest(r#"{"name":"banto"}"#));
         assert!(!is_banto_manifest("not json"));
         assert!(!is_banto_manifest(""));
+    }
+
+    #[test]
+    fn post_invocation_never_consumes_mail_or_changes_a_hold() {
+        let stdin = parse_stdin(
+            &json!({"hookEventName": "PostInvocation", "conversationId": CONVERSATION}),
+        );
+        assert_eq!(stdin.event, Some(HookEvent::PostInvocation));
+        for role in [
+            None,
+            Some(BrigadeRole::Director),
+            Some(BrigadeRole::Worker),
+            Some(BrigadeRole::Goinkyo),
+            Some(BrigadeRole::Planner),
+        ] {
+            assert_eq!(applies(&stdin, role, &pane()), None, "{role:?}");
+        }
+        for unread in [0, 5] {
+            let f = Facts {
+                hold_armed: true,
+                others_can_report: true,
+                fully_idle: Some(false),
+                ..facts(Some("briefing"), unread)
+            };
+            let out = decide(
+                HookEvent::PostInvocation,
+                CONVERSATION,
+                NOW,
+                f,
+                &HookMarks::default(),
+            );
+            assert_eq!(out.output, json!({}));
+            assert!(out.write.is_empty());
+            assert!(!out.end_hold && !out.wait);
+        }
     }
 
     #[test]
@@ -1071,6 +1293,10 @@ mod tests {
     fn the_stop_timeout_in_hooks_json_is_the_constant() {
         let hooks: Value = serde_json::from_str(HOOKS_JSON).unwrap();
         assert_eq!(hooks["banto"]["Stop"][0]["timeout"], STOP_TIMEOUT_SECS);
+        assert_eq!(
+            hooks["banto"]["PostInvocation"][0]["timeout"],
+            STOP_TIMEOUT_SECS
+        );
         assert!(
             hooks["banto"]["PreInvocation"][0].get("timeout").is_none(),
             "a model call must not be given hours"
@@ -1081,8 +1307,8 @@ mod tests {
     fn the_sh_hooks_json_has_the_same_events_and_timeout_and_runs_the_script_through_sh() {
         let hooks: Value = serde_json::from_str(HOOKS_JSON_SH).unwrap();
         let events: Vec<&String> = hooks["banto"].as_object().unwrap().keys().collect();
-        assert_eq!(events, ["PreInvocation", "Stop"]);
-        for event in ["PreInvocation", "Stop"] {
+        assert_eq!(events, ["PostInvocation", "PreInvocation", "Stop"]);
+        for event in ["PostInvocation", "PreInvocation", "Stop"] {
             // Through `sh`, so no execute bit and no shebang is needed.
             assert_eq!(
                 hooks["banto"][event][0]["command"], "/bin/sh scripts/hook.sh",
@@ -1091,6 +1317,10 @@ mod tests {
             assert_eq!(hooks["banto"][event][0]["type"], "command");
         }
         assert_eq!(hooks["banto"]["Stop"][0]["timeout"], STOP_TIMEOUT_SECS);
+        assert_eq!(
+            hooks["banto"]["PostInvocation"][0]["timeout"],
+            STOP_TIMEOUT_SECS
+        );
         assert!(hooks["banto"]["PreInvocation"][0].get("timeout").is_none());
     }
 
@@ -1189,18 +1419,20 @@ mod tests {
         );
         // A conversation id that cannot be carried is refused in either shape.
         for shell in [AgyShell::Cmd, AgyShell::Sh] {
-            assert_eq!(pane_env(shell, Path::new("/banto"), "", LAUNCHED), None);
+            let env = pane_env(shell, Path::new("/banto"), "", LAUNCHED).unwrap();
+            assert_eq!(env.len(), 3);
+            assert!(!env.iter().any(|(key, _)| key == ENV_AGY_CONVERSATION));
             assert_eq!(pane_env(shell, Path::new("/banto"), "a\nb", LAUNCHED), None);
         }
     }
 
     #[test]
     fn plugin_version_pins_the_files_for_both_shells() {
-        assert_eq!(PLUGIN_VERSION, "1.0.0");
-        assert_eq!(fingerprint(PLUGIN_JSON), "644b328129bd829a");
-        assert_eq!(fingerprint(HOOKS_JSON), "59203548b11a49bf");
+        assert_eq!(PLUGIN_VERSION, "1.1.0");
+        assert_eq!(fingerprint(PLUGIN_JSON), "fed6969ae3b88bff");
+        assert_eq!(fingerprint(HOOKS_JSON), "8a2cda99496b6887");
         assert_eq!(fingerprint(HOOK_CMD), "473c0a0e8d8b517c");
-        assert_eq!(fingerprint(HOOKS_JSON_SH), "41297273cd615b2b");
+        assert_eq!(fingerprint(HOOKS_JSON_SH), "ed90204aa7238725");
         assert_eq!(fingerprint(HOOK_SH), "e1d1d203b4b4253f");
         let manifest: Value = serde_json::from_str(PLUGIN_JSON).unwrap();
         assert_eq!(manifest["version"], PLUGIN_VERSION);
@@ -1241,6 +1473,10 @@ mod tests {
         HookStdin {
             event: Some(event),
             conversation_id: Some(conversation.to_string()),
+            root_conversation_id: Some(conversation.to_string()),
+            transcript_path: None,
+            artifact_directory_path: None,
+            termination_reason: None,
             execution_num: Some(0),
             fully_idle: None,
         }
@@ -1277,17 +1513,17 @@ mod tests {
         assert_eq!(applies(&stdin, director, &no_conversation), None);
         // Not a Director.
         assert_eq!(applies(&stdin, None, &pane()), None);
-        for role in [
-            BrigadeRole::Worker,
-            BrigadeRole::Goinkyo,
-            BrigadeRole::Planner,
-        ] {
+        for role in [BrigadeRole::Goinkyo, BrigadeRole::Planner] {
             assert_eq!(applies(&stdin, Some(role), &pane()), None, "{role:?}");
         }
         // Stdin that did not say which conversation, or which event.
         let no_id = HookStdin {
             event: Some(HookEvent::Stop),
             conversation_id: None,
+            root_conversation_id: None,
+            transcript_path: None,
+            artifact_directory_path: None,
+            termination_reason: None,
             execution_num: None,
             fully_idle: None,
         };
@@ -1295,10 +1531,60 @@ mod tests {
         let no_event = HookStdin {
             event: None,
             conversation_id: Some(CONVERSATION.to_string()),
+            root_conversation_id: None,
+            transcript_path: None,
+            artifact_directory_path: None,
+            termination_reason: None,
             execution_num: None,
             fully_idle: None,
         };
         assert_eq!(applies(&no_event, director, &pane()), None);
+    }
+
+    #[test]
+    fn worker_hooks_require_the_root_and_match_a_resumed_pane() {
+        let worker = Some(BrigadeRole::Worker);
+        let root = stdin_of(HookEvent::PreInvocation, CONVERSATION);
+        let fresh = PaneEnv {
+            conversation: None,
+            launched_at_ms: Some(LAUNCHED),
+        };
+        assert_eq!(
+            applies(&root, worker, &fresh),
+            Some(HookEvent::PreInvocation)
+        );
+        assert_eq!(
+            applies(&root, worker, &pane()),
+            Some(HookEvent::PreInvocation)
+        );
+        let mut child = root.clone();
+        child.conversation_id = Some("child".into());
+        assert_eq!(applies(&child, worker, &fresh), None);
+        let mut missing = root.clone();
+        missing.root_conversation_id = None;
+        assert_eq!(applies(&missing, worker, &fresh), None);
+        let wrong_pane = PaneEnv {
+            conversation: Some("other".into()),
+            ..fresh.clone()
+        };
+        assert_eq!(applies(&root, worker, &wrong_pane), None);
+        assert_eq!(applies(&root, worker, &PaneEnv::default()), None);
+        for role in [BrigadeRole::Goinkyo, BrigadeRole::Planner] {
+            assert_eq!(applies(&root, Some(role), &fresh), None);
+        }
+    }
+
+    #[test]
+    fn root_conversation_id_is_parsed_leniently() {
+        for (value, expected) in [
+            (json!("root"), Some("root")),
+            (json!(null), None),
+            (json!(4), None),
+        ] {
+            let parsed = parse_stdin(&json!({"rootConversationId": value}));
+            assert_eq!(parsed.root_conversation_id.as_deref(), expected);
+        }
+        assert_eq!(parse_stdin(&json!({})).root_conversation_id, None);
     }
 
     #[test]

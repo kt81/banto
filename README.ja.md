@@ -20,7 +20,7 @@
 
 左の一覧は**帳場**（chōba、「店の勘定台」の意）です。全セッションを並べたもので、Claude Code が `~/.claude` の下に書くセッションファイルと、Codex が `~/.codex` の下に持つセッション索引から、読み取り専用で作ります。検索、ピン留め、アーカイブ、Group への振り分けができます。新しいセッションは、選ぶか入力したディレクトリで始められます。セッションを選べば、id を知らなくても再開できます。再開したセッションは右のペイン（大店、*emporium*）で開き、Vim のバッファのように切り替えながら、バックグラウンドで生かしておけます。すでに開いているセッションを選ぶとそのペインに切り替わり、banto の外のどこか（別の banto や素の `claude`）で動いているセッションは、メッセージを出して拒み、二重には起動しません。動いているセッションをもう一度再開すると、履歴がフォークするからです（agy には限界が一つあります。後述）。
 
-agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、Windows と macOS で、設定をすませたあとなら Director になれますが、それ以外にはなれません（[Director としての agy](#director-としての-agyアルファ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。banto は、agy が会話に掛けるロックで、その会話が開いていると見分けます。同じ会話を開いた 2 つ目の agy はロックを取りません。そのため、先に開いた agy を先に閉じると、2 つ目はまだ開いているのに再開が断られません（macOS、agy 1.5.30 で 1 回測りました。Windows は測っていません）。
+agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、設定をすませたあとなら Director（Windows と macOS）と、Windows では Worker にもなれます（[Director としての agy](#director-としての-agyアルファ)、[Worker としての agy](#worker-としての-agyアルファwindows)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。banto は、agy が会話に掛けるロックで、その会話が開いていると見分けます。同じ会話を開いた 2 つ目の agy はロックを取りません。そのため、先に開いた agy を先に閉じると、2 つ目はまだ開いているのに再開が断られません（macOS、agy 1.5.30 で 1 回測りました。Windows は測っていません）。
 
 ### Director/Worker の Brigade
 
@@ -49,7 +49,7 @@ Planner は複数の用事にまたがり、かつ範囲や完了条件があな
 
 ### Director としての agy（アルファ）
 
-Windows と macOS のみです。agy のセッションは Brigade の **Director** になれますが、それ以外にはなれません。`worker_agent`、`goinkyo_agent`、`planner_agent`、プロファイルの `agent` は `agy` を受け付けません。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
+Windows と macOS のみです。agy のセッションは Brigade の **Director** になれ、Windows では **Worker** にもなれます（[後述](#worker-としての-agyアルファwindows)）。`goinkyo_agent` と `planner_agent` は `agy` を受け付けません。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
 
 ```sh
 banto agy install        # close agy first
@@ -76,6 +76,23 @@ Director がチームを待つあいだ（relay が `auto` のとき）、banto 
 - 待っているあいだに打った 1 行は、agy がキューに入れます（`▸ <行> (alt+m to send immediately)`）。Enter を押すと待ちが終わり、その行が次のターンになります（ターンの最初の待ちでだけ測りました）。alt+m では送られず、待ちも終わりません。Enter を使ってください。
 - `/` で始まる行は、その場で動きます。banto は普通の Enter のたびに待ちを終わらせるので、これでも待ちは終わります（コードから読んだことで、実行はしていません）。
 
+### Worker としての agy（アルファ、Windows）
+
+Windows では、agy のセッションは Brigade の **Worker** にもなれます。`worker_agent = "agy"`、プロファイルの `agent = "agy"`、選択画面、Director の `add_workers` が受け付け、Director が agy のとき、既定の `worker_agent = "inherit"` は agy の Worker になります。設定ファイルを別のマシンへ移せるように、`agy` という語は OS を問わず受け付けますが、Worker を起動するのは Windows だけです。macOS には agy の Director は置けても、agy の Worker は置けません。Goinkyo と Planner が agy になることはありません。モデル、effort、モードは `[brigade.agy]` で指定します（[設定](#設定)）。3 つとも新しい会話にだけ、書いたとおりに渡し、空なら何も渡しません。
+
+知っておくこと、やっておくこと:
+
+- **banto を更新したら、agy を閉じて、もう一度 `banto agy install` を実行してください。** プラグインがバージョン 1.1.0 になり、`PostInvocation` フックが加わりました。1.0.0 は古いものと読まれるので、入れ直すまでは、agy の Worker を使わなくても、agy の *Director* も断られます（Windows でも macOS でも）。
+- **agy の Worker を作る前に、banto は `~/.gemini/antigravity-cli/settings.json` を読みます（書くことはありません）。** Worker のフォルダー、またはその上のフォルダーが `trustedWorkspaces` に無ければ、Worker は作られず、その旨が表示されます。先に agy でそのフォルダーを信頼してください。期待どおりに読めないファイルは、Worker の起動を止めません。
+- **再開した agy の Worker には、開いているターンがありません。** banto を再起動したあとは、外から動かす手段がないので、届いたメールは待たされます。そのタイルには `no turn` と出て、Director の `brigade_status` と `send_to_peer` も同じことを伝えます。Worker のペインに 1 行打つか、Director に Worker を入れ替えさせてください。再起動のたびに、再開した Worker ごとに 1 回必要です。
+- 動かしているものが無いあいだ、Worker は agy の `PostInvocation` フックの中で待ち、メールで起こされます。`Stop` は後詰めです（agy は `Stop` による続行を 1 ターンに 10 回で打ち切ります。agy 1.5.27 で測りました）。agy には `interrupt_worker` で切るものがなく、その文面は普通のメールで、Worker に開いているターンが無いときはそう伝えます。
+
+測ったこと、測っていないこと。測ったのは 1 台のマシン（Windows 11、agy 1.5.30、Google AI Pro）だけです（[詳細](docs/requirements/agy-data-sources-observed-2026-12-08.md)の「Further observations (2026-12-13)」）。
+
+- 測ったこと: `PostInvocation` フックが `force_continue` を 200 回続けて返したこと。24 時間の `timeout` を指定して 31 分間待たせても、接続が切れなかったこと。
+- 測っていないこと: 24 時間まるごとの待ち。1 回の実行での数千回の続行。agy の圧縮のあとも briefing が残るか。待っているあいだにサブエージェントが終わった場合。信頼したフォルダーが、agy 自身でも子フォルダーを覆うか。
+- **実機で確かめていないこと:** Claude Code または Codex の Director に agy の Worker を付けた構成。macOS でのプラグイン 1.1.0（フックのファイルは同じですが、そこで `PostInvocation` を試していません）。
+
 ### コマンド
 
 ```sh
@@ -85,7 +102,7 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
-banto agy install        # Windows, macOS: set agy up as a Director; also `uninstall` and `check`
+banto agy install        # Windows, macOS: set agy up for Brigades (Director; Worker on Windows); also `uninstall` and `check`
 ```
 
 スクリプトやエージェントがセッションをアーカイブするときは、`banto list --json` で一覧を読み、`jq` か `ConvertFrom-Json` で自分で絞り込み、ids を `banto archive -` に渡します。`archive` と `unarchive` はどちらも JSON を 1 行で出力します。その `changed` の ids を逆のコマンドに渡せば、呼び出しを取り消せます。`banto --help` には、そのバイナリをビルドした OS のシェルの例（Windows は PowerShell、それ以外は bash と `jq`）があり、JSON の形、終了コード、各コマンドが拒否する条件は `banto list --help`、`banto archive --help`、`banto unarchive --help` にそれぞれ載っています。実行中の UI は、次に一覧を再読み込みしたときに変更を表示します。
@@ -112,7 +129,7 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 
 ## 読み取り専用の保証
 
-**banto は `~/.claude`、`~/.codex`、`~/.gemini` の下には何も書き込みません**。ただし、あなたが手で実行する 2 つのコマンド、`banto agy install` と `banto agy uninstall` は別です（[Director としての agy](#director-としての-agyアルファ)）。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベース、agy の会話の索引と presence ファイルは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
+**banto は `~/.claude`、`~/.codex`、`~/.gemini` の下には何も書き込みません**。ただし、あなたが手で実行する 2 つのコマンド、`banto agy install` と `banto agy uninstall` は別です（[Director としての agy](#director-としての-agyアルファ)）。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベース、agy の会話の索引と presence ファイル、そして agy の Worker のための `settings.json` の信頼リストと、その会話自身のメッセージ・transcript ファイルは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
 
 - 設定: 既定では `dirs::config_dir()/banto/config.toml`（Windows: `%APPDATA%\banto\`）。解決順序は[設定](#設定)を参照してください
 - データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude`、`~/.codex`、`~/.gemini` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive` はエラーで止まり、エージェントのフックは黙ってストアを開きません
@@ -217,7 +234,7 @@ banto を終了し、同じインストール行を実行して、banto をま�
 
 ### アンインストール
 
-唯一の `banto` バイナリを削除します（`where.exe banto` / `command -v banto` で見つかります）。banto のデータも消すには、設定ディレクトリとデータディレクトリを削除します。データディレクトリには `banto.db` とそのロックファイル（`banto.db.lock`、`banto.db.lock.pid`）、`banto.db.before-v<N>` のコピー、作業ファイルがあります。`data_dir`、`BANTO_DATA_DIR`、`--data-dir`、`db_path` によって別の場所になっていることもあります。セッションは各エージェントが保管している場所に残ります。Codex が `<codex home>/config.toml` に持つ banto のフックの `trusted_hash` は、残しても害はありません。agy を Director としてセットアップした場合は、バイナリを削除する前に、agy を閉じて `banto agy uninstall` を実行してください。
+唯一の `banto` バイナリを削除します（`where.exe banto` / `command -v banto` で見つかります）。banto のデータも消すには、設定ディレクトリとデータディレクトリを削除します。データディレクトリには `banto.db` とそのロックファイル（`banto.db.lock`、`banto.db.lock.pid`）、`banto.db.before-v<N>` のコピー、作業ファイルがあります。`data_dir`、`BANTO_DATA_DIR`、`--data-dir`、`db_path` によって別の場所になっていることもあります。セッションは各エージェントが保管している場所に残ります。Codex が `<codex home>/config.toml` に持つ banto のフックの `trusted_hash` は、残しても害はありません。agy を Brigade 用にセットアップした場合は、バイナリを削除する前に、agy を閉じて `banto agy uninstall` を実行してください。
 
 ## キー
 
@@ -267,8 +284,8 @@ db_path = "..."                        # 上書き（任意）。空にすると
 data_dir = "D:/banto-data"
 
 # "all"（既定）| "claude"、"codex"、"agy" のカンマ区切りの一覧: banto が索引するプロダクト。
-# agy は Windows と macOS で一覧に載り、Brigade では Director（Windows と macOS）にだけなれます。
-# worker_agent、goinkyo_agent、planner_agent、プロファイルの agent は agy を受け付けません。
+# agy は Windows と macOS で一覧に載り、Brigade では Director（Windows と macOS）と Worker（Windows のみ。語はどこでも受け付ける）になれ、
+# Goinkyo と Planner にはなれません: goinkyo_agent と planner_agent は agy を受け付けません。
 agents = "all"
 
 [agent_binaries]      # プロダクトのバイナリが PATH にないときの場所
@@ -283,7 +300,7 @@ week_days = 7
 [brigade]           # Director/Worker の Brigade
 workers = 1         # Brigade ごとに自動起動する Worker の数（1..=8）
 max_workers = 16    # Brigade の Worker がこの数になると add_workers は追加を止める
-worker_agent = "inherit"   # "inherit"（Director と同じプロダクト）| "claude" | "codex" | "select"（選択画面: エージェント、モデル、effort）
+worker_agent = "inherit"   # "inherit"（Director と同じプロダクト）| "claude" | "codex" | "agy" | "select"（選択画面: エージェント、モデル、effort）
 # Worker の自動圧縮ウィンドウ。起動のたびに渡します: "auto"、
 # 100000..=1000000 の整数、または ""（フラグなし）。Codex はトークン数だけを受け付けます。Director と Goinkyo には渡しません。
 worker_autocompact = 250000
@@ -351,6 +368,11 @@ goinkyo_model = "sol"            # Codex の Goinkyo のモデル。"" は Codex
 goinkyo_effort = "xhigh"         # Codex の Goinkyo の -c model_reasoning_effort。"" は渡さない
 planner_model = "sol"            # Codex の Planner のモデル。"" は Codex の既定
 planner_effort = "xhigh"         # Codex の Planner の -c model_reasoning_effort。"" は渡さない
+
+[brigade.agy]                    # agy の Worker（Windows）。書いたとおりに、新しい会話にだけ渡す
+worker_model = ""                # --model。"" は agy の既定
+worker_effort = ""               # --effort。"" は渡さない
+worker_mode = "auto"             # --mode。"" は渡さない
 
 [keys]
 prefix = "C-b"      # ペインのプレフィックスのキー。バックスラッシュは TOML では 'C-\' か "C-\\" と書く

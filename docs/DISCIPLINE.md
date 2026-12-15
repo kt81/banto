@@ -386,6 +386,29 @@ held lock makes the first fail and the second report a conflict, which is the an
 "open". No lock is taken: a lock held by a reader at agy's launch changes what agy
 does on Windows (it skips its own), so taking one is not an option. Presence writes
 nothing to `~/.gemini`.
+An agy Worker adds two more reads under `~/.gemini`, both read-only (added on
+2026-12-15 by reading the code, not by repeating the sweep; the design is "Waking an
+agy Worker" in `docs/requirements/auto-relay.md`):
+- *The trust list*, `antigravity-cli/settings.json` (`banto_io::agy_trust`): read
+  whole, once, only before a new agy Worker is created (the UI's
+  `Cmd::ReadAgyWorkspaceTrust`, and `add_workers` in `_mcp`), and only its
+  `trustedWorkspaces` key is looked at; the comparison is the pure
+  `banto_core::agy_trust::trusted_workspace`. A file that cannot be read, is not JSON,
+  or whose key is missing or not an array of strings is "unknown", and unknown starts
+  the Worker. banto never writes the key, and `--settings` does not carry trust.
+- *The conversation's own files*, read by `banto _agy_hook` (`banto_io::agy_idle`)
+  at a Worker's `PostInvocation`, at the two paths agy puts on the hook's stdin and
+  at no path banto composes from `~/.gemini`: the file `transcriptPath` names, read
+  whole, and under `artifactDirectoryPath` the directory
+  `.system_generated/messages/` (the `<id>.json` files, `undelivered/` listed and
+  `read.json`) and `.system_generated/subagents/` (the `*.json` files). While the hook
+  is held, the messages part alone is read again every 250 ms, never the transcript.
+  A directory that is absent reads as empty; anything that cannot be read, or has a
+  shape the pure judgement (`banto_core::agy_idle`) does not know, means "not idle",
+  so a layout agy changes costs the Worker its hold and nothing else. These are agy's
+  private files: their shape is what was seen in the 2026-12-13 measurements
+  ("Further observations" in `agy-data-sources-observed-2026-12-08.md`) and agy
+  promises none of it. Nothing is written to them.
 The second exception to "an agent's home is read-only" (invariant 1 in `AGENTS.md`;
 added on 2026-12-10; the first is the `-shm` write named above): `banto agy install`
 and `banto agy uninstall`, which the

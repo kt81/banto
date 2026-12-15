@@ -804,7 +804,7 @@ mod tests {
             let manifest = layout.plugin_dir().join("plugin.json");
             std::fs::write(
                 &manifest,
-                banto_core::agy_hook::PLUGIN_JSON.replace("1.0.0", "1.1.0"),
+                banto_core::agy_hook::PLUGIN_JSON.replace("1.1.0", "1.2.0"),
             )
             .unwrap();
             std::fs::write(layout.plugin_dir().join("hooks.json"), "future hooks").unwrap();
@@ -849,7 +849,7 @@ mod tests {
             }
             std::fs::write(
                 &manifest,
-                banto_core::agy_hook::PLUGIN_JSON.replace("1.0.0", "2.0.0"),
+                banto_core::agy_hook::PLUGIN_JSON.replace("1.1.0", "2.0.0"),
             )
             .unwrap();
             let major_before = snapshot(&gemini);
@@ -867,7 +867,7 @@ mod tests {
             assert_eq!(go_as(shell, Action::Install, &gemini, &fake).code, 0);
             std::fs::write(
                 &manifest,
-                banto_core::agy_hook::PLUGIN_JSON.replace("1.0.0", "1.1.0"),
+                banto_core::agy_hook::PLUGIN_JSON.replace("1.1.0", "1.2.0"),
             )
             .unwrap();
             std::fs::remove_file(&script).unwrap();

@@ -1336,6 +1336,8 @@ mod tests {
             claude_effort: "high".to_string(),
             codex_model: "terra".to_string(),
             codex_effort: "high".to_string(),
+            agy_model: String::new(),
+            agy_effort: String::new(),
         }
     }
 

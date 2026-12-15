@@ -45,23 +45,18 @@ impl AgentKind {
             .filter(move |agent| agent.can_be(role))
     }
 
-    /// Whether this product may hold `role` in a Brigade. A member is briefed
-    /// and woken through an MCP server and a hook that banto gives the pane at
-    /// each launch. Claude and Codex take both per launch, so they hold every
-    /// role. agy takes neither per launch (its MCP servers are global settings
-    /// and its hooks come from a plugin), so banto reaches it through a
-    /// registration the operator makes once and an environment variable that
-    /// carries the role; that wiring is built for a Director only.
-    ///
-    /// Every route asks this: the ones that launch, and the ones that offer or
-    /// accept a product (a picker, a config key). Whether agy's registration has
-    /// been made is a fact about the machine, not about the product, and is
-    /// asked where a launch is about to happen ([`crate::config::member_refusal`]).
+    /// Whether this product is a valid word for the role. Actual availability
+    /// is a separate fact supplied by the shell ([`Self::can_work_here`]).
     pub fn can_be(self, role: BrigadeRole) -> bool {
         match self {
             AgentKind::ClaudeCode | AgentKind::Codex => true,
-            AgentKind::Agy => matches!(role, BrigadeRole::Director),
+            AgentKind::Agy => matches!(role, BrigadeRole::Director | BrigadeRole::Worker),
         }
+    }
+
+    /// Whether this product can be a Worker given the shell's availability fact.
+    pub fn can_work_here(self, agy_worker_supported: bool) -> bool {
+        self.can_be(BrigadeRole::Worker) && (self != AgentKind::Agy || agy_worker_supported)
     }
 
     /// The sentence that says why this product is not started in `role`, or
@@ -147,19 +142,19 @@ mod agent_kind_tests {
     }
 
     #[test]
-    fn claude_and_codex_hold_every_role_and_agy_only_the_director() {
+    fn claude_and_codex_hold_every_role_and_agy_director_or_worker() {
         for role in BrigadeRole::ALL {
             assert!(AgentKind::ClaudeCode.can_be(role), "{role:?}");
             assert!(AgentKind::Codex.can_be(role), "{role:?}");
             assert_eq!(
                 AgentKind::Agy.can_be(role),
-                role == BrigadeRole::Director,
+                matches!(role, BrigadeRole::Director | BrigadeRole::Worker),
                 "{role:?}"
             );
         }
         assert_eq!(
             AgentKind::for_role(BrigadeRole::Worker).collect::<Vec<_>>(),
-            [AgentKind::ClaudeCode, AgentKind::Codex]
+            [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy]
         );
         assert_eq!(
             AgentKind::for_role(BrigadeRole::Director).collect::<Vec<_>>(),
@@ -210,7 +205,7 @@ mod agent_kind_tests {
         }
         assert_eq!(
             AgentKind::Agy.role_refusal(BrigadeRole::Worker).as_deref(),
-            Some("agy can only be a Brigade's Director, not its Worker")
+            None
         );
         assert_eq!(AgentKind::Agy.role_refusal(BrigadeRole::Director), None);
     }
@@ -646,11 +641,19 @@ pub enum BrigadeRole {
 pub fn newest_worker_product(
     members: impl IntoIterator<Item = (BrigadeRole, Option<AgentKind>)>,
 ) -> Option<AgentKind> {
+    newest_worker_product_here(members, false)
+}
+
+/// Like `newest_worker_product`, with the shell's agy Worker availability.
+pub fn newest_worker_product_here(
+    members: impl IntoIterator<Item = (BrigadeRole, Option<AgentKind>)>,
+    agy_worker_supported: bool,
+) -> Option<AgentKind> {
     members
         .into_iter()
         .filter(|(role, _)| *role == BrigadeRole::Worker)
         .filter_map(|(_, agent)| agent)
-        .filter(|agent| agent.can_be(BrigadeRole::Worker))
+        .filter(|agent| agent.can_work_here(agy_worker_supported))
         .last()
 }
 
@@ -935,12 +938,23 @@ impl PtyExitReason {
     }
 }
 
+/// The hold an agy Worker's `Stop` or `PostInvocation` hook has open, as the store
+/// names it: the launch it belongs to and the waiter generation that armed it.
+/// Carried from the tick that saw the hold to the write that ends it, so that what
+/// is ended is exactly what was seen: a hold a newer turn armed since is another
+/// generation, and the end finds nothing to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgyHoldRef {
+    pub launched_at_ms: i64,
+    pub generation: i64,
+}
+
 /// What banto did about one `interrupt_worker` request, as the store keeps it in
 /// `brigade_messages.interrupt_outcome` and the tool prints it.
 ///
 /// Two processes write it. The UI makes the first decision, over an undecided
-/// row only, with one of the first five words (it can see what is hosted and the
-/// configuration, which the Worker's `_mcp` cannot). The Worker's own `_mcp`
+/// row only, with one of the words that are not `gated` or `capped` (it can see
+/// what is hosted and the configuration, which the Worker's `_mcp` cannot). The Worker's own `_mcp`
 /// writes the other two, from what the gate it answers did; the gate itself never
 /// reads the word. [`Self::replaceable`] is the one place that says which word
 /// may be written over which.
@@ -955,6 +969,14 @@ pub enum InterruptOutcome {
     Read,
     /// The Worker is a Codex one: its message goes as ordinary mail.
     Codex,
+    /// The Worker is an agy one with a turn open (working, or its `Stop` hook held
+    /// for mail): agy has no gate, so nothing is refused, and its message is told
+    /// to it before its next model call, or wakes it.
+    Agy,
+    /// The Worker is an agy one with no turn open (resumed and not yet typed into,
+    /// an Esc, an empty Enter, a limit): nothing can start it from outside, so its
+    /// message waits as ordinary mail until the operator types a line in its pane.
+    AgyNoTurn,
     /// `[brigade] relay = "manual"`: the Worker has no gate, and the message goes
     /// as ordinary mail.
     RelayManual,
@@ -975,6 +997,8 @@ impl InterruptOutcome {
         match self {
             Self::Read => "read",
             Self::Codex => "codex",
+            Self::Agy => "agy",
+            Self::AgyNoTurn => "agy-no-turn",
             Self::RelayManual => "relay-manual",
             Self::NoPane => "no-pane",
             Self::Armed => "armed",
@@ -989,6 +1013,8 @@ impl InterruptOutcome {
         Some(match token {
             "read" => Self::Read,
             "codex" => Self::Codex,
+            "agy" => Self::Agy,
+            "agy-no-turn" => Self::AgyNoTurn,
             "relay-manual" => Self::RelayManual,
             "no-pane" => Self::NoPane,
             "armed" => Self::Armed,
@@ -1008,7 +1034,13 @@ impl InterruptOutcome {
     /// `gated` does and `gated` too, and nothing goes over `capped`.
     pub fn replaceable(self) -> &'static [InterruptOutcome] {
         match self {
-            Self::Read | Self::Codex | Self::RelayManual | Self::NoPane | Self::Armed => &[],
+            Self::Read
+            | Self::Codex
+            | Self::Agy
+            | Self::AgyNoTurn
+            | Self::RelayManual
+            | Self::NoPane
+            | Self::Armed => &[],
             Self::Gated => &[Self::Armed],
             Self::Capped => &[Self::Armed, Self::Gated],
         }
@@ -1054,9 +1086,11 @@ mod tests {
 
     use super::*;
 
-    const ALL_OUTCOMES: [InterruptOutcome; 7] = [
+    const ALL_OUTCOMES: [InterruptOutcome; 9] = [
         InterruptOutcome::Read,
         InterruptOutcome::Codex,
+        InterruptOutcome::Agy,
+        InterruptOutcome::AgyNoTurn,
         InterruptOutcome::RelayManual,
         InterruptOutcome::NoPane,
         InterruptOutcome::Armed,
@@ -1099,6 +1133,8 @@ mod tests {
             [
                 (Read, vec![]),
                 (Codex, vec![]),
+                (Agy, vec![]),
+                (AgyNoTurn, vec![]),
                 (RelayManual, vec![]),
                 (NoPane, vec![]),
                 (Armed, vec![]),

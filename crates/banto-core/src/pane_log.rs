@@ -222,6 +222,9 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::CodexTrustChecked { .. } => "CodexTrustChecked",
         Event::CodexCatalogRead { .. } => "CodexCatalogRead",
         Event::AgyInstallRead { .. } => "AgyInstallRead",
+        Event::AgyWorkspaceTrustRead { .. } => "AgyWorkspaceTrustRead",
+        Event::AgyLaunchStamped { .. } => "AgyLaunchStamped",
+        Event::AgyWorkerBindingRead { .. } => "AgyWorkerBindingRead",
         Event::CodexMessageQueued { .. } => "CodexMessageQueued",
         Event::ClaudeWakeIssued { .. } => "ClaudeWakeIssued",
         Event::PreferenceSaveFailed { .. } => "PreferenceSaveFailed",
@@ -279,6 +282,9 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::CodexTrustChecked { .. }
         | Event::CodexCatalogRead { .. }
         | Event::AgyInstallRead { .. }
+        | Event::AgyWorkspaceTrustRead { .. }
+        | Event::AgyLaunchStamped { .. }
+        | Event::AgyWorkerBindingRead { .. }
         | Event::CodexMessageQueued { .. }
         | Event::ClaudeWakeIssued { .. }
         | Event::PreferenceSaveFailed { .. }
@@ -461,6 +467,21 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
                 .flag("repeated", *repeated)
                 .flag("ok", result.is_ok()),
         ],
+        Event::AgyWorkerBindingRead {
+            brigade_id,
+            token,
+            result,
+            ..
+        } => {
+            let line = Line::new("AgyWorkerBindingRead")
+                .num("brigade", brigade_id)
+                .token("member", token);
+            vec![match result {
+                Ok(Some(conversation)) => line.session("bound", conversation),
+                Ok(None) => line.word("bound", "none"),
+                Err(_) => line.word("bound", "unreadable"),
+            }]
+        }
         Event::Input(_)
         | Event::Resized { .. }
         | Event::PtyOutput { .. }
@@ -482,6 +503,8 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::CodexTrustChecked { .. }
         | Event::CodexCatalogRead { .. }
         | Event::AgyInstallRead { .. }
+        | Event::AgyWorkspaceTrustRead { .. }
+        | Event::AgyLaunchStamped { .. }
         | Event::CodexMessageQueued { .. }
         | Event::ClaudeWakeIssued { .. }
         | Event::PreferenceSaveFailed { .. }
@@ -516,6 +539,8 @@ pub fn cmd_handle_key(cmd: &Cmd) -> Option<&SessionKey> {
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::ReadAgyInstall
+        | Cmd::ReadAgyWorkspaceTrust { .. }
+        | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
         | Cmd::ForwardClipboardToHost { .. }
@@ -544,6 +569,8 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::ReadAgyInstall
+        | Cmd::ReadAgyWorkspaceTrust { .. }
+        | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
         | Cmd::ForwardClipboardToHost { .. }
@@ -612,6 +639,8 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::ReadAgyInstall
+        | Cmd::ReadAgyWorkspaceTrust { .. }
+        | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
         | Cmd::ForwardClipboardToHost { .. }
@@ -717,6 +746,8 @@ fn store_line(intent: &StoreIntent, by: &'static str) -> Option<Line> {
         }
         StoreIntent::IssueWake { .. }
         | StoreIntent::EndHold { .. }
+        | StoreIntent::EndAgyWorkerHold { .. }
+        | StoreIntent::SetAgyTurnOpen { .. }
         | StoreIntent::SetPin { .. }
         | StoreIntent::Archive { .. }
         | StoreIntent::Unarchive { .. }

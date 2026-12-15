@@ -93,6 +93,8 @@ fn claude(rig: &Rig, live: Option<LiveStatus>) -> RelayObservation {
         agent: Some(AgentKind::ClaudeCode),
         briefed_since_launch: None,
         waiter_armed: false,
+        worker_hold: None,
+        agy_stop_reason: None,
     }
 }
 
@@ -967,4 +969,124 @@ fn the_age_is_told_in_its_two_largest_units_and_truncated() {
     ] {
         assert_eq!(unread_age(ms), told, "{ms}");
     }
+}
+
+// --- an agy Worker ---------------------------------------------------------------------------
+
+/// An agy Worker's observation: unread mail, the shell reading nothing of its
+/// activity (it has no live file), as the shell sends it.
+fn agy(rig: &Rig) -> RelayObservation {
+    RelayObservation {
+        agent: Some(AgentKind::Agy),
+        is_idle_this_tick: None,
+        ..claude(rig, None)
+    }
+}
+
+/// What the pane says of itself on its output (OSC 7501).
+fn pane_says(rig: &mut Rig, word: &str) {
+    update(
+        &mut rig.state,
+        &mut rig.app,
+        &rig.config,
+        Event::PtyOutput {
+            key: rig.worker.clone(),
+            chunk: format!("\x1b]7501;state={word}:app=agy\x07").into_bytes(),
+        },
+        rig.at,
+    );
+}
+
+#[test]
+fn an_agy_worker_with_a_turn_open_is_answered_agy_and_nothing_is_typed_or_armed() {
+    // Working, and working under a hold its hook keeps open for mail: both are a
+    // turn that is open, and banto has no gate for agy to arm.
+    for held in [false, true] {
+        let mut rig = rig();
+        pane_says(&mut rig, "working");
+        let obs = RelayObservation {
+            waiter_armed: held,
+            worker_hold: held.then_some(AgyHoldRef {
+                launched_at_ms: 1_000,
+                generation: 2,
+            }),
+            ..agy(&rig)
+        };
+        let cmds = tick(&mut rig, vec![obs], vec![request(7)]);
+        assert_eq!(
+            recorded(&cmds),
+            [(7, InterruptOutcome::Agy, None)],
+            "held: {held}: {cmds:?}"
+        );
+        assert!(typed_bytes(&cmds, &rig.worker).is_empty(), "{cmds:?}");
+        // Only an armed request is announced.
+        assert!(!status(&rig).contains("an interrupt"), "{}", status(&rig));
+    }
+}
+
+#[test]
+fn an_agy_worker_with_no_open_turn_is_answered_so() {
+    // A resumed pane that nobody has typed into, an Esc, a turn that ended.
+    for word in ["idle", "done", "error"] {
+        let mut rig = rig();
+        pane_says(&mut rig, word);
+        let obs = agy(&rig);
+        let cmds = tick(&mut rig, vec![obs], vec![request(7)]);
+        assert_eq!(
+            recorded(&cmds),
+            [(7, InterruptOutcome::AgyNoTurn, None)],
+            "{word}: {cmds:?}"
+        );
+    }
+    // A question or a permission is a turn that is open.
+    let mut rig = rig();
+    pane_says(&mut rig, "blocked:kind=permission");
+    let obs = agy(&rig);
+    let cmds = tick(&mut rig, vec![obs], vec![request(7)]);
+    assert_eq!(recorded(&cmds), [(7, InterruptOutcome::Agy, None)]);
+    // A pane that has said nothing yet is not claimed to have no turn.
+    let mut rig = self::rig();
+    let obs = agy(&rig);
+    let cmds = tick(&mut rig, vec![obs], vec![request(7)]);
+    assert_eq!(recorded(&cmds), [(7, InterruptOutcome::Agy, None)]);
+}
+
+#[test]
+fn a_manual_relay_and_a_hang_up_still_come_before_agy() {
+    let mut rig = rig();
+    rig.config.relay = RelayMode::Manual;
+    pane_says(&mut rig, "working");
+    let obs = agy(&rig);
+    let cmds = tick(&mut rig, vec![obs.clone()], vec![request(1)]);
+    assert_eq!(recorded(&cmds), [(1, InterruptOutcome::RelayManual, None)]);
+    rig.config.relay = RelayMode::Auto;
+    rig.state
+        .hangups
+        .insert(rig.worker.clone(), Hangup::Sent(None));
+    let cmds = tick(&mut rig, vec![obs], vec![request(2)]);
+    assert_eq!(
+        recorded(&cmds),
+        [(2, InterruptOutcome::NoPane, Some(InterruptWhy::Ending))]
+    );
+}
+
+#[test]
+fn the_unread_notice_for_an_agy_word_says_no_gate_and_never_codex() {
+    use InterruptOutcome::*;
+    let head = "relay: worker-1 of \"cell\": interrupt unread for 1m";
+    let working = |rig: &Rig| RelayObservation {
+        is_idle_this_tick: Some(false),
+        ..agy(rig)
+    };
+    let said = notice_for(Some(Agy), working);
+    assert_eq!(
+        said,
+        format!("{head}, agy has no gate, so it hears it before its next model call")
+    );
+    let said = notice_for(Some(AgyNoTurn), working);
+    assert_eq!(
+        said,
+        format!("{head}, it has no open turn and reads it when a line is typed in its pane")
+    );
+    assert!(!said.contains("Codex"));
 }

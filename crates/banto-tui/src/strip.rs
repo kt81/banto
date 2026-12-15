@@ -37,6 +37,10 @@ pub struct StripData {
     /// session is still running. Drawn as the mark [`BACKGROUND_MARK`] beside the
     /// word, and only beside a word.
     pub background: bool,
+    /// An agy Worker whose pane has no turn open: nothing from outside starts it,
+    /// and what is sent to it waits until a line is typed there. Drawn as
+    /// [`NO_TURN_MARK`] beside the word, and only beside a word.
+    pub no_turn: bool,
 }
 
 const SEPARATOR: &str = " \u{b7} ";
@@ -44,6 +48,11 @@ const SEPARATOR: &str = " \u{b7} ";
 /// The mark a tile draws after `idle` while a background command of the session is
 /// still running.
 pub const BACKGROUND_MARK: &str = "bg";
+
+/// The mark a tile draws after the word of an agy Worker that has no turn open.
+/// Yellow, not gray: unlike a background command, it is something the operator
+/// may have to act on.
+pub const NO_TURN_MARK: &str = "no turn";
 
 /// One coloured piece of the title status.
 type Part = Option<(String, Color)>;
@@ -94,12 +103,19 @@ fn status_ladder(data: &StripData) -> Vec<Vec<(String, Color)>> {
     // the mark says only that something is still running behind it.
     let mark: Part =
         (data.background && word.is_some()).then(|| (BACKGROUND_MARK.to_string(), Color::Gray));
+    let no_turn: Part =
+        (data.no_turn && word.is_some()).then(|| (NO_TURN_MARK.to_string(), Color::Yellow));
     let mut ladder: Vec<Vec<(String, Color)>> = Vec::new();
     for with_agent in [true, false] {
         let mut parts: Vec<(String, Color)> = Vec::new();
-        for part in [if with_agent { &agent } else { &None }, &word, &mark]
-            .into_iter()
-            .flatten()
+        for part in [
+            if with_agent { &agent } else { &None },
+            &word,
+            &no_turn,
+            &mark,
+        ]
+        .into_iter()
+        .flatten()
         {
             if !parts.is_empty() {
                 parts.push((SEPARATOR.to_string(), Color::DarkGray));
@@ -184,6 +200,14 @@ fn bench_ladder(data: &StripData, age: Option<&str>) -> Vec<Vec<BenchText>> {
             let word = activity_word(activity).to_string();
             let fit = word.width();
             push(BenchPiece::State, word, activity_color(activity), fit);
+            if data.no_turn {
+                push(
+                    BenchPiece::State,
+                    NO_TURN_MARK.to_string(),
+                    Color::Yellow,
+                    NO_TURN_MARK.width(),
+                );
+            }
             if data.background {
                 push(
                     BenchPiece::State,
@@ -479,6 +503,61 @@ mod tests {
                 texts(&title_status_parts(&data, room)),
                 expected,
                 "room {room}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_no_turn_mark_follows_the_word_in_yellow_and_sheds_only_with_it() {
+        assert_eq!(NO_TURN_MARK, "no turn");
+        let data = StripData {
+            no_turn: true,
+            ..pane(AgentKind::Agy, Activity::Alive)
+        };
+        let full = "agy \u{b7} idle \u{b7} no turn";
+        for (room, expected) in [
+            (200, full),
+            (full.width(), full),
+            (full.width() - 1, "idle \u{b7} no turn"),
+            ("idle \u{b7} no turn".width(), "idle \u{b7} no turn"),
+            // Never the word without its mark, and never the mark alone.
+            ("idle \u{b7} no turn".width() - 1, ""),
+            (0, ""),
+        ] {
+            assert_eq!(
+                texts(&title_status_parts(&data, room)),
+                expected,
+                "room {room}"
+            );
+        }
+        let parts = title_status_parts(&data, 80);
+        let mark = parts.iter().find(|(text, _)| text == NO_TURN_MARK).unwrap();
+        assert_eq!(mark.1, Color::Yellow);
+        // A pane that has a turn carries no mark.
+        let plain = pane(AgentKind::Agy, Activity::Alive);
+        assert!(!texts(&title_status_parts(&plain, 80)).contains("no turn"));
+        // And nothing to stand beside means nothing drawn.
+        let wordless = StripData {
+            activity: None,
+            ..data
+        };
+        assert!(!texts(&title_status_parts(&wordless, 80)).contains("no turn"));
+    }
+
+    #[test]
+    fn a_bench_row_shows_the_no_turn_mark_with_its_word_and_loses_them_together() {
+        let data = StripData {
+            no_turn: true,
+            ..pane(AgentKind::Agy, Activity::Alive)
+        };
+        let wide = texts(&bench_status_parts(&data, None, 200));
+        assert!(wide.contains("idle") && wide.contains("no turn"), "{wide}");
+        for room in 0..40 {
+            let drawn = texts(&bench_status_parts(&data, None, room));
+            assert_eq!(
+                drawn.contains("idle"),
+                drawn.contains("no turn"),
+                "room {room}: {drawn:?}"
             );
         }
     }

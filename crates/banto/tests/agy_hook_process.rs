@@ -114,6 +114,44 @@ fn said(answer: &Value) -> Option<&str> {
 }
 
 #[test]
+fn post_invocation_leaves_the_directors_mail_and_hold_untouched() {
+    let world = World::new();
+    world.mail_for_the_director();
+    let store = banto_io::store::Store::open_current(&world.db).unwrap();
+    let before = store.hook_marks(world.brigade, "director").unwrap();
+    assert!(store.arm_hold(world.brigade, "director").unwrap().is_some());
+    let input = stdin_of("PostInvocation", CONVERSATION);
+    let mut child = world
+        .hook()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("PostInvocation did not return promptly");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(answer(&child.wait_with_output().unwrap()), json!({}));
+    assert_eq!(store.hook_marks(world.brigade, "director").unwrap(), before);
+    assert!(store.hold_armed(world.brigade, "director").unwrap());
+}
+
+#[test]
 fn non_idle_stop_preserves_mail_for_idle_stop() {
     let world = World::new();
     world.mail_for_the_director();
@@ -213,7 +251,7 @@ fn a_hook_with_nothing_it_can_use_still_prints_one_line_and_exits_zero() {
         )),
         nothing
     );
-    // An event banto installs no hook for.
+    // PostInvocation currently does nothing.
     assert_eq!(
         answer(&run(
             world.hook(),
@@ -223,12 +261,10 @@ fn a_hook_with_nothing_it_can_use_still_prints_one_line_and_exits_zero() {
     );
     // An agy banto did not start: neither the member nor the pane's variables.
     assert_eq!(answer(&run(isolated_hook(), &pre)), nothing);
-    // A pane that is not the Director's.
-    let mut worker = world.hook();
-    worker
-        .env("BANTO_MEMBER", "worker-1")
-        .env("BANTO_ROLE", "worker");
-    assert_eq!(answer(&run(worker, &pre)), nothing);
+    // A role not yet supported for agy hooks.
+    let mut advisor = world.hook();
+    advisor.env("BANTO_ROLE", "goinkyo");
+    assert_eq!(answer(&run(advisor, &pre)), nothing);
     // A database that is not there, and one that is not a database.
     let mut missing = world.hook();
     missing.env("BANTO_PARENT_DB", world.db.with_file_name("absent.db"));
@@ -464,4 +500,214 @@ mod hook_sh {
             assert_eq!(answer(&output), json!({}), "{stdin:?}");
         }
     }
+}
+
+#[test]
+fn worker_root_binding_rejects_subagents_and_stale_launches() {
+    let world = World::new();
+    let worker = |launch: &str| {
+        let mut command = world.hook();
+        command
+            .env("BANTO_MEMBER", "worker-1")
+            .env("BANTO_ROLE", "worker")
+            .env("BANTO_AGY_LAUNCHED_AT_MS", launch)
+            .env_remove("BANTO_AGY_CONVERSATION");
+        command
+    };
+    let store = banto_io::store::Store::open_current(&world.db).unwrap();
+    let other = "bbbbbbbb-0000-0000-0000-000000000002";
+    assert_eq!(
+        answer(&run(worker("1000"), &stdin_of("PreInvocation", other))),
+        json!({})
+    );
+    assert!(
+        store
+            .agy_worker_marks(world.brigade, "worker-1")
+            .unwrap()
+            .unwrap()
+            .binding
+            .is_none()
+    );
+    let first = answer(&run(
+        worker("1000"),
+        &stdin_of("PreInvocation", CONVERSATION),
+    ));
+    assert!(said(&first).is_some(), "{first}");
+    let before = store.hook_marks(world.brigade, "worker-1").unwrap();
+    let binding = store
+        .agy_worker_marks(world.brigade, "worker-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        binding.binding.as_ref().unwrap().conversation_id,
+        CONVERSATION
+    );
+    assert_eq!(
+        answer(&run(
+            worker("999"),
+            &stdin_of("PreInvocation", CONVERSATION)
+        )),
+        json!({})
+    );
+    let other_root = json!({"hookEventName": "PreInvocation", "conversationId": other, "rootConversationId": other}).to_string();
+    assert_eq!(answer(&run(worker("1000"), &other_root)), json!({}));
+    assert_eq!(store.hook_marks(world.brigade, "worker-1").unwrap(), before);
+    assert_eq!(
+        store
+            .agy_worker_marks(world.brigade, "worker-1")
+            .unwrap()
+            .unwrap(),
+        binding
+    );
+    let _ = answer(&run(worker("1001"), &other_root));
+    let newer = store
+        .agy_worker_marks(world.brigade, "worker-1")
+        .unwrap()
+        .unwrap()
+        .binding
+        .unwrap();
+    assert_eq!(newer.launched_at_ms, 1001);
+    assert_eq!(newer.conversation_id, other);
+    assert_eq!(
+        answer(&run(
+            worker("1000"),
+            &stdin_of("PreInvocation", CONVERSATION)
+        )),
+        json!({})
+    );
+}
+
+#[test]
+fn worker_post_holds_wakes_and_falls_back_safely() {
+    use std::time::{Duration, Instant};
+    let world = World::new();
+    let artifact = world._dir.path().join(CONVERSATION);
+    std::fs::create_dir_all(&artifact).unwrap();
+    let transcript = world._dir.path().join("transcript.jsonl");
+    let worker = || {
+        let mut cmd = world.hook();
+        cmd.env("BANTO_MEMBER", "worker-1")
+            .env("BANTO_ROLE", "worker")
+            .env_remove("BANTO_AGY_CONVERSATION");
+        cmd
+    };
+    let input = |event: &str| {
+        json!({"hookEventName": event, "conversationId": CONVERSATION,
+        "rootConversationId": CONVERSATION, "transcriptPath": transcript, "artifactDirectoryPath": artifact,
+        "fullyIdle": true, "executionNum": 0}).to_string()
+    };
+    let store = banto_io::store::Store::open_current(&world.db).unwrap();
+    std::fs::write(
+        &transcript,
+        r#"{"type":"PLANNER_RESPONSE","tool_calls":[{}]}"#,
+    )
+    .unwrap();
+    assert_eq!(answer(&run(worker(), &input("PostInvocation"))), json!({}));
+    std::fs::write(
+        &transcript,
+        "{\"type\":\"GENERIC\",\"status\":\"UNKNOWN\"}\n{\"type\":\"PLANNER_RESPONSE\"}",
+    )
+    .unwrap();
+    assert_eq!(answer(&run(worker(), &input("PostInvocation"))), json!({}));
+    let start = |event: &str| {
+        let mut child = worker()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input(event).as_bytes())
+            .unwrap();
+        child
+    };
+    let wait_armed = |child: &mut std::process::Child| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !store.hold_armed(world.brigade, "worker-1").unwrap() {
+            if child.try_wait().unwrap().is_some() {
+                panic!("hook exited before holding");
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                panic!("hook did not hold");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let mut fallback = start("Stop");
+    wait_armed(&mut fallback);
+    let generation = store.arm_hold(world.brigade, "worker-1").unwrap().unwrap();
+    assert!(
+        store
+            .end_agy_worker_hold(world.brigade, "worker-1", 1000, generation)
+            .unwrap()
+    );
+    assert_eq!(answer(&fallback.wait_with_output().unwrap()), json!({}));
+    assert_eq!(answer(&run(worker(), &input("Stop"))), json!({}));
+    let _ = answer(&run(worker(), &input("PreInvocation")));
+    assert!(
+        !store
+            .agy_worker_marks(world.brigade, "worker-1")
+            .unwrap()
+            .unwrap()
+            .no_recatch
+    );
+    std::fs::write(&transcript, r#"{"type":"PLANNER_RESPONSE"}"#).unwrap();
+    let mut pending = start("PostInvocation");
+    wait_armed(&mut pending);
+    let undelivered = artifact.join(".system_generated/messages/undelivered");
+    std::fs::create_dir_all(&undelivered).unwrap();
+    std::fs::write(undelivered.join("new"), "").unwrap();
+    assert_eq!(answer(&pending.wait_with_output().unwrap()), json!({}));
+    assert!(
+        !store
+            .agy_worker_marks(world.brigade, "worker-1")
+            .unwrap()
+            .unwrap()
+            .no_recatch
+    );
+    std::fs::remove_file(undelivered.join("new")).unwrap();
+    let mut woken = start("PostInvocation");
+    wait_armed(&mut woken);
+    store
+        .enqueue_brigade_message(
+            world.brigade,
+            "director",
+            BrigadeRole::Worker,
+            Some("worker-1"),
+            "synthetic",
+        )
+        .unwrap();
+    store.issue_wake(world.brigade, "worker-1").unwrap();
+    let output = answer(&woken.wait_with_output().unwrap());
+    assert_eq!(output["terminationBehavior"], "force_continue");
+    assert_eq!(said(&output), Some(RELAY_NUDGE_LINE));
+    let stop = answer(&run(worker(), &input("Stop")));
+    assert_eq!(
+        stop,
+        json!({"decision":"continue", "reason": RELAY_NUDGE_LINE})
+    );
+    assert_eq!(answer(&run(worker(), &input("Stop"))), json!({}));
+    store
+        .enqueue_brigade_message(
+            world.brigade,
+            "director",
+            BrigadeRole::Worker,
+            Some("worker-1"),
+            "second",
+        )
+        .unwrap();
+    std::fs::write(
+        &transcript,
+        r#"{"type":"PLANNER_RESPONSE","tool_calls":[{}]}"#,
+    )
+    .unwrap();
+    assert_eq!(answer(&run(worker(), &input("PostInvocation"))), json!({}));
+    std::fs::write(&transcript, r#"{"type":"PLANNER_RESPONSE"}"#).unwrap();
+    let immediate = answer(&run(worker(), &input("PostInvocation")));
+    assert_eq!(immediate["terminationBehavior"], "force_continue");
+    assert_eq!(said(&immediate), Some(RELAY_NUDGE_LINE));
 }

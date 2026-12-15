@@ -485,6 +485,19 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE brigade_members ADD COLUMN briefing_hash TEXT;
     ALTER TABLE brigade_members ADD COLUMN nudged_id INTEGER;
     ALTER TABLE brigade_members ADD COLUMN hold_generation INTEGER NOT NULL DEFAULT 0;",
+    // v28: root hooks bind one conversation per launch. This differs from
+    // session_id (the member's session) and briefed_session_id (where the
+    // last briefing was said). A new launch clears the old no-recatch mark.
+    // `agy_turn_open` is the UI's one fact the hooks cannot know: whether the pane
+    // has a turn open (working, or its hook held for mail). NULL is "not said",
+    // which is every row until a hosted agy Worker's pane has reported and every
+    // row whose pane ended.
+    "ALTER TABLE brigade_members ADD COLUMN agy_bound_launched_at_ms INTEGER;
+    ALTER TABLE brigade_members ADD COLUMN agy_bound_conversation TEXT;
+    ALTER TABLE brigade_members ADD COLUMN agy_no_recatch INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE brigade_members ADD COLUMN agy_stop_nudged_id INTEGER;
+    ALTER TABLE brigade_members ADD COLUMN agy_stop_reason TEXT;
+    ALTER TABLE brigade_members ADD COLUMN agy_turn_open INTEGER;",
 ];
 
 /// The schema version this build migrates to and knows how to read.
@@ -896,6 +909,58 @@ mod tests {
                 .is_err()
         );
         assert!(!store.hold_armed(1, "director").unwrap());
+    }
+
+    #[test]
+    fn v27_to_v28_preserves_rows_and_initializes_worker_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("banto.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            for script in &MIGRATIONS[..27] {
+                conn.execute_batch(script).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO brigades (id, name, created_at_ms, worker_seq) VALUES (1, 'cell', 3000, 1);
+                 INSERT INTO brigade_members
+                    (brigade_id, member_token, role, session_id, agent, briefed_at_ms,
+                     briefed_session_id, briefing_hash, nudged_id, wake_waiter, hold_generation)
+                 VALUES (1, 'worker-1', 'worker', 'session', 'agy', 4000,
+                         'briefed', 'hash', 7, 2, 2);",
+            ).unwrap();
+            conn.pragma_update(None, "user_version", 27).unwrap();
+        }
+        let store = Store::open(&db).unwrap();
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 28);
+        let member = store.brigade_member(1, "worker-1").unwrap().unwrap();
+        assert_eq!(member.session_id.unwrap().0, "session");
+        let marks = store.hook_marks(1, "worker-1").unwrap().unwrap();
+        assert_eq!(marks.conversation.as_deref(), Some("briefed"));
+        assert_eq!(marks.briefing_hash.as_deref(), Some("hash"));
+        assert_eq!(marks.nudged_id, Some(7));
+        assert!(store.hold_armed(1, "worker-1").unwrap());
+        let worker = store.agy_worker_marks(1, "worker-1").unwrap().unwrap();
+        assert_eq!(worker.binding, None);
+        assert!(!worker.no_recatch);
+        assert_eq!(worker.stop_nudged_id, None);
+        // The UI has said nothing of the turn, so a migrated Worker is not claimed
+        // to have none.
+        let view = store.agy_worker_view(1, "worker-1").unwrap().unwrap();
+        assert_eq!(view.turn_open, None);
+        let backup = rusqlite::Connection::open(dir.path().join("banto.db.before-v28")).unwrap();
+        let prior: i64 = backup
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(prior, 27);
+        assert!(
+            backup
+                .prepare("SELECT agy_bound_conversation FROM brigade_members")
+                .is_err()
+        );
     }
 
     /// Proves the bundled rusqlite build ships the FTS5 module.

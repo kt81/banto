@@ -9,8 +9,9 @@ observes a cooldown and an attempt cap, and holds a wake while its first-turn
 watch is active. A key or a paste the operator sends into a pane does not hold a
 wake by itself. A wake can fail or be held, so a send is not proof
 that the recipient read the message. The busy Worker's interrupt is described
-under "Interrupting a Worker's turn" below. An agy Director is woken only while its
-turn ends in a held Stop hook ("Waking an agy Director" below); otherwise the shell's
+under "Interrupting a Worker's turn" below. An agy member is woken only while its
+turn is held in a hook: a Director's `Stop` ("Waking an agy Director" below), a Worker's
+`PostInvocation` or `Stop` ("Waking an agy Worker" below). Otherwise the shell's
 sample of an agy pane is unknown and the relay skips it, and mail waiting for one that
 has finished a turn is left to the operator, whom its tile tells (`waiting`, with one ring per new bundle; "The emporium: hosted
 panes", **Attention**).
@@ -53,6 +54,134 @@ no waiter is left and the armed mark is, and a `kill -9` of agy leaves a live or
 (`agy-data-sources-observed-macos-2026-12-10.md`, "A Stop hook that waits"). After any end (deadline, Esc, the cap of
 10, manual relay) the Director falls back to the notice above. A stale armed mark left by
 a crash is cleared when the Director's pane is next spawned.
+
+## Waking an agy Worker
+
+Windows only, and only once the fact "this machine can start an agy Worker" is true
+(`agy_worker_supported_here`; it is false until the build that switches it on, so no
+path starts one before then). An agy Worker is woken the way a Director is, by a hook
+that does not return, with two differences. agy cuts a `Stop` hook's continuations
+at 10 per turn and no setting moves that (measured on 1.5.27, and not shown to differ on
+1.5.30, "Further observations (2026-12-13)" in the agy observation document), so a
+Director's wait is bounded by it. A Worker's work arrives all day, so the wait is moved
+to `PostInvocation`, which agy calls after every model call and whose `force_continue`
+passed 200 consecutive times and whose hold lasted 31 minutes without a disconnect
+(both measured once, on Windows with agy 1.5.30). **`Stop` guarantees, `PostInvocation`
+extends:** a Worker is held in `PostInvocation` while it is idle in the sense below; the
+`Stop` hook stays as the back-stop for the turns that cannot be held there. A Director
+stays on `Stop` alone.
+
+*Who answers.* `banto _agy_hook` answers a Worker only for its own root conversation
+(`conversationId == rootConversationId`; a sub-agent's hook gets `{}`). The first such hook
+of a launch binds `(BANTO_AGY_LAUNCHED_AT_MS, conversationId)` in the store, once per
+launch, monotonically: a hook whose launch time is older than the stored one binds
+nothing, writes no mark and answers `{}` (the old and the new launch of a restart
+overlapping, say). That binding is the only source of a Worker's
+conversation id; the UI reads it on its tick and gives it to the pane ("Brigade,
+Director and Worker cells").
+
+*`PostInvocation`, decided in this order, the first that applies:*
+1. The hook is not the member's root conversation, or the launch is not the bound one:
+   `{}`.
+2. The answer just given has `tool_calls`: `{}` (the turn is going on; nothing to
+   hold).
+3. Mail is unread past the Worker's own mark (`HookMarks::nudged_id`): the mark is
+   written first, then `terminationBehavior: force_continue` with `injectSteps` of one
+   `systemMessage`, `RELAY_NUDGE_LINE`. A mark that cannot be written answers `{}`.
+4. The evidence below says the Worker is idle: hold.
+5. Anything else: `{}`.
+
+*The evidence of idleness* (`banto_core::agy_idle::decide`, a pure function of a
+snapshot that `banto_io::agy_idle` reads at the two paths on the hook's stdin; "Appendix A"
+of `docs/DISCIPLINE.md` lists the reads). All three hold:
+1. The transcript's last line is a `PLANNER_RESPONSE` without `tool_calls`.
+2. `messages/undelivered/` is empty, and every `messages/<id>.json` is `true` in
+   `read.json`.
+3. Every `GENERIC` step with `status: "RUNNING"` (step N) has a message whose `sender`
+   is `<conversation>/task-N`, and every entry of `subagents/` has a message from its
+   `conversationId`.
+
+An absent directory reads as no messages. A file that cannot be read, a line that is not
+JSON, a record type or a status this code does not know: not idle (the tests of the pure
+judgement pin each of these). So a change in agy's private files costs a Worker its
+`PostInvocation` hold and lands it in the `Stop` path below, which holds, nudges and
+notifies within agy's limit of 10; it does not turn into a silent stop.
+
+*How the hold ends, and what is written* (polled every 250 ms, `WAIT_POLL_MS`; the
+waiter's clock is the same as a Director's, ending a minute short of the hook's
+`timeout` of 86 400 s). Three forms:
+- **(a) Woken by mail:** unread mail past the mark, found by `poll_agy_worker_wake`,
+  the Worker's form of the `poll_wake` a Director's waiter and the Claude waiter use: the
+  hold is ended, the mark written, and the answer is `force_continue` with the line. If the mark cannot be written the hold ends as in (c).
+- **(b) agy's own message arrived:** an `undelivered/` file appeared, or a message not
+  yet in `read.json` (a sub-agent or background command reported). The hold ends with
+  `{}` and **no** mark: agy continues the turn by itself, and the next
+  `PostInvocation` judges again.
+- **(c) Ended from outside:** the operator's Enter or Esc in the pane (the UI ends the
+  hold it saw, `EndAgyWorkerHold`), a manual relay, the pane closing, a newer
+  generation, the deadline, a failing store. The answer is `{}` and the member gets the
+  **no-recatch mark** (`agy_no_recatch`). The `Stop` that follows about 0.2 s after it
+  (measured) reads the mark and answers `{}`, so the thing that ended the hold is not
+  undone by the back-stop. The next `PreInvocation` clears the mark (and the stop reason
+  below), because a model call is a new turn.
+
+*`Stop`, the back-stop.* A `Stop` with `fullyIdle: false` is `{}`. The mark above, too.
+Otherwise:
+- Unread mail past the member's own `Stop` mark (`stop_nudged_id`, separate from the
+  `PostInvocation` one) and `executionNum` below 10: `continue` with the line, once per
+  bundle.
+- `terminationReason` is read. `NO_TOOL_CALL` (or none) is a normal end. Any other word,
+  on a `Stop` that is not `fullyIdle: false` and not under the mark, is recorded for the
+  member (`agy_stop_reason`) and carried in the notices below; such a turn is continued
+  at most once, at `executionNum == 0`, and only for mail.
+- A normal end with no unread mail and `executionNum` below 10 holds at `Stop`, as a
+  Director does, without the idleness evidence (it has no use after a turn that is over).
+- From the 10th continuation on, `{}`.
+
+*Notices (member-general).* What was written for a Director ("Waking an agy Director")
+holds for every agy member, and the Worker's cases follow the same reading
+(`EmporiumState::agy_notice`, `agy_waits`, `mail_pending`, `quiescence_of`):
+- A held Worker whose pane reports `working` reads `idle` and is wakeable (the relay's
+  `IssueWake` path, receipt, a hold of 10 s). A Worker with no hold that has ended a turn
+  with mail unread reads `waiting`, one ring per bundle, and a Worker whose last turn
+  ended abnormally (a recorded `terminationReason` other than a normal one) reads
+  `waiting` too, with a fixed notice, `STOP_NOTICE`, in the place of a bundle.
+- A held agy Worker counts as quiet for the brigade's quiet bell. A Worker with unread mail
+  that nothing will deliver is not counted as pending mail, because the notice has told
+  the operator.
+- **A Worker's hold is never ended by the quiet rule.** The brigade going quiet ends a
+  Director's `Stop` hold (the rest of the team has nothing to report); a Worker is the
+  team, so its hold is ended only by (a)–(c).
+
+*A resumed Worker has no open turn.* A resume has no `-i` and sends nothing, so no turn
+starts and no hook is held: the Worker is not waiting for
+anything, and mail to it waits until a line is typed into the pane. The UI says so, from the
+pane's own report, in one place (`EmporiumState::agy_no_open_turn`, written to the
+store by `Store::set_agy_turn_open` so the processes that cannot see the pane can read
+it): the tile's `no turn` mark, `brigade_status`
+(`no open turn — type a line in its pane or replace it`, with the recorded abnormal reason
+when there is one), the note on a Director's `send_to_peer` reply, and
+`interrupt_worker`'s answer below. The operator types one line into the pane, or the
+Director replaces the Worker; it is needed once per banto restart for every resumed Worker.
+A pane that has said nothing yet is not read as having no
+turn.
+
+*`interrupt_worker` for an agy Worker.* agy has no gate: the text goes as ordinary mail
+and is told to the Worker before its next model call (the `PreInvocation` line), or wakes
+it if it is held. The UI's word, in `judge_interrupt`'s order, comes after `codex`:
+`agy`, or `agy-no-turn` when the Worker has no open turn, which the tool says as a result
+("nothing is interrupted: it has no open turn, so nothing can start it from here"). Both
+words are stored (`InterruptOutcome::Agy`, `AgyNoTurn`; `agy`, `agy-no-turn`) and
+`brigade_status` prints them; the operator's status line says, for an unread one,
+`agy has no gate, so it hears it before its next model call` or `it has no open turn and
+reads it when a line is typed in its pane`.
+
+*The residual stall, as specified.* A Worker can end up outside every hold (the
+evidence read "not idle" and the 10 `Stop` continuations are spent, a hold was ended from
+outside, the turn ended abnormally). Mail does not wake it then, and nothing
+pretends it does: the bound is that the state is shown, never silent, in all four places
+above, and that the Worker is woken by the next mail addressed to it for as long as a hold
+is up. A Worker that is not held is waiting for the operator's line or for a replacement.
 
 ## Waking a Claude member
 
@@ -281,7 +410,7 @@ written over which is one `match` on the enum (`InterruptOutcome::replaceable`, 
 test). The UI decides first, over NULL only (and it still decides a request the gate wrote
 first: the tick lists the rows with no word, and those with only `gated` or `capped`
 that are unread, once per request), with `read`, `no-pane`, `relay-manual`,
-`codex` or `armed`; it can see what is hosted and the configuration, which the Worker's
+`codex`, `agy`, `agy-no-turn` or `armed`; it can see what is hosted and the configuration, which the Worker's
 `_mcp` cannot. The Worker's `_mcp` writes `gated` (over NULL or `armed`, at a refusal) and
 `capped` (over NULL, `armed` or `gated`, when the cap lets the *main agent's* call
 through; a subagent that reaches the cap leaves the word at `gated`, because the Worker
@@ -309,6 +438,12 @@ pinned by a test):
 - `relay-manual` — the relay is `manual`, so the Worker has no gate; the message is
   delivered when it next pulls.
 - `codex` — a Codex Worker has no gate; the message is ordinary mail.
+- `agy` — an agy Worker has no gate; the message is ordinary mail, told to it before
+  its next model call or waking it if it is held ("Waking an agy Worker").
+- `agy-no-turn` — an agy Worker whose pane has no open turn: nothing can start it from
+  outside, so the message is ordinary mail that waits until a line is typed in the pane
+  (or the Director replaces the Worker). Chosen over `agy` whenever the pane's own
+  report says so.
 - `armed` — a hosted Claude Worker with the relay on: its next tool calls are refused.
   It is a promise made at launch, not something observed: if the operator's settings
   disable hooks (`disableAllHooks`, say), the gate refuses nothing and nothing says so.
