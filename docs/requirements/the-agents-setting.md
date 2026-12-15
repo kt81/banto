@@ -104,11 +104,11 @@ fact are two predicates, on purpose:
   Director resolves to an agy Worker on Windows, and on macOS stays what it was: the product
   of the newest Worker, or a refusal that says to pass a profile or set `worker_agent`),
   the picker, `add_workers`'s count of what is possible, `newest_worker_product`, and
-  `member_refusal` (`AgyWorkerUnsupportedHere`, "agy Workers are not supported by this
-  build yet"). The core has no `cfg`; both arms of each are tested on every OS.
-- *Not yet switched on.* The fact is false in every build until the one that is meant to
-  enable it; with it false an agy Worker is refused on every route and an agy Director's
-  `inherit` opens what it opened before the Worker work (pinned by a test).
+  `member_refusal` (`AgyWorkerUnsupportedHere`, "agy Workers are only supported on
+  Windows"). The core has no `cfg`; both arms of each are tested on every OS.
+- *Elsewhere.* With the fact false (macOS, Linux) an agy Worker is refused on every route,
+  and an agy Director's `inherit` opens what it opened before the Worker work (pinned by a
+  test that holds the fact false).
 
 `[brigade.agy]` holds what only an agy Worker reads, like `[brigade.claude]` and
 `[brigade.codex]`:

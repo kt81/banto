@@ -347,9 +347,7 @@ impl MemberRefusal {
             Self::AgyUnsupportedHere => {
                 Some("agy can be a Brigade's Director on Windows and macOS only for now")
             }
-            Self::AgyWorkerUnsupportedHere => {
-                Some("agy Workers are not supported by this build yet")
-            }
+            Self::AgyWorkerUnsupportedHere => Some("agy Workers are only supported on Windows"),
             Self::NotForRole(..)
             | Self::NotEnabled(_)
             | Self::HomeUnresolved(_)

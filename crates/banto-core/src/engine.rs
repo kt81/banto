@@ -6789,7 +6789,7 @@ pub fn update(
             && let Some(why) = if *role == BrigadeRole::Worker
                 && !target.agent.can_work_here(state.agy_worker_supported)
             {
-                Some("agy Workers are not supported by this build yet".to_string())
+                Some("agy Workers are only supported on Windows".to_string())
             } else {
                 target.agent.role_refusal(*role)
             }
@@ -9446,7 +9446,7 @@ fn confirm_worker_agent_modal(state: &mut EmporiumState, app: &mut App) -> Vec<C
         app.close_modal();
         state.pending_worker_addition = None;
         state.pending_brigade_formation = None;
-        state.status = Some("agy Workers are not supported by this build yet".to_string());
+        state.status = Some("agy Workers are only supported on Windows".to_string());
         return Vec::new();
     }
     if let Some(why) = worker_agent.role_refusal(BrigadeRole::Worker) {
@@ -10220,7 +10220,7 @@ fn begin_brigade_formation(
         return Vec::new();
     };
     if !worker_agent.can_work_here(app.agy_worker_supported()) {
-        state.status = Some("agy Workers are not supported by this build yet".to_string());
+        state.status = Some("agy Workers are only supported on Windows".to_string());
         return Vec::new();
     }
     let worker_model = brigade
@@ -10943,7 +10943,7 @@ fn stage_brigade(
                 if *role == BrigadeRole::Worker
                     && !row.agent.can_work_here(state.agy_worker_supported) =>
             {
-                refused.push("agy Workers are not supported by this build yet".to_string());
+                refused.push("agy Workers are only supported on Windows".to_string());
             }
             Some(row) if row.agent.role_refusal(*role).is_some() => {
                 refused.extend(row.agent.role_refusal(*role));
@@ -11053,7 +11053,7 @@ fn stage_brigade(
                         continue;
                     };
                     if !agent.can_work_here(state.agy_worker_supported) {
-                        refused.push("agy Workers are not supported by this build yet".to_string());
+                        refused.push("agy Workers are only supported on Windows".to_string());
                         continue;
                     }
                     if let Some(why) = agent.role_refusal(BrigadeRole::Worker) {
@@ -11293,7 +11293,7 @@ fn add_worker(state: &mut EmporiumState, app: &mut App, brigade: &BrigadeConfig)
         return Vec::new();
     };
     if !worker_agent.can_work_here(app.agy_worker_supported()) {
-        state.status = Some("agy Workers are not supported by this build yet".to_string());
+        state.status = Some("agy Workers are only supported on Windows".to_string());
         return Vec::new();
     }
     let worker_model = brigade
@@ -12851,7 +12851,7 @@ fn open_worker(
         effort,
     } = choice;
     if !agent.can_work_here(state.agy_worker_supported) {
-        state.status = Some("agy Workers are not supported by this build yet".to_string());
+        state.status = Some("agy Workers are only supported on Windows".to_string());
         return Vec::new();
     }
     let key = SessionKey::new_worker(brigade_id, token);
@@ -14208,7 +14208,7 @@ fn update_agy_worker_binding_read(
                 launch,
             );
             if cmds.is_empty() {
-                // Refused (agy Workers are not supported here): not made, and said.
+                // Refused (agy Workers are only supported on Windows): not made, and said.
                 state.unstage(&key);
                 return cmds;
             }
@@ -17456,7 +17456,13 @@ mod tests {
                 assert!(matches!(&cmds[..], [Cmd::ReadAgyWorkspaceTrust { .. }]));
             } else {
                 assert!(cmds.is_empty());
-                assert!(state.status.as_deref().unwrap().contains("not supported"));
+                assert!(
+                    state
+                        .status
+                        .as_deref()
+                        .unwrap()
+                        .contains("only supported on Windows")
+                );
             }
         }
     }

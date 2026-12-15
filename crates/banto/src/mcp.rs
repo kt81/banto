@@ -10725,6 +10725,24 @@ enabled = true
         (is_error(&response), result_text(&response))
     }
 
+    /// `add_workers` as it answers on a machine that cannot start an agy Worker
+    /// (macOS, Linux), whatever OS the test runs on: the real fact is `cfg!(windows)`,
+    /// which would turn an agy Director's `inherit` into an agy Worker here.
+    fn add_workers_without_agy_workers(
+        ctx: &mut ServerContext,
+        arguments: Value,
+    ) -> (bool, String) {
+        let msg = json!({"params": {"arguments": arguments}});
+        let response = tool_add_workers_here(ctx, &msg, false, None, || AgyInstall::Ready);
+        (
+            response["isError"].as_bool().unwrap_or(false),
+            response["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    }
+
     fn worker_tool_ctx() -> ServerContext {
         let mut context = ctx(
             "director-session",
@@ -11266,7 +11284,7 @@ enabled = true
             .unwrap();
         // `worker_agent` is `inherit`, and an agy Director has no Worker product
         // to hand on: refused, with what to do instead.
-        let (error, text) = run_tool(&mut context, "add_workers", json!({"count":1}));
+        let (error, text) = add_workers_without_agy_workers(&mut context, json!({"count":1}));
         assert!(error, "{text}");
         for expected in [
             "agy",
@@ -11283,11 +11301,8 @@ enabled = true
         );
         assert_eq!(context.store.brigade_members(1).unwrap().len(), 1);
         // A profile names the product, so the same call works.
-        let (error, text) = run_tool(
-            &mut context,
-            "add_workers",
-            json!({"count":1,"profile":"coder"}),
-        );
+        let (error, text) =
+            add_workers_without_agy_workers(&mut context, json!({"count":1,"profile":"coder"}));
         assert!(!error, "{text}");
         let rows = context.store.brigade_members(1).unwrap();
         let worker = rows.iter().find(|m| m.token == "worker-1").unwrap();
@@ -11317,13 +11332,10 @@ enabled = true
             ("coder", AgentKind::ClaudeCode),
             ("reviewer", AgentKind::Codex),
         ] {
-            let (error, text) = run_tool(
-                &mut context,
-                "add_workers",
-                json!({"count":1,"profile":profile}),
-            );
+            let (error, text) =
+                add_workers_without_agy_workers(&mut context, json!({"count":1,"profile":profile}));
             assert!(!error, "{text}");
-            let (error, text) = run_tool(&mut context, "add_workers", json!({"count":1}));
+            let (error, text) = add_workers_without_agy_workers(&mut context, json!({"count":1}));
             assert!(!error, "{text}");
             let rows = context.store.brigade_members_in_join_order(1).unwrap();
             let newest = rows

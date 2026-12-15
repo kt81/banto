@@ -21028,9 +21028,15 @@ mod tests {
                 BrigadeRole::Worker,
                 "conv-9",
                 AgyInstall::Ready,
-                "Workers are not supported",
+                "Workers are only supported",
             ),
-        ] {
+        ]
+        .into_iter()
+        // Where the fact is true (Windows) a Worker is started, not refused: the
+        // refusal is what macOS and Linux answer, and the core tests both arms.
+        .filter(|(role, ..)| {
+            *role != BrigadeRole::Worker || !crate::agy_launch::agy_worker_supported_here()
+        }) {
             let (events, launches) = open_agy_member(role, id, install);
             assert!(launches.is_empty(), "{role:?} {install:?}: {launches:?}");
             let [Event::SpawnFailed { error, refusal, .. }] = events.as_slice() else {

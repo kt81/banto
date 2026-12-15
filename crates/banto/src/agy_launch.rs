@@ -72,9 +72,13 @@ pub(crate) fn agy_shell_here() -> Option<AgyShell> {
     }
 }
 
-/// Whether this build can start agy Workers on this machine.
+/// Whether this machine can start agy Workers: Windows, the one OS the Worker's
+/// hold and wake were measured on. macOS can have an agy Director and no agy
+/// Worker (its `PostInvocation` was not tried there), and Linux neither. The one
+/// `cfg!` that decides it; the core takes it as a boolean and tests both arms on
+/// every OS.
 pub(crate) fn agy_worker_supported_here() -> bool {
-    false
+    cfg!(windows)
 }
 
 /// [`AgyInstallSource`] over one thread that takes each reading in turn.
@@ -202,7 +206,7 @@ fn director_here(
         launched_at_ms,
     } = pane;
     if role == BrigadeRole::Worker && !agy_worker_supported {
-        return Err("agy Workers are not supported by this build yet".to_string());
+        return Err("agy Workers are only supported on Windows".to_string());
     }
     if let Some(why) = AgentKind::Agy.role_refusal(role) {
         return Err(why);
@@ -462,7 +466,9 @@ mod tests {
             BrigadeRole::Goinkyo,
             BrigadeRole::Planner,
         ] {
-            let said = director(
+            // With the fact false, as on macOS and Linux: the real one is
+            // `cfg!(windows)`, which would let a Worker through here.
+            let said = director_here(
                 role,
                 &all(),
                 true,
@@ -473,10 +479,11 @@ mod tests {
                     conversation: Some("conv-7"),
                     launched_at_ms: 1,
                 },
+                false,
             )
             .unwrap_err();
             if role == BrigadeRole::Worker {
-                assert!(said.contains("Workers are not supported"), "{said}");
+                assert!(said.contains("Workers are only supported"), "{said}");
             } else {
                 assert!(said.contains("can only be a Brigade's Director"), "{said}");
             }
@@ -507,7 +514,7 @@ mod tests {
                 );
                 assert_eq!(env.len(), 3);
             } else {
-                assert!(result.unwrap_err().contains("not supported"));
+                assert!(result.unwrap_err().contains("only supported on Windows"));
             }
         }
     }

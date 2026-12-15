@@ -57,9 +57,8 @@ a crash is cleared when the Director's pane is next spawned.
 
 ## Waking an agy Worker
 
-Windows only, and only once the fact "this machine can start an agy Worker" is true
-(`agy_worker_supported_here`; it is false until the build that switches it on, so no
-path starts one before then). An agy Worker is woken the way a Director is, by a hook
+Windows only: the fact "this machine can start an agy Worker" (`agy_worker_supported_here`)
+is `cfg!(windows)`, and on macOS and Linux no path starts one. An agy Worker is woken the way a Director is, by a hook
 that does not return, with two differences. agy cuts a `Stop` hook's continuations
 at 10 per turn and no setting moves that (measured on 1.5.27, and not shown to differ on
 1.5.30, "Further observations (2026-12-13)" in the agy observation document), so a
