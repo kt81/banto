@@ -724,8 +724,9 @@ first with a stand-in for banto's hook and then with banto's own hook holding th
   - **An Esc during the hold:** within a second the waiter's mark and the no-recatch mark
     were written and the turn was recorded as not open; the pane said `idle · no turn` and
     the Director's `brigade_status` said `no open turn — type a line in its pane or replace
-    it`. No new hold was set (its generation did not move; the hook's process was not
-    watched in this run, and after an empty Enter in the same state it was gone within a
+    it`. banto did not see the Esc: the hold was ended by the tick that read the pane no
+    longer `working`. No new hold was set (its generation did not move; the hook's process was
+    not watched in this run, and after an empty Enter in the same state it was gone within a
     second). The next mail did not wake the Worker: the tile went to `waiting · no turn` and the
     Director's `send_to_peer` said the Worker had no open turn and would not wake
     automatically. About a minute later the Worker still had not moved. One line typed into

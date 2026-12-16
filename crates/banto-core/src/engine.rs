@@ -7198,8 +7198,8 @@ fn release_hold_on_enter(
 
 /// The write that ends `key`'s hold. A Director's is ended by member; a Worker's by
 /// the generation the tick saw, which also marks it so that the `Stop` following
-/// the end (an Enter's turn ends about 0.2 s later, an Esc's at once) is not caught
-/// by a new wait ([`StoreIntent::EndAgyWorkerHold`]). A Worker whose hold the tick
+/// the end (an Enter's turn ends about 0.2 s later; none was seen after an Esc on
+/// macOS) is not caught by a new wait ([`StoreIntent::EndAgyWorkerHold`]). A Worker whose hold the tick
 /// did not name has nothing to end here: the hook that holds is a newer one, which
 /// the next tick reads.
 fn end_hold_cmd(state: &EmporiumState, key: &SessionKey) -> Option<Cmd> {

@@ -171,15 +171,19 @@ waiter's clock is the same as a Director's, ending a minute short of the hook's
   yet in `read.json` (a sub-agent or background command reported). The hold ends with
   `{}` and **no** mark: agy continues the turn by itself, and the next
   `PostInvocation` judges again.
-- **(c) Ended from outside:** the operator's Enter or Esc in the pane (the UI ends the
-  hold it saw, `EndAgyWorkerHold`; on macOS an Esc also kills the hook's process group with
-  `SIGKILL`, as it does a `Stop` hook's, so the hook never answers: the UI's tick ends the
-  hold once the pane stops reporting `working`), a manual relay, the pane closing, a newer
-  generation, the deadline, a failing store. The answer is `{}` and the member gets the
-  **no-recatch mark** (`agy_no_recatch`). The `Stop` that follows about 0.2 s after it
-  (measured) reads the mark and answers `{}`, so the thing that ended the hold is not
-  undone by the back-stop. The next `PreInvocation` clears the mark (and the stop reason
-  below), because a model call is a new turn.
+- **(c) Ended from outside:** the operator's Enter in the pane (the UI forwards it and ends
+  the hold it saw, `EndAgyWorkerHold`), an Esc (banto does not detect it: on macOS agy kills
+  the hook's process group with `SIGKILL`, as it does a `Stop` hook's, so the hook never
+  answers, and `release_stale_holds` ends the hold on the first tick where the pane no
+  longer reports `working`), a manual relay, the pane closing, a newer generation, the
+  deadline, a failing store. Where the hook answers, the answer is `{}`; either way the
+  member gets the **no-recatch mark** (`agy_no_recatch`). After an Enter, the `Stop` that
+  follows about 0.2 s later (measured) reads the mark and answers `{}`, so the thing that
+  ended the hold is not undone by the back-stop. After an Esc on macOS neither `Stop` nor
+  `PostInvocation` was called again (measured), so the mark was read by no hook; what keeps
+  mail from waking the Worker then is that no hold is up, not the mark. The next
+  `PreInvocation` clears the mark (and the stop reason below), because a model call is a
+  new turn.
 
 *`Stop`, the back-stop.* A `Stop` with `fullyIdle: false` is `{}`. The mark above, too.
 Otherwise:
@@ -221,9 +225,9 @@ when there is one), the note on a Director's `send_to_peer` reply, and
 Director replaces the Worker; it is needed once per banto restart for every resumed Worker.
 A pane that has said nothing yet is not read as having no
 turn. An Esc leaves the same state: the one that ends a hold (c), one while a tool or a
-background task ran, so that a task's own message waits for the typed line as well (measured
-on macOS, agy 1.5.32). None of them is woken by the next mail, which is why the state is
-shown in the places above.
+background task ran, so that a task's own message waits for the typed line as well, and so
+does an empty Enter in a waiting pane (measured on macOS, agy 1.5.32). None of them is
+woken by the next mail: that is the residual stall below, shown in the places above.
 
 *`interrupt_worker` for an agy Worker.* agy has no gate: the text goes as ordinary mail
 and is told to the Worker before its next model call (the `PreInvocation` line), or wakes
@@ -237,8 +241,8 @@ reads it when a line is typed in its pane`.
 
 *The residual stall, as specified.* A Worker can end up outside every hold (the
 evidence read "not idle" and the 10 `Stop` continuations are spent, a hold was ended from
-outside, the turn ended abnormally). Mail does not wake it then, and nothing
-pretends it does: the bound is that the state is shown, never silent, in all four places
+outside by an Esc or an empty Enter, the turn ended abnormally). Mail does not wake it
+then, and nothing pretends it does: the bound is that the state is shown, never silent, in all four places
 above, and that the Worker is woken by the next mail addressed to it for as long as a hold
 is up. A Worker that is not held is waiting for the operator's line or for a replacement.
 
