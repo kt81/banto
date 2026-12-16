@@ -3006,11 +3006,11 @@ goinkyo_agent = 5
         // Pinned in full: a config key, a status line and a tool error repeat it.
         assert_eq!(
             MemberRefusal::AgyWorkerUnsupportedHere.agy_sentence(),
-            Some("agy Workers are only supported on Windows")
+            Some("agy can be a Brigade's Worker on Windows and macOS only for now")
         );
         assert_eq!(
             AgentKind::AGY_WORKER_UNSUPPORTED_HERE,
-            "agy Workers are only supported on Windows"
+            "agy can be a Brigade's Worker on Windows and macOS only for now"
         );
         assert_eq!(MemberRefusal::CodexHookNotPrimed.agy_sentence(), None);
     }

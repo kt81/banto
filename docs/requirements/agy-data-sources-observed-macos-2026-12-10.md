@@ -10,7 +10,9 @@ one to a dozen runs and say so. Nothing here was measured on Linux, on Windows
 with this agy version, or with an agy other than 1.5.28. The first four sections
 (where things are, the index, presence, watching) are the first stage; "Hooks, an
 MCP server and a Stop that waits" is the second, and says under which plan each
-was run.
+was run. "An agy Worker's hooks on macOS" is a third stage, measured on 2026-12-16
+with agy 1.5.32 (one run on 1.5.30, before agy updated itself) and the banto plugin
+1.1.0, and says which of its rows ran which version.
 
 "Verified" below means seen in a run on that machine. "Not measured" means no run
 looked. A sentence that says "reads as" or "should" is an inference and is marked.
@@ -602,6 +604,108 @@ after it.
   first snapshot; nothing else was deleted. `banto agy uninstall` removes the first
   kind for banto's own name (`docs/DISCIPLINE.md`, Appendix A).
 
+## An agy Worker's hooks on macOS (third stage)
+
+Measured on 2026-12-16 on the same machine, with `ptydrv`, with the banto plugin
+at 1.1.0 (`banto agy check` answered ready) and agy 1.5.32 unless a row says
+1.5.30: agy updated itself from 1.5.30 to 1.5.32 minutes into the stage, so the one run
+before that update (a plain agy) is the only one on 1.5.30. The hook behind
+`BANTO_AGY_HOOK` was, except where the Director row says otherwise, a stand-in that
+recorded the structure of what it was given (never the content) and answered `{}` or a
+`force_continue`; the model was the default throughout. Settings that agy reads (`settings.json`, `mcp_config.json`) did not change in
+any run. No conversation id, account name or email is recorded here.
+
+**What this stage covers:** the hooks and the launch an agy Worker is made of, on macOS. It
+does not cover banto's own hook holding a Worker there: the stand-in did the holding, and
+what banto's hook does is tested with synthetic files and, on this machine, as a
+Director's only.
+
+- **A plain agy with the 1.1.0 plugin** (1.5.30, no `BANTO_AGY_*` variable): the hook
+  answered `{}` to `PostInvocation` and nothing was added to the turn: no extra step, no
+  warning, no delay. agy's log has two `loaded 1 named hooks from 1 hooks.json file(s)`
+  lines and no warning about a hook.
+- **What `PostInvocation` is given** (1.5.32): eleven keys, the same as `PreInvocation`:
+  `artifactDirectoryPath`, `conversationId`, `cwd`, `hookEventName`, `initialNumSteps`,
+  `invocationNum`, `lastUserInput`, `modelName`, `rootConversationId`, `transcriptPath` and
+  `workspacePaths` (an array of one). `artifactDirectoryPath` is
+  `~/.gemini/antigravity-cli/brain/<conversation id>` and `transcriptPath` is
+  `<that>/.system_generated/logs/transcript_full.jsonl`. `Stop` has fourteen: the same
+  without `initialNumSteps` and `invocationNum`, with `continuationActive`, `error`,
+  `executionNum`, `fullyIdle` and `terminationReason`; at an ordinary end they were `0`,
+  `true` and `NO_TOOL_CALL`.
+- **The hook is called after the response is in the transcript.** At every `PostInvocation`
+  the transcript already held the last `PLANNER_RESPONSE`. Whether agy calls it after an
+  empty model output, which it retries, was not measured.
+- **`force_continue` from `PostInvocation`:** 18 in a row, one every 2.0 to 2.7 s, each with
+  a `systemMessage` that the transcript recorded as a `SYSTEM_MESSAGE` row (18 rows); the
+  19th answer, `{}`, ended the turn and `Stop` came. Nothing stopped it at 10, the limit
+  `Stop` has. A continuation is one `PreInvocation` and one `PostInvocation`.
+- **A hold of 600.2 s** in `PostInvocation`, with `timeout` 86400: not cut. A child in the
+  hook's process group and a child that had left it with `setsid` were both alive for all of
+  it. When the hook then ended by itself, both were gone within 25 s, with no kill from the
+  stand-in; who removed them was not measured.
+- **Esc during that hold:** the screen said `Interrupted · What should Antigravity CLI do
+  instead?`; the hook was killed by `SIGKILL` with its process group (eight signals were
+  trapped and none arrived), as in the `Stop` rows above, and the `setsid` child lived on
+  with parent 1. agy took the next input normally and fired neither hook again for the
+  Esc. The pane's report went from `working` to `idle` 0.12 s after the Esc, so a hold that
+  Esc ended does not leave the pane reporting `working`.
+- **An agy Worker's launch.** `agy -i "<first line>" --mode auto --model <slug> --settings
+  '{"permissions":{"allow":["mcp(banto/*)"]}}'` was run directly with a Worker's
+  variables set (`BANTO_BRIGADE`, `BANTO_MEMBER`, `BANTO_ROLE`, the parent's config and data
+  directories, `BANTO_AGY_MCP`, `BANTO_AGY_LAUNCHED_AT_MS`): the model slug was accepted,
+  the first line was typed as the first input, the `--settings` rule worked (banto's tools
+  ran with no approval screen), and banto's MCP server answered `check_messages` and
+  `brigade_status` as `worker-1`, a Worker of brigade 1. Its first turn fired
+  `PreInvocation`, `PostInvocation`, `PreInvocation`, `PostInvocation`, `Stop`.
+- **A Director as banto starts it, with a Claude Worker** (banto's own hook this time): the
+  Director's `Stop` held, and the Worker's report started the Director's next turn about one
+  second later with nothing typed.
+- **Trust** (1.5.32). agy asks `Do you trust the contents of this project?` for a folder
+  listed nowhere, and the match is a **case-sensitive comparison of the whole path**:
+  a folder under a listed one asked (two cases: one under a listed parent, one under a
+  listed project folder), and so did the listed folder itself spelled with another capital
+  (the volume ignores case). A listed parent does not cover a child. Which spelling agy takes for the folder: the one
+  `getcwd` returns (the real spelling) unless `PWD` names the same folder, in which case
+  `PWD`'s own spelling; a `PWD` that names another folder was ignored in two cases (a
+  listed parent, an unlisted temporary folder). A banto started from a path with a capital
+  the folder does not have therefore got agy asking about that spelling. How agy decides
+  that `PWD` names the same folder (`stat` or `realpath`) was not measured, nor whether it
+  drops a trailing `/`, nor which spelling a conversation records for it.
+- **Rows `decide` has to read** (`auto-relay.md`, "The evidence of idleness"), counted over
+  the 39 conversations agy had on the machine, 248 rows, none broken: `GENERIC` with
+  `status` `CANCELED` (2 rows: an Esc while a tool ran in the foreground) and `ERROR` (4
+  rows: an MCP tool answered with an error, in two conversations; 30 more were made
+  on purpose in a later run by calling banto's `update_progress` with arguments it
+  refuses, and each was written the same way); a `PLANNER_RESPONSE` with `status`
+  `CANCELED` (1 row: Esc during generation; `decide` does not read a response's status);
+  and a row of type `ERROR_MESSAGE` (3 rows, each `status` `DONE`, with `error` and
+  `content` keys, `content` being `Error: ` and the text of `error`). Each `ERROR_MESSAGE`
+  came straight after a `PLANNER_RESPONSE` that had `thinking` and neither `content` nor
+  `tool_calls` (agy's empty model output, which it retried), and straight before a
+  normal response, in one turn. One more such sequence was seen in a later run (1.5.32);
+  whether a hook ran between its rows was not looked at. Two runs made to cause it
+  (71 shell commands, then 80 calls to banto's MCP tools) produced none. The agy version that wrote the first three is not settled: one is from the
+  day of this stage (1.5.30 or 1.5.32), two are from 2026-12-12 and their version was
+  not checked. Of the 116 `PLANNER_RESPONSE` rows in those conversations, 89 ended a turn
+  and every one had `content`; the 3 without `content` and without `tool_calls` were
+  never the last row of a turn. The Windows file has an `ERROR_MESSAGE` as well, from a
+  hook injecting a message, with an empty `content`: another cause.
+- **Background tasks** (the rows `decide` waits for). `GENERIC` with `status` `RUNNING` is
+  never rewritten and no row for the same step follows. A message in `messages/` from
+  `<conversation>/task-<step>` ends it, in the seven cases tried: finished, failed,
+  `SIGKILL`ed, `SIGTERM`ed, killed from `/tasks`, and an Esc with the task alive (twice).
+  Finished, failed and `SIGKILL`ed ones come with `priority` `HIGH`, and agy starts a turn of
+  its own; killed from `/tasks` or `SIGTERM`ed ones come with `LOW` and `hideFromUser: true`,
+  and wait in `messages/undelivered/` for the next typed input. After an Esc that interrupted
+  a turn agy starts no turn of its own either, so such a message waits in the same way. The
+  `messages/` directory, `read.json` and `undelivered/` are in the same places as on
+  Windows; `subagents/` was not created.
+- **Not measured in this stage:** a Worker started and held by banto itself on macOS, and a
+  Claude or a Codex Director's agy Worker; the hold longer than 600 s; Windows with agy
+  1.5.32; whether agy fires `PostInvocation` after an empty model output; a `RUNNING` step
+  that never gets its message (the seven cases all got one).
+
 ## Not measured
 
 - **`F_GETLK` called from Rust against a real agy.** The reading above is
@@ -640,10 +744,12 @@ after it.
 - A network volume or a home directory shared between users, and a second macOS
   user running agy.
 - The `agents` setting, and banto's own `_agy_hook` and `_agy_mcp` against a real agy
-  on macOS (the second stage used stand-ins), so a Brigade's Director as a whole.
+  on macOS (the second stage used stand-ins; the third ran them as a Director's, "An agy
+  Worker's hooks on macOS").
 - Several lines queued during a wait (their order) and `alt+m`; a hook command with a
   shell operator (`&&`, a redirection); a shebang naming an interpreter that is not
   there.
 - A `503`, and anything that differs between a free and a paid plan: the first
   stage's plan is not recorded and the second stage ran under a paid one throughout.
-- Any agy version but 1.5.28, a Windows run of the second stage, and Intel Macs.
+- Any agy version but 1.5.28 for the first two stages (the third: 1.5.32, one run on
+  1.5.30), a Windows run of the second stage, and Intel Macs.

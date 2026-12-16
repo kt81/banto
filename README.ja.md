@@ -20,7 +20,7 @@
 
 左の一覧は**帳場**（chōba、「店の勘定台」の意）です。全セッションを並べたもので、Claude Code が `~/.claude` の下に書くセッションファイルと、Codex が `~/.codex` の下に持つセッション索引から、読み取り専用で作ります。検索、ピン留め、アーカイブ、Group への振り分けができます。新しいセッションは、選ぶか入力したディレクトリで始められます。セッションを選べば、id を知らなくても再開できます。再開したセッションは右のペイン（大店、*emporium*）で開き、Vim のバッファのように切り替えながら、バックグラウンドで生かしておけます。すでに開いているセッションを選ぶとそのペインに切り替わり、banto の外のどこか（別の banto や素の `claude`）で動いているセッションは、メッセージを出して拒み、二重には起動しません。動いているセッションをもう一度再開すると、履歴がフォークするからです（agy には限界が一つあります。後述）。
 
-agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、設定をすませたあとなら Director（Windows と macOS）と、Windows では Worker にもなれます（[Director としての agy](#director-としての-agyアルファ)、[Worker としての agy](#worker-としての-agyアルファwindows)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。banto は、agy が会話に掛けるロックで、その会話が開いていると見分けます。同じ会話を開いた 2 つ目の agy はロックを取りません。そのため、先に開いた agy を先に閉じると、2 つ目はまだ開いているのに再開が断られません（macOS、agy 1.5.30 で 1 回測りました。Windows は測っていません）。
+agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、設定をすませたあとなら Director にも Worker にもなれます（Windows と macOS。[Director としての agy](#director-としての-agyアルファ)、[Worker としての agy](#worker-としての-agyアルファ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。banto は、agy が会話に掛けるロックで、その会話が開いていると見分けます。同じ会話を開いた 2 つ目の agy はロックを取りません。そのため、先に開いた agy を先に閉じると、2 つ目はまだ開いているのに再開が断られません（macOS、agy 1.5.30 で 1 回測りました。Windows は測っていません）。
 
 ### Director/Worker の Brigade
 
@@ -49,7 +49,7 @@ Planner は複数の用事にまたがり、かつ範囲や完了条件があな
 
 ### Director としての agy（アルファ）
 
-Windows と macOS のみです。agy のセッションは Brigade の **Director** になれ、Windows では **Worker** にもなれます（[後述](#worker-としての-agyアルファwindows)）。`goinkyo_agent` と `planner_agent` は `agy` を受け付けません。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
+Windows と macOS のみです。agy のセッションは Brigade の **Director** にも **Worker** にもなれます（[後述](#worker-としての-agyアルファ)）。`goinkyo_agent` と `planner_agent` は `agy` を受け付けません。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
 
 ```sh
 banto agy install        # close agy first
@@ -76,22 +76,23 @@ Director がチームを待つあいだ（relay が `auto` のとき）、banto 
 - 待っているあいだに打った 1 行は、agy がキューに入れます（`▸ <行> (alt+m to send immediately)`）。Enter を押すと待ちが終わり、その行が次のターンになります（ターンの最初の待ちでだけ測りました）。alt+m では送られず、待ちも終わりません。Enter を使ってください。
 - `/` で始まる行は、その場で動きます。banto は普通の Enter のたびに待ちを終わらせるので、これでも待ちは終わります（コードから読んだことで、実行はしていません）。
 
-### Worker としての agy（アルファ、Windows）
+### Worker としての agy（アルファ）
 
-Windows では、agy のセッションは Brigade の **Worker** にもなれます。`worker_agent = "agy"`、プロファイルの `agent = "agy"`、選択画面、Director の `add_workers` が受け付け、Director が agy のとき、既定の `worker_agent = "inherit"` は agy の Worker になります。設定ファイルを別のマシンへ移せるように、`agy` という語は OS を問わず受け付けますが、Worker を起動するのは Windows だけです。macOS には agy の Director は置けても、agy の Worker は置けません。Goinkyo と Planner が agy になることはありません。モデル、effort、モードは `[brigade.agy]` で指定します（[設定](#設定)）。3 つとも新しい会話にだけ、書いたとおりに渡し、空なら何も渡しません。
+Windows と macOS では、agy のセッションは Brigade の **Worker** にもなれます。`worker_agent = "agy"`、プロファイルの `agent = "agy"`、選択画面、Director の `add_workers` が受け付け、Director が agy のとき、既定の `worker_agent = "inherit"` は agy の Worker になります。設定ファイルを別のマシンへ移せるように、`agy` という語は OS を問わず受け付けますが、Worker を起動するのは Windows と macOS だけです。Goinkyo と Planner が agy になることはありません。モデル、effort、モードは `[brigade.agy]` で指定します（[設定](#設定)）。3 つとも新しい会話にだけ、書いたとおりに渡し、空なら何も渡しません。
 
 知っておくこと、やっておくこと:
 
 - **banto を更新したら、agy を閉じて、もう一度 `banto agy install` を実行してください。** プラグインがバージョン 1.1.0 になり、`PostInvocation` フックが加わりました。1.0.0 は古いものと読まれるので、入れ直すまでは、agy の Worker を使わなくても、agy の *Director* も断られます（Windows でも macOS でも）。
-- **agy の Worker を作る前に、banto は `~/.gemini/antigravity-cli/settings.json` を読みます（書くことはありません）。** Worker のフォルダー、またはその上のフォルダーが `trustedWorkspaces` に無ければ、Worker は作られず、その旨が表示されます。先に agy でそのフォルダーを信頼してください。期待どおりに読めないファイルは、Worker の起動を止めません。
+- **agy の Worker を作る前に、banto は `~/.gemini/antigravity-cli/settings.json` を読みます（書くことはありません）。** Worker のフォルダーが `trustedWorkspaces` に無ければ、Worker は作られず、その旨が表示されます。先に agy でそのフォルダーを信頼してください。macOS では、そのフォルダー自身が、agy の綴りどおり（大文字小文字も含めて）載っている必要があります。agy 1.5.32 は、載っているフォルダーの配下のフォルダーで確認を出しました。Windows では載っているフォルダーの上位のものも有効と読みます。これは banto が最初にそう読んだもので、Windows では測っていません。期待どおりに読めないファイルは、Worker の起動を止めません。
 - **再開した agy の Worker には、開いているターンがありません。** banto を再起動したあとは、外から動かす手段がないので、届いたメールは待たされます。そのタイルには `no turn` と出て、Director の `brigade_status` と `send_to_peer` も同じことを伝えます。Worker のペインに 1 行打つか、Director に Worker を入れ替えさせてください。再起動のたびに、再開した Worker ごとに 1 回必要です。
 - 動かしているものが無いあいだ、Worker は agy の `PostInvocation` フックの中で待ち、メールで起こされます。`Stop` は後詰めです（agy は `Stop` による続行を 1 ターンに 10 回で打ち切ります。agy 1.5.27 で測りました）。agy には `interrupt_worker` で切るものがなく、その文面は普通のメールで、Worker に開いているターンが無いときはそう伝えます。
 
-測ったこと、測っていないこと。測ったのは 1 台のマシン（Windows 11、agy 1.5.30、Google AI Pro）だけです（[詳細](docs/requirements/agy-data-sources-observed-2026-12-08.md)の「Further observations (2026-12-13)」）。
+測ったこと、測っていないこと。測ったのは 2 台のマシンです（Windows 11、agy 1.5.30、Google AI Pro：[詳細](docs/requirements/agy-data-sources-observed-2026-12-08.md)の「Further observations (2026-12-13)」。Apple silicon の Mac、agy 1.5.32、プラグイン 1.1.0：[詳細](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)の「An agy Worker's hooks on macOS」）。
 
-- 測ったこと: `PostInvocation` フックが `force_continue` を 200 回続けて返したこと。24 時間の `timeout` を指定して 31 分間待たせても、接続が切れなかったこと。
-- 測っていないこと: 24 時間まるごとの待ち。1 回の実行での数千回の続行。agy の圧縮のあとも briefing が残るか。待っているあいだにサブエージェントが終わった場合。信頼したフォルダーが、agy 自身でも子フォルダーを覆うか。
-- **実機で確かめていないこと:** Claude Code または Codex の Director に agy の Worker を付けた構成。macOS でのプラグイン 1.1.0（フックのファイルは同じですが、そこで `PostInvocation` を試していません）。
+- Windows で測ったこと: `PostInvocation` フックが `force_continue` を 200 回続けて返したこと。24 時間の `timeout` を指定して 31 分間待たせても、接続が切れなかったこと。
+- macOS で測ったこと（banto のフックの代わりに仮のフックを使いました）: `PostInvocation` が同じキーで呼ばれること。`force_continue` を 18 回続けて返したこと。24 時間の `timeout` を指定して 600 秒待たせても、接続が切れなかったこと。待っている最中の Esc はフックを `SIGKILL` で終わらせ、ペインが `working` を報告しなくなると、banto が待ちを終わらせること。信頼の確認は大文字小文字を区別し、載っている上位のフォルダーは子フォルダーを覆わないこと（上記）。
+- 測っていないこと: 24 時間まるごとの待ち、および macOS での 600 秒を超える待ち。1 回の実行での数千回の続行。agy の圧縮のあとも briefing が残るか。待っているあいだにサブエージェントが終わった場合。Windows で、信頼したフォルダーが、agy 自身でも子フォルダーを覆うか。
+- **実機で確かめていないこと:** Claude Code または Codex の Director に agy の Worker を付けた構成。macOS で、banto 自身のフックが agy の Worker を待たせる構成（上記の macOS の計測は仮のフックでした）。
 
 ### コマンド
 
@@ -102,7 +103,7 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
-banto agy install        # Windows, macOS: set agy up for Brigades (Director; Worker on Windows); also `uninstall` and `check`
+banto agy install        # Windows, macOS: set agy up for Brigades (Director and Worker); also `uninstall` and `check`
 ```
 
 スクリプトやエージェントがセッションをアーカイブするときは、`banto list --json` で一覧を読み、`jq` か `ConvertFrom-Json` で自分で絞り込み、ids を `banto archive -` に渡します。`archive` と `unarchive` はどちらも JSON を 1 行で出力します。その `changed` の ids を逆のコマンドに渡せば、呼び出しを取り消せます。`banto --help` には、そのバイナリをビルドした OS のシェルの例（Windows は PowerShell、それ以外は bash と `jq`）があり、JSON の形、終了コード、各コマンドが拒否する条件は `banto list --help`、`banto archive --help`、`banto unarchive --help` にそれぞれ載っています。実行中の UI は、次に一覧を再読み込みしたときに変更を表示します。
@@ -284,7 +285,7 @@ db_path = "..."                        # 上書き（任意）。空にすると
 data_dir = "D:/banto-data"
 
 # "all"（既定）| "claude"、"codex"、"agy" のカンマ区切りの一覧: banto が索引するプロダクト。
-# agy は Windows と macOS で一覧に載り、Brigade では Director（Windows と macOS）と Worker（Windows のみ。語はどこでも受け付ける）になれ、
+# agy は Windows と macOS で一覧に載り、そこでは Brigade の Director にも Worker にもなれます（agy という語はどこでも受け付ける）。
 # Goinkyo と Planner にはなれません: goinkyo_agent と planner_agent は agy を受け付けません。
 agents = "all"
 
@@ -369,7 +370,7 @@ goinkyo_effort = "xhigh"         # Codex の Goinkyo の -c model_reasoning_effo
 planner_model = "sol"            # Codex の Planner のモデル。"" は Codex の既定
 planner_effort = "xhigh"         # Codex の Planner の -c model_reasoning_effort。"" は渡さない
 
-[brigade.agy]                    # agy の Worker（Windows）。書いたとおりに、新しい会話にだけ渡す
+[brigade.agy]                    # agy の Worker（Windows、macOS）。書いたとおりに、新しい会話にだけ渡す
 worker_model = ""                # --model。"" は agy の既定
 worker_effort = ""               # --effort。"" は渡さない
 worker_mode = "auto"             # --mode。"" は渡さない

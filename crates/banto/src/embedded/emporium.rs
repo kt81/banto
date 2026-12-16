@@ -21057,8 +21057,8 @@ mod tests {
             ),
         ]
         .into_iter()
-        // Where the fact is true (Windows) a Worker is started, not refused: the
-        // refusal is what macOS and Linux answer, and the core tests both arms.
+        // Where the fact is true (Windows, macOS) a Worker is started, not refused:
+        // the refusal is what Linux answers, and the core tests both arms.
         .filter(|(role, ..)| {
             *role != BrigadeRole::Worker || !crate::agy_launch::agy_worker_supported_here()
         }) {

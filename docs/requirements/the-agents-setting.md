@@ -60,7 +60,7 @@ it and what it does not:
 - A conversation is a row; it reads *alive* while agy holds its presence lock and is
   shown by age otherwise. It is never *busy* or *waiting* from the list's side; an
   agy pane's own report (OSC 7501) gives the tile's word.
-- It can be a Brigade's Director, and on Windows a Worker ("agy as a Worker", below);
+- It can be a Brigade's Director, and on Windows and macOS a Worker ("agy as a Worker", below);
   never a Goinkyo or a Planner: `goinkyo_agent` and `planner_agent` refuse `"agy"` when the
   file is read, with the reason and the products they do take. A Director is started only
   where agy's side of a Brigade is installed (`banto agy install`) and only on Windows and
@@ -89,7 +89,7 @@ it and what it does not:
   sources" (`agy-data-sources-observed-2026-12-08.md`), not repeated here. `~/.gemini` is
   an agent home and read-only like the other two (`AGENTS.md`, invariant 1).
 
-**agy as a Worker (Windows).** Added with plugin 1.1.0. What is a word and what is a
+**agy as a Worker (Windows, macOS).** Added with plugin 1.1.0. What is a word and what is a
 fact are two predicates, on purpose:
 - *The word.* `AgentKind::can_be(Worker)` is true for agy, on every OS: `worker_agent =
   "agy"`, a worker profile's `agent = "agy"`, the picker and `add_workers` accept the
@@ -98,17 +98,22 @@ fact are two predicates, on purpose:
 - *The fact.* Whether this machine can start an agy Worker is a boolean the shell hands
   the core, from one function beside `agy_shell_here()` (`agy_worker_supported_here`);
   `_mcp` and `_agy_mcp` are other processes and read the same function themselves. It is
-  true on **Windows only**: macOS can have an agy Director and no agy Worker, and Linux
-  neither. It is read where the answer would otherwise start something that is refused
-  at launch: `WorkerAgentSetting::follow_here` (so the default `inherit` under an agy
-  Director resolves to an agy Worker on Windows, and on macOS stays what it was: the product
-  of the newest Worker, or a refusal that says to pass a profile or set `worker_agent`),
-  the picker, `add_workers`'s count of what is possible, `newest_worker_product`, and
-  `member_refusal` (`AgyWorkerUnsupportedHere`, "agy Workers are only supported on
-  Windows"). The core has no `cfg`; both arms of each are tested on every OS.
-- *Elsewhere.* With the fact false (macOS, Linux) an agy Worker is refused on every route,
-  and an agy Director's `inherit` opens what it opened before the Worker work (pinned by a
-  test that holds the fact false).
+  true on **Windows and macOS**, the two OSes the Worker's hold and wake were measured on
+  (`agy-data-sources-observed-macos-2026-12-10.md`, "An agy Worker's hooks on macOS"), and
+  false on Linux, which has no agy Director either. It is a function of its own, apart from
+  `agy_shell_here()`, although both are true on the same two OSes: the test that says a
+  Worker's OS has a shell is what keeps them from drifting. It is read where the answer
+  would otherwise start something that is refused at launch:
+  `WorkerAgentSetting::follow_here` (so the default `inherit` under an agy Director
+  resolves to an agy Worker on Windows and macOS, as does `select` on the routes that show
+  no picker; with the fact false they take the product of the newest Worker, or refuse
+  with a sentence that says to pass a profile or set `worker_agent`), the picker,
+  `add_workers`'s count of what is possible, `newest_worker_product`, and `member_refusal`
+  (`AgyWorkerUnsupportedHere`, "agy can be a Brigade's Worker on Windows and macOS only for
+  now"). The core has no `cfg`; both arms of each are tested on every OS.
+- *Elsewhere.* With the fact false (Linux) an agy Worker is refused on every route, and an
+  agy Director's `inherit` opens what it opened before the Worker work (pinned by a test
+  that holds the fact false).
 
 `[brigade.agy]` holds what only an agy Worker reads, like `[brigade.claude]` and
 `[brigade.codex]`:
@@ -199,8 +204,9 @@ without a shell, so each form names its own (`banto_core::agy_hook::AgyShell`):
   has to be closed and `banto agy install` run again; until then an agy **Director** is
   refused as when nothing is installed, on Windows and on macOS, even if no Worker is
   ever asked for. `PostInvocation` answers `{}` to every caller that is not an agy Worker
-  of banto. That the 1.1.0 plugin works on macOS was not measured (the hook is the same
-  and `{}` on `PostInvocation` was observed on Windows only).
+  of banto. `{}` on `PostInvocation` was observed on Windows (agy 1.5.30) and on macOS
+  (agy 1.5.30 and 1.5.32): no extra step, warning or delay. The macOS facts are in
+  `agy-data-sources-observed-macos-2026-12-10.md`.
 - `banto agy uninstall` runs `agy mcp remove banto` and removes the plugin folder,
   `plugins/` if that leaves it empty, and the copies agy made under
   `antigravity-cli/mcp/banto` and `antigravity-cli/plugin_data/banto`. `banto agy check`

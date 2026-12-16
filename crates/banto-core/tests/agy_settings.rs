@@ -86,3 +86,31 @@ fn agy_word_and_machine_availability_are_separate() {
         );
     }
 }
+
+/// Linux is the machine that refuses an agy Worker, and the core can say so with no
+/// `cfg`: the fact is an argument. What it answers is the one sentence, in its words.
+#[test]
+fn a_machine_that_starts_no_agy_worker_says_where_one_can_be_started() {
+    use banto_core::config::{AgyInstall, CodexHookFacts, MemberRefusal, member_refusal_here};
+    use banto_core::model::BrigadeRole;
+    let enabled: std::collections::BTreeSet<AgentKind> = AgentKind::ALL.into_iter().collect();
+    let refusal = member_refusal_here(
+        AgentKind::Agy,
+        BrigadeRole::Worker,
+        &enabled,
+        true,
+        CodexHookFacts::NOT_CODEX,
+        AgyInstall::Ready,
+        false,
+    )
+    .unwrap();
+    assert_eq!(refusal, MemberRefusal::AgyWorkerUnsupportedHere);
+    assert_eq!(
+        refusal.agy_sentence(),
+        Some("agy can be a Brigade's Worker on Windows and macOS only for now")
+    );
+    assert_eq!(
+        refusal.agy_sentence(),
+        Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE)
+    );
+}

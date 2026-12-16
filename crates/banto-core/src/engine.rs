@@ -14208,7 +14208,7 @@ fn update_agy_worker_binding_read(
                 launch,
             );
             if cmds.is_empty() {
-                // Refused (agy Workers are only supported on Windows): not made, and said.
+                // Refused (this machine starts no agy Worker): not made, and said.
                 state.unstage(&key);
                 return cmds;
             }

@@ -543,8 +543,9 @@ exiting before the second (on Windows; macOS has one run of it, in its own file)
 Further unmeasured: a `PostInvocation` hold for the full 24 hours; thousands of
 calls within one execution up to `MAX_INVOCATIONS`; whether briefing survives
 compaction in one never-ending execution; a subagent finishing during a hold;
-parent-to-child folder inheritance of `trustedWorkspaces`; and `PostInvocation`
-returning `{}` on macOS, including the behavior of the 1.1.0 plugin there.
+parent-to-child folder inheritance of `trustedWorkspaces` on Windows (on macOS a listed
+parent was measured not to cover a child, in its own file, "An agy Worker's hooks on
+macOS", which also has `PostInvocation` returning `{}` there with the 1.1.0 plugin).
 
 The supplied run records do not establish the 67-database scan, metadata sizes,
 trusted workspace path format, or subagent message files.

@@ -110,13 +110,14 @@ pub(crate) fn agy_trust_rule_here() -> banto_core::agy_trust::TrustRule {
     }
 }
 
-/// Whether this machine can start agy Workers: Windows, the one OS the Worker's
-/// hold and wake were measured on. macOS can have an agy Director and no agy
-/// Worker (its `PostInvocation` was not tried there), and Linux neither. The one
+/// Whether this machine can start agy Workers: the two OSes the Worker's hold
+/// and wake were measured on. Linux has neither an agy Director nor a Worker. Kept
+/// apart from [`agy_shell_here`] although both are true on the same two OSes, so
+/// that a third OS with a shell and no measured Worker is one line here. The one
 /// `cfg!` that decides it; the core takes it as a boolean and tests both arms on
 /// every OS.
 pub(crate) fn agy_worker_supported_here() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
 }
 
 /// [`AgyInstallSource`] over one thread that takes each reading in turn.
@@ -504,8 +505,8 @@ mod tests {
             BrigadeRole::Goinkyo,
             BrigadeRole::Planner,
         ] {
-            // With the fact false, as on macOS and Linux: the real one is
-            // `cfg!(windows)`, which would let a Worker through here.
+            // With the fact false, as on Linux: the real one is true on Windows and
+            // macOS, which would let a Worker through here.
             let said = director_here(
                 role,
                 &all(),
@@ -704,6 +705,22 @@ mod tests {
         assert_eq!(agy_shell_here(), expected);
         let worker = AgyInstallWorker::spawn(Box::new(StubInstall(AgyInstall::Ready)), expected);
         assert_eq!(AgyInstallSource::shell(&worker), expected);
+    }
+
+    #[test]
+    fn agy_workers_are_started_on_windows_and_macos_and_only_where_there_is_a_shell() {
+        assert_eq!(
+            agy_worker_supported_here(),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        // A Worker is a pane in agy's shell: no OS may start one without it.
+        assert!(!agy_worker_supported_here() || agy_shell_here().is_some());
+        // The sentence a refusal says is the one constant, in its words.
+        assert_eq!(
+            MemberRefusal::AgyWorkerUnsupportedHere.agy_sentence(),
+            Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE)
+        );
+        assert!(AgentKind::AGY_WORKER_UNSUPPORTED_HERE.contains("Windows and macOS"));
     }
 
     #[test]

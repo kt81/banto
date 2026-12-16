@@ -57,15 +57,19 @@ a crash is cleared when the Director's pane is next spawned.
 
 ## Waking an agy Worker
 
-Windows only: the fact "this machine can start an agy Worker" (`agy_worker_supported_here`)
-is `cfg!(windows)`, and on macOS and Linux no path starts one. An agy Worker is woken the way a Director is, by a hook
-that does not return, with two differences. agy cuts a `Stop` hook's continuations
+The fact "this machine can start an agy Worker" (`agy_worker_supported_here`) is true on
+Windows and macOS, and false on Linux, where no path starts one (and agy is not listed). An
+agy Worker is woken the way a Director is, by a hook that does not return, with two
+differences. agy cuts a `Stop` hook's continuations
 at 10 per turn and no setting moves that (measured on 1.5.27, and not shown to differ on
 1.5.30, "Further observations (2026-12-13)" in the agy observation document), so a
 Director's wait is bounded by it. A Worker's work arrives all day, so the wait is moved
 to `PostInvocation`, which agy calls after every model call and whose `force_continue`
 passed 200 consecutive times and whose hold lasted 31 minutes without a disconnect
-(both measured once, on Windows with agy 1.5.30). **`Stop` guarantees, `PostInvocation`
+(both measured once, on Windows with agy 1.5.30; on macOS, with agy 1.5.32 and a stand-in
+hook, 18 consecutive `force_continue` and a hold of 600 s, with `agy-data-sources-observed-macos-2026-12-10.md`,
+"An agy Worker's hooks on macOS": the longer hold and the 200 were not repeated there).
+**`Stop` guarantees, `PostInvocation`
 extends:** a Worker is held in `PostInvocation` while it is idle in the sense below; the
 `Stop` hook stays as the back-stop for the turns that cannot be held there. A Director
 stays on `Stop` alone.
@@ -167,7 +171,9 @@ waiter's clock is the same as a Director's, ending a minute short of the hook's
   `{}` and **no** mark: agy continues the turn by itself, and the next
   `PostInvocation` judges again.
 - **(c) Ended from outside:** the operator's Enter or Esc in the pane (the UI ends the
-  hold it saw, `EndAgyWorkerHold`), a manual relay, the pane closing, a newer
+  hold it saw, `EndAgyWorkerHold`; on macOS an Esc also kills the hook's process group with
+  `SIGKILL`, as it does a `Stop` hook's, so the hook never answers: the UI's tick ends the
+  hold once the pane stops reporting `working`), a manual relay, the pane closing, a newer
   generation, the deadline, a failing store. The answer is `{}` and the member gets the
   **no-recatch mark** (`agy_no_recatch`). The `Stop` that follows about 0.2 s after it
   (measured) reads the mark and answers `{}`, so the thing that ended the hold is not

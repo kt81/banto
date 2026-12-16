@@ -974,7 +974,7 @@ Codex's holds the model and effort of the Worker, the Goinkyo and the Planner.
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
 `[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
-**agy can be a Director, and on Windows a Worker; nothing else.** `AgentKind::can_be` is the
+**agy can be a Director, and on Windows and macOS a Worker; nothing else.** `AgentKind::can_be` is the
 one table of which product holds which role as a *word*: Claude and Codex hold all four, agy
 the Director and the Worker (whether a Worker can be started on this machine is a second
 predicate, below). The next paragraphs say what a Director is; the Worker follows them. Every
@@ -1019,16 +1019,17 @@ row in the roster (a minimized one too, a row with no recorded product not at al
 no such Worker it refuses and says to pass a profile or set `worker_agent`. `[agent_binaries]` takes an `agy` entry for solo sessions, like the other
 two. "The `agents` setting" says what agy is.
 
-**An agy Worker (Windows).** The keys (`[brigade.agy]` `worker_model`, `worker_effort`,
+**An agy Worker (Windows, macOS).** The keys (`[brigade.agy]` `worker_model`, `worker_effort`,
 `worker_mode`), the word-and-fact split, the trust pre-check and plugin 1.1.0 are in "The
 `agents` setting"; how it is woken, held and told is in `auto-relay.md` ("Waking an agy
 Worker"). What belongs to this file:
-- *Which product.* Under a Windows agy Director the default `inherit` now resolves to an
-  agy Worker (`WorkerAgentSetting::follow_here` with the shell's fact; the Director's own
-  product is what a Worker follows, as under a Claude or a Codex Director). On macOS it is
-  unchanged. A Claude or a Codex Director can also have an agy Worker, through
-  `worker_agent = "agy"`, a profile or the picker, on Windows; **that combination was not
-  run on a real machine** (the real-machine check is under an agy Director).
+- *Which product.* Under an agy Director on Windows or macOS the default `inherit` resolves
+  to an agy Worker, and so does `select` on the routes that show no picker
+  (`WorkerAgentSetting::follow_here` with the shell's fact; the Director's own product is
+  what a Worker follows, as under a Claude or a Codex Director). The picker lists agy where
+  the fact is true. A Claude or a Codex Director can also have an agy Worker, through
+  `worker_agent = "agy"`, a profile or the picker; **that combination was not run on a real
+  machine** (the real-machine checks are under an agy Director).
 - *The reading of the install, whatever the role.* Every route that opens an agy member
   asks for the install reading first (`wants_agy_install`), not only a Director's: forming
   a Brigade or adding a Worker whose product is agy, and observing or resolving a roster
