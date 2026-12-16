@@ -91,8 +91,9 @@ Windows と macOS では、agy のセッションは Brigade の **Worker** に�
 
 - Windows で測ったこと: `PostInvocation` フックが `force_continue` を 200 回続けて返したこと。24 時間の `timeout` を指定して 31 分間待たせても、接続が切れなかったこと。
 - macOS で測ったこと（banto のフックの代わりに仮のフックを使いました）: `PostInvocation` が同じキーで呼ばれること。`force_continue` を 18 回続けて返したこと。24 時間の `timeout` を指定して 600 秒待たせても、接続が切れなかったこと。待っている最中の Esc はフックを `SIGKILL` で終わらせ、ペインが `working` を報告しなくなると、banto が待ちを終わらせること。信頼の確認は大文字小文字を区別し、載っている上位のフォルダーは子フォルダーを覆わないこと（上記）。
+- macOS で、banto 自身のフックで測ったこと（agy の Director と agy の Worker）: Worker は 26 通を受け取り、`PostInvocation` の中で待ちました（1 つのターンが 21 回起こされ、`Stop` の上限 10 を超えました）。バックグラウンドのコマンドの実行中に届いたメールは、コマンドが終わった後に読まれました。Esc（待ちの最中、ツールの実行中、バックグラウンドのタスクの実行中）のあと、Worker はターンを持たない状態になり、次のメールでは起きません。タイル、`brigade_status`、`send_to_peer` がそう伝え、ペインに 1 行打つと再び動きます。
 - 測っていないこと: 24 時間まるごとの待ち、および macOS での 600 秒を超える待ち。1 回の実行での数千回の続行。agy の圧縮のあとも briefing が残るか。待っているあいだにサブエージェントが終わった場合。Windows で、信頼したフォルダーが、agy 自身でも子フォルダーを覆うか。
-- **実機で確かめていないこと:** Claude Code または Codex の Director に agy の Worker を付けた構成。macOS で、banto 自身のフックが agy の Worker を待たせる構成（上記の macOS の計測は仮のフックでした）。
+- **実機で確かめていないこと:** Claude Code または Codex の Director に agy の Worker を付けた構成。
 
 ### コマンド
 

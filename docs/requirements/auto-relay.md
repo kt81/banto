@@ -67,7 +67,8 @@ Director's wait is bounded by it. A Worker's work arrives all day, so the wait i
 to `PostInvocation`, which agy calls after every model call and whose `force_continue`
 passed 200 consecutive times and whose hold lasted 31 minutes without a disconnect
 (both measured once, on Windows with agy 1.5.30; on macOS, with agy 1.5.32 and a stand-in
-hook, 18 consecutive `force_continue` and a hold of 600 s, with `agy-data-sources-observed-macos-2026-12-10.md`,
+hook, 18 consecutive `force_continue` and a hold of 600 s, and with banto's own hook one
+turn woken 21 times, in `agy-data-sources-observed-macos-2026-12-10.md`,
 "An agy Worker's hooks on macOS": the longer hold and the 200 were not repeated there).
 **`Stop` guarantees, `PostInvocation`
 extends:** a Worker is held in `PostInvocation` while it is idle in the sense below; the
@@ -219,7 +220,10 @@ when there is one), the note on a Director's `send_to_peer` reply, and
 `interrupt_worker`'s answer below. The operator types one line into the pane, or the
 Director replaces the Worker; it is needed once per banto restart for every resumed Worker.
 A pane that has said nothing yet is not read as having no
-turn.
+turn. An Esc leaves the same state: the one that ends a hold (c), one while a tool or a
+background task ran, so that a task's own message waits for the typed line as well (measured
+on macOS, agy 1.5.32). None of them is woken by the next mail, which is why the state is
+shown in the places above.
 
 *`interrupt_worker` for an agy Worker.* agy has no gate: the text goes as ordinary mail
 and is told to the Worker before its next model call (the `PreInvocation` line), or wakes

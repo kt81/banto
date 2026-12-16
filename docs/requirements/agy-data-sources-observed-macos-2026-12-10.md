@@ -610,15 +610,15 @@ Measured on 2026-12-16 on the same machine, with `ptydrv`, with the banto plugin
 at 1.1.0 (`banto agy check` answered ready) and agy 1.5.32 unless a row says
 1.5.30: agy updated itself from 1.5.30 to 1.5.32 minutes into the stage, so the one run
 before that update (a plain agy) is the only one on 1.5.30. The hook behind
-`BANTO_AGY_HOOK` was, except where the Director row says otherwise, a stand-in that
+`BANTO_AGY_HOOK` was, except in the rows that say it was banto's own hook, a stand-in that
 recorded the structure of what it was given (never the content) and answered `{}` or a
-`force_continue`; the model was the default throughout. Settings that agy reads (`settings.json`, `mcp_config.json`) did not change in
+`force_continue`; the model was the default throughout, except in the last run (the rows
+on a Worker held by banto's hook), which used `gemini-4-hydrogen-low`. Settings that agy reads (`settings.json`, `mcp_config.json`) did not change in
 any run. No conversation id, account name or email is recorded here.
 
-**What this stage covers:** the hooks and the launch an agy Worker is made of, on macOS. It
-does not cover banto's own hook holding a Worker there: the stand-in did the holding, and
-what banto's hook does is tested with synthetic files and, on this machine, as a
-Director's only.
+**What this stage covers:** the hooks and the launch an agy Worker is made of, on macOS,
+first with a stand-in for banto's hook and then with banto's own hook holding the Worker
+(the rows from "An agy Director and an agy Worker" on).
 
 - **A plain agy with the 1.1.0 plugin** (1.5.30, no `BANTO_AGY_*` variable): the hook
   answered `{}` to `PostInvocation` and nothing was added to the turn: no extra step, no
@@ -701,10 +701,65 @@ Director's only.
   a turn agy starts no turn of its own either, so such a message waits in the same way. The
   `messages/` directory, `read.json` and `undelivered/` are in the same places as on
   Windows; `subagents/` was not created.
-- **Not measured in this stage:** a Worker started and held by banto itself on macOS, and a
-  Claude or a Codex Director's agy Worker; the hold longer than 600 s; Windows with agy
-  1.5.32; whether agy fires `PostInvocation` after an empty model output; a `RUNNING` step
-  that never gets its message (the seven cases all got one).
+- **An agy Director and an agy Worker, banto's own hook** (agy 1.5.32, both on
+  `gemini-4-hydrogen-low`, `--mode auto`, a build of banto whose only change was that
+  `agy_worker_supported_here()` is true on macOS, run under `ptydrv` with a throwaway
+  config and data directory; `banto agy check` answered ready and plugin 1.1.0 was unchanged).
+  The Worker started from the launch above with no approval screen and read its first mail at
+  once. The Director sent it 26 messages, a dozen of them `cargo` commands, and each was
+  handled and answered (whether the `cargo` runs succeeded was not read); over the run the Worker's transcript has 108 `PLANNER_RESPONSE` rows
+  and the Director's 88, no row without `content` and without `tool_calls` in either, and no
+  `ERROR_MESSAGE`. The sequences in the row above that begin with an empty output
+  did not occur, so what banto does after one was not tried on a real agy here.
+  - **The Worker waited in `PostInvocation`, not in `Stop`.** The member's `Stop` mark stayed
+    empty from first to last, and the `PostInvocation` mark rose to 50. One turn, from its
+    first `USER_INPUT` to the next one the operator typed, held 21 `SYSTEM_MESSAGE` rows
+    (mail wakes and background-task reports): past the 10 that `Stop` allows.
+  - **Mail that arrived while a background command ran** (`sleep 90`, agy started it in the
+    background and the Worker said it was waiting) was read after the command ended: the
+    command's report and banto's nudge came as two `SYSTEM_MESSAGE` rows at the same second,
+    and one response read both. The mail did not wake the Worker before that. Two commands
+    sent one after the other in another run were started side by side and the second mail
+    was read during the first command's sleep, so that run says nothing about the order.
+  - **An Esc during the hold:** within a second the waiter's mark and the no-recatch mark
+    were written and the turn was recorded as not open; the pane said `idle · no turn` and
+    the Director's `brigade_status` said `no open turn — type a line in its pane or replace
+    it`. No new hold was set (its generation did not move; the hook's process was not
+    watched in this run, and after an empty Enter in the same state it was gone within a
+    second). The next mail did not wake the Worker: the tile went to `waiting · no turn` and the
+    Director's `send_to_peer` said the Worker had no open turn and would not wake
+    automatically. About a minute later the Worker still had not moved. One line typed into
+    its pane started a turn that read the mail, answered it and put a hold up again, and
+    the next mail was handled through `PostInvocation`.
+  - **An Esc while a tool ran in the foreground** (a `sleep 6`, the Esc 0.5 s after the call
+    was written): `GENERIC` `CANCELED`, no response after it, no hold, `idle · no turn`;
+    after one typed line the Worker held again and the next mail woke it.
+  - **An error from banto's own tool** (a `send_to_peer` to a name that does not exist):
+    `GENERIC` `ERROR`, and the Worker went on, reported the cause and held again; the next
+    mail woke it. An error row is not an end.
+  - **An Esc while a background task ran** (`sleep 40`, the Esc 0.2 s after the task's
+    `RUNNING` row, before any response): no hold, `idle · no turn`; the task finished and
+    its message landed in `undelivered/`, and **agy started no turn of its own**. A mail sent
+    then gave `waiting · no turn` and nothing for 45 s. One typed line was read together with
+    the task's message and the mail, and the Worker held again. Two earlier tries at the same
+    Esc came after the final response was written and changed nothing (the screen said `press
+    esc again to rewind`).
+  - **A Director's `Stop` hold with a Worker that has no open turn and unread mail:** the
+    hook was alive for about 5 to 6 s (watched every 0.5 s) and answered, where a Director
+    with its own unread mail got `{}` at once and no hold.
+  - **Trust from a path spelled with capitals the folder does not have** (a second banto,
+    started with `PWD` `/Users/<name>/Projects/<folder>` while the folder is `projects`):
+    `n` started an agy in the real spelling with no trust screen, `PWD` in agy's environment
+    was the real spelling and the log's `workspaceDirs` too, and `settings.json` was
+    unchanged. That is what the `PWD` rule above leads to once banto sets `PWD` itself; the
+    run before it, where banto passed its own `PWD` on, got the screen.
+  - **Not done:** a sub-agent finishing during a hold (the Worker's briefing forbids
+    sub-agents and it refused).
+- **Not measured in this stage:** a Claude or a Codex Director's agy Worker; the hold
+  longer than 600 s; Windows with agy 1.5.32; whether agy fires `PostInvocation` after an
+  empty model output; what banto's hook does after one (no empty output occurred in the run
+  with banto's hook); a `RUNNING` step that never gets its message (the seven cases all got
+  one).
 
 ## Not measured
 
@@ -744,8 +799,8 @@ Director's only.
 - A network volume or a home directory shared between users, and a second macOS
   user running agy.
 - The `agents` setting, and banto's own `_agy_hook` and `_agy_mcp` against a real agy
-  on macOS (the second stage used stand-ins; the third ran them as a Director's, "An agy
-  Worker's hooks on macOS").
+  on macOS (the second stage used stand-ins; the third ran them as a Director's and as a
+  Worker's, "An agy Worker's hooks on macOS").
 - Several lines queued during a wait (their order) and `alt+m`; a hook command with a
   shell operator (`&&`, a redirection); a shebang naming an interpreter that is not
   there.

@@ -238,13 +238,17 @@ hooks on macOS"):
   disconnect. An Esc during a hold kills the hook with `SIGKILL`; banto then ends the hold
   when the pane stops reporting `working`. The trust check is case-sensitive and a listed
   parent does not cover a child (above).
+- Measured on macOS, with banto's own hook, an agy Director and an agy Worker: the Worker
+  took 26 messages, waited in `PostInvocation` (one turn was woken 21 times, past the 10 that
+  `Stop` allows), and read mail that arrived during a background command after the command
+  ended. After an Esc (during a hold, a tool or a background task) it has no open turn and
+  the next mail does not wake it: the tile, `brigade_status` and `send_to_peer` say so, and a
+  line typed into its pane starts it again.
 - Not measured: a hold of the full 24 hours, or on macOS longer than 600 s; thousands of
   continuations in one run; whether the briefing survives agy's compaction; a sub-agent that
   finishes during a hold; whether a trusted parent folder covers a child folder in agy itself
   on Windows.
-- **Not confirmed on a real machine:** a Claude Code or Codex Director with an agy Worker, and,
-  on macOS, an agy Worker held by banto's own hook (the macOS runs above used a stand-in for
-  it).
+- **Not confirmed on a real machine:** a Claude Code or Codex Director with an agy Worker.
 
 ### Commands
 
