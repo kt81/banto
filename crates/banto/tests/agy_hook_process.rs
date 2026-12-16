@@ -655,7 +655,11 @@ fn worker_post_holds_wakes_and_falls_back_safely() {
             .unwrap()
             .no_recatch
     );
-    std::fs::write(&transcript, r#"{"type":"PLANNER_RESPONSE"}"#).unwrap();
+    std::fs::write(
+        &transcript,
+        r#"{"type":"PLANNER_RESPONSE","content":"done"}"#,
+    )
+    .unwrap();
     let mut pending = start("PostInvocation");
     wait_armed(&mut pending);
     let undelivered = artifact.join(".system_generated/messages/undelivered");
@@ -706,7 +710,15 @@ fn worker_post_holds_wakes_and_falls_back_safely() {
     )
     .unwrap();
     assert_eq!(answer(&run(worker(), &input("PostInvocation"))), json!({}));
-    std::fs::write(&transcript, r#"{"type":"PLANNER_RESPONSE"}"#).unwrap();
+    // An empty response is agy's own retry in the making: no nudge in front of it,
+    // though the mail is unread.
+    std::fs::write(&transcript, r#"{"type":"PLANNER_RESPONSE","thinking":"t"}"#).unwrap();
+    assert_eq!(answer(&run(worker(), &input("PostInvocation"))), json!({}));
+    std::fs::write(
+        &transcript,
+        r#"{"type":"PLANNER_RESPONSE","content":"done"}"#,
+    )
+    .unwrap();
     let immediate = answer(&run(worker(), &input("PostInvocation")));
     assert_eq!(immediate["terminationBehavior"], "force_continue");
     assert_eq!(said(&immediate), Some(RELAY_NUDGE_LINE));

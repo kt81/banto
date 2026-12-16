@@ -91,7 +91,11 @@ mod tests {
         let artifact = tmp.path().join("conv");
         let transcript = tmp.path().join("transcript.jsonl");
         fs::create_dir_all(&artifact).unwrap();
-        fs::write(&transcript, r#"{"type":"PLANNER_RESPONSE"}"#).unwrap();
+        fs::write(
+            &transcript,
+            r#"{"type":"PLANNER_RESPONSE","content":"done"}"#,
+        )
+        .unwrap();
         assert_eq!(decide(&read_idle(&transcript, &artifact)), Decision::Idle);
         let messages = artifact.join(".system_generated/messages");
         fs::create_dir_all(messages.join("undelivered")).unwrap();

@@ -629,7 +629,7 @@ pub fn worker_action(event: HookEvent, facts: WorkerFacts<'_>) -> WorkerAction {
     use crate::agy_idle::Decision;
     match event {
         HookEvent::PostInvocation => {
-            if matches!(idle, Some(Decision::ToolCallTurn)) {
+            if matches!(idle, Some(Decision::ToolCallTurn | Decision::TurnContinues)) {
                 WorkerAction::Nothing
             } else if newest > nudged {
                 WorkerAction::NudgePost(newest)
@@ -857,6 +857,38 @@ mod tests {
             worker_action(
                 HookEvent::PostInvocation,
                 facts(Some(&Decision::ToolCallTurn), 5, 0, 0, false, Some(0), None)
+            ),
+            WorkerAction::Nothing
+        );
+        // The turn goes on after an empty response: neither a hold nor a nudge in
+        // front of agy's own retry, even with mail unread.
+        assert_eq!(
+            worker_action(
+                HookEvent::PostInvocation,
+                facts(
+                    Some(&Decision::TurnContinues),
+                    5,
+                    0,
+                    0,
+                    false,
+                    Some(0),
+                    None
+                )
+            ),
+            WorkerAction::Nothing
+        );
+        assert_eq!(
+            worker_action(
+                HookEvent::PostInvocation,
+                facts(
+                    Some(&Decision::TurnContinues),
+                    0,
+                    0,
+                    0,
+                    false,
+                    Some(0),
+                    None
+                )
             ),
             WorkerAction::Nothing
         );

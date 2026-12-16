@@ -21,6 +21,12 @@ pub struct IdleSnapshot {
 pub enum Decision {
     Idle,
     ToolCallTurn,
+    /// The last response has neither `content` nor `tool_calls`: agy got an empty
+    /// model output, which it answers with an `ERROR_MESSAGE` row and a new call
+    /// (measured on macOS, agy 1.5.32, three times; not measured on Windows). The
+    /// turn goes on, so nothing is held and no nudge is injected in front of the
+    /// retry, which a plain not-idle would allow.
+    TurnContinues,
     NotIdle(&'static str),
 }
 
@@ -121,6 +127,11 @@ fn decide_inner(snapshot: &IdleSnapshot) -> Result<Decision, &'static str> {
     {
         return Ok(Decision::ToolCallTurn);
     }
+    // By key, not by value: an empty `content` was not measured, and every final
+    // response that ended a turn (89 of them) had the key.
+    if last.get("tool_calls").is_none() && last.get("content").is_none() {
+        return Ok(Decision::TurnContinues);
+    }
     let senders = messages(&snapshot.messages)?;
     for index in running {
         if !senders.contains(&format!("{}/task-{index}", snapshot.conversation)) {
@@ -161,7 +172,7 @@ mod tests {
             subagents: Ok(vec![]),
         }
     }
-    const FINAL: &str = r#"{"type":"PLANNER_RESPONSE"}"#;
+    const FINAL: &str = r#"{"type":"PLANNER_RESPONSE","content":"done"}"#;
     fn stopped(s: &IdleSnapshot) {
         assert!(matches!(decide(s), Decision::NotIdle(_)));
     }
@@ -171,7 +182,7 @@ mod tests {
         let mut s = snapshot(concat!(
             "{\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"step_index\":1}\n",
             "{\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"step_index\":2}\n",
-            "{\"type\":\"PLANNER_RESPONSE\"}"
+            "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"done\"}"
         ));
         s.messages.messages = Ok(vec![
             ("a".into(), r#"{"sender":"conv/task-1"}"#.into()),
@@ -189,9 +200,9 @@ mod tests {
             "{",
             "{}",
             r#"{"type":"OTHER"}"#,
-            "{\"type\":\"GENERIC\",\"status\":\"OTHER\"}\n{\"type\":\"PLANNER_RESPONSE\"}",
-            "{\"type\":\"GENERIC\",\"status\":\"RUNNING\"}\n{\"type\":\"PLANNER_RESPONSE\"}",
-            "{\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"step_index\":1}\n{\"type\":\"PLANNER_RESPONSE\"}",
+            "{\"type\":\"GENERIC\",\"status\":\"OTHER\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"done\"}",
+            "{\"type\":\"GENERIC\",\"status\":\"RUNNING\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"done\"}",
+            "{\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"step_index\":1}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"done\"}",
             r#"{"type":"PLANNER_RESPONSE","tool_calls":null}"#,
         ] {
             stopped(&snapshot(text));
@@ -280,7 +291,37 @@ mod tests {
             assert_eq!(decide(&s), Decision::Idle);
         }
         stopped(&snapshot(
-            "{\"type\":\"GENERIC\",\"status\":\"CANCELED\"}\n{\"type\":\"GENERIC\",\"status\":\"OTHER\"}\n{\"type\":\"PLANNER_RESPONSE\"}",
+            "{\"type\":\"GENERIC\",\"status\":\"CANCELED\"}\n{\"type\":\"GENERIC\",\"status\":\"OTHER\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"done\"}",
         ));
+    }
+
+    #[test]
+    fn a_last_response_with_neither_content_nor_tool_calls_is_a_turn_that_goes_on() {
+        let empty = r#"{"type":"PLANNER_RESPONSE","thinking":"t"}"#;
+        assert_eq!(decide(&snapshot(empty)), Decision::TurnContinues);
+        assert_eq!(
+            decide(&snapshot(&[FINAL, empty].join("\n"))),
+            Decision::TurnContinues
+        );
+        // Judged by the keys: either one makes it an ordinary last response.
+        assert_eq!(
+            decide(&snapshot(r#"{"type":"PLANNER_RESPONSE","content":""}"#)),
+            Decision::Idle
+        );
+        assert_eq!(
+            decide(&snapshot(r#"{"type":"PLANNER_RESPONSE","tool_calls":[]}"#)),
+            Decision::Idle
+        );
+        // Only the last line counts: an empty response the turn went past is history.
+        assert_eq!(
+            decide(&snapshot(&[empty, FINAL].join("\n"))),
+            Decision::Idle
+        );
+        // A row that is not a response is still not a final one, whatever follows.
+        let retry = r#"{"type":"ERROR_MESSAGE","status":"DONE"}"#;
+        assert_eq!(
+            decide(&snapshot(&[empty, retry].join("\n"))),
+            Decision::NotIdle("not a final response")
+        );
     }
 }

@@ -82,8 +82,9 @@ Director and Worker cells").
 *`PostInvocation`, decided in this order, the first that applies:*
 1. The hook is not the member's root conversation, or the launch is not the bound one:
    `{}`.
-2. The answer just given has `tool_calls`: `{}` (the turn is going on; nothing to
-   hold).
+2. The answer just given has `tool_calls`, or has neither `tool_calls` nor `content`
+   (agy retries an empty output): `{}` (the turn is going on; nothing to hold, and
+   nothing to nudge).
 3. Mail is unread past the Worker's own mark (`HookMarks::nudged_id`): the mark is
    written first, then `terminationBehavior: force_continue` with `injectSteps` of one
    `systemMessage`, `RELAY_NUDGE_LINE`. A mark that cannot be written answers `{}`.
@@ -93,7 +94,12 @@ Director and Worker cells").
 *The evidence of idleness* (`banto_core::agy_idle::decide`, a pure function of a
 snapshot that `banto_io::agy_idle` reads at the two paths on the hook's stdin; "Appendix A"
 of `docs/DISCIPLINE.md` lists the reads). All three hold:
-1. The transcript's last line is a `PLANNER_RESPONSE` without `tool_calls`.
+1. The transcript's last line is a `PLANNER_RESPONSE` that has `content` and no
+   `tool_calls`. One with neither key is agy's empty model output, which it answers with
+   an `ERROR_MESSAGE` row and a new model call (three instances measured on macOS with
+   agy 1.5.32; no instance on Windows): the turn goes on, so the answer is `{}`, as for a
+   response with `tool_calls`, and not a nudge in front of the retry. The keys decide,
+   not the values: an empty `content` was not measured.
 2. `messages/undelivered/` is empty, and every `messages/<id>.json` is `true` in
    `read.json`.
 3. Every `GENERIC` step with `status: "RUNNING"` (step N) has a message whose `sender`
