@@ -485,5 +485,5 @@ fn with_the_fact_false_no_agy_worker_is_created_or_watched() {
     assert!(cmds.is_empty());
     assert!(state.agy_creations.is_empty());
     assert!(state.pending_opens.is_empty());
-    assert!(status(&state).contains("only supported on Windows"));
+    assert_eq!(status(&state), AgentKind::AGY_WORKER_UNSUPPORTED_HERE);
 }

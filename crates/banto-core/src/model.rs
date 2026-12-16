@@ -54,6 +54,11 @@ impl AgentKind {
         }
     }
 
+    /// The sentence every route says when [`Self::can_work_here`] is false for agy,
+    /// so that the status line, a tool error and a launch refusal cannot drift.
+    pub const AGY_WORKER_UNSUPPORTED_HERE: &'static str =
+        "agy Workers are only supported on Windows";
+
     /// Whether this product can be a Worker given the shell's availability fact.
     pub fn can_work_here(self, agy_worker_supported: bool) -> bool {
         self.can_be(BrigadeRole::Worker) && (self != AgentKind::Agy || agy_worker_supported)

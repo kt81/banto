@@ -205,9 +205,6 @@ fn director_here(
         conversation,
         launched_at_ms,
     } = pane;
-    if role == BrigadeRole::Worker && !agy_worker_supported {
-        return Err("agy Workers are only supported on Windows".to_string());
-    }
     if let Some(why) = AgentKind::Agy.role_refusal(role) {
         return Err(why);
     }
@@ -356,7 +353,10 @@ mod tests {
         let said = start(AgyInstall::NotInstalled, Some("conv-7")).unwrap_err();
         assert!(said.contains("`banto agy install`"), "{said}");
         let said = start(AgyInstall::Unsupported, Some("conv-7")).unwrap_err();
-        assert!(said.contains("Windows and macOS only"), "{said}");
+        assert_eq!(
+            Some(said.as_str()),
+            MemberRefusal::AgyUnsupportedHere.agy_sentence()
+        );
     }
 
     /// A probe that answers its readings in turn, the last one for good.
@@ -483,7 +483,7 @@ mod tests {
             )
             .unwrap_err();
             if role == BrigadeRole::Worker {
-                assert!(said.contains("Workers are only supported"), "{said}");
+                assert_eq!(said, AgentKind::AGY_WORKER_UNSUPPORTED_HERE);
             } else {
                 assert!(said.contains("can only be a Brigade's Director"), "{said}");
             }
@@ -514,7 +514,7 @@ mod tests {
                 );
                 assert_eq!(env.len(), 3);
             } else {
-                assert!(result.unwrap_err().contains("only supported on Windows"));
+                assert_eq!(result.unwrap_err(), AgentKind::AGY_WORKER_UNSUPPORTED_HERE);
             }
         }
     }
@@ -648,7 +648,10 @@ mod tests {
     fn where_there_is_no_shell_a_director_is_refused_whatever_the_install_says() {
         let said =
             start_as(None, AgyInstall::Ready, Path::new("banto"), Some("conv-7")).unwrap_err();
-        assert!(said.contains("Windows and macOS only"), "{said}");
+        assert_eq!(
+            Some(said.as_str()),
+            MemberRefusal::AgyUnsupportedHere.agy_sentence()
+        );
     }
 
     #[test]

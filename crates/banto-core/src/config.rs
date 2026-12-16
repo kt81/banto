@@ -347,7 +347,7 @@ impl MemberRefusal {
             Self::AgyUnsupportedHere => {
                 Some("agy can be a Brigade's Director on Windows and macOS only for now")
             }
-            Self::AgyWorkerUnsupportedHere => Some("agy Workers are only supported on Windows"),
+            Self::AgyWorkerUnsupportedHere => Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE),
             Self::NotForRole(..)
             | Self::NotEnabled(_)
             | Self::HomeUnresolved(_)
@@ -3003,6 +3003,15 @@ goinkyo_agent = 5
         assert!(said.contains("`banto agy install`"), "{said}");
         let said = MemberRefusal::AgyUnsupportedHere.agy_sentence().unwrap();
         assert!(said.contains("Windows and macOS"), "{said}");
+        // Pinned in full: a config key, a status line and a tool error repeat it.
+        assert_eq!(
+            MemberRefusal::AgyWorkerUnsupportedHere.agy_sentence(),
+            Some("agy Workers are only supported on Windows")
+        );
+        assert_eq!(
+            AgentKind::AGY_WORKER_UNSUPPORTED_HERE,
+            "agy Workers are only supported on Windows"
+        );
         assert_eq!(MemberRefusal::CodexHookNotPrimed.agy_sentence(), None);
     }
 

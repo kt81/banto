@@ -21010,25 +21010,33 @@ mod tests {
     #[test]
     fn an_agy_director_that_cannot_be_started_is_refused_with_its_reason_and_nothing_launches() {
         use banto_core::config::AgyInstall;
-        for (role, id, install, said) in [
+        for (role, id, install, said, exact) in [
             (
                 BrigadeRole::Director,
                 "conv-9",
                 AgyInstall::NotInstalled,
                 "`banto agy install`",
+                false,
             ),
+            // The two sentences for an operating system banto does not start an
+            // agy member on are compared whole: they answer one question about
+            // two roles, and a substring cannot tell which one a launch said.
             (
                 BrigadeRole::Director,
                 "conv-9",
                 AgyInstall::Unsupported,
-                "Windows and macOS only",
+                banto_core::config::MemberRefusal::AgyUnsupportedHere
+                    .agy_sentence()
+                    .unwrap(),
+                true,
             ),
-            (BrigadeRole::Director, "", AgyInstall::Ready, "no id"),
+            (BrigadeRole::Director, "", AgyInstall::Ready, "no id", false),
             (
                 BrigadeRole::Worker,
                 "conv-9",
                 AgyInstall::Ready,
-                "Workers are only supported",
+                AgentKind::AGY_WORKER_UNSUPPORTED_HERE,
+                true,
             ),
         ]
         .into_iter()
@@ -21042,7 +21050,11 @@ mod tests {
             let [Event::SpawnFailed { error, refusal, .. }] = events.as_slice() else {
                 panic!("{role:?} {install:?}: one refusal expected: {events:?}");
             };
-            assert!(error.contains(said), "{error}");
+            if exact {
+                assert_eq!(error, said);
+            } else {
+                assert!(error.contains(said), "{error}");
+            }
             assert_eq!(*refusal, SpawnRefusal::Refused);
         }
     }
