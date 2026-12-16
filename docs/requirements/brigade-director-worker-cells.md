@@ -985,12 +985,14 @@ no `-i` and nothing typed into the pane, with the four `BANTO_AGY_*` variables o
 `agy_hook::pane_env` (the launch time is read from the clock at that edge) beside
 `BANTO_BRIGADE`, `BANTO_MEMBER`, `BANTO_ROLE` and the `AGY_CLI_OSC7501` pair. Every agy pane on a
 Unix shell, a standalone session included, also gets `PWD` set to the folder it starts in
-(`agy_pane_pwd`), since agy reads its workspace from `PWD` before it asks the system and a
-pane would otherwise carry banto's own spelling of that folder; a folder that is not an
-absolute path leaves `PWD` as inherited. It is refused
-with a sentence, and nothing starts, when agy's side is not installed (`banto agy install`
-is named), off Windows, or when the conversation has no id or banto's own path cannot be
-carried in a variable. Whether it is installed is a fact (`AgyInstall`) that the core
+(`agy_pane_pwd`). agy takes its workspace from `PWD` only when `PWD` names the same folder as
+the one it really runs in (measured on macOS), and a pane would otherwise carry banto's own
+spelling of that folder, which can differ from the folder's (a capital it does not have). A
+folder that is not an absolute path, or an absolute one that is not valid UTF-8 (a variable
+holds text), leaves `PWD` as inherited. It is refused with a sentence, and nothing starts,
+when agy's side is not installed (`banto agy install`), on an OS that is neither Windows nor
+macOS (no agy shell, `agy_shell_here`), or when the conversation has no id or banto's own
+path cannot be carried in a variable. Whether it is installed is a fact (`AgyInstall`) that the core
 holds as the newest `Event::AgyInstallRead`, and a route that would start an agy Director
 asks for it first (`Cmd::ReadAgyInstall`, answered from a thread, so that the read does
 not hold the screen): the event that began the route is held, with the status line

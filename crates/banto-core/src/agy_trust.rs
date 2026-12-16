@@ -24,24 +24,53 @@ pub enum TrustRule {
 /// reading of `C:\a` on a Unix host would be `false`.
 ///
 /// `Windows` takes a drive letter and `:` followed by a separator (`C:\`, `C:/`), a
-/// `\\?\` prefix, and a UNC name (`\\server\share`), either separator. `C:a` is
-/// relative to that drive's current folder and `/a` to the current drive, so neither
-/// counts. `Exact` takes a leading `/`.
+/// UNC name with both a server and a share (`\\server\share`), and a `\\?\` (or `\\.\`)
+/// prefix followed by one of those two (`\\?\C:\`, `\\?\UNC\server\share`), either
+/// separator throughout. A prefix with nothing after it, and a server with no share,
+/// name no place. `C:a` is relative to that drive's current folder and `/a` to the
+/// current drive, so neither counts. `Exact` takes a leading `/`.
 pub fn is_absolute(cwd: &str, rule: TrustRule) -> bool {
     match rule {
         TrustRule::Exact => cwd.starts_with('/'),
-        TrustRule::Windows => {
-            let bytes = cwd.as_bytes();
-            let separator = |b: &u8| matches!(b, b'\\' | b'/');
-            let drive = bytes.len() >= 3
-                && bytes[0].is_ascii_alphabetic()
-                && bytes[1] == b':'
-                && separator(&bytes[2]);
-            // Both `\\?\` and `\\server\share` open with two separators.
-            let double = bytes.len() >= 3 && separator(&bytes[0]) && separator(&bytes[1]);
-            drive || double
-        }
+        TrustRule::Windows => windows_absolute(cwd),
     }
+}
+
+fn windows_absolute(path: &str) -> bool {
+    let separator = |c: char| c == '\\' || c == '/';
+    let drive = |path: &str| {
+        let bytes = path.as_bytes();
+        bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && separator(char::from(bytes[2]))
+    };
+    // A server and a share, both named; what follows the share is any depth.
+    let unc = |rest: &str| {
+        let mut parts = rest.split(separator);
+        parts.next().is_some_and(|server| !server.is_empty())
+            && parts.next().is_some_and(|share| !share.is_empty())
+    };
+    if drive(path) {
+        return true;
+    }
+    let mut chars = path.chars();
+    if !(chars.next().is_some_and(separator) && chars.next().is_some_and(separator)) {
+        return false;
+    }
+    // Both leading characters are separators, so one byte each.
+    let rest = &path[2..];
+    let mut prefix = rest.chars();
+    if prefix.next().is_some_and(|c| c == '?' || c == '.') && prefix.next().is_some_and(separator) {
+        let inner = &rest[2..];
+        let mut parts = inner.splitn(2, separator);
+        return drive(inner)
+            || (parts
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("UNC"))
+                && parts.next().is_some_and(unc));
+    }
+    unc(rest)
 }
 
 /// `None` means the settings could not establish a trust list, or that `cwd` is
@@ -231,6 +260,14 @@ mod tests {
                 "{cwd:?}"
             );
         }
+        // Windows forms that look absolute and name no place: unknown, not refused.
+        for cwd in ["//server", "///", r"\\?\", r"\\?\UNC\server", r"\\server\"] {
+            assert_eq!(
+                trusted_workspace(settings, cwd, TrustRule::Windows),
+                None,
+                "{cwd:?}"
+            );
+        }
         // A Windows absolute path is no place on the other rule.
         for cwd in [r"C:\a", "C:/a", r"\\server\share"] {
             assert_eq!(
@@ -258,11 +295,45 @@ mod tests {
             r"\\?\C:\a",
             r"\\server\share",
             "//server/share",
+            r"\\server\share\sub",
+            r"\\?\D:/",
+            r"\\.\C:\",
+            r"\\?\UNC\server\share",
+            r"\\?\unc/server/share/x",
         ] {
             assert!(yes(cwd, TrustRule::Windows), "{cwd:?}");
         }
         for cwd in [
-            "", ".", "a", "/a", r"\a", "C:", "C:a", r"C:.\a", "1:/a", r"\\", "//",
+            "",
+            ".",
+            "a",
+            "/a",
+            r"\a",
+            "C:",
+            "C:a",
+            r"C:.\a",
+            "1:/a",
+            r"\\",
+            "//",
+            // A UNC name needs a server and a share; a prefix needs what it prefixes.
+            "///",
+            r"\\\",
+            "//server",
+            r"\\server",
+            r"\\server\",
+            "//server/",
+            r"\\\share",
+            r"\\?\",
+            r"\\.\",
+            r"\\?",
+            r"\\?\C:",
+            r"\\?\a",
+            r"\\?\UNC",
+            r"\\?\UNC\",
+            r"\\?\UNC\server",
+            r"\\?\UNC\server\",
+            r"\\?\UNC\\share",
+            r"\\?\\\",
         ] {
             assert!(!yes(cwd, TrustRule::Windows), "{cwd:?}");
         }
