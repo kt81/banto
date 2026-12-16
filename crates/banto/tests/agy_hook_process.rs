@@ -714,6 +714,15 @@ fn worker_post_holds_wakes_and_falls_back_safely() {
     // though the mail is unread.
     std::fs::write(&transcript, r#"{"type":"PLANNER_RESPONSE","thinking":"t"}"#).unwrap();
     assert_eq!(answer(&run(worker(), &input("PostInvocation"))), json!({}));
+    // Also when an earlier row is one the judgement closes on: that is not idle,
+    // which with this mail unread would be a nudge, and the last line says the turn
+    // goes on.
+    std::fs::write(
+        &transcript,
+        "{\"type\":\"OTHER\"}\n{\"type\":\"PLANNER_RESPONSE\",\"thinking\":\"t\"}",
+    )
+    .unwrap();
+    assert_eq!(answer(&run(worker(), &input("PostInvocation"))), json!({}));
     std::fs::write(
         &transcript,
         r#"{"type":"PLANNER_RESPONSE","content":"done"}"#,

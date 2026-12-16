@@ -840,6 +840,35 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_message_is_nudged_after_not_idle_and_not_after_a_turn_that_goes_on() {
+        use crate::agy_idle::Decision;
+        let facts = |idle| WorkerFacts {
+            idle,
+            newest: 5,
+            nudged: 0,
+            stop_nudged: 0,
+            no_recatch: false,
+            fully_idle: None,
+            execution: Some(0),
+            reason: None,
+        };
+        assert_eq!(
+            worker_action(
+                HookEvent::PostInvocation,
+                facts(Some(&Decision::NotIdle("unknown transcript type")))
+            ),
+            WorkerAction::NudgePost(5)
+        );
+        assert_eq!(
+            worker_action(
+                HookEvent::PostInvocation,
+                facts(Some(&Decision::TurnContinues))
+            ),
+            WorkerAction::Nothing
+        );
+    }
+
+    #[test]
     fn worker_actions_follow_post_and_stop_priority() {
         use crate::agy_idle::Decision;
         let facts =

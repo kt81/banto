@@ -80,11 +80,31 @@ pub fn decide(snapshot: &IdleSnapshot) -> Decision {
     }
 }
 
+/// By key, not by value: an empty `content` was not measured, and every final
+/// response that ended a turn (89 of them) had the key.
+fn is_empty_response(row: &Value) -> bool {
+    row.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
+        && row.get("tool_calls").is_none()
+        && row.get("content").is_none()
+}
+
 fn decide_inner(snapshot: &IdleSnapshot) -> Result<Decision, &'static str> {
     let transcript = snapshot
         .transcript
         .as_ref()
         .map_err(|_| "transcript unreadable")?;
+    // Before the scan, so that a row the scan would close on cannot hide it: an
+    // empty last response says the turn goes on, and the answer to that is to do
+    // nothing, which holds nothing and so is safe whatever the history says. A
+    // last line that is not JSON is left to the scan to close on.
+    if transcript
+        .lines()
+        .next_back()
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+        .is_some_and(|row| is_empty_response(&row))
+    {
+        return Ok(Decision::TurnContinues);
+    }
     let mut last = None;
     let mut running = Vec::new();
     for line in transcript.lines() {
@@ -93,11 +113,13 @@ fn decide_inner(snapshot: &IdleSnapshot) -> Result<Decision, &'static str> {
             // A value is known here only when the conversation was measured to go
             // on after a step that carried it, with nothing waited for to
             // report that step finished (macOS, agy 1.5.32): `ERROR_MESSAGE` is
-            // agy retrying an empty model output; `CANCELED` is an Esc during a
-            // tool; `ERROR` is an MCP tool answering with an error. Any other
-            // type or status stays unknown, and an unknown row closes the whole
-            // transcript for good, since every line is read.
-            Some("USER_INPUT" | "SYSTEM_MESSAGE" | "ERROR_MESSAGE") => {}
+            // agy retrying an empty model output, and was `DONE` all three times;
+            // `CANCELED` is an Esc during a tool; `ERROR` is an MCP tool answering
+            // with an error. Any other type or status stays unknown, and an
+            // unknown row closes the whole transcript for good, since every line
+            // is read.
+            Some("USER_INPUT" | "SYSTEM_MESSAGE") => {}
+            Some("ERROR_MESSAGE") if v.get("status").and_then(Value::as_str) == Some("DONE") => {}
             Some("PLANNER_RESPONSE") => {
                 if v.get("tool_calls").is_some_and(|calls| !calls.is_array()) {
                     return Err("invalid tool calls");
@@ -126,11 +148,6 @@ fn decide_inner(snapshot: &IdleSnapshot) -> Result<Decision, &'static str> {
         .is_some_and(|calls| !calls.is_empty())
     {
         return Ok(Decision::ToolCallTurn);
-    }
-    // By key, not by value: an empty `content` was not measured, and every final
-    // response that ended a turn (89 of them) had the key.
-    if last.get("tool_calls").is_none() && last.get("content").is_none() {
-        return Ok(Decision::TurnContinues);
     }
     let senders = messages(&snapshot.messages)?;
     for index in running {
@@ -269,9 +286,16 @@ mod tests {
             decide(&snapshot(&[FINAL, retry].join("\n"))),
             Decision::NotIdle("not a final response")
         );
-        // Whatever its status says: the row is neutral, not read for a status.
-        let odd = r#"{"type":"ERROR_MESSAGE","status":"OTHER"}"#;
-        assert_eq!(decide(&snapshot(&[odd, FINAL].join("\n"))), Decision::Idle);
+        // Neutral only with the status that was measured: any other closes.
+        for status in ["OTHER", "RUNNING", "ERROR"] {
+            let odd = format!(r#"{{"type":"ERROR_MESSAGE","status":"{status}"}}"#);
+            assert_eq!(
+                decide(&snapshot(&[odd.as_str(), FINAL].join("\n"))),
+                Decision::NotIdle("unknown transcript type")
+            );
+        }
+        let no_status = r#"{"type":"ERROR_MESSAGE"}"#;
+        stopped(&snapshot(&[no_status, FINAL].join("\n")));
     }
 
     #[test]
@@ -322,6 +346,40 @@ mod tests {
         assert_eq!(
             decide(&snapshot(&[empty, retry].join("\n"))),
             Decision::NotIdle("not a final response")
+        );
+    }
+
+    #[test]
+    fn an_empty_last_response_is_a_turn_that_goes_on_whatever_comes_before_it() {
+        let empty = r#"{"type":"PLANNER_RESPONSE","thinking":"t"}"#;
+        for before in [
+            r#"{"type":"OTHER"}"#,
+            r#"{"type":"GENERIC","status":"OTHER"}"#,
+            "{",
+            r#"{"type":"PLANNER_RESPONSE","tool_calls":null}"#,
+        ] {
+            assert_eq!(
+                decide(&snapshot(&[before, empty].join("\n"))),
+                Decision::TurnContinues,
+                "{before}"
+            );
+        }
+        // Only a last line that is JSON can say it; one that is not is left to the
+        // scan, which closes on it.
+        assert_eq!(
+            decide(&snapshot(&[empty, "{"].join("\n"))),
+            Decision::NotIdle("invalid transcript")
+        );
+        // A last response with tool_calls keeps its place, after the scan.
+        assert_eq!(
+            decide(&snapshot(
+                &[
+                    r#"{"type":"OTHER"}"#,
+                    r#"{"type":"PLANNER_RESPONSE","tool_calls":[{}]}"#
+                ]
+                .join("\n")
+            )),
+            Decision::NotIdle("unknown transcript type")
         );
     }
 }
