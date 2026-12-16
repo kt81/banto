@@ -2183,6 +2183,11 @@ fn execute_open_embedded(
     let mut env = brigade_env(brigade.as_ref(), deps.child);
     env.extend_from_slice(deps.pane_env);
     env.extend(launch.env());
+    env.extend(crate::agy_launch::agy_pane_pwd(
+        target.agent,
+        crate::agy_launch::agy_shell_here(),
+        &target.cwd,
+    ));
     let agy_launch_ms = env
         .iter()
         .find(|(key, _)| key == banto_core::agy_hook::ENV_AGY_LAUNCHED_AT_MS)
@@ -20927,6 +20932,14 @@ mod tests {
         assert_eq!(the_variable(env, "BANTO_ROLE"), Some("director"));
         assert_eq!(the_variable(env, "AGY_CLI_OSC7501"), Some("on"));
         assert_eq!(the_variable(env, "AGY_CLI_OSC7501_MESSAGES"), Some("brief"));
+        // The pane's own folder as `PWD` where agy reads it (the `sh` shell), and
+        // nothing of the kind where it does not.
+        let pwd = the_variable(env, "PWD");
+        if crate::agy_launch::agy_shell_here() == Some(banto_core::agy_hook::AgyShell::Sh) {
+            assert_eq!(pwd.map(Path::new), Some(launch.cwd.as_deref().unwrap()));
+        } else {
+            assert_eq!(pwd, None);
+        }
     }
 
     #[test]

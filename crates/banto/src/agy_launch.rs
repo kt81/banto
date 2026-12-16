@@ -72,6 +72,32 @@ pub(crate) fn agy_shell_here() -> Option<AgyShell> {
     }
 }
 
+/// The `PWD` an agy pane is started with, for every agy pane on a Unix shell
+/// (a standalone session, a Director, a Worker). A pane inherits banto's own
+/// `PWD`, and agy takes its workspace from `PWD` when that names the same folder
+/// as the one it really runs in, so banto started from a path spelled differently
+/// (a capital where the folder has none) made agy ask about a workspace spelled
+/// that way and trust it under another name. Set, never removed: an agy with no
+/// `PWD` falls back to the folder it is in, which is the same as `cwd` only when
+/// that folder has one spelling.
+///
+/// `None` leaves the variable as banto inherited it: another product's pane, the
+/// `cmd` shell (Windows has no `PWD` for agy to read), and a `cwd` that is not an
+/// absolute UTF-8 path (`.` is whatever banto stands in, which is not a spelling
+/// to hand on).
+pub(crate) fn agy_pane_pwd(
+    agent: AgentKind,
+    shell: Option<AgyShell>,
+    cwd: &Path,
+) -> Option<(String, String)> {
+    if agent != AgentKind::Agy || shell != Some(AgyShell::Sh) {
+        return None;
+    }
+    let cwd = cwd.to_str()?;
+    banto_core::agy_trust::is_absolute(cwd, banto_core::agy_trust::TrustRule::Exact)
+        .then(|| ("PWD".to_string(), cwd.to_string()))
+}
+
 /// How agy compares a Worker's folder with its trust list on this operating
 /// system. Chosen here and read by both the UI and `_mcp`, which are separate
 /// processes: a rule set in one alone would let the picker and `add_workers`
@@ -678,5 +704,36 @@ mod tests {
         assert_eq!(agy_shell_here(), expected);
         let worker = AgyInstallWorker::spawn(Box::new(StubInstall(AgyInstall::Ready)), expected);
         assert_eq!(AgyInstallSource::shell(&worker), expected);
+    }
+
+    #[test]
+    fn an_agy_pane_on_sh_is_given_its_folder_as_pwd_and_nothing_else_is() {
+        let cwd = Path::new("/Users/me/Projects/app");
+        let pwd = Some(("PWD".to_string(), "/Users/me/Projects/app".to_string()));
+        assert_eq!(agy_pane_pwd(AgentKind::Agy, Some(AgyShell::Sh), cwd), pwd);
+        // Windows has none for agy to read; elsewhere agy is not started at all.
+        assert_eq!(agy_pane_pwd(AgentKind::Agy, Some(AgyShell::Cmd), cwd), None);
+        assert_eq!(agy_pane_pwd(AgentKind::Agy, None, cwd), None);
+        // Another product's pane keeps what it inherited.
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+            assert_eq!(agy_pane_pwd(agent, Some(AgyShell::Sh), cwd), None);
+        }
+        // A folder that is not a place banto can name is not handed on.
+        for cwd in [".", "", "app", "./app", r"C:\app"] {
+            assert_eq!(
+                agy_pane_pwd(AgentKind::Agy, Some(AgyShell::Sh), Path::new(cwd)),
+                None,
+                "{cwd:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let not_utf8 = Path::new(std::ffi::OsStr::from_bytes(b"/a/\xff"));
+            assert_eq!(
+                agy_pane_pwd(AgentKind::Agy, Some(AgyShell::Sh), not_utf8),
+                None
+            );
+        }
     }
 }

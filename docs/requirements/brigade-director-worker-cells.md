@@ -983,7 +983,11 @@ restart, re-opening it) ends in the same open, and the shell starts an agy Direc
 and nowhere else: `agy --settings <allow rule for banto's MCP tools> --conversation <id>`,
 no `-i` and nothing typed into the pane, with the four `BANTO_AGY_*` variables of
 `agy_hook::pane_env` (the launch time is read from the clock at that edge) beside
-`BANTO_BRIGADE`, `BANTO_MEMBER`, `BANTO_ROLE` and the `AGY_CLI_OSC7501` pair. It is refused
+`BANTO_BRIGADE`, `BANTO_MEMBER`, `BANTO_ROLE` and the `AGY_CLI_OSC7501` pair. Every agy pane on a
+Unix shell, a standalone session included, also gets `PWD` set to the folder it starts in
+(`agy_pane_pwd`), since agy reads its workspace from `PWD` before it asks the system and a
+pane would otherwise carry banto's own spelling of that folder; a folder that is not an
+absolute path leaves `PWD` as inherited. It is refused
 with a sentence, and nothing starts, when agy's side is not installed (`banto agy install`
 is named), off Windows, or when the conversation has no id or banto's own path cannot be
 carried in a variable. Whether it is installed is a fact (`AgyInstall`) that the core
