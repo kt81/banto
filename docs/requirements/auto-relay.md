@@ -82,10 +82,12 @@ Director and Worker cells").
 *`PostInvocation`, decided in this order, the first that applies:*
 1. The hook is not the member's root conversation, or the launch is not the bound one:
    `{}`.
-2. The answer just given has a non-empty `tool_calls`, or has neither a `tool_calls`
-   nor a `content` key (agy retries an empty output): `{}` (the turn is going on;
-   nothing to hold, and nothing to nudge). Not all of this is decided here: see "The
-   order of the judgement" below for which rows the transcript is read through first.
+2. The answer just given has neither a `tool_calls` nor a `content` key (agy retries
+   an empty output), or has a non-empty `tool_calls` and every line of the transcript
+   passed the scan: `{}` (the turn is going on; nothing to hold, and nothing to nudge).
+   The two are judged at different points, which "The order of the judgement" below
+   gives: with a non-empty `tool_calls` and an unknown row earlier, the judgement is
+   not idle, and unread mail is nudged (step 3).
 3. Mail is unread past the Worker's own mark (`HookMarks::nudged_id`): the mark is
    written first, then `terminationBehavior: force_continue` with `injectSteps` of one
    `systemMessage`, `RELAY_NUDGE_LINE`. A mark that cannot be written answers `{}`.
@@ -102,7 +104,8 @@ of `docs/DISCIPLINE.md` lists the reads). All three hold:
 2. `messages/undelivered/` is empty, and every `messages/<id>.json` is `true` in
    `read.json`.
 3. Every `GENERIC` step with `status: "RUNNING"` (step N) has a message whose `sender`
-   is `<conversation>/task-N`, and every entry of `subagents/` has a message from its
+   is `<conversation>/task-N` (a `step_index` that does not read as an unsigned integer
+   is not idle), and every entry of `subagents/` has a message from its
    `conversationId`.
 
 *The order of the judgement* (`decide`), which decides what a row before the last one can
@@ -113,8 +116,9 @@ change:
    before it hold, an unknown row or a broken line included. This is first on purpose:
    the answer to it is `{}`, which holds nothing, and a not-idle reading would instead
    nudge unread mail in front of agy's retry. The keys decide, not the values: an empty
-   `content` was not measured, and a `tool_calls: []` with no `content` is read as idle
-   because the key is there.
+   `content` was not measured, and a `tool_calls: []` with no `content` is not this case
+   because the key is there: it goes on to the checks below, and is idle only if they
+   pass (an unfinished `RUNNING` step, say, still makes it not idle: "unfinished task").
 3. Every line is read, and any line that is not JSON, any record type or status below
    that is not known, and any `PLANNER_RESPONSE` whose `tool_calls` is not an array
    (`null` included) is not idle. A last line that is not a `PLANNER_RESPONSE` is not a
@@ -126,10 +130,11 @@ change:
 5. The messages, the `RUNNING` steps and the sub-agents, as listed above.
 
 What was measured, and where. The empty response was seen three times, all on macOS
-with agy; each was followed by an `ERROR_MESSAGE` row and a new model call. Whether all
-three were agy 1.5.32 was not checked (by the dates of the conversations, some may be
-1.5.30), and whether agy fires a `PostInvocation` straight after an empty response was
-not measured: the rule costs nothing if it does not. On Windows no empty response has
+with agy; each was followed by an `ERROR_MESSAGE` row with `status: "DONE"` and a new
+model call. For none of the three is the agy version settled (one ran on 1.5.30 or
+1.5.32; by the dates of the other two it is unchecked), and for none is it known whether
+agy fires a `PostInvocation` straight after an empty response: the rule costs nothing if
+it does not. On Windows no empty response has
 been seen. An `ERROR_MESSAGE` row has been seen on Windows from another cause (a message
 a hook injected), which is not the retry; what is unchecked there is the retry's
 sequence, and whether that row has `status: "DONE"`.
@@ -137,7 +142,8 @@ sequence, and whether that row has `status: "DONE"`.
 An absent directory reads as no messages. A file that cannot be read, a line that is not
 JSON, a record type or a status this code does not know: not idle (the tests of the pure
 judgement pin each of these). Three values are known that are not among the ordinary ones,
-each measured on macOS with agy 1.5.32 and not measured on Windows: a `GENERIC` step with
+measured on macOS and not on Windows (the first two with agy 1.5.32; the agy version of the
+`ERROR_MESSAGE` rows is not settled, as above): a `GENERIC` step with
 `status: "CANCELED"` (an Esc while a tool ran) or `"ERROR"` (an MCP tool answered with an
 error) counts as finished, like `DONE`, and a record of type `ERROR_MESSAGE` with
 `status: "DONE"` (agy retrying an empty model output; all three seen had it) is read as
@@ -145,7 +151,8 @@ neither input nor response, like `USER_INPUT` and `SYSTEM_MESSAGE`; as the last 
 is not a final response. An `ERROR_MESSAGE` with any other status stays unknown. They are known because the
 conversation went on after each, with no message waited for to say the step had ended; one
 unknown row anywhere in the transcript is not idle for the rest of the conversation, since
-every line is read. So a change in agy's private files costs a Worker its
+every line is read, except while the last line is an empty response, which is judged
+before the lines are read and says the turn goes on. So a change in agy's private files costs a Worker its
 `PostInvocation` hold and lands it in the `Stop` path below, which holds, nudges and
 notifies within agy's limit of 10; it does not turn into a silent stop.
 

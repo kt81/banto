@@ -23,8 +23,8 @@ pub enum Decision {
     ToolCallTurn,
     /// The last response has neither `content` nor `tool_calls`: agy got an empty
     /// model output, which it answers with an `ERROR_MESSAGE` row and a new call
-    /// (measured on macOS, agy 1.5.32, three times; not measured on Windows). The
-    /// turn goes on, so nothing is held and no nudge is injected in front of the
+    /// (seen three times on macOS, agy version not settled for any of them; not
+    /// seen on Windows). The turn goes on, so nothing is held and no nudge is injected in front of the
     /// retry, which a plain not-idle would allow.
     TurnContinues,
     NotIdle(&'static str),
@@ -112,12 +112,13 @@ fn decide_inner(snapshot: &IdleSnapshot) -> Result<Decision, &'static str> {
         match v.get("type").and_then(Value::as_str) {
             // A value is known here only when the conversation was measured to go
             // on after a step that carried it, with nothing waited for to
-            // report that step finished (macOS, agy 1.5.32): `ERROR_MESSAGE` is
-            // agy retrying an empty model output, and was `DONE` all three times;
-            // `CANCELED` is an Esc during a tool; `ERROR` is an MCP tool answering
-            // with an error. Any other type or status stays unknown, and an
-            // unknown row closes the whole transcript for good, since every line
-            // is read.
+            // report that step finished (macOS): `ERROR_MESSAGE` is agy retrying
+            // an empty model output, and was `DONE` all three times (agy version
+            // not settled); `CANCELED` is an Esc during a tool and `ERROR` an MCP
+            // tool answering with an error (agy 1.5.32). Any other type or status
+            // stays unknown, and an unknown row closes the whole transcript for
+            // good, since every line is read, except when the last line is an empty
+            // response, which was judged above before any line was read.
             Some("USER_INPUT" | "SYSTEM_MESSAGE") => {}
             Some("ERROR_MESSAGE") if v.get("status").and_then(Value::as_str) == Some("DONE") => {}
             Some("PLANNER_RESPONSE") => {
