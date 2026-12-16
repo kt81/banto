@@ -6,10 +6,11 @@
 //! the operator's language; banto stores and draws it and never interprets it.
 //! Versions only go forward. A Planner's `write_plan` adds a **draft**; the
 //! operator's key on the reading screen turns the draft they were shown into the
-//! version **in force**; after that the Planner may release a draft itself, but
-//! only for changes the operator left to it. So the version in force is always
-//! the newest version that is not a draft, and a **pending** draft is the newest
-//! version when that one is a draft: there is never more than one of either, and
+//! version **in force**; after that the Planner may release a draft itself, for
+//! a change that leaves the operator's things alone or that the operator already
+//! said in words. So the version in force is always the newest version that is not
+//! a draft, and a **pending** draft is the newest version when that one is a draft:
+//! there is never more than one of either, and
 //! the store needs no flag to say which.
 //!
 //! Who may read a draft's body is decided here ([`read_plan_text`]): Workers must
@@ -292,6 +293,12 @@ impl std::fmt::Display for PlanRejection {
                 "`{what}` has nothing visible in it (control and invisible characters are \
                  dropped)."
             ),
+            PlanRejection::TooLong { what, limit, chars } if *what == "summary" => write!(
+                f,
+                "`{what}` is {chars} characters; the limit is {limit}. Nothing was written. \
+                 Shorten it to one line; when it begins with the operator's words, quote \
+                 only the words that name the change."
+            ),
             PlanRejection::TooLong { what, limit, chars } => write!(
                 f,
                 "`{what}` is {chars} characters; the limit is {limit}. Nothing was written. \
@@ -388,7 +395,12 @@ impl std::fmt::Display for CompletionRefusal {
                 f,
                 "Progress still has open tasks ({}). A task is closed as `done` or `dropped`; \
                  update Progress first, or close with result `abandoned`. If one of these is \
-                 not this Plan's work, mark it outside_plan in Progress and call again.",
+                 not this Plan's work, mark it outside_plan in Progress and call again. Do not \
+                 mark a task of this Plan outside_plan only because it is waiting: whether the \
+                 Plan waits for a result is in its completion conditions, and changing them is \
+                 the operator's. If the completion conditions already say the result is \
+                 followed outside the Plan, mark the task done at the handover and add the \
+                 wait as a new task with its own id, blocked and marked outside_plan.",
                 ids.join(", ")
             ),
         }
@@ -461,8 +473,8 @@ pub fn read_plan_text(role: BrigadeRole, view: Option<&PlanView>) -> String {
         Some(version) => {
             let by = match version.kind {
                 VersionKind::PlannerReleased => {
-                    "released by the Planner within what the operator \
-                                                 approved"
+                    "released by the Planner; a summary that begins with the operator's \
+                     words in quotation marks rests on them"
                 }
                 _ => "approved by the operator",
             };
@@ -749,22 +761,32 @@ pub fn review_step(level: Option<GoinkyoConsult>) -> &'static str {
     match level {
         None | Some(GoinkyoConsult::Off) | Some(GoinkyoConsult::Disputes) => {
             "Send it to the Goinkyo for review only if the operator asks. If you do, build \
-             nothing until the consultation is answered; its findings go to the Planner with \
-             send_to_peer and to Progress, and any that touch scope or the completion \
-             conditions also go to the operator with request_decision."
+             nothing until the consultation is answered; its findings that leave what is \
+             the operator's alone but change what the Plan says go to the Planner with \
+             send_to_peer and to Progress; those that touch what is theirs (the scope, the \
+             completion conditions, a choice the Plan says is theirs) go to the operator \
+             with request_decision first, and to the Planner with their answer quoted; one \
+             that changes only how you carry the work out, you act on yourself."
         }
         Some(GoinkyoConsult::Design) => {
-            "If it contains a lasting change, as your consultation paragraph defines one, send \
-             it to the Goinkyo with kind \"design\" before the first errand that builds it; \
-             otherwise no review is needed. While a review is out, build nothing; its findings \
-             go to the Planner with send_to_peer and to Progress, and any that touch scope or \
-             the completion conditions also go to the operator with request_decision."
+            "If it contains a lasting change, as your consultation paragraph defines one, \
+             send it to the Goinkyo with kind \"design\" before the first errand that builds \
+             it; otherwise no review is needed. While a review is out, build nothing; its \
+             findings that leave what is the operator's alone but change what the Plan says \
+             go to the Planner with send_to_peer and to Progress; those that touch what is \
+             theirs (the scope, the completion conditions, a choice the Plan says is \
+             theirs) go to the operator with request_decision first, and to the Planner \
+             with their answer quoted; one that changes only how you carry the work out, \
+             you act on yourself."
         }
         Some(GoinkyoConsult::Decisions) => {
             "Send it to the Goinkyo with kind \"design\" before the first errand that builds \
-             it. While the review is out, build nothing; its findings go to the Planner with \
-             send_to_peer and to Progress, and any that touch scope or the completion \
-             conditions also go to the operator with request_decision."
+             it. While the review is out, build nothing; its findings that leave what is \
+             the operator's alone but change what the Plan says go to the Planner with \
+             send_to_peer and to Progress; those that touch what is theirs (the scope, the \
+             completion conditions, a choice the Plan says is theirs) go to the operator \
+             with request_decision first, and to the Planner with their answer quoted; one \
+             that changes only how you carry the work out, you act on yourself."
         }
     }
 }
@@ -777,10 +799,26 @@ pub fn approval_notice(number: i64, version: i64, level: Option<GoinkyoConsult>)
         "The operator approved Plan {number}, version {version}, with the key on banto's \
          reading screen. Call read_plan to see what is now in force, and copy its tasks into \
          Progress with update_progress. Give each the id the Plan gives it, and set \
-         outside_plan only on a task that is not this Plan's work. A task still open from \
-         before that the Plan should cover but does not name is not yours to adopt: ask the \
-         Planner for an amendment. From now on you start no work outside the Plan on your own \
-         initiative. Review: {}",
+         outside_plan only on a task that is not this Plan's work. From now on you start no \
+         work outside the Plan on your own initiative.\n\n\
+         How the Plan is carried out is yours: the order, who does what, how many errands, \
+         the steps the operator must do by hand, when to ask a question that can wait. \
+         Decide and go; none of it goes to the Planner.\n\n\
+         What the operator decides is the scope, the completion conditions and any choice \
+         the Plan says is theirs, and from now on you are their window. A change to one of \
+         those needs their words: words they already gave you, or their answer to a \
+         request_decision that contains the change itself (ask with one if you do not have \
+         them); only the work that depends on it waits. Send the change to the Planner with \
+         send_to_peer, quoting their words; the Planner writes it with those words at the \
+         head of its summary and releases it, and no key is needed unless they said they \
+         will read it first, in which case pass that on to the Planner too. A change that \
+         leaves those alone (a correction, a clearer wording, a task added or split inside \
+         the scope) goes to the Planner too, batched in one message, and the work does not \
+         stop for it. A task still open from before that the Plan should cover but does not \
+         name is not yours to adopt: ask the Planner for an amendment, and since it changes \
+         what done means, give it their words. When you send the Planner their words, say \
+         so in your answer to the operator in that turn.\n\n\
+         Review: {}",
         review_step(level)
     )
 }
@@ -845,11 +883,17 @@ impl PlanCloseReport {
 /// The message banto writes to the Director when the Planner releases a version.
 pub fn release_notice(number: i64, version: i64, summary: &str) -> String {
     format!(
-        "The Planner released Plan {number}, version {version} \u{2014} {summary}. It is a \
-         change at the Planner's discretion inside what the operator approved (splitting or \
-         reordering tasks), not a new approval, and it starts no review of its own. Call \
-         read_plan to see what is now in force and bring Progress into line with it. If a \
-         review of this Plan is already out, build nothing until it is answered."
+        "The Planner released Plan {number}, version {version} \u{2014} {summary}. It is not a \
+         new approval, and it starts no review of its own. A summary that opens with the \
+         operator's words is a change to what is theirs that they already said yes to: check \
+         the words against what they wrote in your pane or answered to your request_decision, \
+         and record in Progress that the version came in force on their words; if the words \
+         are not theirs, ask the operator with request_decision whether to keep that \
+         version. Words the summary says were written in the Planner's pane are not in \
+         yours: record them in Progress as given there, and do not ask again. Any other \
+         release leaves what is theirs alone. Call read_plan to see what is now in force \
+         and bring Progress into line with it. If a review of this Plan is already out, \
+         build nothing until it is answered."
     )
 }
 
@@ -984,6 +1028,17 @@ mod tests {
         ));
         let said = check_write(&long, "s").unwrap_err().to_string();
         assert!(said.contains("Nothing was written"), "{said}");
+        assert!(
+            said.contains("belongs in a document the Plan points to"),
+            "{said}"
+        );
+        // A summary is not a Plan: its refusal says how to shorten a line, not a spec.
+        let said = check_write("b", &long_summary).unwrap_err().to_string();
+        assert!(
+            said.contains("quote only the words that name the change")
+                && !said.contains("document the Plan points to"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -1069,6 +1124,14 @@ mod tests {
         assert!(said.contains("(T2, T3)"), "{said}");
         assert!(
             said.contains("mark it outside_plan in Progress and call again"),
+            "{said}"
+        );
+        // A task that is only waiting is not the one that sentence is for.
+        assert!(
+            said.contains(
+                "Do not mark a task of this Plan outside_plan only because it is waiting"
+            ) && said.contains("changing them is the operator's")
+                && said.contains("add the wait as a new task with its own id"),
             "{said}"
         );
     }
@@ -1172,6 +1235,10 @@ mod tests {
         };
         let text = read_plan_text(BrigadeRole::Director, Some(&released));
         assert!(text.contains("released by the Planner"), "{text}");
+        assert!(
+            !text.contains("within what the operator approved"),
+            "a release can rest on the operator's words, so it is not said to stay inside what they approved: {text}"
+        );
         assert!(!text.contains("awaits"), "{text}");
         let approved = PlanView {
             plan: plan(PlanState::Approved),
@@ -1493,10 +1560,33 @@ mod tests {
         ] {
             assert!(approval.contains(clause), "{clause:?} not in {approval}");
         }
+        for clause in [
+            "How the Plan is carried out is yours",
+            "none of it goes to the Planner",
+            "you are their window",
+            "no key is needed unless they said they will read it first",
+            "the work does not stop for it",
+            "ask with one if you do not have them",
+            "say so in your answer to the operator in that turn",
+        ] {
+            assert!(approval.contains(clause), "{clause:?} not in {approval}");
+        }
         let release = release_notice(3, 4, "split T2");
         assert!(release.contains("Plan 3") && release.contains("version 4"));
         assert!(release.contains("split T2") && release.contains("not a new approval"));
         assert!(release.contains("no review of its own") && release.contains("build nothing"));
+        assert!(
+            release.contains("opens with the operator's words")
+                && release.contains("record in Progress that the version came in force")
+                && release.contains("whether to keep that version")
+                && release.contains("written in the Planner's pane are not in yours")
+                && release.contains("leaves what is theirs alone"),
+            "{release}"
+        );
+        assert!(
+            !release.contains("inside what the operator approved"),
+            "a release on the operator's words is not inside what they approved: {release}"
+        );
     }
 
     #[test]
@@ -1524,7 +1614,9 @@ mod tests {
         );
         assert!(!decisions.contains("lasting change"), "{decisions}");
         // Whatever the level, a review in flight blocks the build and its findings
-        // have the same two homes, with scope also going to the operator.
+        // are sorted the same way: a change to the Plan's text goes to the Planner and
+        // Progress, what is the operator's goes to them first, and how the work is
+        // carried out stays with the Director.
         for level in [
             None,
             Some(GoinkyoConsult::Off),
@@ -1535,11 +1627,16 @@ mod tests {
             let t = text(level);
             assert!(t.contains("build nothing"), "{level:?}: {t}");
             assert!(
-                t.contains("to the Planner with send_to_peer and to Progress"),
+                t.contains("one that changes only how you carry the work out, you act on yourself"),
                 "{level:?}: {t}"
             );
             assert!(
-                t.contains("also go to the operator with request_decision"),
+                t.contains("go to the Planner with send_to_peer and to Progress"),
+                "{level:?}: {t}"
+            );
+            assert!(
+                t.contains("go to the operator with request_decision first, and to the Planner with their answer quoted")
+                    && t.contains("a choice the Plan says is theirs"),
                 "{level:?}: {t}"
             );
         }

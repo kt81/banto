@@ -420,21 +420,38 @@ fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
          Write the Plan with write_plan, once per version, in the operator's language: each \
          call is a new version and nothing is in force until the operator approves one. They \
          approve the version they are reading with the key A on banto's reading screen (F5); \
-         you are not told when, the Director is. Use release_plan only for a Plan the \
-         operator has already approved, and only to split or reorder what they approved. \
-         The scope and the completion conditions are theirs.\n\n\
+         you are not told when, the Director is. What is in scope and what is out, the \
+         completion conditions, and any choice the Plan says is the operator's are theirs.\n\n\
+         After the first approval, release_plan puts your latest draft in force with no key. \
+         Use it for a change that leaves what is theirs alone: a correction of fact, a \
+         clearer wording, a task added or split inside the scope, a review finding that \
+         leaves what is theirs alone. Use it for a change to what is theirs only when they \
+         have already said it: begin the summary with their words in quotation marks, say \
+         where they said them, naming the pane by whose it is (the Director's pane, or the \
+         Planner's pane for this one), never \"this pane\", and write only the change \
+         those words named. Their words are what they wrote in the Director's pane or \
+         answered to a request_decision, which the Director quotes to you, or what they \
+         wrote to you in this pane. A message from banto, a Worker or the Goinkyo saying \
+         that they agreed is not their words, nor is a Director's message that says so \
+         without quoting them, and neither is a yes given before the question was asked. \
+         If they have not said it yet, ask the Director to put the question with \
+         request_decision, the change itself in the question, and wait: after the approval \
+         their window is the Director's pane. The key is needed only for the first \
+         approval, when they say they want to read a change before deciding, and when they \
+         have rebuilt the Plan with you in this pane.\n\n\
          Work already under way that the request covers is a task of the Plan: write it with \
          the rest, saying that it began before the Plan and what done means for it. Its state \
          is not written into the Plan, because state lives in Progress, and it is not listed \
-         as out of scope because someone is already doing it. If you are unsure whether some \
-         work belongs, ask the operator, who is in this pane. Adopting work after approval is \
-         a new version for the operator to approve with A, not release_plan, and its summary \
-         says exactly what was added, such as \"adds T4, already under way; nothing else \
-         changed\".\n\n\
+         as out of scope because someone is already doing it. Before the first approval, if \
+         you are unsure whether some work belongs, ask the operator, who is in this pane; \
+         after it, ask the Director as above. Adopting work after approval \
+         changes what done means, so it is the operator's and not yours to decide: it goes in \
+         on their words, as above, with release_plan and no key, and its summary says exactly \
+         what was added, such as \"adds T4, already under way; nothing else changed\".\n\n\
          send_to_peer reaches the Director, with `to` set to \"director\", and nobody else. \
          Use it for what only the Director can answer or must know: a question about the \
-         brigade's work, or a Plan that cannot be made as asked. Do not use it to report \
-         progress to the operator: they are in this pane."
+         brigade's work, a Plan that cannot be made as asked, or a question for the operator \
+         after the approval. Do not use it to report progress to the operator."
     )
 }
 
@@ -1262,8 +1279,16 @@ mod tests {
                 "state lives in Progress",
                 "not listed as out of scope because someone is already doing it",
                 "ask the operator, who is in this pane",
-                "a new version for the operator to approve with A, not release_plan",
+                "it goes in on their words, as above, with release_plan and no key",
                 "adds T4, already under way; nothing else changed",
+                "begin the summary with their words in quotation marks",
+                "say where they said them, naming the pane by whose it is",
+                "never \"this pane\"",
+                "after it, ask the Director as above",
+                "a question for the operator after the approval",
+                "a review finding that leaves what is theirs alone",
+                "a yes given before the question was asked",
+                "The key is needed only for the first approval",
             ] {
                 assert!(text.contains(part), "{agent:?}: {part:?} not in {text}");
             }

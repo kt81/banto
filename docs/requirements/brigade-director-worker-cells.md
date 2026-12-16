@@ -1746,9 +1746,14 @@ operator writes is not shaped by one product's display limit.
   cannot leave a Plan approved and the Director never woken. banto's own messages come from
   a sender of their own that no display name can take, under an inbox frame saying that this
   is banto's record and not another AI's words; nothing about one looks like the Planner's.
-- *Release.* `release_plan` puts the Planner's newest draft in force without the operator,
-  and is refused unless the Plan is approved and the newest version is a draft; its notice
-  to the Director is written in one transaction with it.
+- *Release.* `release_plan` puts the Planner's newest draft in force without the operator's
+  key, and is refused unless the Plan is approved and the newest version is a draft; its
+  notice to the Director is written in one transaction with it. What a release may carry is
+  said to the Planner and not enforced here: a change that leaves the operator's things
+  alone, or one the operator already said in words, which the release's summary opens with
+  ("Decision (2026-12-16): after approval, what the operator decides and what the Director
+  carries out"). The text of `read_plan` says a released version was released by the
+  Planner and that the operator's words, when it rests on any, open its summary.
 - *Closing with `completed`* is refused when the Plan was never approved, when Progress has
   no task, when every task is marked `outside_plan`, and when a task without the mark is
   `todo`, `doing` or `blocked`; marked tasks are never counted, whatever their state, and
@@ -1793,44 +1798,79 @@ operator writes is not shaped by one product's display limit.
 - *The approval message* is written when the operator approves, in the same step (**The
   Plan.**), and costs the briefing nothing. It tells the Director to call `read_plan`, copy
   the Plan's tasks into Progress under the Plan's ids, set `outside_plan` only on a task that
-  is not this Plan's work, ask the Planner for an amendment for a task still open from before
-  that the Plan should cover but does not name (it is not the Director's to adopt), and
-  start no work outside the Plan on its own initiative. It ends with a review step that depends on `goinkyo_consult`, which the UI process knows: at `off` and
-  `disputes`, and when empty, the Plan goes to the Goinkyo only if the operator asks, and
+  is not this Plan's work, start no work outside the Plan on its own initiative, and carry
+  the Plan out as its own (the order, who does what, how many errands, the steps the operator
+  must do by hand, when to ask a question that can wait: none of it goes to the Planner). It
+  then says
+  what the operator decides (scope, completion conditions, and a choice the Plan says is
+  theirs), that from now on the Director is the operator's window, that such a change needs
+  the operator's words (given already, or in answer to a `request_decision` that contains the
+  change itself) and only the work that depends on it waits, that a change which leaves those
+  alone goes to the Planner in one message, that a task still open from before which the Plan
+  should cover but does not name is not the Director's to adopt (an amendment, with the
+  operator's words), that the Planner writes the change with those words at the head of its
+  summary and releases it with no key unless the operator said they will read it first (the
+  Director passes that on), and that when the Director sends the Planner the operator's words
+  it says so in its answer to the operator in that turn. It ends with a review step that
+  depends on `goinkyo_consult`, which the UI process knows: at `off` and `disputes`, and when
+  empty, the Plan goes to the Goinkyo only if the operator asks, and
   if it does nothing is built before the answer; at `design` it goes, with kind `design`,
   before the first errand that builds it if it contains a lasting change, and otherwise no
   review is needed; at `decisions` it always goes, with kind `design`, before the first
-  errand. At every level, while a review is out nothing is built, its findings go to the
-  Planner with `send_to_peer` and to Progress, and those touching scope or completion
-  conditions also go to the operator with `request_decision`. The release message says that
-  the Planner released version V, with its summary; that this is a change at the Planner's
-  discretion inside what the operator approved (splitting or reordering tasks), not a new
-  approval; that it starts no review; to call `read_plan`; and that a review already out
-  still blocks the build.
+  errand. At every level, while a review is out nothing is built, its findings that leave
+  the operator's things alone but change what the Plan says go to the Planner with
+  `send_to_peer` and to Progress, those touching the operator's things (scope, completion
+  conditions, a choice the Plan says is theirs) go to the operator with `request_decision`
+  first and to the Planner with their answer, and one that changes only how the work is
+  carried out the Director acts on itself. The release
+  message says that the Planner released version V, with its summary; that this is not a new
+  approval; that it starts no review; that a summary opening with the operator's words is a
+  change to what is theirs which they already said yes to, to be checked against what they
+  wrote in the Director's pane or answered to `request_decision`, with a record in Progress
+  that the version came in force on them (or, if the words are not theirs, a `request_decision`
+  asking whether to keep it), that words the summary says were written in the Planner's pane
+  are recorded as given there and not asked for again, and that any other release leaves what
+  is theirs alone; to call `read_plan`; and that a review already out still blocks the build.
 - *The Planner.* The default `planner_prompt` is written in English whatever the operator
   speaks, and tells the Planner to answer in the operator's language. It asks for a Plan
   that holds the specification, the tasks as headings with ids T1, T2 and so on (each small
   enough for one Worker's errand, in the order they can be done, with what each depends
   on) and the completion conditions, and says the Planner changes nothing, that it asks the
   Director with `send_to_peer` only for what needs more than reading, batched, and that it
-  cannot reach the Workers. It carries a length target, about 5,000 characters: what the
-  operator needs to judge the Plan and what a Worker could not learn from the code, and to say
-  so before writing if it will not fit, because a brigade holds one open Plan and a second
-  opens only after this one closes (a Planner told only "it is two Plans" could call
-  `write_plan` twice, and the second half would become version 2 of the same Plan). It is
-  a target in the default text, not a limit: nothing refuses a longer Plan. The paragraph
-  banto adds, which survives a rewritten `planner_prompt`, holds: the request file's path
-  with forward slashes; the first-turn rule (**A Planner's launch.**); `write_plan` once per
+  cannot reach the Workers. The Plan starts with a section for the operator that fits one
+  screen (about 1,500 characters: what is true when the work is done, what is left out and
+  why, the work only the operator can do, what is not yet known and how it will be settled),
+  and the rest follows the work, without what a Worker could learn from the code. The
+  default text says that the Plan covers the whole request, that a cut needs the operator's
+  agreement first and is for one of three reasons (the operator said so; the brigade cannot
+  do the work, and the Plan says who will; the work depends on a result after a wait the
+  brigade cannot shorten), that size and the role or component touched are not reasons, that
+  work only the operator can do is a task marked in its heading, that an unknown is written
+  as what is unknown, which task settles it and what the Plan does for each result (the
+  Director takes a written branch without coming back, and an unknown that decides most of the
+  Plan is measured by the Director before the Planner writes), and that a task ending in a
+  wait the brigade cannot shorten says where the Plan's part ends. Nothing but the bounds of
+  **The Plan.** refuses a long Plan, and no length is set beyond the operator's section. The
+  paragraph banto adds, which survives a rewritten `planner_prompt`, holds: the request
+  file's path with forward slashes; the first-turn rule (**A Planner's launch.**); `write_plan` once per
   version, with nothing in force until the operator approves one with `A` on the reading
-  screen (the Planner is not told when, the Director is); `release_plan` only for a Plan
-  already approved and only to split or reorder; that the scope and the completion conditions
-  are the operator's; that work already under way that the request covers is a task of the
-  Plan (written with the rest, saying that it began before the Plan and what done means for
-  it; its state is Progress's and not written into the Plan; never listed as out of scope
-  because someone is already doing it); that the Planner asks the operator, who is in its
-  pane, when unsure whether work belongs; that adopting work after approval is a new version
-  for the operator's `A`, never `release_plan`, whose summary says exactly what was added;
-  and that `send_to_peer` reaches the Director only and is for what only the Director can
-  answer or must know, never a report of progress to the operator. A Claude Planner's first
-  turn says its banto tools are not connected and to read the file with `Read`; a Codex
+  screen (the Planner is not told when, the Director is); that the scope, the completion
+  conditions and any choice the Plan says is theirs are the operator's; `release_plan`, after
+  the first approval and with no key, for a change that leaves those alone and for one the
+  operator already said in words (a summary that opens with them and says where they said
+  them, naming the pane by whose it is, and only the change they named), what counts as
+  their words (what they wrote in the Director's pane, in answer to a `request_decision` or
+  in the Planner's pane; never another member's report that they agreed, and never a yes
+  before the question), asking the Director to put the question with `request_decision`
+  when they have not said it, and the three cases that need the key; that work already
+  under way that the request covers is a task of the Plan (written with the rest, saying
+  that it began before the Plan and what done means for it; its state is Progress's and not
+  written into the Plan; never listed as out of scope because someone is already doing
+  it); that before the first approval the Planner asks the operator, who is in its pane,
+  when unsure whether work belongs, and after it asks the Director; that adopting work
+  after approval changes what done means and so is released on the operator's words like
+  any such change, its summary saying exactly what was added; and that `send_to_peer`
+  reaches the Director only and is for what only the Director can answer or must know
+  (including a question for the operator after approval), never a report of progress to
+  the operator. A Claude Planner's first turn says its banto tools are not connected and to read the file with `Read`; a Codex
   Planner's says they may not be connected yet.

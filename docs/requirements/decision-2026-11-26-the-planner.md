@@ -68,13 +68,13 @@ files each item points at.
    long for one result comes in parts of the same budget as a `check_messages` page, and
    there is no version argument and no cap on a Plan's size beyond the bounds of item
    7, because what the operator writes is not shaped by one product's display limit.
-   `write_plan` never replaces what is in force. `release_plan` serves a Plan the
-   operator already approved, to split or reorder its tasks; scope and completion
-   conditions go back to the operator's key. `close_planner` closes the Plan and removes
-   the row in one step; `completed` is refused when the Plan was never approved or its
-   tasks are not done, and prefix-`x` on the Planner's tile closes it the same way for
-   the operator. A Codex Director, Planner and Workers have the tools in their
-   briefing's tool lists. Behaviour: the `open_planner`, `read_plan`, `write_plan`,
+   `write_plan` never replaces what is in force. `release_plan` serves a Plan the operator
+   already approved, without the key, for what "Decision (2026-12-16): after approval, what
+   the operator decides and what the Director carries out" lets it carry. `close_planner`
+   closes the Plan and removes the row in one step; `completed` is refused when the Plan was
+   never approved or its tasks are not done, and prefix-`x` on the Planner's tile closes it
+   the same way for the operator. A Codex Director, Planner and Workers have the tools in
+   their briefing's tool lists. Behaviour: the `open_planner`, `read_plan`, `write_plan`,
    `release_plan` and `close_planner` entries of "MCP mediation server"; **The
    Planner.** and **The Plan.** in "Brigade"; **Codex has no equivalent flag.**
 9. **Approval.** `A` on the reading screen approves exactly the version displayed. The
@@ -83,7 +83,8 @@ files each item points at.
    `release_plan`'s notice is written the same way. banto's own messages come from a
    sender of their own, in a frame saying this is banto's record, so that nothing about
    one looks like it came from the Planner. The approval message tells the Director what
-   to do next, including a review step that depends on `goinkyo_consult`; the text is
+   to do next, including who decides what after approval and a review step that depends on
+   `goinkyo_consult`; the text is
    delivered when it matters and costs the briefing nothing. Behaviour: **The Plan.**,
    *Approval* and *Release*; **What a Planner and its Director are told.**, *The
    approval message*; **The Plan section.** in "The emporium: hosted panes".
@@ -111,13 +112,13 @@ files each item points at.
     holds the longest briefing under 9,900. For the same reason how to use the Plan
     tools and what to send the Planner is in the tool descriptions and the approval
     message, and "build only from what `read_plan` shows in force" is in that tool's
-    description. The default prompt's length target is a target and not a limit, and
-    nothing refuses a longer Plan (item 8). *Why a target:* a brigade holds one open
-    Plan, and a Planner told only "it is two Plans" could call `write_plan` twice, so
-    that the second half would become version 2 of the same Plan; the Planner says so
-    before writing instead. In the consultation paragraph a Plan is the exception to "a
-    shape the operator has approved is settled at this level", because the Planner wrote
-    it and nobody reviewed it; the approval message says per level whether it goes to
+    description. The default prompt sets no length for the Plan beyond a one-screen
+    section for the operator at its head, and nothing refuses a longer Plan under the
+    bounds of item 7 ("Decision (2026-12-16): after approval, what the operator
+    decides and what the Director carries out", item 5, says why there is no length).
+    In the consultation paragraph a Plan is the exception to "a shape the operator has
+    approved is settled at this level", because the Planner wrote it and nobody
+    reviewed it; the approval message says per level whether it goes to
     the Goinkyo. Behaviour: **What a Planner and its Director are told.**
 
 *Set aside.* A tool that reads the Planner's transcript, because the Plan is the source

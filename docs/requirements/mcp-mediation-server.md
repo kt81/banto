@@ -654,10 +654,11 @@ is Claude Code's, and Codex reads the same `tools/list`:
   the operator's):" and it. A failed write refuses and leaves no row. The result tells the
   Director to tell the operator in one line that a Planner is drafting a Plan with them, not
   to instruct the Planner while it plans, and that banto sends a message when the operator
-  approves a version. The description adds that the request goes to the Planner whole and
-  not in parts to Workers first, that work already under way which the request covers is
-  named in `known` (its Progress id, what it is, what is left), that other work in flight is
-  finished first or kept in Progress in words, and that `send_to_peer(to: "planner")` is for
+  approves a version. The description adds that the request goes to the Planner whole: not
+  in parts to Workers first, and not cut into parts by the Director either (its view of how
+  to divide it goes in `known`, as a view), that work already under way which the request
+  covers is named in `known` (its Progress id, what it is, what is left), that other work
+  in flight is finished first or kept in Progress in words, and that `send_to_peer(to: "planner")` is for
   an answer to a check the Planner asked for, an amendment or a review finding, several
   together, never status, because each message wakes it over its whole context.
 - `read_plan(part?)` — every member: the brigade's open Plan, or "This brigade has no open
@@ -686,16 +687,24 @@ is Claude Code's, and Codex reads the same `tools/list`:
   is a draft that the operator approves with a key on the reading screen, and that the
   Planner may end its turn with no more text for the operator.
 - `release_plan()` — Planner-only: puts the Planner's newest draft in force without the
-  operator and tells the Director in the same transaction, for a Plan the operator has
-  already approved and only to split or reorder its tasks; scope and completion conditions
-  go back to the operator's `A`, and adopting work into the Plan is a new version for it too
-  (the description says so). Refused when no version was ever approved and when the newest
-  version is not a draft.
+  operator's key and tells the Director in the same transaction, for a Plan the operator has
+  already approved a version of. The description says what it is for: a change that leaves
+  the operator's things alone, and a change to one of them only when the operator already
+  said it, with their words at the head of the summary, said where (the pane named by whose
+  it is), and only the change they named; otherwise the draft stays a draft and the Planner
+  asks the Director to put the question with `request_decision`. Adopting work already under
+  way takes their words like any change to the scope, and the key is needed only for a first
+  approval, when the operator said they will read a change first, and when they rebuilt the
+  Plan with the Planner. See "Decision (2026-12-16): after approval, what the operator
+  decides and what the Director carries out". Refused when no version was ever approved and
+  when the newest version is not a draft.
 - `close_planner(result)` — Director-only: closes the Plan with `completed` or `abandoned`,
   removes the Planner's row, archives its session and writes the export, the first three
   in one transaction and the export after it, whose failure is said in the answer and never
   undoes the close. `completed` is refused, with "Nothing was changed.", on the conditions of
-  "The Plan." in "Brigade"; the description says them to the Director. The answer reads
+  "The Plan." in "Brigade"; the description says them to the Director, and the refusal for an
+  open task adds that a task of the Plan which is only waiting is not marked `outside_plan` to
+  close. The answer reads
   "Plan N closed as X. The Planner is gone and its session archived." and then where the
   export went or why it could not be written. Of these five tools `read_plan` is open to
   every member; the other four check the caller's role from the store at call time and

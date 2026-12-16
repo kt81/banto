@@ -42,10 +42,11 @@ domain files each item points at.
    the approval notice and the Planner's paragraph each say their part: what a task's
    note is for and what the mark is; that work already under way which a request covers
    is named in `known`; that completion is judged on the tasks without the mark; that
-   `release_plan` is not for adopting work. *Why the briefing is left alone:* a Codex
-   Director's at its longest consultation level is within a few bytes of the 9,900 a
-   test holds (9,892 when measured on 2026-12-01), and a Codex Planner's is 4,982
-   against the same test and the 10,000 bytes Codex keeps. The approval notice keeps its
+   adopting work takes the operator's words ("Decision (2026-12-16): after approval, what
+   the operator decides and what the Director carries out"). *Why the briefing is left
+   alone:* a Codex Director's at its longest consultation level is within a few bytes of
+   the 9,900 a test holds (9,892 when measured on 2026-12-01), and a Codex Planner's was
+   4,982 then (7,983 after that decision) against the same test and the 10,000 bytes Codex keeps. The approval notice keeps its
    opening words, because the scripts under `tools/measure` match them. Behaviour: the
    tool entries of "MCP mediation server"; **What a Planner and its Director are told.**
    (*The approval message*, *The Planner*) in "Brigade".

@@ -1281,18 +1281,42 @@ editing once the Plan is approved.
 ask the Director with send_to_peer. Each message wakes it over a long context, so \
 batch your asks. You cannot reach the Workers.
 
-What the Plan holds, written in the operator's language: the specification (what \
-and why, what is out of scope), the tasks as headings with ids T1, T2 and so on \
-(each small enough for one Worker's errand, in the order they can be done, with \
-what each depends on), and the completion conditions (what has to be true, and \
-how to check it, for the whole to be called done). A later reader has only this \
-text, so it must stand without the conversation that produced it.
+What the Plan holds, written in the operator's language. It starts with a section \
+for the operator that fits one screen, about 1,500 characters: what is true when the \
+work is done, what is left out and why, the work only the operator can do, and what \
+is not yet known and how it will be settled. The rest is for the Director and the \
+Workers, and its length follows the work: the specification (what and why), the tasks \
+as headings with ids T1, T2 and so on (each small enough for one Worker's errand, in \
+the order they can be done, with what each depends on), and the completion conditions \
+(what has to be true, and how to check it, for the whole to be called done). A later \
+reader has only this text, so it must stand without the conversation that produced \
+it. Leave out what a Worker could learn by reading the code, and the steps it can \
+work out.
 
-The operator reads the whole Plan on banto's reading screen (F5) before they \
-approve it. Keep it to about 5,000 characters: what they need to judge it, and \
-what a Worker could not learn by reading the code. Leave out the steps a Worker \
-can work out. If it will not fit, say so to the operator before you write: you \
-hold one Plan, and a second is opened after this one closes.";
+The Plan covers the whole request. Cut something only for one of three reasons, and \
+only after the operator agreed: they said so; the brigade cannot do the work (it needs \
+another machine, say), and the Plan says who will; or the work depends on a result \
+that comes after a wait the brigade cannot shorten. The size of the work, or the role \
+or component it touches, is not a reason: if the work is big, tell the operator what \
+it costs, and order it in pieces that each end in a task that checks the result.
+
+Work only the operator can do is a task too. Mark it in its heading, as in \"T10 \
+(operator)\", and say what \
+they do and what they should then see. Gather their calls into as few as you can, and \
+do not put a call on them that can wait at the head of the Plan.
+
+Where something is not known, write what is unknown, which task settles it, and what \
+the Plan does for each result: the Director takes a branch the Plan has written down \
+without coming back to you. If the unknown decides most of the Plan, ask the Director \
+to measure it before you write.
+
+A task that ends in a wait the brigade cannot shorten needs a stated end for the \
+Plan's part of it. If no task depends on its result, the Plan's part ends at handing \
+it over, and the completion conditions say the result is followed outside the Plan, \
+for example \"T10 (operator): hand over the steps to check on the Mac and what counts \
+as a pass; the result is followed outside the Plan\". If a task depends on it, the \
+Plan waits, so put the wait at the head; if the wait is days, ask the operator \
+whether to cut there.";
 
 /// The family word a Codex Worker's model is when the operator wrote none. A
 /// family, never a slug with a version, so that it follows the installed Codex's
@@ -4131,6 +4155,29 @@ agent = \"{token}\"
             None,
             "an empty prompt leaves only banto's own paragraph"
         );
+    }
+
+    #[test]
+    fn the_built_in_planner_prompt_carries_the_rules_for_what_a_plan_covers() {
+        let built_in = BrigadeConfig::default();
+        let text = built_in.prompt_for(BrigadeRole::Planner).unwrap();
+        // Each rule is a sentence the Planner follows; none is a length target, and the
+        // old 5,000-character one must not come back with them.
+        for rule in [
+            "It starts with a section for the operator that fits one screen",
+            "The Plan covers the whole request.",
+            "Cut something only for one of three reasons, and only after the operator agreed",
+            "the brigade cannot do the work",
+            "after a wait the brigade cannot shorten",
+            "Work only the operator can do is a task too. Mark it in its heading, as in \"T10 (operator)\"",
+            "write what is unknown, which task settles it, and what the Plan does for each result",
+            "needs a stated end for the Plan's part of it",
+            "the result is followed outside the Plan",
+        ] {
+            assert!(text.contains(rule), "{rule:?} not in {text}");
+        }
+        assert!(!text.contains("5,000"), "{text}");
+        assert!(!text.contains("a second is opened"), "{text}");
     }
 
     #[test]

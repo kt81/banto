@@ -588,10 +588,11 @@ impl Store {
     }
 
     /// The Planner's `release_plan`: its newest draft goes into force, without the
-    /// operator, for an already approved Plan. What a release may change (splitting
-    /// or reordering tasks) is a rule of the briefing and of the Planner's prompt,
-    /// not of this table; what this enforces is that there is an approval to work
-    /// within and a draft to release. The Director is told, in the same transaction,
+    /// operator's key, for an already approved Plan. What a release may change (what
+    /// leaves the operator's things alone, or what they already said in words) is a
+    /// rule of the Planner's paragraph and of `release_plan`'s description, not of
+    /// this table; what this enforces is that there is an approval to work within and
+    /// a draft to release. The Director is told, in the same transaction,
     /// by banto's own message.
     pub fn release_plan(
         &mut self,

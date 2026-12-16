@@ -672,12 +672,13 @@ fn tools_list_result() -> Value {
                                 `request` verbatim and what you already know in `known`; the \
                                 Planner reads them from a file on its first turn. The request \
                                 goes to the Planner whole: do not hand parts of it to Workers \
-                                first. Work already under way that the request covers is named \
-                                in `known` (its Progress id, what it is, what is left), so that \
-                                the Planner writes it in as a task. Other work in flight from \
-                                before is finished first, or kept in Progress described in \
-                                words. Fails while \
-                                the brigade has a Planner or an open Plan, or when the product \
+                                first, and do not cut it into parts yourself either: your view \
+                                of how to divide it goes in `known`, as a view. Work already \
+                                under way that the request covers is named in `known` (its \
+                                Progress id, what it is, what is left), so that the Planner \
+                                writes it in as a task. Other work in flight from before is \
+                                finished first, or kept in Progress described in words. Fails \
+                                while the brigade has a Planner or an open Plan, or when the product \
                                 it would run on is not available (the operator's `[brigade] \
                                 planner_agent` decides which). send_to_peer(to: \"planner\") \
                                 reaches it. Do not \
@@ -754,7 +755,12 @@ fn tools_list_result() -> Value {
                         },
                         "summary": {
                             "type": "string",
-                            "description": "One line: what this version is or what changed."
+                            "description": "One line: what this version is or what changed. \
+                                            A release on the operator's words begins \
+                                            with them in quotation marks and says where \
+                                            they said them, naming the pane by whose it \
+                                            is (the Director's pane or the Planner's \
+                                            pane)."
                         }
                     },
                     "required": ["body", "summary"],
@@ -763,14 +769,26 @@ fn tools_list_result() -> Value {
             },
             {
                 "name": "release_plan",
-                "description": "Planner only. Put your latest draft in force without waiting \
-                                for the operator, and tell the Director. Only for a Plan the \
-                                operator has already approved, and only for splitting or \
-                                reordering what they approved: a change to the scope or to the \
-                                completion conditions is the operator's, and stays a draft \
-                                until they approve it. Not for adopting work into the Plan: \
-                                adding a task, even one already under way, is a new version \
-                                for the operator to approve.",
+                "description": "Planner only. Put your latest draft in force without the \
+                                operator's key, and tell the Director. Only for a Plan the \
+                                operator has already approved a version of. For a change that \
+                                leaves what is theirs alone (the scope, the completion \
+                                conditions, any choice the Plan says is theirs): a correction \
+                                of fact, a clearer wording, a task added or split inside the \
+                                scope. For a change to one of those, only when they have \
+                                already said it, in the Director's pane or in answer to a \
+                                request_decision (the Director quotes them to you), or to you \
+                                in your pane: begin the summary with their words in \
+                                quotation marks, say where they said them, naming the pane \
+                                by whose it is (the Director's pane or the Planner's pane), \
+                                and write only the change those words named. \
+                                Otherwise the draft stays a draft: ask the Director to put the \
+                                question with request_decision, the change itself in it. \
+                                Adopting work already under way changes what done means, so it \
+                                takes their words like any change to the scope. The key is \
+                                needed only for a first approval, when they said they will read \
+                                a change first, and when they rebuilt the Plan with you in \
+                                your pane.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             },
             {
@@ -4006,8 +4024,9 @@ fn tool_write_plan(ctx: &mut ServerContext, msg: &Value) -> Value {
     }
 }
 
-/// `release_plan`: the Planner puts its latest draft in force for a Plan the
-/// operator has approved, and the same transaction tells the Director.
+/// `release_plan`: the Planner puts its latest draft in force, without the
+/// operator's key, for a Plan the operator has approved, and the same transaction
+/// tells the Director.
 fn tool_release_plan(ctx: &mut ServerContext) -> Value {
     let (brigade, token, role) = match live_membership(ctx) {
         Ok(Some(membership)) => membership,
@@ -12044,6 +12063,11 @@ enabled = true
             "{open}"
         );
         assert!(open.contains("named in `known`"), "{open}");
+        assert!(
+            open.contains("do not cut it into parts yourself either")
+                && open.contains("your view of how to divide it goes in `known`"),
+            "{open}"
+        );
         let close = find("close_planner")["description"]
             .as_str()
             .unwrap()
@@ -12054,7 +12078,13 @@ enabled = true
             .unwrap()
             .to_string();
         assert!(
-            release.contains("Not for adopting work into the Plan"),
+            release.contains("Adopting work already under way changes what done means"),
+            "{release}"
+        );
+        assert!(
+            release.contains("begin the summary with their words in quotation marks")
+                && release.contains("say where they said them, naming the pane by whose it is")
+                && release.contains("the change itself in it"),
             "{release}"
         );
     }
