@@ -31,13 +31,20 @@ mod tests {
             trusted_workspace(&home, "/foo/bar", TrustRule::Exact),
             Some(false)
         );
+        std::fs::write(
+            temp.path().join("settings.json"),
+            r#"{"trustedWorkspaces":["C:/foo"]}"#,
+        )
+        .unwrap();
         assert_eq!(
-            trusted_workspace(&home, "/foo/bar", TrustRule::Windows),
+            trusted_workspace(&home, "C:/foo/bar", TrustRule::Windows),
             Some(true)
         );
         assert_eq!(
-            trusted_workspace(&home, "/foobar", TrustRule::Windows),
+            trusted_workspace(&home, "C:/foobar", TrustRule::Windows),
             Some(false)
         );
+        // Read and shaped as a trust list, but no folder to compare: unknown.
+        assert_eq!(trusted_workspace(&home, ".", TrustRule::Windows), None);
     }
 }

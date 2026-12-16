@@ -152,8 +152,11 @@ drops a trailing `/` was not measured). Only "read, and not listed" refuses, wit
 written. "Read" means valid JSON with the
 key, an array, every element a string; any other outcome (no file, a different shape) is
 unknown and the Worker is started, and the first-turn watch is what reports a Worker whose
-first turn never starts (for one that sits at the trust screen, say). A resume is not
-checked.
+first turn never starts (for one that sits at the trust screen, say). A folder banto does
+not know is unknown too, and the Worker is started: a Director's row without a `cwd` reaches
+the check as `.`, and a path that is not absolute (judged by `is_absolute` on the string, by
+each rule's own spelling, never by the host's `Path::is_absolute`) names no place to compare.
+A resume is not checked.
 
 **Setting agy up for a Director (`banto agy install`).** agy reads MCP servers and hooks
 from its own home and from nowhere banto can hand it per launch, so a Director needs them

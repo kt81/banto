@@ -18,12 +18,43 @@ pub enum TrustRule {
     Exact,
 }
 
-/// `None` means the settings could not establish a trust list.
+/// Whether `cwd` names one place no matter where banto stands, by the spelling of
+/// `rule`. Decided on the string and not with `Path::is_absolute`, which answers
+/// for the host: this runs in tests on every operating system, and a Windows
+/// reading of `C:\a` on a Unix host would be `false`.
+///
+/// `Windows` takes a drive letter and `:` followed by a separator (`C:\`, `C:/`), a
+/// `\\?\` prefix, and a UNC name (`\\server\share`), either separator. `C:a` is
+/// relative to that drive's current folder and `/a` to the current drive, so neither
+/// counts. `Exact` takes a leading `/`.
+pub fn is_absolute(cwd: &str, rule: TrustRule) -> bool {
+    match rule {
+        TrustRule::Exact => cwd.starts_with('/'),
+        TrustRule::Windows => {
+            let bytes = cwd.as_bytes();
+            let separator = |b: &u8| matches!(b, b'\\' | b'/');
+            let drive = bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && separator(&bytes[2]);
+            // Both `\\?\` and `\\server\share` open with two separators.
+            let double = bytes.len() >= 3 && separator(&bytes[0]) && separator(&bytes[1]);
+            drive || double
+        }
+    }
+}
+
+/// `None` means the settings could not establish a trust list, or that `cwd` is
+/// not an absolute path: a folder that is not known cannot be compared, and the
+/// caller starts the Worker as it does for any other unknown.
 pub fn trusted_workspace(settings: &str, cwd: &str, rule: TrustRule) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_str(settings).ok()?;
     let entries = value.get("trustedWorkspaces")?.as_array()?;
     let entries: Option<Vec<&str>> = entries.iter().map(|entry| entry.as_str()).collect();
     let entries = entries?;
+    if !is_absolute(cwd, rule) {
+        return None;
+    }
     let windows = rule == TrustRule::Windows;
     let normalize = |path: &str| {
         let path = if windows {
@@ -61,7 +92,7 @@ pub fn trusted_workspace(settings: &str, cwd: &str, rule: TrustRule) -> Option<b
 
 #[cfg(test)]
 mod tests {
-    use super::{TrustRule, trusted_workspace};
+    use super::{TrustRule, is_absolute, trusted_workspace};
 
     #[test]
     fn malformed_or_incomplete_settings_are_unknown() {
@@ -94,7 +125,8 @@ mod tests {
         assert_eq!(said("/Foo"), Some(false));
         assert_eq!(said("/FOO"), Some(false));
         assert_eq!(said("/"), Some(false));
-        assert_eq!(said(""), Some(false));
+        // No folder at all is not a folder to compare.
+        assert_eq!(said(""), None);
         let settings = r#"{"trustedWorkspaces":["/Foo"]}"#;
         assert_eq!(
             trusted_workspace(settings, "/foo", TrustRule::Exact),
@@ -117,22 +149,30 @@ mod tests {
             trusted_workspace(settings, "/a", TrustRule::Exact),
             Some(false)
         );
-        // An empty entry is no folder, and no relative one is matched by it.
+        // An empty entry is no folder, and no relative cwd is matched by it.
         assert_eq!(
             trusted_workspace(r#"{"trustedWorkspaces":[""]}"#, "", TrustRule::Exact),
+            None
+        );
+        assert_eq!(
+            trusted_workspace(r#"{"trustedWorkspaces":[""]}"#, "/a", TrustRule::Exact),
             Some(false)
         );
     }
 
     #[test]
     fn windows_covers_whole_path_components_under_a_listed_folder() {
-        let settings = r#"{"trustedWorkspaces":["/foo/"]}"#;
+        let settings = r#"{"trustedWorkspaces":["C:/foo/"]}"#;
         let said = |cwd| trusted_workspace(settings, cwd, TrustRule::Windows);
-        assert_eq!(said("/foo"), Some(true));
-        assert_eq!(said("/foo/bar"), Some(true));
-        assert_eq!(said("/foobar"), Some(false));
+        assert_eq!(said("C:/foo"), Some(true));
+        assert_eq!(said("C:/foo/bar"), Some(true));
+        assert_eq!(said("C:/foobar"), Some(false));
         assert_eq!(
-            trusted_workspace(r#"{"trustedWorkspaces":["/"]}"#, "/a", TrustRule::Windows),
+            trusted_workspace(
+                r#"{"trustedWorkspaces":["C:/"]}"#,
+                "C:/a",
+                TrustRule::Windows
+            ),
             Some(true)
         );
     }
@@ -156,5 +196,75 @@ mod tests {
             ),
             Some(true)
         );
+    }
+
+    #[test]
+    fn windows_answers_every_absolute_form_as_before() {
+        let settings = r#"{"trustedWorkspaces":["C:\\Foo\\","\\\\server\\share"]}"#;
+        let said = |cwd| trusted_workspace(settings, cwd, TrustRule::Windows);
+        assert_eq!(said(r"C:\foo"), Some(true));
+        assert_eq!(said("C:/foo/bar"), Some(true));
+        assert_eq!(said(r"\\?\C:\foo"), Some(true));
+        assert_eq!(said(r"\\server\share"), Some(true));
+        assert_eq!(said(r"\\server\share\sub"), Some(true));
+        assert_eq!(said(r"D:\foo"), Some(false));
+        assert_eq!(said(r"\\?\D:\foo"), Some(false));
+        assert_eq!(said(r"\\server\other"), Some(false));
+    }
+
+    #[test]
+    fn a_cwd_that_is_not_absolute_is_unknown_under_both_rules() {
+        // A list that would cover it if "." were a place: neither rule may
+        // answer for a folder it cannot name.
+        let settings = r#"{"trustedWorkspaces":[".","","/","C:\\","/a"]}"#;
+        for rule in [TrustRule::Exact, TrustRule::Windows] {
+            for cwd in [".", "..", "", "a", "a/b", "./a", r".\a", "~"] {
+                assert_eq!(trusted_workspace(settings, cwd, rule), None, "{cwd:?}");
+            }
+        }
+        // Each rule's own relative forms: a path rooted at the current drive,
+        // and a path relative to a drive's current folder.
+        for cwd in ["/a", "C:a", "C:", r"\a"] {
+            assert_eq!(
+                trusted_workspace(settings, cwd, TrustRule::Windows),
+                None,
+                "{cwd:?}"
+            );
+        }
+        // A Windows absolute path is no place on the other rule.
+        for cwd in [r"C:\a", "C:/a", r"\\server\share"] {
+            assert_eq!(
+                trusted_workspace(settings, cwd, TrustRule::Exact),
+                None,
+                "{cwd:?}"
+            );
+        }
+        // The settings still decide first: unreadable stays unknown, as before.
+        assert_eq!(trusted_workspace("", ".", TrustRule::Exact), None);
+    }
+
+    #[test]
+    fn absoluteness_is_read_from_the_string_by_each_rule() {
+        let yes = |cwd, rule| is_absolute(cwd, rule);
+        assert!(yes("/", TrustRule::Exact));
+        assert!(yes("/a/b", TrustRule::Exact));
+        assert!(!yes("a", TrustRule::Exact));
+        assert!(!yes("", TrustRule::Exact));
+        for cwd in [
+            r"C:\",
+            "c:/",
+            r"C:\a",
+            "Z:/a/b",
+            r"\\?\C:\a",
+            r"\\server\share",
+            "//server/share",
+        ] {
+            assert!(yes(cwd, TrustRule::Windows), "{cwd:?}");
+        }
+        for cwd in [
+            "", ".", "a", "/a", r"\a", "C:", "C:a", r"C:.\a", "1:/a", r"\\", "//",
+        ] {
+            assert!(!yes(cwd, TrustRule::Windows), "{cwd:?}");
+        }
     }
 }
