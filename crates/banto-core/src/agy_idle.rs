@@ -84,14 +84,21 @@ fn decide_inner(snapshot: &IdleSnapshot) -> Result<Decision, &'static str> {
     for line in transcript.lines() {
         let v: Value = serde_json::from_str(line).map_err(|_| "invalid transcript")?;
         match v.get("type").and_then(Value::as_str) {
-            Some("USER_INPUT" | "SYSTEM_MESSAGE") => {}
+            // A value is known here only when the conversation was measured to go
+            // on after a step that carried it, with nothing waited for to
+            // report that step finished (macOS, agy 1.5.32): `ERROR_MESSAGE` is
+            // agy retrying an empty model output; `CANCELED` is an Esc during a
+            // tool; `ERROR` is an MCP tool answering with an error. Any other
+            // type or status stays unknown, and an unknown row closes the whole
+            // transcript for good, since every line is read.
+            Some("USER_INPUT" | "SYSTEM_MESSAGE" | "ERROR_MESSAGE") => {}
             Some("PLANNER_RESPONSE") => {
                 if v.get("tool_calls").is_some_and(|calls| !calls.is_array()) {
                     return Err("invalid tool calls");
                 }
             }
             Some("GENERIC") => match v.get("status").and_then(Value::as_str) {
-                Some("DONE") => {}
+                Some("DONE" | "CANCELED" | "ERROR") => {}
                 Some("RUNNING") => running.push(
                     v.get("step_index")
                         .and_then(Value::as_u64)
@@ -223,5 +230,57 @@ mod tests {
         let mut s = snapshot(FINAL);
         s.subagents = Ok(vec![r#"{"conversationId":"x"}"#.into()]);
         stopped(&s);
+    }
+    #[test]
+    fn rows_measured_on_macos_do_not_close_the_transcript() {
+        let tool_error = r#"{"type":"GENERIC","status":"ERROR","error":"e","content":"c"}"#;
+        let canceled = r#"{"type":"GENERIC","status":"CANCELED","content":"c"}"#;
+        let retry = r#"{"type":"ERROR_MESSAGE","status":"DONE","content":"Error: e"}"#;
+        let lines = [tool_error, canceled, retry, FINAL].join("\n");
+        assert_eq!(decide(&snapshot(&lines)), Decision::Idle);
+        // In any order, and with the ordinary rows between them.
+        let lines = [
+            retry,
+            r#"{"type":"USER_INPUT"}"#,
+            canceled,
+            r#"{"type":"GENERIC","status":"DONE"}"#,
+            tool_error,
+            FINAL,
+        ]
+        .join("\n");
+        assert_eq!(decide(&snapshot(&lines)), Decision::Idle);
+    }
+
+    #[test]
+    fn an_error_message_as_the_last_line_is_not_a_final_response() {
+        let retry = r#"{"type":"ERROR_MESSAGE","status":"DONE"}"#;
+        assert_eq!(
+            decide(&snapshot(&[FINAL, retry].join("\n"))),
+            Decision::NotIdle("not a final response")
+        );
+        // Whatever its status says: the row is neutral, not read for a status.
+        let odd = r#"{"type":"ERROR_MESSAGE","status":"OTHER"}"#;
+        assert_eq!(decide(&snapshot(&[odd, FINAL].join("\n"))), Decision::Idle);
+    }
+
+    #[test]
+    fn a_running_step_is_judged_as_before_after_the_new_statuses() {
+        let canceled = r#"{"type":"GENERIC","status":"CANCELED"}"#;
+        let tool_error = r#"{"type":"GENERIC","status":"ERROR"}"#;
+        let running = r#"{"type":"GENERIC","status":"RUNNING","step_index":3}"#;
+        for before in [canceled, tool_error] {
+            let lines = [before, running, FINAL].join("\n");
+            assert_eq!(
+                decide(&snapshot(&lines)),
+                Decision::NotIdle("unfinished task")
+            );
+            let mut s = snapshot(&lines);
+            s.messages.messages = Ok(vec![("a".into(), r#"{"sender":"conv/task-3"}"#.into())]);
+            s.messages.read = Ok(Some(r#"{"a":true}"#.into()));
+            assert_eq!(decide(&s), Decision::Idle);
+        }
+        stopped(&snapshot(
+            "{\"type\":\"GENERIC\",\"status\":\"CANCELED\"}\n{\"type\":\"GENERIC\",\"status\":\"OTHER\"}\n{\"type\":\"PLANNER_RESPONSE\"}",
+        ));
     }
 }

@@ -102,7 +102,15 @@ of `docs/DISCIPLINE.md` lists the reads). All three hold:
 
 An absent directory reads as no messages. A file that cannot be read, a line that is not
 JSON, a record type or a status this code does not know: not idle (the tests of the pure
-judgement pin each of these). So a change in agy's private files costs a Worker its
+judgement pin each of these). Three values are known that are not among the ordinary ones,
+each measured on macOS with agy 1.5.32 and not measured on Windows: a `GENERIC` step with
+`status: "CANCELED"` (an Esc while a tool ran) or `"ERROR"` (an MCP tool answered with an
+error) counts as finished, like `DONE`, and a record of type `ERROR_MESSAGE` (agy retrying
+an empty model output) is read as neither input nor response, like `USER_INPUT` and
+`SYSTEM_MESSAGE`; as the last line it is not a final response. They are known because the
+conversation went on after each, with no message waited for to say the step had ended; one
+unknown row anywhere in the transcript is not idle for the rest of the conversation, since
+every line is read. So a change in agy's private files costs a Worker its
 `PostInvocation` hold and lands it in the `Stop` path below, which holds, nudges and
 notifies within agy's limit of 10; it does not turn into a silent stop.
 
