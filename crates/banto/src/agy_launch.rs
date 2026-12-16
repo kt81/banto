@@ -72,6 +72,18 @@ pub(crate) fn agy_shell_here() -> Option<AgyShell> {
     }
 }
 
+/// How agy compares a Worker's folder with its trust list on this operating
+/// system. Chosen here and read by both the UI and `_mcp`, which are separate
+/// processes: a rule set in one alone would let the picker and `add_workers`
+/// answer differently about one folder.
+pub(crate) fn agy_trust_rule_here() -> banto_core::agy_trust::TrustRule {
+    if cfg!(windows) {
+        banto_core::agy_trust::TrustRule::Windows
+    } else {
+        banto_core::agy_trust::TrustRule::Exact
+    }
+}
+
 /// Whether this machine can start agy Workers: Windows, the one OS the Worker's
 /// hold and wake were measured on. macOS can have an agy Director and no agy
 /// Worker (its `PostInvocation` was not tried there), and Linux neither. The one

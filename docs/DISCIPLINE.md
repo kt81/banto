@@ -393,7 +393,8 @@ agy Worker" in `docs/requirements/auto-relay.md`):
   whole, once, only before a new agy Worker is created (the UI's
   `Cmd::ReadAgyWorkspaceTrust`, and `add_workers` in `_mcp`), and only its
   `trustedWorkspaces` key is looked at; the comparison is the pure
-  `banto_core::agy_trust::trusted_workspace`. A file that cannot be read, is not JSON,
+  `banto_core::agy_trust::trusted_workspace`, under the rule of the operating system
+  (`TrustRule`; `agy_trust_rule_here` in the shell). A file that cannot be read, is not JSON,
   or whose key is missing or not an array of strings is "unknown", and unknown starts
   the Worker. banto never writes the key, and `--settings` does not carry trust.
 - *The conversation's own files*, read by `banto _agy_hook` (`banto_io::agy_idle`)

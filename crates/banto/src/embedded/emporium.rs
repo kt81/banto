@@ -1448,7 +1448,11 @@ fn execute_cmd(
         Cmd::ReadAgyWorkspaceTrust { intent, cwd } => {
             let trusted = deps.agy_home.and_then(|home| {
                 cwd.to_str().and_then(|cwd| {
-                    banto_io::agy_trust::trusted_workspace(home, cwd, cfg!(windows))
+                    banto_io::agy_trust::trusted_workspace(
+                        home,
+                        cwd,
+                        crate::agy_launch::agy_trust_rule_here(),
+                    )
                 })
             });
             vec![Event::AgyWorkspaceTrustRead { intent, trusted }]

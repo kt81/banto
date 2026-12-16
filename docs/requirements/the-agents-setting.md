@@ -139,11 +139,17 @@ nobody is watching cannot answer, and `--settings` does not carry trust. Before 
 a **new** agy Worker is written, banto reads `~/.gemini/antigravity-cli/settings.json`
 (read-only, "Appendix A", `docs/DISCIPLINE.md`) and compares the Worker's folder with its
 `trustedWorkspaces`, in `banto_core::agy_trust::trusted_workspace`, on the strings
-alone (no `canonicalize`: on Windows it adds `\\?\` and would make everything differ): a
-leading `\\?\` is removed, separators are unified, a trailing one is removed, and on
-Windows case is ignored. A listed parent covers a child (agy's own inheritance was not
-measured). Only "read, and not listed" refuses, with `agy has not trusted this workspace;
-trust it in agy and try again`, and nothing is written. "Read" means valid JSON with the
+alone (no `canonicalize`: on Windows it adds `\\?\` and would make everything differ), by
+the rule of the operating system (`TrustRule`, chosen in `agy_trust_rule_here` for both
+the UI and `_mcp`): on Windows a leading `\\?\` is removed, separators are unified, a
+trailing one is removed, case is ignored, and a listed parent covers a child (neither the
+case rule nor the inheritance was measured there, so this is the reading banto started
+with). On macOS the whole path is compared, case-sensitively, with a trailing `/` removed
+on both sides and no inheritance: agy 1.5.32 was measured to show its trust screen for a
+folder under a listed one, so a listed parent does not cover a child there (whether agy
+drops a trailing `/` was not measured). Only "read, and not listed" refuses, with
+`agy has not trusted this workspace; trust it in agy and try again`, and nothing is
+written. "Read" means valid JSON with the
 key, an array, every element a string; any other outcome (no file, a different shape) is
 unknown and the Worker is started, and the first-turn watch is what reports a Worker whose
 first turn never starts (for one that sits at the trust screen, say). A resume is not

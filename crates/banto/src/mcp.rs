@@ -1228,8 +1228,13 @@ fn tool_add_workers_here(
     }
     if worker.agent == AgentKind::Agy {
         let trusted = ctx.agy_home.as_ref().and_then(|home| {
-            cwd.and_then(Path::to_str)
-                .and_then(|cwd| banto_io::agy_trust::trusted_workspace(home, cwd, cfg!(windows)))
+            cwd.and_then(Path::to_str).and_then(|cwd| {
+                banto_io::agy_trust::trusted_workspace(
+                    home,
+                    cwd,
+                    crate::agy_launch::agy_trust_rule_here(),
+                )
+            })
         });
         if trusted == Some(false) {
             return tool_error(
