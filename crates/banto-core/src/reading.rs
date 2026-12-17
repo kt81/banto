@@ -611,7 +611,10 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
 /// it, the block would be seen only by scrolling to the end, and above it the two
 /// summaries share the first screen with the draft following whole. With no draft
 /// the version in force is shown whole. A body is drawn by [`version_lines`], as
-/// the Markdown subset and not as written.
+/// the Markdown subset and not as written. When the Planner has released versions
+/// since the operator's key last approved one, they are listed under the version
+/// in force, each with its summary, and that version's own summary is not drawn
+/// again after the list.
 fn plan_lines(
     lines: &mut Vec<ReadingLine>,
     plan: Option<&PlanReading>,
@@ -654,12 +657,47 @@ fn plan_lines(
             (_, None) => format!("written {}", age_of(version.created_at_ms)),
         };
         hanging(lines, Vec::new(), &how, Tone::Dim, width);
+        // The list ends with the version in force, so its summary is the list's last
+        // line and is not drawn a second time below it. An empty list (the store
+        // cannot make one) draws nothing and leaves the summary where it was.
+        let listed = view
+            .release_history
+            .as_ref()
+            .is_some_and(|history| !history.releases.is_empty());
+        if let Some(history) = view.release_history.as_ref().filter(|_| listed) {
+            // Each summary hangs under its own "vN \u{2014}" lead and is drawn Plain:
+            // it opens with the operator's own words and the pane they were said in,
+            // and it can run to several lines.
+            hanging(
+                lines,
+                Vec::new(),
+                &format!(
+                    "Released by the Planner since you approved version {}:",
+                    history.approved_version
+                ),
+                Tone::Dim,
+                width,
+            );
+            for release in &history.releases {
+                hanging(
+                    lines,
+                    vec![(format!("v{} \u{2014} ", release.version), Tone::Dim)],
+                    &release.summary,
+                    Tone::Plain,
+                    width,
+                );
+            }
+        }
         if view.pending.is_some() {
             // The summary is wrapped, not cut: it is up to 200 characters, which is
             // several lines of Japanese, and it is all the operator has of this
             // version while the draft is up.
-            hanging(lines, Vec::new(), &version.summary, Tone::Dim, width);
+            if !listed {
+                hanging(lines, Vec::new(), &version.summary, Tone::Dim, width);
+            }
             hanging(lines, Vec::new(), BODY_NOT_SHOWN, Tone::Dim, width);
+        } else if listed {
+            body_lines(lines, version, width);
         } else {
             version_lines(lines, version, width);
         }
@@ -695,6 +733,12 @@ const BODY_NOT_SHOWN: &str = "Body not shown while a draft awaits approval.";
 /// the Planner wrote for the list, not a document.
 fn version_lines(lines: &mut Vec<ReadingLine>, version: &PlanVersion, width: usize) {
     hanging(lines, Vec::new(), &version.summary, Tone::Dim, width);
+    body_lines(lines, version, width);
+}
+
+/// A blank line and then the body alone, for a version whose summary has been
+/// drawn already.
+fn body_lines(lines: &mut Vec<ReadingLine>, version: &PlanVersion, width: usize) {
     lines.push(ReadingLine::blank());
     lines.extend(markdown::lay_out(&markdown::parse(&version.body), width));
 }
@@ -786,6 +830,7 @@ mod tests {
             progress: None,
             plan: Some(Box::new(PlanReading {
                 view: crate::plan::PlanView {
+                    release_history: None,
                     plan: crate::plan::Plan {
                         number: 3,
                         title: "Split the store".to_string(),
@@ -806,6 +851,158 @@ mod tests {
                 read_at_ms: 7_201_000,
             })),
         }
+    }
+
+    const RELEASED_HEADING: &str = "Released by the Planner since you approved version 1:";
+
+    /// A Plan whose version in force is the last of `releases` (a Planner release,
+    /// carrying that summary), listed after a key approval of version 1.
+    fn after_releases(
+        pending: Option<crate::plan::PlanVersion>,
+        releases: &[(i64, &str)],
+    ) -> BrigadeReading {
+        use crate::plan::{ReleaseHistory, ReleaseSummary, VersionKind::PlannerReleased};
+        let (last, summary) = releases.last().copied().unwrap_or((2, "none"));
+        let mut in_force = plan_version(last, PlannerReleased, "the new body");
+        in_force.summary = summary.to_string();
+        let mut reading = with_plan(pending, Some(in_force));
+        reading.plan.as_mut().unwrap().view.release_history = Some(ReleaseHistory {
+            approved_version: 1,
+            releases: releases
+                .iter()
+                .map(|(version, summary)| ReleaseSummary {
+                    version: *version,
+                    summary: summary.to_string(),
+                })
+                .collect(),
+        });
+        reading
+    }
+
+    fn occurrences(lines: &[String], needle: &str) -> usize {
+        lines.iter().filter(|l| l.contains(needle)).count()
+    }
+
+    #[test]
+    fn releases_after_the_keys_approval_are_listed_each_under_its_own_version() {
+        let reading = after_releases(
+            None,
+            &[
+                (2, "short"),
+                (
+                    3,
+                    "\"drop step two\" (the operator, in the Planner pane) and a tail that wraps",
+                ),
+            ],
+        );
+        let lines = reading_lines(&loaded(reading), now(), 40);
+        let text = texts(&lines);
+        let at = |needle: &str| {
+            text.iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}: {text:?}"))
+        };
+        assert!(at("In force, version 3") < at("Released by the Planner"));
+        assert!(at("Released by the Planner") < at("v2 \u{2014} short"));
+        assert!(at("v2 \u{2014} short") < at("v3 \u{2014} \"drop step two\""));
+        // The body of the version in force follows the list, whole.
+        assert!(at("v3 \u{2014}") < at("the new body"));
+        // A wrapped summary hangs under its own text, not under its "v3".
+        assert!(text[at("v3 \u{2014}") + 1].starts_with("     "), "{text:?}");
+        // The summaries are the operator's words and what took effect on them: Plain,
+        // under a Dim lead.
+        let tones = |needle: &str| -> Vec<Tone> {
+            lines[at(needle)]
+                .spans
+                .iter()
+                .map(|(_, tone)| *tone)
+                .collect()
+        };
+        assert_eq!(tones("v2 \u{2014} short"), [Tone::Dim, Tone::Plain]);
+    }
+
+    #[test]
+    fn the_last_releases_summary_is_drawn_once_with_or_without_a_draft() {
+        let releases = [(2, "first change"), (3, "second change")];
+        let plain = texts(&reading_lines(
+            &loaded(after_releases(None, &releases)),
+            now(),
+            60,
+        ));
+        assert_eq!(occurrences(&plain, "second change"), 1, "{plain:?}");
+        assert_eq!(occurrences(&plain, RELEASED_HEADING), 1, "{plain:?}");
+        let draft = crate::plan::VersionKind::Draft;
+        let pending = texts(&reading_lines(
+            &loaded(after_releases(
+                Some(plan_version(4, draft, "draft body")),
+                &releases,
+            )),
+            now(),
+            60,
+        ));
+        assert_eq!(occurrences(&pending, "second change"), 1, "{pending:?}");
+        let last = pending
+            .iter()
+            .rposition(|l| l.contains("second change"))
+            .unwrap();
+        let body_not_shown = pending.iter().position(|l| l == BODY_NOT_SHOWN).unwrap();
+        assert!(last < body_not_shown, "{pending:?}");
+    }
+
+    #[test]
+    fn a_long_japanese_summary_is_whole_and_fits_at_narrow_widths() {
+        let summary: String = "\u{65e5}\u{672c}\u{8a9e}"
+            .chars()
+            .cycle()
+            .take(200)
+            .collect();
+        let releases = [(2, "first"), (3, summary.as_str())];
+        for width in [24, 8] {
+            let text = texts(&reading_lines(
+                &loaded(after_releases(None, &releases)),
+                now(),
+                width,
+            ));
+            // The Plan section only: the lines above it are other sections' one-liners,
+            // which the widget clips and which this change did not touch.
+            let plan_at = text.iter().position(|l| l == "Plan").unwrap();
+            for line in &text[plan_at..] {
+                assert!(text_width(line) <= width, "{width}: {line:?}");
+            }
+            let flat: String = text.concat().split_whitespace().collect();
+            assert!(flat.contains(summary.as_str()), "{width}: {text:?}");
+            assert_eq!(flat.matches(summary.as_str()).count(), 1, "{width}");
+        }
+    }
+
+    #[test]
+    fn an_empty_release_list_draws_no_heading_and_keeps_the_summary() {
+        let mut reading = after_releases(None, &[(3, "kept summary")]);
+        reading
+            .plan
+            .as_mut()
+            .unwrap()
+            .view
+            .release_history
+            .as_mut()
+            .unwrap()
+            .releases
+            .clear();
+        let text = texts(&reading_lines(&loaded(reading), now(), 60));
+        assert_eq!(
+            occurrences(&text, "Released by the Planner since"),
+            0,
+            "{text:?}"
+        );
+        assert_eq!(occurrences(&text, "kept summary"), 1, "{text:?}");
+    }
+
+    #[test]
+    fn a_version_in_force_the_key_approved_lists_no_releases() {
+        use crate::plan::VersionKind::OperatorApproved;
+        let reading = with_plan(None, Some(plan_version(1, OperatorApproved, "the body")));
+        let text = texts(&reading_lines(&loaded(reading), now(), 60));
+        assert_eq!(occurrences(&text, "since you approved"), 0, "{text:?}");
     }
 
     #[test]

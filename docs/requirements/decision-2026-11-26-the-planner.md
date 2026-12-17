@@ -61,9 +61,10 @@ files each item points at.
    the operator's language; storage, `read_plan` and the export hand it over as written,
    and only the reading screen draws a subset of it (item 11). Behaviour: **The Plan.**
    in "Brigade".
-8. **Tools.** `read_plan` is every member's, and tells anyone but the Planner only that
-   a newer draft awaits approval. *Why:* a Worker must not build a draft, and the
-   Director's context should not carry two bodies. Whether a Plan is approved is what
+8. **Tools.** `read_plan` is every member's, and tells anyone but the Planner and the
+   Goinkyo only that a newer draft awaits approval (the Goinkyo was added by "Decision
+   (2026-12-16): the Goinkyo reviews a Plan at its first draft"). *Why:* a Worker must not
+   build a draft, and the Director's context should not carry two bodies. Whether a Plan is approved is what
    `read_plan` says; a message that says so only tells the Director to look. A view too
    long for one result comes in parts of the same budget as a `check_messages` page, and
    there is no version argument and no cap on a Plan's size beyond the bounds of item
@@ -118,8 +119,8 @@ files each item points at.
     decides and what the Director carries out", item 5, says why there is no length).
     In the consultation paragraph a Plan is the exception to "a shape the operator has
     approved is settled at this level", because the Planner wrote it and nobody
-    reviewed it; the approval message says per level whether it goes to
-    the Goinkyo. Behaviour: **What a Planner and its Director are told.**
+    reviewed it; the first-draft message or the approval message says per level
+    whether it goes to the Goinkyo. Behaviour: **What a Planner and its Director are told.**
 
 *Set aside.* A tool that reads the Planner's transcript, because the Plan is the source
 of truth.

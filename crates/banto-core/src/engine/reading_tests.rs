@@ -824,6 +824,7 @@ fn plan_version(version: i64, kind: VersionKind, body: &str) -> PlanVersion {
 fn plan_reading(pending: Option<PlanVersion>, in_force: Option<PlanVersion>) -> PlanReading {
     PlanReading {
         view: PlanView {
+            release_history: None,
             plan: Plan {
                 number: 3,
                 title: "Split the store".to_string(),

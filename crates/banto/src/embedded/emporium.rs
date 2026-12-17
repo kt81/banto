@@ -18748,7 +18748,7 @@ mod tests {
         let (store, _state, _app) = staged_planner(Some("p1"));
         store
             .borrow_mut()
-            .write_plan(1, "planner", "the approved body", "first")
+            .write_plan(1, "planner", "the approved body", "first", None)
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
 
@@ -18814,7 +18814,7 @@ mod tests {
             let (store, _state, _app) = staged_planner(Some("p1"));
             store
                 .borrow_mut()
-                .write_plan(1, "planner", "body", "first")
+                .write_plan(1, "planner", "body", "first", None)
                 .unwrap();
             let dir = tempfile::tempdir().unwrap();
             let blocker = dir.path().join("plans");
@@ -18847,11 +18847,11 @@ mod tests {
         let (store, _state, _app) = staged_planner(Some("p1"));
         store
             .borrow_mut()
-            .write_plan(1, "planner", "first body", "one")
+            .write_plan(1, "planner", "first body", "one", None)
             .unwrap();
         store
             .borrow_mut()
-            .write_plan(1, "planner", "second body", "two")
+            .write_plan(1, "planner", "second body", "two", None)
             .unwrap();
         let events = execute_store_intent_in(
             StoreIntent::ApprovePlan {
@@ -18921,7 +18921,7 @@ mod tests {
 
         store
             .borrow_mut()
-            .write_plan(1, "planner", "a body", "a summary")
+            .write_plan(1, "planner", "a body", "a summary", None)
             .unwrap();
         let events =
             execute_store_intent(StoreIntent::ReadBrigadeReading { brigade_id: 1 }, &store);
@@ -18953,7 +18953,7 @@ mod tests {
         let (store, _state, _app) = staged_planner(Some("p1"));
         store
             .borrow_mut()
-            .write_plan(1, "planner", "the body", "first")
+            .write_plan(1, "planner", "the body", "first", None)
             .unwrap();
         let data = tempfile::tempdir().unwrap();
         let logs = BrigadeLog::new(data.path().join("logs"));
@@ -19001,7 +19001,7 @@ mod tests {
         let (store, _state, _app) = staged_planner(Some("p1"));
         store
             .borrow_mut()
-            .write_plan(1, "planner", "the body", "first")
+            .write_plan(1, "planner", "the body", "first", None)
             .unwrap();
         let data = tempfile::tempdir().unwrap();
         execute_store_intent_in(
@@ -19021,7 +19021,7 @@ mod tests {
         let (store, _state, _app) = staged_planner(Some("p1"));
         store
             .borrow_mut()
-            .write_plan(1, "planner", "the body", "first")
+            .write_plan(1, "planner", "the body", "first", None)
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
 

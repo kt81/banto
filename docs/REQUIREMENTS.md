@@ -99,6 +99,7 @@ What it does not hold
 - [Decision (2026-12-06): a crowded stack becomes a bench](requirements/decision-2026-12-06-a-crowded-stack-becomes-a-bench.md): Why collapsed members share a scrollable bench, how focus and space are divided, and what was rejected.
 - [Decision (2026-12-06): Codex Goinkyo and Planner defaults](requirements/decision-2026-12-06-codex-goinkyo-and-planner-defaults.md): Why their built-ins are `sol` / `xhigh`, and what happens when a built-in family is absent from the catalog.
 - [Decision (2026-12-16): after approval, what the operator decides and what the Director carries out](requirements/decision-2026-12-16-after-approval-what-the-operator-decides-and-what-the-director-carries-out.md): Why the line after a Plan's first approval is drawn at the operator's things (scope, completion conditions, their choices), when words replace the key, and why the default Planner prompt no longer sets a length.
+- [Decision (2026-12-16): the Goinkyo reviews a Plan at its first draft](requirements/decision-2026-12-16-the-goinkyo-reviews-a-plan-at-its-first-draft.md): Why the review is sent while the operator reads and not after they approve, who asks the operator about a finding, and what is not built.
 
 ### What was measured outside banto
 

@@ -694,7 +694,14 @@ Progress out for that tick, and does not hide the brigade itself.
 Plan it says "No Plan is open." Otherwise it shows a line "Plan N · drafting, nothing
 approved yet", "· approved" or "· closed", the title, and then the versions. The version in
 force comes under "In force, version V" with how it got there ("approved" or "released by the Planner")
-and how long ago. A draft newer than it comes under "Draft, version D —
+and how long ago. When a Planner-released version is in force, a list follows ("Released
+by the Planner since you approved version V:") with each version the Planner released after
+the last one approved with the key, oldest first, as "vN — summary". The summary is
+drawn plain, not dim, and wrapped whole under its own text: a release takes effect without
+a key, and the summary opens with the operator's words and where they were said, so the
+list is how the operator sees later what took effect. The last line of the list is the
+version in force, so its summary is not drawn a second time below the list (with a draft
+waiting, only "Body not shown ..." follows it). A draft newer than it comes under "Draft, version D —
 awaits your approval", with when it was written, its summary, a blank line and its body.
 While such a draft exists the version in force is a short block above it: its header, its
 whole summary (wrapped, never cut: a summary is up to 200 characters) and one dim line,

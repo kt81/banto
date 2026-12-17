@@ -23,8 +23,8 @@ use banto_core::config::GoinkyoConsult;
 use banto_core::model::{AgentKind, BANTO_SENDER, BrigadeId, BrigadeRole, PLANNER_TOKEN};
 use banto_core::plan::{
     CompletionRefusal, PLAN_VERSIONS_MAX, Plan, PlanCloser, PlanGlance, PlanResult, PlanState,
-    PlanVersion, PlanView, VersionKind, approval_notice, completion_refusal, operator_close_notice,
-    operator_close_result, release_notice,
+    PlanVersion, PlanView, ReleaseHistory, ReleaseSummary, VersionKind, approval_notice,
+    completion_refusal, draft_notice, operator_close_notice, operator_close_result, release_notice,
 };
 use banto_core::progress::Progress;
 
@@ -90,6 +90,10 @@ pub enum PlanWritten {
     Written {
         number: i64,
         version: i64,
+        /// Set for a Plan's first draft only, and only when the brigade has a
+        /// Director and the review level has something to ask before an approval
+        /// ([`banto_core::plan::draft_notice`]).
+        notice: Option<Notice>,
     },
     NotPlanner,
     NoOpenPlan,
@@ -234,7 +238,44 @@ fn plan_view_on(
             version_from_row,
         )
         .optional()?;
+    // `version <= floor` keeps the list within what `in_force` saw: this view is read
+    // without a transaction, and a release landing between the reads would
+    // otherwise be listed under a version in force that does not show it yet.
+    let release_history = if in_force
+        .as_ref()
+        .is_some_and(|v| v.kind == VersionKind::PlannerReleased)
+    {
+        let approved: Option<i64> = conn.query_row(
+            "SELECT MAX(version) FROM plan_versions WHERE brigade_id = ?1 AND plan_number = ?2 AND kind = 'operator_approved'",
+            params![brigade_id, number], |row| row.get(0),
+        )?;
+        if let Some(approved_version) = approved {
+            let mut statement = conn.prepare(
+                "SELECT version, summary FROM plan_versions WHERE brigade_id = ?1 AND plan_number = ?2 AND kind = 'planner_released' AND version > ?3 AND version <= ?4 ORDER BY version"
+            )?;
+            let releases = statement
+                .query_map(
+                    params![brigade_id, number, approved_version, floor],
+                    |row| {
+                        Ok(ReleaseSummary {
+                            version: row.get(0)?,
+                            summary: row.get(1)?,
+                        })
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(ReleaseHistory {
+                approved_version,
+                releases,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Ok(Some(PlanView {
+        release_history,
         plan,
         in_force,
         pending,
@@ -467,12 +508,18 @@ impl Store {
     /// The text was checked by `banto_core::plan::check_write`. Allowed whatever the
     /// Plan's state: a draft written after an approval is a newer draft that awaits
     /// the operator's key, and does not change what is in force.
+    ///
+    /// The Plan's first draft also tells the Director, in the same transaction, so
+    /// that a review can run while the operator reads. `review` is the operator's
+    /// `goinkyo_consult`, as in [`Self::approve_plan`]. A later draft tells no one:
+    /// the Director would send the same Plan for review twice.
     pub fn write_plan(
         &mut self,
         brigade_id: BrigadeId,
         caller_token: &str,
         body: &str,
         summary: &str,
+        review: Option<GoinkyoConsult>,
     ) -> Result<PlanWritten, StoreError> {
         let tx = self
             .conn
@@ -507,8 +554,31 @@ impl Store {
                 system_time_to_unix_ms(SystemTime::now())
             ],
         )?;
+        let mut notice = None;
+        if count == 0
+            && let Some(body) = draft_notice(number, version, review)
+            && let Some(director) = director_token_on(&tx, brigade_id)?
+        {
+            let queue_id = enqueue_message_on(
+                &tx,
+                brigade_id,
+                BANTO_SENDER,
+                BrigadeRole::Director,
+                Some(&director),
+                &body,
+            )?;
+            notice = Some(Notice {
+                queue_id,
+                to_member: director,
+                body,
+            });
+        }
         tx.commit()?;
-        Ok(PlanWritten::Written { number, version })
+        Ok(PlanWritten::Written {
+            number,
+            version,
+            notice,
+        })
     }
 
     /// The operator's approval of exactly version `version` of Plan `number`, and,
@@ -736,6 +806,161 @@ mod tests {
     }
 
     #[test]
+    fn release_history_starts_after_the_latest_operator_approval() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
+        store.approve_plan(br, 1, 1, None).unwrap();
+        assert!(
+            store
+                .open_plan_view(br)
+                .unwrap()
+                .unwrap()
+                .release_history
+                .is_none()
+        );
+        store
+            .write_plan(br, PLANNER_TOKEN, "two", "second", None)
+            .unwrap();
+        store.release_plan(br, PLANNER_TOKEN).unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "three", "third", None)
+            .unwrap();
+        store.release_plan(br, PLANNER_TOKEN).unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "draft", "pending", None)
+            .unwrap();
+        let history = store
+            .open_plan_view(br)
+            .unwrap()
+            .unwrap()
+            .release_history
+            .unwrap();
+        assert_eq!(history.approved_version, 1);
+        assert_eq!(
+            history
+                .releases
+                .iter()
+                .map(|r| (r.version, r.summary.as_str()))
+                .collect::<Vec<_>>(),
+            [(2, "second"), (3, "third")]
+        );
+        store.approve_plan(br, 1, 4, None).unwrap();
+        assert!(
+            store
+                .open_plan_view(br)
+                .unwrap()
+                .unwrap()
+                .release_history
+                .is_none()
+        );
+        store
+            .write_plan(br, PLANNER_TOKEN, "five", "fifth", None)
+            .unwrap();
+        store.release_plan(br, PLANNER_TOKEN).unwrap();
+        let history = store
+            .open_plan_view(br)
+            .unwrap()
+            .unwrap()
+            .release_history
+            .unwrap();
+        assert_eq!(history.approved_version, 4);
+        assert_eq!(
+            history
+                .releases
+                .iter()
+                .map(|r| r.version)
+                .collect::<Vec<_>>(),
+            [5]
+        );
+    }
+
+    #[test]
+    fn a_superseded_draft_is_not_listed_among_the_releases() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
+        store.approve_plan(br, 1, 1, None).unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "two", "superseded", None)
+            .unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "three", "released", None)
+            .unwrap();
+        store.release_plan(br, PLANNER_TOKEN).unwrap();
+        let history = store
+            .open_plan_view(br)
+            .unwrap()
+            .unwrap()
+            .release_history
+            .unwrap();
+        assert_eq!(
+            history
+                .releases
+                .iter()
+                .map(|r| (r.version, r.summary.as_str()))
+                .collect::<Vec<_>>(),
+            [(3, "released")]
+        );
+    }
+
+    #[test]
+    fn the_list_of_a_plan_holds_only_its_own_releases() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
+        store.approve_plan(br, 1, 1, None).unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "two", "of plan one", None)
+            .unwrap();
+        store.release_plan(br, PLANNER_TOKEN).unwrap();
+        store.close_plan(br, &PlanClosing::Operator).unwrap();
+        assert_eq!(
+            store
+                .open_planner(br, "director", "Second", "again", AgentKind::ClaudeCode)
+                .unwrap(),
+            OpenedPlanner::Opened { number: 2 }
+        );
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
+        store.approve_plan(br, 2, 1, None).unwrap();
+        // Plan 2 is approved and nothing released since: no list, whatever Plan 1 held.
+        assert!(
+            store
+                .open_plan_view(br)
+                .unwrap()
+                .unwrap()
+                .release_history
+                .is_none()
+        );
+        store
+            .write_plan(br, PLANNER_TOKEN, "two", "of plan two", None)
+            .unwrap();
+        store.release_plan(br, PLANNER_TOKEN).unwrap();
+        let history = store
+            .open_plan_view(br)
+            .unwrap()
+            .unwrap()
+            .release_history
+            .unwrap();
+        assert_eq!(
+            history
+                .releases
+                .iter()
+                .map(|r| (r.version, r.summary.as_str()))
+                .collect::<Vec<_>>(),
+            [(2, "of plan two")]
+        );
+    }
+
+    #[test]
     fn opening_makes_the_plan_and_the_planner_row_together() {
         let mut store = Store::open_in_memory().unwrap();
         let br = opened(&mut store);
@@ -817,25 +1042,29 @@ mod tests {
         let worker = store.add_worker(br, None).unwrap();
         for caller in ["director", worker.as_str(), "nobody"] {
             assert_eq!(
-                store.write_plan(br, caller, "b", "s").unwrap(),
+                store.write_plan(br, caller, "b", "s", None).unwrap(),
                 PlanWritten::NotPlanner,
                 "{caller}"
             );
         }
         assert_eq!(
-            store.write_plan(br, PLANNER_TOKEN, "one", "first").unwrap(),
+            store
+                .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+                .unwrap(),
             PlanWritten::Written {
                 number: 1,
-                version: 1
+                version: 1,
+                notice: None
             }
         );
         assert_eq!(
             store
-                .write_plan(br, PLANNER_TOKEN, "two", "second")
+                .write_plan(br, PLANNER_TOKEN, "two", "second", None)
                 .unwrap(),
             PlanWritten::Written {
                 number: 1,
-                version: 2
+                version: 2,
+                notice: None
             }
         );
         let view = store.open_plan_view(br).unwrap().unwrap();
@@ -850,13 +1079,141 @@ mod tests {
     }
 
     #[test]
+    fn the_first_draft_tells_the_director_to_review_it_and_no_later_one_does() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        let first = store
+            .write_plan(
+                br,
+                PLANNER_TOKEN,
+                "one",
+                "first",
+                Some(GoinkyoConsult::Design),
+            )
+            .unwrap();
+        let PlanWritten::Written {
+            version: 1,
+            notice: Some(notice),
+            ..
+        } = first
+        else {
+            panic!("{first:?}");
+        };
+        let mail = store
+            .fetch_brigade_messages(br, "director", BrigadeRole::Director)
+            .unwrap();
+        assert_eq!(mail.len(), 1, "exactly one message");
+        assert_eq!(
+            (notice.queue_id, notice.to_member.as_str(), &notice.body),
+            (mail[0].id, "director", &mail[0].body)
+        );
+        assert_eq!(
+            mail[0].from_token, BANTO_SENDER,
+            "banto's words, not the Planner's"
+        );
+        assert_eq!(
+            mail[0].body,
+            draft_notice(1, 1, Some(GoinkyoConsult::Design)).unwrap()
+        );
+        // A second draft before any approval would send the same Plan for review twice.
+        assert_eq!(
+            store
+                .write_plan(
+                    br,
+                    PLANNER_TOKEN,
+                    "two",
+                    "second",
+                    Some(GoinkyoConsult::Design)
+                )
+                .unwrap(),
+            PlanWritten::Written {
+                number: 1,
+                version: 2,
+                notice: None
+            }
+        );
+        assert!(
+            store
+                .fetch_brigade_messages(br, "director", BrigadeRole::Director)
+                .unwrap()
+                .is_empty(),
+            "the Director is not told twice"
+        );
+    }
+
+    #[test]
+    fn the_first_draft_tells_nobody_where_a_review_waits_for_the_operator() {
+        for level in [
+            None,
+            Some(GoinkyoConsult::Off),
+            Some(GoinkyoConsult::Disputes),
+        ] {
+            let mut store = Store::open_in_memory().unwrap();
+            let br = opened(&mut store);
+            assert!(
+                matches!(
+                    store
+                        .write_plan(br, PLANNER_TOKEN, "one", "first", level)
+                        .unwrap(),
+                    PlanWritten::Written { notice: None, .. }
+                ),
+                "{level:?}"
+            );
+            assert!(
+                !unseen(&store, br, "director", BrigadeRole::Director),
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_plan_has_a_first_draft_of_its_own() {
+        // Plan 2 has its own first draft, whatever Plan 1 held.
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        store
+            .write_plan(
+                br,
+                PLANNER_TOKEN,
+                "one",
+                "first",
+                Some(GoinkyoConsult::Design),
+            )
+            .unwrap();
+        store.close_plan(br, &PlanClosing::Operator).unwrap();
+        store
+            .open_planner(br, "director", "again", "r", AgentKind::ClaudeCode)
+            .unwrap();
+        let again = store
+            .write_plan(
+                br,
+                PLANNER_TOKEN,
+                "one",
+                "first",
+                Some(GoinkyoConsult::Design),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                again,
+                PlanWritten::Written {
+                    number: 2,
+                    version: 1,
+                    notice: Some(_)
+                }
+            ),
+            "{again:?}"
+        );
+    }
+
+    #[test]
     fn a_write_after_the_plan_is_gone_is_refused_whether_or_not_a_row_is_left() {
         let mut store = Store::open_in_memory().unwrap();
         let br = opened(&mut store);
         store.close_plan(br, &PlanClosing::Operator).unwrap();
         // The row went with the Plan, so the caller is no longer the Planner.
         assert_eq!(
-            store.write_plan(br, PLANNER_TOKEN, "b", "s").unwrap(),
+            store.write_plan(br, PLANNER_TOKEN, "b", "s", None).unwrap(),
             PlanWritten::NotPlanner
         );
         // A row left behind with no Plan (a hand-edited store) is the other refusal.
@@ -869,7 +1226,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.write_plan(br, PLANNER_TOKEN, "b", "s").unwrap(),
+            store.write_plan(br, PLANNER_TOKEN, "b", "s", None).unwrap(),
             PlanWritten::NoOpenPlan
         );
     }
@@ -880,12 +1237,12 @@ mod tests {
         let br = opened(&mut store);
         for _ in 0..PLAN_VERSIONS_MAX {
             assert!(matches!(
-                store.write_plan(br, PLANNER_TOKEN, "b", "s").unwrap(),
+                store.write_plan(br, PLANNER_TOKEN, "b", "s", None).unwrap(),
                 PlanWritten::Written { .. }
             ));
         }
         assert_eq!(
-            store.write_plan(br, PLANNER_TOKEN, "b", "s").unwrap(),
+            store.write_plan(br, PLANNER_TOKEN, "b", "s", None).unwrap(),
             PlanWritten::TooManyVersions
         );
     }
@@ -901,9 +1258,11 @@ mod tests {
             PlanApproval::NothingToApprove,
             "nothing written yet"
         );
-        store.write_plan(br, PLANNER_TOKEN, "one", "first").unwrap();
         store
-            .write_plan(br, PLANNER_TOKEN, "two", "second")
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "two", "second", None)
             .unwrap();
         assert_eq!(
             store
@@ -976,7 +1335,9 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let br = opened(&mut store);
         let worker = store.add_worker(br, None).unwrap();
-        store.write_plan(br, PLANNER_TOKEN, "one", "first").unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
         assert_eq!(
             store.release_plan(br, PLANNER_TOKEN).unwrap(),
             PlanReleased::NotApproved,
@@ -998,7 +1359,7 @@ mod tests {
             "version 1 is in force and no newer draft exists"
         );
         store
-            .write_plan(br, PLANNER_TOKEN, "split", "tasks split")
+            .write_plan(br, PLANNER_TOKEN, "split", "tasks split", None)
             .unwrap();
         let released = store.release_plan(br, PLANNER_TOKEN).unwrap();
         let PlanReleased::Released {
@@ -1049,7 +1410,9 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         };
         assert_eq!(refused(&mut store), CompletionRefusal::NeverApproved);
-        store.write_plan(br, PLANNER_TOKEN, "one", "first").unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
         store
             .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design))
             .unwrap();
@@ -1144,7 +1507,7 @@ mod tests {
         store
             .open_planner(br, "director", "two", "r", AgentKind::ClaudeCode)
             .unwrap();
-        store.write_plan(br, PLANNER_TOKEN, "b", "s").unwrap();
+        store.write_plan(br, PLANNER_TOKEN, "b", "s", None).unwrap();
         store
             .approve_plan(br, 2, 1, Some(GoinkyoConsult::Design))
             .unwrap();
@@ -1293,7 +1656,9 @@ mod tests {
         let br = opened(&mut store);
         let sid = SessionId("planner-session".to_string());
         store.set_member_session(br, PLANNER_TOKEN, &sid).unwrap();
-        store.write_plan(br, PLANNER_TOKEN, "one", "first").unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
         store
             .set_progress(br, "director", &tasks(&[("T1", TaskState::Doing)]))
             .unwrap();
@@ -1344,7 +1709,9 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let br = opened(&mut store);
         let worker = store.add_worker(br, None).unwrap();
-        store.write_plan(br, PLANNER_TOKEN, "one", "first").unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
         assert!(store.dismiss_worker(br, &worker).unwrap());
         let view = store.open_plan_view(br).unwrap().unwrap();
         assert_eq!(view.pending.unwrap().version, 1);
@@ -1367,7 +1734,9 @@ mod tests {
             OpenedPlanner::Opened { number: 1 },
             "numbers are per brigade"
         );
-        store.write_plan(first, PLANNER_TOKEN, "mine", "s").unwrap();
+        store
+            .write_plan(first, PLANNER_TOKEN, "mine", "s", None)
+            .unwrap();
         assert_eq!(store.open_plan_view(second).unwrap().unwrap().pending, None);
     }
 }

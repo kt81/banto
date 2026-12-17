@@ -1074,11 +1074,75 @@ mod tests {
     }
 
     #[test]
+    fn reading_screen_lists_releases_after_key_approval() {
+        use banto_core::plan::{
+            Plan, PlanReading, PlanState, PlanVersion, PlanView, ReleaseHistory, ReleaseSummary,
+            VersionKind,
+        };
+        let t = now();
+        let mut state = open_reading(None, 1, t);
+        state.set_loaded(
+            banto_core::progress::BrigadeReading {
+                decision: None,
+                progress: None,
+                plan: Some(Box::new(PlanReading {
+                    view: PlanView {
+                        plan: Plan {
+                            number: 1,
+                            title: "A plan".into(),
+                            request: "r".into(),
+                            state: PlanState::Approved,
+                            result: None,
+                            closed_by: None,
+                            opened_at_ms: 0,
+                            closed_at_ms: None,
+                        },
+                        in_force: Some(PlanVersion {
+                            version: 3,
+                            body: "the current plan".into(),
+                            summary: "third".into(),
+                            kind: VersionKind::PlannerReleased,
+                            created_at_ms: 0,
+                            approved_at_ms: None,
+                        }),
+                        pending: None,
+                        release_history: Some(ReleaseHistory {
+                            approved_version: 1,
+                            releases: vec![
+                                ReleaseSummary {
+                                    version: 2,
+                                    summary: "change two".into(),
+                                },
+                                ReleaseSummary {
+                                    version: 3,
+                                    summary: "change three".into(),
+                                },
+                            ],
+                        }),
+                    },
+                    read_at_ms: 0,
+                })),
+            },
+            t,
+        );
+        let (text, _) = reading_text(&state, 100, 30, t);
+        for expected in [
+            "Released by the Planner since you approved version 1:",
+            "v2 — change two",
+            "v3 — change three",
+            "the current plan",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+        }
+    }
+
+    #[test]
     fn the_approval_key_is_named_only_while_there_is_a_draft_to_approve() {
         use banto_core::plan::{Plan, PlanReading, PlanState, PlanVersion, PlanView, VersionKind};
         let t = now();
         let plan_with = |pending: bool| PlanReading {
             view: PlanView {
+                release_history: None,
                 plan: Plan {
                     number: 1,
                     title: "A plan".to_string(),

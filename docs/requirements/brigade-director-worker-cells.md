@@ -1596,8 +1596,9 @@ a request; for work that spans several errands and whose scope or completion the
 operator's words leave unsettled, the Director opens a Planner with `open_planner`; the
 operator works the Plan out in the Planner's pane; **the operator approves a saved draft
 with `A` on the reading screen**, which is the one thing "approved" means; the Director is
-told, sends the Plan to the Goinkyo for review or does not, the Workers build, and the
-Director closes the Plan. The Director and the Planner reach each other with `send_to_peer`
+told, sends the Plan to the Goinkyo for review or does not (when the Plan's first draft is
+saved the Director is already told, so that the review can run while the operator reads),
+the Workers build, and the Director closes the Plan. The Director and the Planner reach each other with `send_to_peer`
 and its `to`; Workers and the Goinkyo cannot reach the Planner and it cannot reach them,
 a broadcast never reaches it, and it cannot be given a display name.
 
@@ -1736,7 +1737,9 @@ them. Bounds, refused and never cut: a body 30,000 characters, a summary 200, th
 needs closing and a fresh start); a Plan has no size limit otherwise, because what the
 operator writes is not shaped by one product's display limit.
 - *Versions.* `write_plan` records a new draft whatever the Plan's state, and a draft
-  written after approval does not change what is in force. A version is a `draft`, an
+  written after approval does not change what is in force. A Plan's first draft also
+  writes a message to the Director in the same transaction (*The first-draft message* under
+  **What a Planner and its Director are told.**); a later draft writes none. A version is a `draft`, an
   `operator_approved` one or a `planner_released` one; the version in force is the newest
   of the last two.
 - *Approval.* On the reading screen `A` approves exactly the version displayed
@@ -1794,7 +1797,36 @@ operator writes is not shaped by one product's display limit.
 - *The consultation paragraph at `design`.* An approved shape is settled at that level even
   without a consultation, and a Plan is the exception, because the Planner wrote it and
   nobody reviewed it. Whether a Plan goes to the Goinkyo before the first errand that builds
-  it is said by the approval message, per level.
+  it is said by the approval message, per level, which the paragraph points at; at
+  `design` and `decisions` the first-draft message has already asked for that review
+  while the operator reads, and the approval message then says not to send it again.
+- *The first-draft message* is written when the Planner saves a Plan's first draft, in the
+  same step as the draft, and only at `design` and `decisions` (and so only when the Plan
+  has a Director): at `off` and `disputes`, and when `goinkyo_consult` is empty, a review
+  waits for the operator to ask, which the approval message says, so there is nothing to
+  tell the Director before then. `goinkyo_consult` is read by the `_mcp` process that
+  serves the Planner, as the UI process reads it for the approval message. It says that the
+  Planner wrote the first draft of Plan N, version V, that it is not approved and nothing
+  is built from it, and by level: at `design` the Director, who cannot read the draft
+  before the approval, judges from the request it filed with `open_planner` (`request` and
+  `known`) whether the work calls for a lasting change, as the consultation paragraph
+  defines one, and sends the draft to the Goinkyo with kind `design` now if it does; if it
+  cannot tell it waits, and the approval message asks again with the approved version in
+  front of it; at `decisions` it sends it now. The
+  Goinkyo reads the draft with `read_plan` (the Planner and the Goinkyo are given a pending
+  draft's body, no other member), so the request names the version, and the findings are
+  asked to name the version they read, because the Planner may write a newer draft while
+  the review is out. Findings that change what the draft says go to the Planner with
+  `send_to_peer`, naming that version; the Planner asks the operator about any that need
+  them in its own pane, which is where the operator is until they approve, so the Director
+  puts no `request_decision` to them for it. The Director does not wait for the key: the
+  operator may approve at any time, and from then on the approval message's rules hold.
+  When a consultation is already open the draft cannot be sent now, and the review comes
+  after the approval. The Planner's reply to `write_plan` says the Director was told, and
+  that findings come through it, name their version and are asked about with the operator
+  in the Planner's pane until they approve, only when it was told. Later
+  drafts before the first approval tell no one, so the Director sends the same Plan for
+  review once.
 - *The approval message* is written when the operator approves, in the same step (**The
   Plan.**), and costs the briefing nothing. It tells the Director to call `read_plan`, copy
   the Plan's tasks into Progress under the Plan's ids, set `outside_plan` only on a task that
@@ -1812,8 +1844,11 @@ operator writes is not shaped by one product's display limit.
   summary and releases it with no key unless the operator said they will read it first (the
   Director passes that on), and that when the Director sends the Planner the operator's words
   it says so in its answer to the operator in that turn. It ends with a review step that
-  depends on `goinkyo_consult`, which the UI process knows: at `off` and `disputes`, and when
-  empty, the Plan goes to the Goinkyo only if the operator asks, and
+  depends on `goinkyo_consult`, which the UI process knows (and a sentence that a review
+  already sent for a draft before the approval (the approved version or an earlier one) is
+  not sent again: its findings still come, each naming the version it read, to be checked
+  against the approved version before they are passed on): at `off` and `disputes`, and
+  when empty, the Plan goes to the Goinkyo only if the operator asks, and
   if it does nothing is built before the answer; at `design` it goes, with kind `design`,
   before the first errand that builds it if it contains a lasting change, and otherwise no
   review is needed; at `decisions` it always goes, with kind `design`, before the first

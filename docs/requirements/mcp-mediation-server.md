@@ -664,7 +664,9 @@ is Claude Code's, and Codex reads the same `tools/list`:
 - `read_plan(part?)` — every member: the brigade's open Plan, or "This brigade has no open
   Plan." It gives the request in the operator's words and the version in force, saying
   whether the operator approved it or the Planner released it, and the state. Only the
-  Planner is given a pending draft's body; anyone else is told that a newer draft awaits the
+  Planner and the Goinkyo are given a pending draft's body (the Goinkyo reviews a first
+  draft before the operator approves it, and is told that it is not approved and that a newer
+  one may replace it); anyone else is told that a newer draft awaits the
   operator's approval, or, before any approval, that the Plan is drafting with nothing
   settled, so that no Worker builds from a draft and the Director's context does not carry
   two bodies. Whether a version is approved is what this tool says; a message that says so
@@ -673,7 +675,7 @@ is Claude Code's, and Codex reads the same `tools/list`:
   middle out of a tool output over about 40,000 bytes, silently): at line boundaries, a line
   longer than a part at a character boundary, and a view that fits is one part with no
   header. Every part of a longer view begins `[banto] Plan N, version in force V, part i of
-  n`, with `, draft D` after the version for the Planner when it has a pending draft, and
+  n`, with `, draft D` after the version for the Planner and the Goinkyo when there is a pending draft, and
   every part but the last ends `[banto] More of this Plan follows: call read_plan with part =
   i+1.` `part` is a whole number from 1 (without it, part 1); a number past the last is an
   error that says how many parts there are, and anything that is not a whole number of 1 or
@@ -685,7 +687,12 @@ is Claude Code's, and Codex reads the same `tools/list`:
   what is in force. The limits are those of "The Plan." in "Brigade"
   and a limit exceeded is refused with nothing written. The result says the version
   is a draft that the operator approves with a key on the reading screen, and that the
-  Planner may end its turn with no more text for the operator.
+  Planner may end its turn with no more text for the operator. The Plan's first draft also
+  writes a message from banto to the Director in the same transaction, when `goinkyo_consult`
+  is `design` or `decisions` and the brigade has a Director (*The first-draft message* in
+  "Brigade"); the message is logged after the commit as a release's is, and the result then
+  adds that the Director was told and that findings reach the Planner through it. A later
+  draft writes no message.
 - `release_plan()` — Planner-only: puts the Planner's newest draft in force without the
   operator's key and tells the Director in the same transaction, for a Plan the operator has
   already approved a version of. The description says what it is for: a change that leaves

@@ -15,7 +15,7 @@
 //!
 //! Who may read a draft's body is decided here ([`read_plan_text`]): Workers must
 //! not implement an unapproved draft, and the Director's context should not carry
-//! two bodies.
+//! two bodies. The Planner writes it and the Goinkyo reviews it.
 //!
 //! Limits count characters (Unicode scalar values), as in `progress`: a bound on
 //! what is stored, not on how wide it draws.
@@ -167,6 +167,24 @@ pub struct PlanVersion {
     pub approved_at_ms: Option<i64>,
 }
 
+/// What changed after the operator last approved with the key: the versions the
+/// Planner released since, oldest first. A release takes effect without a key, so
+/// this list is how the operator sees later what took effect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseHistory {
+    /// The newest version approved with the key; the releases are all newer.
+    pub approved_version: i64,
+    pub releases: Vec<ReleaseSummary>,
+}
+
+/// A released version as the list tells it. The summary is the Planner's, and
+/// carries the operator's own words when the change came from them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseSummary {
+    pub version: i64,
+    pub summary: String,
+}
+
 /// A brigade's Plan as the store holds it, without its versions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
@@ -190,6 +208,8 @@ pub struct PlanView {
     pub in_force: Option<PlanVersion>,
     /// Newer than `in_force`, and a draft.
     pub pending: Option<PlanVersion>,
+    /// `Some` only while the version in force is one the Planner released.
+    pub release_history: Option<ReleaseHistory>,
 }
 
 /// What the tick knows about a brigade's open Plan without reading a body: the
@@ -454,9 +474,11 @@ pub fn operator_close_result(state: PlanState, progress: Option<&Progress>) -> P
 /// The text of `read_plan` for a caller of `role`: the request, the version in
 /// force with how it came to be in force, and what is pending.
 ///
-/// Only the Planner is given a pending draft's body. Anyone else is told that one
-/// awaits the operator, or, before any approval, that the Plan is drafting with
-/// no approved version: what is not approved is not for Workers to act on.
+/// Only the Planner, who wrote it, and the Goinkyo, who reviews it before the
+/// operator approves ([`draft_notice`]), are given a pending draft's body. Anyone
+/// else is told that one awaits the operator, or, before any approval, that the Plan
+/// is drafting with no approved version: what is not approved is not for Workers to
+/// act on.
 pub fn read_plan_text(role: BrigadeRole, view: Option<&PlanView>) -> String {
     let Some(view) = view else {
         return "This brigade has no open Plan.".to_string();
@@ -488,6 +510,11 @@ pub fn read_plan_text(role: BrigadeRole, view: Option<&PlanView>) -> String {
     match (&view.pending, role) {
         (Some(draft), BrigadeRole::Planner) => out.push_str(&format!(
             "\nYour latest draft, version {} (not approved; it awaits the operator) \u{2014} {}\n\n{}\n",
+            draft.version, draft.summary, draft.body
+        )),
+        (Some(draft), BrigadeRole::Goinkyo) => out.push_str(&format!(
+            "\nThe Planner's latest draft, version {} (not approved; the operator may be \
+             reading it, and the Planner may write a newer one while you review) \u{2014} {}\n\n{}\n",
             draft.version, draft.summary, draft.body
         )),
         (Some(_), _) if view.in_force.is_none() => out.push_str(
@@ -524,7 +551,7 @@ pub fn read_plan_parts(role: BrigadeRole, view: Option<&PlanView>, budget: usize
     let draft = view
         .pending
         .as_ref()
-        .filter(|_| role == BrigadeRole::Planner)
+        .filter(|_| matches!(role, BrigadeRole::Planner | BrigadeRole::Goinkyo))
         .map(|version| version.version);
     split_into_parts(
         &text,
@@ -791,6 +818,44 @@ pub fn review_step(level: Option<GoinkyoConsult>) -> &'static str {
     }
 }
 
+/// The message banto writes to the Director in the transaction that stores a Plan's
+/// first draft, so that the Goinkyo's review runs while the operator reads and not
+/// after they approve. Only `design` and `decisions` have anything to ask for before
+/// an approval: at `off`, `disputes` and when empty a review waits for the operator
+/// to ask, and the approval message already says so, so there is no message.
+///
+/// The operator's window until they approve is the Planner's pane, so a finding
+/// that needs them goes to the Planner and not to a `request_decision`. A review
+/// that was sent for this draft is not sent again at approval
+/// ([`approval_notice`] says so); one that cannot be sent now, because a
+/// consultation is open, waits for the approval.
+pub fn draft_notice(number: i64, version: i64, level: Option<GoinkyoConsult>) -> Option<String> {
+    let step = match level {
+        Some(GoinkyoConsult::Design) => {
+            "You cannot read the draft yet, so judge from the request you filed with \
+             open_planner (its request and known): if that work calls for a lasting change, \
+             as your consultation paragraph defines one, send the draft to the Goinkyo with \
+             kind \"design\" now. If you cannot tell, wait: the approval message asks again \
+             with the approved version in front of you."
+        }
+        Some(GoinkyoConsult::Decisions) => "Send it to the Goinkyo with kind \"design\" now.",
+        None | Some(GoinkyoConsult::Off) | Some(GoinkyoConsult::Disputes) => return None,
+    };
+    Some(format!(
+        "The Planner wrote the first draft of Plan {number}, version {version}. It is not \
+         approved and nothing is built from it; the operator may be reading it. {step} The \
+         Goinkyo reads the draft with read_plan: name version {version} in the request, and \
+         ask for findings that name the version they read, because the Planner may write a \
+         newer draft while the review is out. Its findings that change what the draft says \
+         go to the Planner with send_to_peer, naming that version. The operator is in the \
+         Planner's pane until they approve, so the Planner asks them about any that need \
+         them: put no request_decision for it. Do not wait for the key: the operator may \
+         approve at any time, and the approval message then says what holds. If a \
+         consultation is already open this draft cannot be sent now, and the review comes \
+         after the approval."
+    ))
+}
+
 /// The message banto writes to the Director in the transaction that records the
 /// operator's approval. banto's own words, from [`crate::model::BANTO_SENDER`]:
 /// nothing about it came from another AI.
@@ -818,7 +883,10 @@ pub fn approval_notice(number: i64, version: i64, level: Option<GoinkyoConsult>)
          name is not yours to adopt: ask the Planner for an amendment, and since it changes \
          what done means, give it their words. When you send the Planner their words, say \
          so in your answer to the operator in that turn.\n\n\
-         Review: {}",
+         Review: {} If you already sent a draft of this Plan to the Goinkyo before this \
+         approval (this version or an earlier one), do not send it again: its findings \
+         still come by the rule above, and each names the version it read, so check it \
+         against this version before you pass it on.",
         review_step(level)
     )
 }
@@ -1177,17 +1245,14 @@ mod tests {
     }
 
     #[test]
-    fn nobody_but_the_planner_gets_a_drafts_body() {
+    fn only_the_planner_and_the_goinkyo_get_a_drafts_body() {
         let view = PlanView {
+            release_history: None,
             plan: plan(PlanState::Approved),
             in_force: Some(version(1, VersionKind::OperatorApproved)),
             pending: Some(version(2, VersionKind::Draft)),
         };
-        for role in [
-            BrigadeRole::Director,
-            BrigadeRole::Worker,
-            BrigadeRole::Goinkyo,
-        ] {
+        for role in [BrigadeRole::Director, BrigadeRole::Worker] {
             let text = read_plan_text(role, Some(&view));
             assert!(text.contains("BODY-1"), "{role:?}: {text}");
             assert!(!text.contains("BODY-2"), "{role:?}: {text}");
@@ -1202,11 +1267,24 @@ mod tests {
             "{planner}"
         );
         assert!(planner.contains("version 2 (not approved"), "{planner}");
+        // The Goinkyo reviews a draft before the operator approves it, so it reads the
+        // draft, and is told it is not settled and may be replaced.
+        let goinkyo = read_plan_text(BrigadeRole::Goinkyo, Some(&view));
+        assert!(
+            goinkyo.contains("BODY-1") && goinkyo.contains("BODY-2"),
+            "{goinkyo}"
+        );
+        assert!(
+            goinkyo.contains("The Planner's latest draft, version 2 (not approved")
+                && goinkyo.contains("may write a newer one while you review"),
+            "{goinkyo}"
+        );
     }
 
     #[test]
     fn before_any_approval_others_are_told_there_is_nothing_to_act_on() {
         let view = PlanView {
+            release_history: None,
             plan: plan(PlanState::Drafting),
             in_force: None,
             pending: Some(version(1, VersionKind::Draft)),
@@ -1218,17 +1296,22 @@ mod tests {
         assert!(planner.contains("BODY-1"), "{planner}");
         // Not even a first draft yet.
         let empty = PlanView {
+            release_history: None,
             plan: plan(PlanState::Drafting),
             in_force: None,
             pending: None,
         };
         let text = read_plan_text(BrigadeRole::Director, Some(&empty));
         assert!(text.contains("Drafting, no approved version"), "{text}");
+        // The Goinkyo reads a first draft like the Planner does, before any approval.
+        let goinkyo = read_plan_text(BrigadeRole::Goinkyo, Some(&view));
+        assert!(goinkyo.contains("BODY-1"), "{goinkyo}");
     }
 
     #[test]
     fn a_release_is_said_to_be_the_planners_and_an_approval_the_operators() {
         let released = PlanView {
+            release_history: None,
             plan: plan(PlanState::Approved),
             in_force: Some(version(2, VersionKind::PlannerReleased)),
             pending: None,
@@ -1241,6 +1324,7 @@ mod tests {
         );
         assert!(!text.contains("awaits"), "{text}");
         let approved = PlanView {
+            release_history: None,
             plan: plan(PlanState::Approved),
             in_force: Some(version(1, VersionKind::OperatorApproved)),
             pending: None,
@@ -1304,6 +1388,7 @@ mod tests {
         assert_eq!(split(text, text.len()), vec![text.to_string()]);
         assert_eq!(split("", 10), vec![String::new()]);
         let view = PlanView {
+            release_history: None,
             plan: plan(PlanState::Approved),
             in_force: Some(version(1, VersionKind::OperatorApproved)),
             pending: None,
@@ -1429,6 +1514,7 @@ mod tests {
         let mut draft = version(2, VersionKind::Draft);
         draft.body = "draft line\n".repeat(120);
         let view = PlanView {
+            release_history: None,
             plan: plan(PlanState::Approved),
             in_force: Some(in_force),
             pending: Some(draft),
@@ -1436,6 +1522,12 @@ mod tests {
         let budget = 400;
         let planner = read_plan_parts(BrigadeRole::Planner, Some(&view), budget);
         let worker = read_plan_parts(BrigadeRole::Worker, Some(&view), budget);
+        let goinkyo = read_plan_parts(BrigadeRole::Goinkyo, Some(&view), budget);
+        assert!(
+            goinkyo[0].starts_with("[banto] Plan 3, version in force 1, draft 2, part 1 of "),
+            "a reader shown the draft is told which draft: {:?}",
+            goinkyo[0]
+        );
         assert!(planner.len() > 1 && worker.len() > 1);
         assert!(
             planner
@@ -1462,6 +1554,7 @@ mod tests {
     #[test]
     fn the_export_shows_the_version_in_force_and_never_a_pending_drafts_body() {
         let view = PlanView {
+            release_history: None,
             plan: plan(PlanState::Approved),
             in_force: Some(version(1, VersionKind::OperatorApproved)),
             pending: Some(version(2, VersionKind::Draft)),
@@ -1477,6 +1570,7 @@ mod tests {
     #[test]
     fn the_export_of_a_plan_never_approved_marks_the_draft_as_one() {
         let view = PlanView {
+            release_history: None,
             plan: plan(PlanState::Drafting),
             in_force: None,
             pending: Some(version(1, VersionKind::Draft)),
@@ -1492,6 +1586,7 @@ mod tests {
         closed.result = Some(PlanResult::Completed);
         closed.closed_by = Some(PlanCloser::Director);
         let view = PlanView {
+            release_history: None,
             plan: closed,
             in_force: Some(version(1, VersionKind::OperatorApproved)),
             pending: None,
@@ -1519,6 +1614,7 @@ mod tests {
     fn an_export_without_marked_tasks_has_no_outside_group_and_one_without_a_version_draws_no_mark()
     {
         let in_force = PlanView {
+            release_history: None,
             plan: plan(PlanState::Closed),
             in_force: Some(version(1, VersionKind::OperatorApproved)),
             pending: None,
@@ -1528,6 +1624,7 @@ mod tests {
         assert!(!out.contains("Outside the Plan"), "{out}");
         // Never approved: the mark is not drawn, the task is listed with the rest.
         let drafting = PlanView {
+            release_history: None,
             plan: plan(PlanState::Closed),
             in_force: None,
             pending: Some(version(1, VersionKind::Draft)),
@@ -1587,6 +1684,65 @@ mod tests {
             !release.contains("inside what the operator approved"),
             "a release on the operator's words is not inside what they approved: {release}"
         );
+    }
+
+    #[test]
+    fn the_first_draft_notice_carries_the_review_only_where_a_level_asks_for_one() {
+        for level in [
+            None,
+            Some(GoinkyoConsult::Off),
+            Some(GoinkyoConsult::Disputes),
+        ] {
+            assert_eq!(draft_notice(2, 1, level), None, "{level:?}");
+        }
+        let design = draft_notice(2, 1, Some(GoinkyoConsult::Design)).unwrap();
+        let decisions = draft_notice(2, 1, Some(GoinkyoConsult::Decisions)).unwrap();
+        assert!(
+            design.contains("You cannot read the draft yet")
+                && design
+                    .contains("the request you filed with open_planner (its request and known)")
+                && design.contains("the approval message asks again"),
+            "{design}"
+        );
+        assert!(!decisions.contains("lasting change"), "{decisions}");
+        assert!(!decisions.contains("cannot read the draft"), "{decisions}");
+        for t in [&design, &decisions] {
+            assert!(
+                t.starts_with("The Planner wrote the first draft of Plan 2, version 1."),
+                "{t}"
+            );
+            for clause in [
+                "nothing is built from it",
+                "The Goinkyo reads the draft with read_plan",
+                "name version 1 in the request",
+                "ask for findings that name the version they read",
+                "go to the Planner with send_to_peer, naming that version",
+                "put no request_decision for it",
+                "Do not wait for the key",
+                "the review comes after the approval",
+            ] {
+                assert!(t.contains(clause), "{clause:?} not in {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_approval_notice_does_not_send_again_what_the_first_draft_already_sent() {
+        for level in [
+            None,
+            Some(GoinkyoConsult::Off),
+            Some(GoinkyoConsult::Design),
+            Some(GoinkyoConsult::Decisions),
+        ] {
+            let t = approval_notice(1, 2, level);
+            assert!(
+                t.contains(
+                    "If you already sent a draft of this Plan to the Goinkyo before this approval \
+                     (this version or an earlier one), do not send it again"
+                ) && t.contains("each names the version it read"),
+                "{level:?}: {t}"
+            );
+        }
     }
 
     #[test]

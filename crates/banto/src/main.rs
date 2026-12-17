@@ -760,6 +760,7 @@ fn serve_mcp(
         mcp::GoinkyoPolicy {
             setting: config.brigade.goinkyo_agent,
             planner_setting: config.brigade.planner_agent,
+            review: config.brigade.goinkyo_consult(),
             enabled: resolved_agents.enabled.clone(),
             hook_launchable: exe::BantoExe::resolve().hook_launchable(),
         },

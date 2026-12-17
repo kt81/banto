@@ -67,9 +67,9 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 use banto_core::config::{
-    AgyInstall, CodexHookFacts, GoinkyoAgentSetting, MemberRefusal, PlannerAgentSetting,
-    WorkerAgentSetting, member_refusal, member_refusal_here, resolve_agents, resolve_goinkyo_agent,
-    resolve_planner_agent,
+    AgyInstall, BrigadeConfig, CodexHookFacts, GoinkyoAgentSetting, GoinkyoConsult, MemberRefusal,
+    PlannerAgentSetting, WorkerAgentSetting, member_refusal, member_refusal_here, resolve_agents,
+    resolve_goinkyo_agent, resolve_planner_agent,
 };
 use banto_core::consultation::check_title;
 use banto_core::display_text::display_name;
@@ -189,6 +189,10 @@ pub struct GoinkyoPolicy {
     pub setting: GoinkyoAgentSetting,
     /// `[brigade] planner_agent`.
     pub planner_setting: PlannerAgentSetting,
+    /// `[brigade] goinkyo_consult`, which `write_plan` turns into what the Director
+    /// is told to do with a first draft ([`banto_core::plan::draft_notice`]). The UI
+    /// reads the same setting for the approval message.
+    pub review: Option<GoinkyoConsult>,
     /// The products the `agents` setting enables.
     pub enabled: BTreeSet<AgentKind>,
     /// Whether banto's own path can sit in a Codex hook command. Read from this
@@ -203,6 +207,7 @@ impl Default for GoinkyoPolicy {
         Self {
             setting: GoinkyoAgentSetting::default(),
             planner_setting: PlannerAgentSetting::default(),
+            review: BrigadeConfig::default().goinkyo_consult(),
             enabled: AgentKind::ALL.into_iter().collect(),
             hook_launchable: true,
         }
@@ -716,7 +721,8 @@ fn tools_list_result() -> Value {
                 "description": "The brigade's open Plan: the operator's request and the \
                                 version in force, saying whether the operator approved it or \
                                 the Planner released it. A draft the operator has not approved \
-                                is not in force and is not shown to anyone but the Planner. \
+                                is not in force and is not shown to anyone but the Planner, who \
+                                wrote it, and the Goinkyo, who reviews it. \
                                 Only the version in force is settled: work from it, and from \
                                 nothing else. Whether a version is approved is what this tool \
                                 says; a message that says so only tells you to look. A long \
@@ -3940,8 +3946,8 @@ fn tool_open_planner(ctx: &mut ServerContext, msg: &Value) -> Value {
     }
 }
 
-/// `read_plan`: any member reads what is in force; only the Planner is also given
-/// its unapproved draft (see [`read_plan_parts`]). The view is read whole and cut
+/// `read_plan`: any member reads what is in force; only the Planner and the Goinkyo
+/// are also given an unapproved draft (see [`read_plan_parts`]). The view is read whole and cut
 /// into parts for each call, so a part is always one version's text; a Plan that
 /// changes between two calls is the reader's to notice, from the header.
 fn tool_read_plan(ctx: &mut ServerContext, msg: &Value) -> Value {
@@ -4003,16 +4009,48 @@ fn tool_write_plan(ctx: &mut ServerContext, msg: &Value) -> Value {
         Ok(checked) => checked,
         Err(rejection) => return tool_error(&rejection.to_string()),
     };
-    match ctx.store.write_plan(brigade, &token, &body, &summary) {
-        Ok(PlanWritten::Written { number, version }) => tool_text(
-            format!(
-                "Recorded as version {version} of Plan {number}. It is a draft: the operator \
-                 approves it with a key on banto's reading screen, and until then it is not in \
-                 force. You may end your turn here with no text for the operator beyond what \
-                 you were already saying to them."
-            ),
-            false,
-        ),
+    match ctx
+        .store
+        .write_plan(brigade, &token, &body, &summary, ctx.goinkyo_policy.review)
+    {
+        Ok(PlanWritten::Written {
+            number,
+            version,
+            notice,
+        }) => {
+            // After the commit, like a release: a log that cannot be written never
+            // undoes a draft.
+            if let Some(notice) = &notice {
+                log_message(
+                    ctx,
+                    brigade,
+                    BANTO_SENDER,
+                    notice.queue_id,
+                    (BrigadeRole::Director, Some(&notice.to_member)),
+                    &notice.body,
+                );
+            }
+            // Said only when the Director was in fact told, so a Planner at `off`
+            // is not led to expect findings that will not come.
+            let review = if notice.is_some() {
+                " The Director has been told that this first draft exists and may have the \
+                 Goinkyo review it while the operator reads: findings come to you through \
+                 the Director and name the version they read. Take the ones that hold into \
+                 your next draft, and, until the operator approves, ask them here about any \
+                 that need them."
+            } else {
+                ""
+            };
+            tool_text(
+                format!(
+                    "Recorded as version {version} of Plan {number}. It is a draft: the operator \
+                     approves it with a key on banto's reading screen, and until then it is not in \
+                     force. You may end your turn here with no text for the operator beyond what \
+                     you were already saying to them.{review}"
+                ),
+                false,
+            )
+        }
         Ok(PlanWritten::NotPlanner) => tool_error("write_plan may only be called by the Planner."),
         Ok(PlanWritten::NoOpenPlan) => tool_error("This brigade has no open Plan."),
         Ok(PlanWritten::TooManyVersions) => tool_error(&format!(
@@ -9803,6 +9841,7 @@ mod tests {
         ctx.goinkyo_policy = GoinkyoPolicy {
             setting,
             planner_setting: PlannerAgentSetting::default(),
+            review: GoinkyoPolicy::default().review,
             enabled: enabled.iter().copied().collect(),
             hook_launchable: true,
         };
@@ -11555,7 +11594,7 @@ enabled = true
     }
 
     #[test]
-    fn read_plan_gives_every_member_the_request_and_only_the_planner_the_draft() {
+    fn read_plan_gives_every_member_the_request_and_only_the_planner_and_goinkyo_the_draft() {
         let (director, _tmp) = planner_opened();
         let mut planner = speaking_as(director, "planner", BrigadeRole::Planner);
         let (failed, text) = run_tool(
@@ -11572,10 +11611,19 @@ enabled = true
             "the Planner reads its own draft: {seen}"
         );
 
+        // The Goinkyo reviews a draft before the operator approves it.
+        planner = speaking_as(planner, "goinkyo", BrigadeRole::Goinkyo);
+        let (failed, text) = run_tool(&mut planner, "read_plan", json!({}));
+        assert!(!failed, "{text}");
+        assert!(
+            text.contains("SECRET-DRAFT-BODY")
+                && text.contains("The Planner's latest draft, version 1 (not approved"),
+            "the Goinkyo reads the draft it reviews: {text}"
+        );
+
         for (token, role) in [
             ("director", BrigadeRole::Director),
             ("worker-1", BrigadeRole::Worker),
-            ("goinkyo", BrigadeRole::Goinkyo),
         ] {
             planner = speaking_as(planner, token, role);
             let (failed, text) = run_tool(&mut planner, "read_plan", json!({}));
@@ -11770,6 +11818,64 @@ enabled = true
     }
 
     #[test]
+    fn the_first_draft_tells_the_director_to_review_it_and_says_so_to_the_planner() {
+        let (director, _tmp) = planner_opened();
+        let mut planner = speaking_as(director, "planner", BrigadeRole::Planner);
+        let (failed, text) = run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": "one", "summary": "first" }),
+        );
+        assert!(!failed, "{text}");
+        assert!(
+            text.contains("The Director has been told that this first draft exists")
+                && text.contains("name the version they read"),
+            "{text}"
+        );
+        // A later draft says nothing of the kind: no one was told.
+        let (_, later) = run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": "two", "summary": "second" }),
+        );
+        assert!(!later.contains("The Director has been told"), "{later}");
+
+        let mut director = speaking_as(planner, "director", BrigadeRole::Director);
+        let (failed, inbox) = run_tool(&mut director, "check_messages", json!({}));
+        assert!(!failed, "{inbox}");
+        assert!(
+            inbox.contains("The Planner wrote the first draft of Plan 1, version 1.")
+                && inbox.contains("banto itself")
+                && !inbox.contains("from planner"),
+            "banto's words, once: {inbox}"
+        );
+        assert_eq!(
+            inbox.matches("The Planner wrote the first draft").count(),
+            1,
+            "{inbox}"
+        );
+    }
+
+    #[test]
+    fn a_planner_at_off_is_not_told_to_expect_a_review_nobody_asked_for() {
+        let (mut ctx, _tmp) = planner_world();
+        ctx.goinkyo_policy.review = Some(GoinkyoConsult::Off);
+        let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+        assert!(!failed, "{text}");
+        let mut planner = speaking_as(ctx, "planner", BrigadeRole::Planner);
+        let (failed, text) = run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": "one", "summary": "first" }),
+        );
+        assert!(!failed, "{text}");
+        assert!(!text.contains("The Director has been told"), "{text}");
+        let mut director = speaking_as(planner, "director", BrigadeRole::Director);
+        let (_, inbox) = run_tool(&mut director, "check_messages", json!({}));
+        assert!(!inbox.contains("first draft"), "{inbox}");
+    }
+
+    #[test]
     fn release_plan_needs_an_approval_and_then_tells_the_director_as_banto() {
         let (director, _tmp) = planner_opened();
         let mut planner = speaking_as(director, "planner", BrigadeRole::Planner);
@@ -11824,6 +11930,9 @@ enabled = true
         let logs = tmp.path().join("logs");
         let mut planner =
             with_message_log(speaking_as(ctx, "planner", BrigadeRole::Planner), &logs);
+        // This one is about a release; the first draft's own message is logged in
+        // `the_first_draft_is_logged_as_banto_s_own_message`.
+        planner.goinkyo_policy.review = None;
         run_tool(
             &mut planner,
             "write_plan",
@@ -11868,9 +11977,36 @@ enabled = true
     }
 
     #[test]
+    fn the_first_draft_is_logged_as_banto_s_own_message() {
+        let (ctx, tmp) = planner_opened();
+        let logs = tmp.path().join("logs");
+        let mut planner =
+            with_message_log(speaking_as(ctx, "planner", BrigadeRole::Planner), &logs);
+        run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": "one", "summary": "first" }),
+        );
+        let mail = planner
+            .store
+            .fetch_brigade_messages(1, "director", BrigadeRole::Director)
+            .unwrap();
+        assert_eq!(mail.len(), 1);
+        assert_eq!(
+            headers_without_time(&log_text(&logs, 1)),
+            [format!(
+                "@@@ message #{} from={BANTO_SENDER} to=director",
+                mail[0].id
+            )]
+        );
+    }
+
+    #[test]
     fn a_batch_of_peer_and_banto_messages_says_so_in_its_preface() {
         let (ctx, _tmp) = planner_opened();
         let mut planner = speaking_as(ctx, "planner", BrigadeRole::Planner);
+        // One banto message, the approval, is what the batch is meant to hold.
+        planner.goinkyo_policy.review = None;
         run_tool(
             &mut planner,
             "write_plan",
