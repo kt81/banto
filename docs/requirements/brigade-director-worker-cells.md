@@ -1013,7 +1013,8 @@ under an agy Director gives the Goinkyo and the Planner Claude; if `agents` leav
 the call is refused with a sentence naming `goinkyo_agent` or `planner_agent`. A Worker
 follows its Director's product where that product can be a Worker on this machine
 (`WorkerAgentSetting::follow_here`): under an agy Director on Windows and macOS `inherit`
-gives an agy Worker on every route, and `select` does where banto has no screen (the
+gives an agy Worker on every route where the product comes from the setting (a product
+named by a profile, and the product of a Worker already in the Brigade, win over it), and `select` does where banto has no screen (the
 Director's `add_workers` without `profile`, re-opening a Worker whose row records no
 product); where it has one (forming a brigade, `b`) `select` asks with the picker. Where
 the Director's product cannot be a Worker (agy on a machine that starts no agy Worker, the

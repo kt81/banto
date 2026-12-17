@@ -3,14 +3,14 @@
 What the Antigravity CLI (`agy`) keeps on disk and does around a conversation on
 macOS, as far as it was measured, set beside the Windows measurements in
 `agy-data-sources-observed-2026-12-08.md`. Everything here was observed on one
-machine (Apple silicon, Darwin 27.2.0): the first two stages on one day with agy 1.5.28, driven in a
+machine (Apple silicon, Darwin 27.2.0): the first measurement, the first two stages, was made on one day with agy 1.5.28, driven in a
 PTY by `crates/banto/examples/ptydrv`, with the default model and a `~/.gemini`
 created that same day. Counts are given where they matter; most facts rest on
 one to a dozen runs and say so. Nothing here was measured on Linux, on Windows
-with agy 1.5.28, or with an agy other than 1.5.28, 1.5.30 and 1.5.32 (the third stage's). The first four sections
+with agy 1.5.28, or with an agy other than 1.5.28, 1.5.30 and 1.5.32. Some rows were added by later runs on the same machine, and say their date or agy version (2026-12-11 for opening over leftovers, 1.5.30 for the follow-ups on presence and the watch, 1.5.32 for the third stage). The first four sections
 (where things are, the index, presence, watching) are the first stage; "Hooks, an
 MCP server and a Stop that waits" is the second, and says under which plan each
-was run. "An agy Worker's hooks on macOS" is a third stage, measured on 2026-12-16
+was run. "An agy Worker's hooks on macOS" is a third stage, measured on 2026-12-16 and 2026-12-17
 with agy 1.5.32 (one run on 1.5.30, before agy updated itself) and the banto plugin
 1.1.0, and says which of its rows ran which version.
 
@@ -606,7 +606,7 @@ after it.
 
 ## An agy Worker's hooks on macOS (third stage)
 
-Measured on 2026-12-16 on the same machine, with `ptydrv`, with the banto plugin
+Measured on 2026-12-16 and 2026-12-17 on the same machine, with `ptydrv`, with the banto plugin
 at 1.1.0 (`banto agy check` answered ready) and agy 1.5.32 unless a row says
 1.5.30: agy updated itself from 1.5.30 to 1.5.32 minutes into the stage, so the one run
 before that update (a plain agy) is the only one on 1.5.30. The hook behind
@@ -803,7 +803,8 @@ first with a stand-in for banto's hook and then with banto's own hook holding th
   `nesting_depth`, and `status` of a running conversation (none looked at).
 - A network volume or a home directory shared between users, and a second macOS
   user running agy.
-- The `agents` setting against a real agy on macOS (the second stage used stand-ins
+- The `agents` setting's behavior beyond what was run, such as what turning a product off
+  excludes: the third stage ran with `agents = "agy"` only (the second stage used stand-ins
   for banto's `_agy_hook` and `_agy_mcp`; the third ran the real ones, as a Director's and
   as a Worker's, "An agy Worker's hooks on macOS").
 - Several lines queued during a wait (their order) and `alt+m`; a hook command with a
@@ -811,5 +812,5 @@ first with a stand-in for banto's hook and then with banto's own hook holding th
   there.
 - A `503`, and anything that differs between a free and a paid plan: the first
   stage's plan is not recorded and the second stage ran under a paid one throughout.
-- Any agy version but 1.5.28 for the first two stages (the third: 1.5.32, one run on
-  1.5.30), a Windows run of the second stage, and Intel Macs.
+- Any agy version but 1.5.28 for the first measurement (the first two stages; the later
+  follow-ups above name theirs, and the third stage ran 1.5.32 and one run on 1.5.30), a Windows run of the second stage, and Intel Macs.
