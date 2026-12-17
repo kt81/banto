@@ -220,8 +220,7 @@ What to do or know:
   while a background task runs; so does an empty Enter in a waiting pane (measured on macOS,
   agy 1.5.32). banto does not see the Esc: on macOS it kills the hook, and banto ends the
   hold once the pane stops reporting `working`. Nothing can start such a Worker from outside,
-  so mail to it waits, and **the next mail does not wake it**: a Claude Code or Codex Worker
-  is woken by the next mail after an Esc, an agy Worker is the exception. Its tile says
+  so mail to it waits, and **the next mail does not wake it**. Its tile says
   `no turn`, and the Director's `brigade_status` and `send_to_peer` say so too. Type one line
   into its pane (an empty Enter does not bring it back), or have the Director replace it.
   After a restart this is needed once per resumed Worker. What an Esc stops during a

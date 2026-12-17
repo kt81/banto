@@ -706,8 +706,10 @@ first with a stand-in for banto's hook and then with banto's own hook holding th
   `agy_worker_supported_here()` is true on macOS, run under `ptydrv` with a throwaway
   config and data directory; `banto agy check` answered ready and plugin 1.1.0 was unchanged).
   The Worker started from the launch above with no approval screen and read its first mail at
-  once. The Director sent it 26 messages, a dozen of them `cargo` commands, and each was
-  handled and answered (whether the `cargo` runs succeeded was not read); over the run the Worker's transcript has 108 `PLANNER_RESPONSE` rows
+  once. The Director sent it 26 messages, a dozen of them `cargo` commands. The Worker
+  received all 26 and answered 25: the one it did not answer was the one an Esc cut off
+  while its tool ran (below). Whether the `cargo` runs succeeded was not read. Over the
+  run the Worker's transcript has 108 `PLANNER_RESPONSE` rows
   and the Director's 88, no row without `content` and without `tool_calls` in either, and no
   `ERROR_MESSAGE`. The sequences in the row above that begin with an empty output
   did not occur, so what banto does after one was not tried on a real agy here.
