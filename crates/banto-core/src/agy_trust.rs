@@ -25,10 +25,14 @@ pub enum TrustRule {
 ///
 /// `Windows` takes a drive letter and `:` followed by a separator (`C:\`, `C:/`), a
 /// UNC name with both a server and a share (`\\server\share`), and a `\\?\` (or `\\.\`)
-/// prefix followed by one of those two (`\\?\C:\`, `\\?\UNC\server\share`), either
-/// separator throughout. A prefix with nothing after it, and a server with no share,
-/// name no place. `C:a` is relative to that drive's current folder and `/a` to the
-/// current drive, so neither counts. `Exact` takes a leading `/`.
+/// prefix followed by a device name and a separator (`\\?\C:\`,
+/// `\\?\Volume{GUID}\work`, `\\.\BootPartition\work`), or by `UNC` and a UNC name
+/// (`\\?\UNC\server\share`), either separator throughout. A device name is any
+/// non-empty word, as in Microsoft's DOS device path format, so a volume or a boot
+/// partition keeps the answer it had before absoluteness was checked. A prefix with
+/// nothing after it, a device name with no separator (`\\?\C:`, `\\?\a`), and a
+/// server with no share name no place. `C:a` is relative to that drive's current
+/// folder and `/a` to the current drive, so neither counts. `Exact` takes a leading `/`.
 pub fn is_absolute(cwd: &str, rule: TrustRule) -> bool {
     match rule {
         TrustRule::Exact => cwd.starts_with('/'),
@@ -64,11 +68,17 @@ fn windows_absolute(path: &str) -> bool {
     if prefix.next().is_some_and(|c| c == '?' || c == '.') && prefix.next().is_some_and(separator) {
         let inner = &rest[2..];
         let mut parts = inner.splitn(2, separator);
-        return drive(inner)
-            || (parts
-                .next()
-                .is_some_and(|word| word.eq_ignore_ascii_case("UNC"))
-                && parts.next().is_some_and(unc));
+        let word = parts.next().unwrap_or("");
+        // No separator after the word: nothing is named under the prefix.
+        let Some(after) = parts.next() else {
+            return false;
+        };
+        // `UNC` is the one word whose rest has a shape of its own.
+        if word.eq_ignore_ascii_case("UNC") {
+            return unc(after);
+        }
+        // `C:`, `Volume{GUID}`, `BootPartition`: a device name and its root.
+        return !word.is_empty();
     }
     unc(rest)
 }
@@ -242,6 +252,30 @@ mod tests {
     }
 
     #[test]
+    fn windows_answers_a_device_path_that_names_no_drive_as_before() {
+        let volume = r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\work";
+        let dotted = r"\\.\Volume{01234567-89ab-cdef-0123-456789abcdef}\work";
+        let boot = r"\\.\BootPartition\work";
+        // Listed with the spelling agy was given: trusted. The list is compared
+        // after `\\?\` is dropped and `\` is read as `/`, so a `\\.\` spelling
+        // matches only itself.
+        for cwd in [volume, dotted, boot] {
+            let settings = serde_json::json!({ "trustedWorkspaces": [cwd] }).to_string();
+            assert_eq!(
+                trusted_workspace(&settings, cwd, TrustRule::Windows),
+                Some(true),
+                "{cwd:?}"
+            );
+            // An empty list refuses it, where unknown would start the Worker.
+            assert_eq!(
+                trusted_workspace(r#"{"trustedWorkspaces":[]}"#, cwd, TrustRule::Windows),
+                Some(false),
+                "{cwd:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_cwd_that_is_not_absolute_is_unknown_under_both_rules() {
         // A list that would cover it if "." were a place: neither rule may
         // answer for a folder it cannot name.
@@ -300,6 +334,12 @@ mod tests {
             r"\\.\C:\",
             r"\\?\UNC\server\share",
             r"\\?\unc/server/share/x",
+            // DOS device paths whose device is not a drive letter or UNC.
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\work",
+            r"\\.\Volume{01234567-89ab-cdef-0123-456789abcdef}\work",
+            r"\\.\BootPartition\work",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\",
+            r"\\?\a/",
         ] {
             assert!(yes(cwd, TrustRule::Windows), "{cwd:?}");
         }
