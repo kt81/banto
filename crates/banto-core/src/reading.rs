@@ -31,6 +31,7 @@ use crate::model::{BrigadeId, humanize_age};
 use crate::plan::{PlanGlance, PlanReading, PlanState, PlanVersion, VersionKind};
 use crate::progress::{BrigadeReading, ProgressTask, TaskState};
 
+mod diff;
 mod markdown;
 
 /// The screen never grows past this many columns: a line of prose longer than
@@ -74,6 +75,10 @@ pub enum ReadingBody {
     Loaded {
         reading: BrigadeReading,
         read_at: Instant,
+        /// The draft against the version in force, compared once when the answer
+        /// arrived (`set_loaded`); `None` when the Plan has no draft over a version in
+        /// force. The lines are rebuilt on every frame, so the comparison is not.
+        plan_diff: Option<diff::Comparison>,
     },
     /// The store could not be read; the text is the reason, as the shell gave it.
     Unreadable(String),
@@ -146,7 +151,18 @@ impl ReadingState {
     /// Replace the body with the store's answer. The scroll position stays: a
     /// refresh while the operator is reading must not throw them to the top.
     pub fn set_loaded(&mut self, reading: BrigadeReading, read_at: Instant) {
-        self.body = ReadingBody::Loaded { reading, read_at };
+        let plan_diff = reading.plan.as_ref().and_then(|plan| {
+            let view = &plan.view;
+            Some(diff::compare(
+                &view.in_force.as_ref()?.body,
+                &view.pending.as_ref()?.body,
+            ))
+        });
+        self.body = ReadingBody::Loaded {
+            reading,
+            read_at,
+            plan_diff,
+        };
     }
 
     pub fn set_unreadable(&mut self, reason: String) {
@@ -197,6 +213,10 @@ pub enum Tone {
     /// that is the screen's own section titles ("Plan", "Draft, version N"), and a
     /// body's headings drawn alike would blur into them.
     BodyHeading(u8),
+    /// A line of the draft that the version in force does not have.
+    Added,
+    /// A line of the version in force that the draft no longer has.
+    Removed,
 }
 
 /// One line of the screen, as runs of text with the tone each is drawn in.
@@ -523,7 +543,11 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
                 width,
             );
         }
-        ReadingBody::Loaded { reading, read_at } => {
+        ReadingBody::Loaded {
+            reading,
+            read_at,
+            plan_diff,
+        } => {
             let elapsed = now.saturating_duration_since(*read_at);
             lines.push(ReadingLine::one("Decision", Tone::Heading));
             match &reading.decision {
@@ -597,7 +621,13 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
             }
             lines.push(ReadingLine::blank());
             lines.push(ReadingLine::one("Plan", Tone::Heading));
-            plan_lines(&mut lines, reading.plan.as_deref(), elapsed, width);
+            plan_lines(
+                &mut lines,
+                reading.plan.as_deref(),
+                plan_diff.as_ref(),
+                elapsed,
+                width,
+            );
         }
     }
     lines
@@ -618,6 +648,7 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
 fn plan_lines(
     lines: &mut Vec<ReadingLine>,
     plan: Option<&PlanReading>,
+    plan_diff: Option<&diff::Comparison>,
     elapsed: Duration,
     width: usize,
 ) {
@@ -721,7 +752,119 @@ fn plan_lines(
             Tone::Dim,
             width,
         );
-        version_lines(lines, draft, width);
+        match view.in_force.as_ref() {
+            Some(in_force) => {
+                hanging(lines, Vec::new(), &draft.summary, Tone::Dim, width);
+                if diff_lines(lines, in_force, plan_diff, width) {
+                    lines.push(ReadingLine::blank());
+                    hanging(
+                        lines,
+                        Vec::new(),
+                        &format!("Version {} in full:", draft.version),
+                        Tone::Dim,
+                        width,
+                    );
+                }
+                body_lines(lines, draft, width);
+            }
+            None => version_lines(lines, draft, width),
+        }
+    }
+}
+
+/// What the draft changes in the version in force, by line, drawn ahead of the
+/// draft's whole body. The operator's key approves the draft as it stands on the
+/// screen, so the body stays; this is how to see which of its lines are new. It sits
+/// under the draft's own heading and tells what approving would change, where the
+/// list of releases sits under the version in force and tells what already took
+/// effect. Returns whether the body that follows needs a line of its own to be told
+/// from the changes, which it does only when changes were drawn.
+fn diff_lines(
+    lines: &mut Vec<ReadingLine>,
+    in_force: &PlanVersion,
+    comparison: Option<&diff::Comparison>,
+    width: usize,
+) -> bool {
+    let Some(comparison) = comparison else {
+        return false;
+    };
+    lines.push(ReadingLine::blank());
+    match comparison {
+        diff::Comparison::Identical => {
+            hanging(
+                lines,
+                Vec::new(),
+                &format!("Body is the same as version {} in force.", in_force.version),
+                Tone::Dim,
+                width,
+            );
+            false
+        }
+        diff::Comparison::TooLarge => {
+            hanging(
+                lines,
+                Vec::new(),
+                &format!(
+                    "More than {} lines differ from version {} in force: the changes are not listed.",
+                    diff::MAX_DIFFERING,
+                    in_force.version
+                ),
+                Tone::Dim,
+                width,
+            );
+            false
+        }
+        diff::Comparison::Changed(rows) => {
+            hanging(
+                lines,
+                Vec::new(),
+                &format!("Changes from version {} in force:", in_force.version),
+                Tone::Dim,
+                width,
+            );
+            for row in rows {
+                match row {
+                    diff::Row::Same(text) => {
+                        hanging(
+                            lines,
+                            vec![("  ".to_string(), Tone::Plain)],
+                            text,
+                            Tone::Plain,
+                            width,
+                        );
+                    }
+                    diff::Row::Added(text) => {
+                        hanging(
+                            lines,
+                            vec![("+ ".to_string(), Tone::Added)],
+                            text,
+                            Tone::Added,
+                            width,
+                        );
+                    }
+                    diff::Row::Removed(text) => {
+                        hanging(
+                            lines,
+                            vec![("- ".to_string(), Tone::Removed)],
+                            text,
+                            Tone::Removed,
+                            width,
+                        );
+                    }
+                    diff::Row::Folded(count) => {
+                        let noun = if *count == 1 { "line" } else { "lines" };
+                        hanging(
+                            lines,
+                            Vec::new(),
+                            &format!("\u{2026} {count} {noun} unchanged"),
+                            Tone::Dim,
+                            width,
+                        );
+                    }
+                }
+            }
+            true
+        }
     }
 }
 
@@ -1005,6 +1148,226 @@ mod tests {
         assert_eq!(occurrences(&text, "since you approved"), 0, "{text:?}");
     }
 
+    fn draft_over(in_force_body: &str, draft_body: &str) -> BrigadeReading {
+        use crate::plan::VersionKind::{Draft, OperatorApproved};
+        with_plan(
+            Some(plan_version(2, Draft, draft_body)),
+            Some(plan_version(1, OperatorApproved, in_force_body)),
+        )
+    }
+
+    fn drawn(reading: BrigadeReading, width: usize) -> Vec<String> {
+        texts(&reading_lines(&loaded(reading), now(), width))
+    }
+
+    fn position(lines: &[String], needle: &str) -> usize {
+        lines
+            .iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{needle}: {lines:?}"))
+    }
+
+    #[test]
+    fn a_draft_over_a_version_in_force_shows_its_changes_before_its_whole_body() {
+        let old = "keep one\nkeep two\nold line\nkeep three\n";
+        let new = "keep one\nkeep two\nnew line\nkeep three\n";
+        let lines = drawn(draft_over(old, new), 60);
+        let heading = position(&lines, "Draft, version 2");
+        let changes = position(&lines, "Changes from version 1 in force:");
+        let removed = position(&lines, "- old line");
+        let added = position(&lines, "+ new line");
+        let full = position(&lines, "Version 2 in full:");
+        assert!(
+            heading < changes && changes < removed && removed < added,
+            "{lines:?}"
+        );
+        assert!(added < full, "{lines:?}");
+        // The whole draft follows the changes, so the key's version is all on screen.
+        assert!(lines[full..].iter().any(|l| l == "new line"), "{lines:?}");
+        assert!(lines[full..].iter().any(|l| l == "keep three"), "{lines:?}");
+        // The summary of the draft comes before the changes, as it did before them.
+        assert!(position(&lines, "summary 2") < changes, "{lines:?}");
+    }
+
+    #[test]
+    fn the_changes_are_told_by_their_lead_and_tone() {
+        let reading = draft_over("a\nold\nb\n", "a\nnew\nb\n");
+        let lines = reading_lines(&loaded(reading), now(), 60);
+        // The lead and the text of a line carry one tone, so a wrapped line keeps it.
+        let tone_of = |lead: &str| -> Tone {
+            let line = lines
+                .iter()
+                .find(|l| l.plain().starts_with(lead))
+                .unwrap_or_else(|| panic!("{lead}"));
+            assert!(line.spans.iter().all(|(_, tone)| *tone == line.spans[0].1));
+            line.spans[0].1
+        };
+        assert_eq!(tone_of("- old"), Tone::Removed);
+        assert_eq!(tone_of("+ new"), Tone::Added);
+        assert_eq!(tone_of("  a"), Tone::Plain);
+    }
+
+    #[test]
+    fn an_unchanged_stretch_is_one_line_saying_how_many() {
+        let old: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        let new = old.replace("line 15\n", "line fifteen\n");
+        let lines = drawn(draft_over(&old, &new), 60);
+        assert_eq!(
+            occurrences(&lines, "\u{2026} 12 lines unchanged"),
+            1,
+            "{lines:?}"
+        );
+        assert_eq!(
+            occurrences(&lines, "\u{2026} 13 lines unchanged"),
+            1,
+            "{lines:?}"
+        );
+        assert_eq!(occurrences(&lines, "  line 14"), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn a_draft_with_the_same_body_says_so_and_still_shows_the_body() {
+        let lines = drawn(draft_over("the body\n", "the body\n"), 60);
+        assert_eq!(
+            occurrences(&lines, "Body is the same as version 1 in force."),
+            1,
+            "{lines:?}"
+        );
+        assert_eq!(occurrences(&lines, "Changes from"), 0, "{lines:?}");
+        assert!(lines.iter().any(|l| l == "the body"), "{lines:?}");
+    }
+
+    #[test]
+    fn before_the_first_approval_there_is_no_diff() {
+        use crate::plan::VersionKind::Draft;
+        let lines = drawn(
+            with_plan(Some(plan_version(1, Draft, "first body")), None),
+            60,
+        );
+        for absent in ["Changes from", "Body is the same", "in full:", "More than"] {
+            assert_eq!(occurrences(&lines, absent), 0, "{absent}: {lines:?}");
+        }
+        assert!(lines.iter().any(|l| l == "first body"), "{lines:?}");
+    }
+
+    #[test]
+    fn without_a_draft_there_is_no_diff() {
+        use crate::plan::VersionKind::OperatorApproved;
+        let lines = drawn(
+            with_plan(None, Some(plan_version(1, OperatorApproved, "b"))),
+            60,
+        );
+        assert_eq!(occurrences(&lines, "Changes from"), 0, "{lines:?}");
+    }
+
+    #[test]
+    fn a_long_plan_with_its_first_and_last_lines_changed_shows_the_diff() {
+        let old: String = (0..340)
+            .map(|n| format!("## Step {n}\n\n- task {n}\n- another task\n\n"))
+            .collect();
+        let mut changed: Vec<String> = old.lines().map(str::to_string).collect();
+        let last = changed.len() - 2;
+        changed[0] = "# renamed".to_string();
+        changed[last] = "- last task changed".to_string();
+        let new = changed.join("\n") + "\n";
+        let lines = drawn(draft_over(&old, &new), 60);
+        for expected in [
+            "- ## Step 0",
+            "+ # renamed",
+            "- - another task",
+            "+ - last task changed",
+        ] {
+            assert!(lines.iter().any(|l| l == expected), "{expected}: {lines:?}");
+        }
+        assert_eq!(occurrences(&lines, "More than"), 0, "{lines:?}");
+    }
+
+    #[test]
+    fn the_comparison_is_made_when_the_answer_arrives_and_not_when_the_lines_are_built() {
+        let state = loaded(draft_over("a\n", "b\n"));
+        match state.body() {
+            ReadingBody::Loaded { plan_diff, .. } => {
+                assert!(matches!(plan_diff, Some(diff::Comparison::Changed(_))))
+            }
+            other => panic!("{other:?}"),
+        }
+        // No draft over a version in force, nothing to compare.
+        use crate::plan::VersionKind::OperatorApproved;
+        let state = loaded(with_plan(
+            None,
+            Some(plan_version(1, OperatorApproved, "a")),
+        ));
+        assert!(matches!(
+            state.body(),
+            ReadingBody::Loaded {
+                plan_diff: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn bodies_too_different_to_compare_show_the_draft_whole_with_a_line_saying_so() {
+        let old: String = (1..=1100).map(|n| format!("old {n}\n")).collect();
+        let new: String = (1..=1100).map(|n| format!("new {n}\n")).collect();
+        let lines = drawn(draft_over(&old, &new), 60);
+        assert_eq!(
+            occurrences(
+                &lines,
+                "More than 1500 lines differ from version 1 in force"
+            ),
+            1,
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l == "new 1100"), "{lines:?}");
+        assert_eq!(occurrences(&lines, "old 1"), 0, "{lines:?}");
+    }
+
+    #[test]
+    fn the_diff_goes_below_the_release_list_and_under_the_drafts_own_heading() {
+        use crate::plan::VersionKind::Draft;
+        let reading = after_releases(
+            Some(plan_version(4, Draft, "the new body\nmore")),
+            &[(2, "one"), (3, "two")],
+        );
+        let lines = drawn(reading, 60);
+        let at = |needle: &str| position(&lines, needle);
+        assert!(at("In force, version 3") < at("Released by the Planner since"));
+        assert!(at("v3 \u{2014} two") < at("Draft, version 4"));
+        assert!(at("Draft, version 4") < at("Changes from version 3 in force:"));
+        assert!(at("Changes from version 3") < at("+ more"));
+        assert!(at("+ more") < at("Version 4 in full:"));
+    }
+
+    #[test]
+    fn japanese_changes_fit_narrow_widths_and_lose_no_text() {
+        let long_old: String = "\u{65e7}\u{884c}".chars().cycle().take(60).collect();
+        let long_new: String = "\u{65b0}\u{884c}".chars().cycle().take(60).collect();
+        let old = format!("\u{5909}\u{3048}\u{306a}\u{3044}\n{long_old}\n");
+        let new = format!("\u{5909}\u{3048}\u{306a}\u{3044}\n{long_new}\n");
+        for width in [24, 8] {
+            let lines = drawn(draft_over(&old, &new), width);
+            let plan_at = lines.iter().position(|l| l == "Plan").unwrap();
+            for line in &lines[plan_at..] {
+                assert!(text_width(line) <= width, "{width}: {line:?}");
+            }
+            let flat: String = lines[plan_at..].concat().split_whitespace().collect();
+            assert!(flat.contains(&format!("-{long_old}")), "{width}: {lines:?}");
+            assert!(flat.contains(&format!("+{long_new}")), "{width}: {lines:?}");
+            // The wrapped changed line hangs under its text, not under its mark.
+            if width == 24 {
+                let at = lines.iter().position(|l| l.starts_with("- ")).unwrap();
+                assert!(lines[at + 1].starts_with("  "), "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_changed_line_keeps_its_mark() {
+        let lines = drawn(draft_over("a\n\nb\n", "a\nb\n"), 60);
+        assert!(lines.iter().any(|l| l.trim_end() == "-"), "{lines:?}");
+    }
+
     #[test]
     fn the_plan_comes_after_progress_and_says_none_is_open_when_there_is_none() {
         let lines = texts(&reading_lines(&loaded(sample()), now(), 60));
@@ -1037,10 +1400,14 @@ mod tests {
         assert!(at("Draft, version 2") < at("summary 2"));
         assert!(at("summary 2") < at("the new body"));
         assert!(at("the new body") < at("second line"));
-        assert!(
-            !lines.iter().any(|l| l.contains("the old body")),
+        // The old body is not drawn as a body: its one line is there only as what the
+        // draft removes.
+        assert_eq!(
+            lines.iter().filter(|l| l.contains("the old body")).count(),
+            1,
             "{lines:?}"
         );
+        assert!(lines.contains(&"- the old body".to_string()), "{lines:?}");
         assert!(lines[at("Draft, version 2")].contains("awaits your approval"));
         // Ages are the shell's read time minus the stored time: two hours for the
         // draft, an hour and fifty-nine minutes for the approval.

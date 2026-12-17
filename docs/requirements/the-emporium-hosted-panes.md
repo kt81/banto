@@ -702,14 +702,31 @@ a key, and the summary opens with the operator's words and where they were said,
 list is how the operator sees later what took effect. The last line of the list is the
 version in force, so its summary is not drawn a second time below the list (with a draft
 waiting, only "Body not shown ..." follows it). A draft newer than it comes under "Draft, version D —
-awaits your approval", with when it was written, its summary, a blank line and its body.
+awaits your approval", with when it was written, its summary and its body.
 While such a draft exists the version in force is a short block above it: its header, its
 whole summary (wrapped, never cut: a summary is up to 200 characters) and one dim line,
 "Body not shown while a draft awaits approval." The draft follows in full, and it is what `A`
 approves. *Why the block goes first:* the draft is hundreds of lines, a block after it
 would be seen only by scrolling to the end, and above it the two summaries share the first
-screen. With no draft the version in force is shown in full. The Plan's tasks and the ones
-marked `outside_plan` are drawn in Progress, above (**The reading screen.**).
+screen. With no draft the version in force is shown in full.
+
+When a version is in force and a draft is waiting, a line diff of the two stored bodies
+stands between the draft's summary and its body, under "Changes from version V in force:":
+a removed line (the version in force's) is drawn "- " in red, an added one (the draft's)
+"+ " in green, two unchanged lines are kept on each side of a change, and a longer
+unchanged stretch is one dim line, "… N lines unchanged". The whole draft follows under
+"Version D in full:", since `A` approves the draft as it stands and not its changes. A
+draft whose lines are the same as the version in force's says "Body is the same as version V
+in force." and shows the body as before. The diff compares lines as stored, so a line that
+differs only by a space at its end is drawn as a removed and an added line that look alike.
+It is the core's own (`reading/diff.rs`, no crate: the lock file has none), Myers' algorithm,
+made once when the screen takes the store's answer and kept with it, not on every frame.
+Its cost follows the number of lines that differ and not the distance between the first
+and the last change; when more than 1,500 lines differ it says "More than 1500 lines
+differ from version V in force: the changes are not listed." and the draft is shown
+whole. With no version in force (the first draft) and with no draft there is no diff.
+The Plan's tasks and the ones marked `outside_plan` are drawn in Progress, above (**The
+reading screen.**).
 - *Approving.* `A`, with Shift (`a` does nothing), approves exactly the draft on the screen.
   The key carries the version the body was read with, so a draft the Planner wrote after
   that read is refused, the screen re-reads and the status line says "Not approved: the

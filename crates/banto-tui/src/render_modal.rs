@@ -255,6 +255,11 @@ fn tone_style(tone: Tone) -> Style {
         Tone::BodyHeading(_) => Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::UNDERLINED),
+        // A diff's own colours, the ones every diff is read in. Green and red are
+        // states above, but a changed line is told from a task's state by its
+        // `+`/`-` lead, which a task never has.
+        Tone::Added => Style::default().fg(Color::Green),
+        Tone::Removed => Style::default().fg(Color::Red),
     }
 }
 
@@ -1071,6 +1076,65 @@ mod tests {
         let (text, _) = reading_text(&idle, 100, 30, t);
         assert!(!text.contains("Enter go to"), "{text}");
         assert!(text.contains("Esc close"), "{text}");
+    }
+
+    #[test]
+    fn reading_screen_draws_the_changes_of_a_draft_in_red_and_green() {
+        use banto_core::plan::{Plan, PlanReading, PlanState, PlanVersion, PlanView, VersionKind};
+        let t = now();
+        let version = |version, kind, body: &str| PlanVersion {
+            version,
+            body: body.to_string(),
+            summary: format!("summary {version}"),
+            kind,
+            created_at_ms: 0,
+            approved_at_ms: None,
+        };
+        let mut state = open_reading(None, 1, t);
+        state.set_loaded(
+            banto_core::progress::BrigadeReading {
+                decision: None,
+                progress: None,
+                plan: Some(Box::new(PlanReading {
+                    view: PlanView {
+                        plan: Plan {
+                            number: 1,
+                            title: "A plan".into(),
+                            request: "r".into(),
+                            state: PlanState::Approved,
+                            result: None,
+                            closed_by: None,
+                            opened_at_ms: 0,
+                            closed_at_ms: None,
+                        },
+                        in_force: Some(version(1, VersionKind::OperatorApproved, "same\nwas\n")),
+                        pending: Some(version(2, VersionKind::Draft, "same\nnow\n")),
+                        release_history: None,
+                    },
+                    read_at_ms: 0,
+                })),
+            },
+            t,
+        );
+        let (text, buffer) = reading_text(&state, 100, 40, t);
+        for expected in ["Changes from version 1 in force:", "- was", "+ now"] {
+            assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+        }
+        let colour_of = |needle: &str| {
+            let area = buffer.area;
+            (area.top()..area.bottom())
+                .find_map(|y| {
+                    let row: String = (area.left()..area.right())
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect();
+                    let at = row.find(needle)?;
+                    let column = area.left() + u16::try_from(row[..at].chars().count()).ok()?;
+                    Some(buffer[(column, y)].fg)
+                })
+                .unwrap_or_else(|| panic!("{needle}:\n{text}"))
+        };
+        assert_eq!(colour_of("- was"), Color::Red);
+        assert_eq!(colour_of("+ now"), Color::Green);
     }
 
     #[test]
