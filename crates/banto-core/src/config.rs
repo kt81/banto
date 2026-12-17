@@ -1597,7 +1597,8 @@ impl BrigadeConfig {
     /// Resolve a named profile or the default settings for a Director's new Worker.
     /// `workers` is the product the Brigade's Workers use now
     /// ([`crate::model::newest_worker_product`]), which `worker_agent = "inherit"`
-    /// takes under a Director whose own product cannot be a Worker.
+    /// takes under a Director whose own product cannot be a Worker here (agy, where
+    /// no agy Worker is started).
     pub fn resolve_worker(
         &self,
         profile: Option<&str>,

@@ -1771,7 +1771,9 @@ fn a_padded_or_blank_worker_value_is_trimmed_or_passes_no_flag_on_every_path() {
         let (model, effort) = match agent {
             AgentKind::ClaudeCode => ("opus", "low"),
             AgentKind::Codex => ("gpt-5.6-terra", "xhigh"),
-            AgentKind::Agy => unreachable!("agy is never a Worker"),
+            // The loop lists Claude and Codex only; this is not a claim that agy
+            // cannot be a Worker (it can, where `agy_worker_supported` is true).
+            AgentKind::Agy => unreachable!("the loop lists Claude and Codex only"),
         };
         assert_eq!(worker.model, s(model), "{agent:?}");
         assert_eq!(worker.effort, s(effort), "{agent:?}");

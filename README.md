@@ -54,7 +54,7 @@ Windows).
 
 Press `B` on a session to make it the **Director**; banto spawns fresh **Worker**
 sessions beside it. Their count, model and product are configurable, and Workers can
-run Claude Code or Codex independently of the Director. A Worker's model and reasoning
+run Claude Code, Codex or, on Windows and macOS, agy independently of the Director. A Worker's model and reasoning
 effort are given only when its session is created. A restart keeps the model the
 session last ran on. Codex keeps the effort too, but Claude Code takes it from your
 own Claude settings, so only a level you saved there carries over (`max`, or a level
@@ -245,8 +245,9 @@ hooks on macOS"):
   when the pane stops reporting `working`. The trust check is case-sensitive and a listed
   parent does not cover a child (above).
 - Measured on macOS, with banto's own hook, an agy Director and an agy Worker: the Worker
-  took 26 messages, waited in `PostInvocation` (one turn was woken 21 times, past the 10 that
-  `Stop` allows), and read mail that arrived during a background command after the command
+  took 26 messages, waited in `PostInvocation` (one turn held 21 `SYSTEM_MESSAGE` rows, some of them
+  background-task reports, where `Stop` allows 10 continuations; the `PostInvocation` mark rose
+  and the `Stop` mark stayed empty), and read mail that arrived during a background command after the command
   ended. After an Esc (during a hold, a tool or a background task) it has no open turn and
   the next mail does not wake it: the tile, `brigade_status` and `send_to_peer` say so, and a
   line typed into its pane starts it again.

@@ -68,7 +68,7 @@ to `PostInvocation`, which agy calls after every model call and whose `force_con
 passed 200 consecutive times and whose hold lasted 31 minutes without a disconnect
 (both measured once, on Windows with agy 1.5.30; on macOS, with agy 1.5.32 and a stand-in
 hook, 18 consecutive `force_continue` and a hold of 600 s, and with banto's own hook one
-turn woken 21 times, in `agy-data-sources-observed-macos-2026-12-10.md`,
+turn with 21 `SYSTEM_MESSAGE` rows, background-task reports among them, in `agy-data-sources-observed-macos-2026-12-10.md`,
 "An agy Worker's hooks on macOS": the longer hold and the 200 were not repeated there).
 **`Stop` guarantees, `PostInvocation`
 extends:** a Worker is held in `PostInvocation` while it is idle in the sense below; the

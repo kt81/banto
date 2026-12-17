@@ -1010,13 +1010,19 @@ not accept `"agy"`: the file is refused when it is read, with the reason ("agy c
 Brigade's Director or Worker, not its Goinkyo") and the products they do take.
 `worker_agent` and a worker profile's `agent` accept the word `"agy"` on every OS. `inherit`
 under an agy Director gives the Goinkyo and the Planner Claude; if `agents` leaves Claude out
-the call is refused with a sentence naming `goinkyo_agent` or `planner_agent`. A Worker has no Director product to
-follow, so where banto has a screen (forming a brigade, `b`) it asks with the picker, as
-`select` does. Where it has none (the Director's `add_workers` without `profile`,
-re-opening a Worker whose row records no product) `inherit` takes the product the
+the call is refused with a sentence naming `goinkyo_agent` or `planner_agent`. A Worker
+follows its Director's product where that product can be a Worker on this machine
+(`WorkerAgentSetting::follow_here`): under an agy Director on Windows and macOS `inherit`
+gives an agy Worker on every route, and `select` does where banto has no screen (the
+Director's `add_workers` without `profile`, re-opening a Worker whose row records no
+product); where it has one (forming a brigade, `b`) `select` asks with the picker. Where
+the Director's product cannot be a Worker (agy on a machine that starts no agy Worker, the
+fact false) a screen asks with the picker and a route without one takes the product the
 Brigade's Workers use now: that of the Worker added most recently, counting every Worker
 row in the roster (a minimized one too, a row with no recorded product not at all). With
-no such Worker it refuses and says to pass a profile or set `worker_agent`. `[agent_binaries]` takes an `agy` entry for solo sessions, like the other
+no such Worker it refuses and says to pass a profile or set `worker_agent`. What the real
+runs covered: `worker_agent = "agy"`, never `inherit` or `select` under an agy Director;
+those two are known from the code and its tests. `[agent_binaries]` takes an `agy` entry for solo sessions, like the other
 two. "The `agents` setting" says what agy is.
 
 **An agy Worker (Windows, macOS).** The keys (`[brigade.agy]` `worker_model`, `worker_effort`,

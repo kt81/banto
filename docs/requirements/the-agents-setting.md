@@ -107,7 +107,8 @@ fact are two predicates, on purpose:
   `WorkerAgentSetting::follow_here` (so the default `inherit` under an agy Director
   resolves to an agy Worker on Windows and macOS, as does `select` on the routes that show
   no picker; with the fact false they take the product of the newest Worker, or refuse
-  with a sentence that says to pass a profile or set `worker_agent`), the picker,
+  with a sentence that says to pass a profile or set `worker_agent`; the real runs used
+  `worker_agent = "agy"`, so `inherit` and `select` are known from the code and its tests), the picker,
   `add_workers`'s count of what is possible, `newest_worker_product`, and `member_refusal`
   (`AgyWorkerUnsupportedHere`, "agy can be a Brigade's Worker on Windows and macOS only for
   now"). The core has no `cfg`; both arms of each are tested on every OS.

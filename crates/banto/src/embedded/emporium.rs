@@ -2051,7 +2051,7 @@ fn execute_open_embedded(
         };
         let known_id = (!target.id.is_empty()).then_some(target.id.as_str());
         // An agy member is started in the one shape every route shares: refused in
-        // words when it cannot be (not installed, not Windows, a path that cannot
+        // words when it cannot be (not installed, not Windows or macOS, a path that cannot
         // be carried), and otherwise given the variables its installed MCP server
         // and hook read. Before the channel is wired, so that a refusal writes
         // nothing.
@@ -21616,7 +21616,9 @@ mod tests {
                     assert_eq!(argv.contains(&"-m".to_string()), created, "{argv:?}");
                     assert_eq!(has("resume"), !created, "{agent:?} {id:?}: {argv:?}");
                 }
-                AgentKind::Agy => unreachable!("agy is never a Worker"),
+                // This loop's agents are the ones it lists; an agy Worker is not
+                // refused by omission, its launch is tested in `agy_launch`.
+                AgentKind::Agy => unreachable!("the loop lists Claude and Codex only"),
             }
         }
     }

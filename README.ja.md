@@ -24,7 +24,7 @@ agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows
 
 ### Director/Worker の Brigade
 
-`B` は、選択したセッションを **Director** に任命し、その隣に新しい **Worker** セッションを起こします。数、モデル、プロダクトは設定でき、Worker は Director とは別に Claude Code と Codex のどちらでも動かせます。Worker のモデルと reasoning effort（推論の強さ）を渡すのは、セッションを作るときだけです。再起動しても、モデルはセッションが最後に使っていたものが保たれます。effort も Codex ではそのまま保たれます。一方、Claude Code では手元の Claude 設定から決まるため、そこに保存したレベルだけが引き継がれます（`max` と、そのセッションだけに設定したレベルは再起動までです）。
+`B` は、選択したセッションを **Director** に任命し、その隣に新しい **Worker** セッションを起こします。数、モデル、プロダクトは設定でき、Worker は Director とは別に Claude Code、Codex、Windows と macOS では agy のどれでも動かせます。Worker のモデルと reasoning effort（推論の強さ）を渡すのは、セッションを作るときだけです。再起動しても、モデルはセッションが最後に使っていたものが保たれます。effort も Codex ではそのまま保たれます。一方、Claude Code では手元の Claude 設定から決まるため、そこに保存したレベルだけが引き継がれます（`max` と、そのセッションだけに設定したレベルは再起動までです）。
 
 banto は MCP 上でメンバー間のメッセージを中継します。各メンバーの起動時に `banto _mcp` へつなぎます。メンバーは `send_to_peer`、`check_messages`、`brigade_status` を使えます。Director にはさらに次のツールがあります。
 
@@ -83,7 +83,7 @@ Windows と macOS では、agy のセッションは Brigade の **Worker** に�
 知っておくこと、やっておくこと:
 
 - **banto を更新したら、agy を閉じて、もう一度 `banto agy install` を実行してください。** プラグインがバージョン 1.1.0 になり、`PostInvocation` フックが加わりました。1.0.0 は古いものと読まれるので、入れ直すまでは、agy の Worker を使わなくても、agy の *Director* も断られます（Windows でも macOS でも）。
-- **agy の Worker を作る前に、banto は `~/.gemini/antigravity-cli/settings.json` を読みます（書くことはありません）。** Worker のフォルダーが `trustedWorkspaces` に無ければ、Worker は作られず、その旨が表示されます。先に agy でそのフォルダーを信頼してください。macOS では、そのフォルダー自身が、agy の綴りどおり（大文字小文字も含めて）載っている必要があります。agy 1.5.32 は、載っているフォルダーの配下のフォルダーで確認を出しました。Windows では載っているフォルダーの上位のものも有効と読みます。これは banto が最初にそう読んだもので、Windows では測っていません。期待どおりに読めないファイルは、Worker の起動を止めません。
+- **agy の Worker を作る前に、banto は `~/.gemini/antigravity-cli/settings.json` を読みます（書くことはありません）。** Worker のフォルダーが `trustedWorkspaces` に無ければ、Worker は作られず、その旨が表示されます。先に agy でそのフォルダーを信頼してください。macOS では、そのフォルダー自身が、agy の綴りどおり（大文字小文字も含めて）載っている必要があります。agy 1.5.32 は、載っているフォルダーの配下のフォルダーで確認を出しました。Windows では、Worker のフォルダーの親が載っていれば、その子も信頼済みと読みます。これは banto が最初にそう読んだもので、Windows では測っていません。期待どおりに読めないファイルは、Worker の起動を止めません。
 - **agy の Worker には、開いているターンが無い状態があります。** banto を再起動したあとの、再開した Worker がそうです。Esc でも同じ状態になります。Worker が待っているとき、ツールを実行しているとき、バックグラウンドのタスクを実行しているときのどれでもそうで、待っているペインでの空の Enter も同様です（macOS、agy 1.5.32 で測りました）。banto は Esc を検出しません。macOS では Esc でフックが終了させられ、ペインが `working` を報告しなくなった時点で banto が待ちを終わらせます。この状態の Worker を外から動かす手段はないので、届いたメールは待たされ、**次のメールでは起きません**。そのタイルには `no turn` と出て、Director の `brigade_status` と `send_to_peer` も同じことを伝えます。Worker のペインに 1 行打つか（空の Enter では戻りません）、Director に Worker を入れ替えさせてください。再起動のあとは、再開した Worker ごとに 1 回必要です。バックグラウンドのタスクの実行中に Esc で止まるのはターンで、タスクではありません。タスクは走り続け、その完了の報告は、次に 1 行打つまで Worker に届きません。
 - 動かしているものが無いあいだ、Worker は agy の `PostInvocation` フックの中で待ち、メールで起こされます。`Stop` は後詰めです（agy は `Stop` による続行を 1 ターンに 10 回で打ち切ります。agy 1.5.27 で測りました）。agy には `interrupt_worker` で切るものがなく、その文面は普通のメールで、Worker に開いているターンが無いときはそう伝えます。
 
@@ -91,7 +91,7 @@ Windows と macOS では、agy のセッションは Brigade の **Worker** に�
 
 - Windows で測ったこと: `PostInvocation` フックが `force_continue` を 200 回続けて返したこと。24 時間の `timeout` を指定して 31 分間待たせても、接続が切れなかったこと。
 - macOS で測ったこと（banto のフックの代わりに仮のフックを使いました）: `PostInvocation` が同じキーで呼ばれること。`force_continue` を 18 回続けて返したこと。24 時間の `timeout` を指定して 600 秒待たせても、接続が切れなかったこと。待っている最中の Esc はフックを `SIGKILL` で終わらせ、ペインが `working` を報告しなくなると、banto が待ちを終わらせること。信頼の確認は大文字小文字を区別し、載っている上位のフォルダーは子フォルダーを覆わないこと（上記）。
-- macOS で、banto 自身のフックで測ったこと（agy の Director と agy の Worker）: Worker は 26 通を受け取り、`PostInvocation` の中で待ちました（1 つのターンが 21 回起こされ、`Stop` の上限 10 を超えました）。バックグラウンドのコマンドの実行中に届いたメールは、コマンドが終わった後に読まれました。Esc（待ちの最中、ツールの実行中、バックグラウンドのタスクの実行中）のあと、Worker はターンを持たない状態になり、次のメールでは起きません。タイル、`brigade_status`、`send_to_peer` がそう伝え、ペインに 1 行打つと再び動きます。
+- macOS で、banto 自身のフックで測ったこと（agy の Director と agy の Worker）: Worker は 26 通を受け取り、`PostInvocation` の中で待ちました（1 つのターンに `SYSTEM_MESSAGE` の行が 21 本あり、その一部はバックグラウンドのタスクの報告です。`Stop` の続行は 10 回までです。`PostInvocation` の印が進み、`Stop` の印は空のままでした）。バックグラウンドのコマンドの実行中に届いたメールは、コマンドが終わった後に読まれました。Esc（待ちの最中、ツールの実行中、バックグラウンドのタスクの実行中）のあと、Worker はターンを持たない状態になり、次のメールでは起きません。タイル、`brigade_status`、`send_to_peer` がそう伝え、ペインに 1 行打つと再び動きます。
 - 測っていないこと: 24 時間まるごとの待ち、および macOS での 600 秒を超える待ち。1 回の実行での数千回の続行。agy の圧縮のあとも briefing が残るか。待っているあいだにサブエージェントが終わった場合。Windows で、信頼したフォルダーが、agy 自身でも子フォルダーを覆うか。
 - **実機で確かめていないこと:** Claude Code または Codex の Director に agy の Worker を付けた構成。
 

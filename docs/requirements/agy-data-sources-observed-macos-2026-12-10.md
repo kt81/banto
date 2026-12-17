@@ -3,11 +3,11 @@
 What the Antigravity CLI (`agy`) keeps on disk and does around a conversation on
 macOS, as far as it was measured, set beside the Windows measurements in
 `agy-data-sources-observed-2026-12-08.md`. Everything here was observed on one
-machine on one day: agy 1.5.28 on Apple silicon (Darwin 27.2.0), driven in a
+machine (Apple silicon, Darwin 27.2.0): the first two stages on one day with agy 1.5.28, driven in a
 PTY by `crates/banto/examples/ptydrv`, with the default model and a `~/.gemini`
 created that same day. Counts are given where they matter; most facts rest on
 one to a dozen runs and say so. Nothing here was measured on Linux, on Windows
-with this agy version, or with an agy other than 1.5.28. The first four sections
+with agy 1.5.28, or with an agy other than 1.5.28, 1.5.30 and 1.5.32 (the third stage's). The first four sections
 (where things are, the index, presence, watching) are the first stage; "Hooks, an
 MCP server and a Stop that waits" is the second, and says under which plan each
 was run. "An agy Worker's hooks on macOS" is a third stage, measured on 2026-12-16
@@ -706,7 +706,7 @@ first with a stand-in for banto's hook and then with banto's own hook holding th
   `agy_worker_supported_here()` is true on macOS, run under `ptydrv` with a throwaway
   config and data directory; `banto agy check` answered ready and plugin 1.1.0 was unchanged).
   The Worker started from the launch above with no approval screen and read its first mail at
-  once. The Director sent it 26 messages, a dozen of them `cargo` commands. The Worker
+  once. The Director sent it 26 messages; the first 12 were commands to run, mostly `cargo` (one was `git diff --stat`). The Worker
   received all 26 and answered 25: the one it did not answer was the one an Esc cut off
   while its tool ran (below). Whether the `cargo` runs succeeded was not read. Over the
   run the Worker's transcript has 108 `PLANNER_RESPONSE` rows
@@ -715,8 +715,10 @@ first with a stand-in for banto's hook and then with banto's own hook holding th
   did not occur, so what banto does after one was not tried on a real agy here.
   - **The Worker waited in `PostInvocation`, not in `Stop`.** The member's `Stop` mark stayed
     empty from first to last, and the `PostInvocation` mark rose to 50. One turn, from its
-    first `USER_INPUT` to the next one the operator typed, held 21 `SYSTEM_MESSAGE` rows
-    (mail wakes and background-task reports): past the 10 that `Stop` allows.
+    first `USER_INPUT` to the next one the operator typed, held 21 `SYSTEM_MESSAGE` rows,
+    some of them background-task reports, so not all 21 were mail wakes. That the waiting went
+    through `PostInvocation` rests on the two marks above: the `PostInvocation` one rose and the
+    `Stop` one stayed empty; 21 rows are more than the 10 continuations `Stop` allows.
   - **Mail that arrived while a background command ran** (`sleep 90`, agy started it in the
     background and the Worker said it was waiting) was read after the command ended: the
     command's report and banto's nudge came as two `SYSTEM_MESSAGE` rows at the same second,
@@ -801,9 +803,9 @@ first with a stand-in for banto's hook and then with banto's own hook holding th
   `nesting_depth`, and `status` of a running conversation (none looked at).
 - A network volume or a home directory shared between users, and a second macOS
   user running agy.
-- The `agents` setting, and banto's own `_agy_hook` and `_agy_mcp` against a real agy
-  on macOS (the second stage used stand-ins; the third ran them as a Director's and as a
-  Worker's, "An agy Worker's hooks on macOS").
+- The `agents` setting against a real agy on macOS (the second stage used stand-ins
+  for banto's `_agy_hook` and `_agy_mcp`; the third ran the real ones, as a Director's and
+  as a Worker's, "An agy Worker's hooks on macOS").
 - Several lines queued during a wait (their order) and `alt+m`; a hook command with a
   shell operator (`&&`, a redirection); a shebang naming an interpreter that is not
   there.

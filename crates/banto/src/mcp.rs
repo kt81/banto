@@ -1150,7 +1150,8 @@ fn tool_add_workers_here(
         }
     };
     let enabled = resolve_agents(&config.agents).enabled;
-    // Only a Director whose own product cannot be a Worker (agy) takes its new
+    // Only a Director whose own product cannot be a Worker here (agy where this
+    // machine starts no agy Worker) takes its new
     // Worker's product from the Workers it has now, so only then is the roster
     // read in the order the members joined.
     let workers_now = if profile.is_none() && !director.can_work_here(agy_worker_supported) {

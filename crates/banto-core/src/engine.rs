@@ -10192,7 +10192,8 @@ fn begin_brigade_formation(
         return Vec::new();
     }
     // `select`, and `inherit` under a Director whose product cannot be a Worker
-    // (agy): there is a screen here, so the operator is asked.
+    // here (agy, where this machine starts no agy Worker): there is a screen
+    // here, so the operator is asked.
     let followed = resolve_worker_agent_here(
         brigade.worker_agent,
         row.agent,
@@ -10843,7 +10844,8 @@ fn stage_brigade(
     // either — the safe default rather than blocking staging on it, same
     // fallback `add_worker`/`update_brigade_formed` use.
     let director_agent = director_row.map_or(AgentKind::ClaudeCode, |row| row.agent);
-    // Under a Director that cannot have Workers follow it, a Worker whose row
+    // Under a Director that cannot have Workers follow it here (agy where no agy
+    // Worker is started), a Worker whose row
     // records no product takes the product the brigade's Workers use now; a stage
     // has no screen to ask on, so with none to take it from, that Worker is not
     // opened.
@@ -11271,7 +11273,8 @@ fn add_worker(state: &mut EmporiumState, app: &mut App, brigade: &BrigadeConfig)
     // specifically (lighter than formation's: this only cancels adding one
     // more Worker, not an already-running brigade).
     // Also when `inherit` follows a Director whose product cannot be a Worker
-    // (agy): the picker is there, so the operator is asked rather than refused.
+    // here (agy, where no agy Worker is started): the picker is there, so the
+    // operator is asked rather than refused.
     let followed = resolve_worker_agent_here(
         brigade.worker_agent,
         director_agent,
@@ -12739,8 +12742,8 @@ fn picker_start_agent(
 /// interrupt with a picker. The routes that do have one (formation, `b`)
 /// open the picker before they get here, and also when this answers `None`.
 ///
-/// Under a Director whose product cannot be a Worker (agy) a setting that
-/// follows the Director takes `workers`, the product the brigade's Workers use
+/// Under a Director whose product cannot be a Worker here (agy, where this machine
+/// starts no agy Worker) a setting that follows the Director takes `workers`, the product the brigade's Workers use
 /// now ([`workers_product_now`]). A route with a screen passes `None`, so that
 /// there the operator is asked instead. `None` back is a screenless caller with
 /// no Worker to take a product from: it has nothing to start and says so
@@ -16842,7 +16845,7 @@ fn update_workers_observed(
             );
             for row in fresh {
                 // A row with no product under a Director Workers cannot follow
-                // (agy): not opened, and said below. The row stays, so a profile
+                // here (agy where no agy Worker is started): not opened, and said below. The row stays, so a profile
                 // or a setting chosen later still finds it.
                 let Some(agent) = row.agent.or(fallback_agent) else {
                     if !state
