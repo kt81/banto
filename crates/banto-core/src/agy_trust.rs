@@ -28,7 +28,7 @@ pub enum TrustRule {
 /// prefix followed by a device name and a separator (`\\?\C:\`,
 /// `\\?\Volume{GUID}\work`, `\\.\BootPartition\work`), or by `UNC` and a UNC name
 /// (`\\?\UNC\server\share`), either separator throughout. A device name is any
-/// non-empty word, as in Microsoft's DOS device path format, so a volume or a boot
+/// word other than `.` and `..`, as in Microsoft's DOS device path format, so a volume or a boot
 /// partition keeps the answer it had before absoluteness was checked. A prefix with
 /// nothing after it, a device name with no separator (`\\?\C:`, `\\?\a`), and a
 /// server with no share name no place. `C:a` is relative to that drive's current
@@ -78,7 +78,8 @@ fn windows_absolute(path: &str) -> bool {
             return unc(after);
         }
         // `C:`, `Volume{GUID}`, `BootPartition`: a device name and its root.
-        return !word.is_empty();
+        // Microsoft's format allows no relative component in front of it.
+        return !matches!(word, "" | "." | "..");
     }
     unc(rest)
 }
@@ -295,7 +296,17 @@ mod tests {
             );
         }
         // Windows forms that look absolute and name no place: unknown, not refused.
-        for cwd in ["//server", "///", r"\\?\", r"\\?\UNC\server", r"\\server\"] {
+        for cwd in [
+            "//server",
+            "///",
+            r"\\?\",
+            r"\\?\UNC\server",
+            r"\\server\",
+            // A relative component cannot stand where the device name does.
+            r"\\?\.\work",
+            r"\\?\..\work",
+            r"\\.\..\work",
+        ] {
             assert_eq!(
                 trusted_workspace(settings, cwd, TrustRule::Windows),
                 None,
@@ -368,6 +379,9 @@ mod tests {
             r"\\?",
             r"\\?\C:",
             r"\\?\a",
+            r"\\?\.\work",
+            r"\\?\..\work",
+            r"\\.\..\work",
             r"\\?\UNC",
             r"\\?\UNC\",
             r"\\?\UNC\server",
