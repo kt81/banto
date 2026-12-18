@@ -16,9 +16,9 @@ The target has `test = false`, so `cargo test --workspace` neither builds nor ru
 it; naming it is what runs it. CI lints it (`ci.yml`) and does not run it yet.
 
 `real_agents.rs` runs the real `claude` and `codex` against the stand-in model
-(`stub/`), and `scenarios::forming` forms a brigade on a real Claude. They print
-`skipped: <agent>: <reason>` when an agent is not installed;
-`BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
+(`stub/`), and `scenarios::forming` and `scenarios::crit_without_planner` form a
+brigade on a real Claude. They print `skipped: <agent>: <reason>` when an agent is
+not installed; `BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
 
 The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
 to be on `PATH` (or named in `RUSTC`).
