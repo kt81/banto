@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::claude;
+use crate::codex;
 use crate::env::Sandbox;
 use crate::stub::{Api, Reply, Rule, Stub, When};
 
@@ -108,18 +109,6 @@ pub(crate) fn run(mut cmd: Command) -> Outcome {
     }
 }
 
-/// Hosts Codex 0.178.0 reaches for without logging in, besides the stub
-/// (measured 2026-12-19 through the refusing proxy: update/feature lookups).
-/// Refused, so a turn ends fine; a host not in this list is a new thing a
-/// release started doing, and worth a look because CI egress is public.
-const CODEX_KNOWN_HOSTS: &[&str] = &[
-    "github.com:443",
-    "api.github.com:443",
-    "raw.githubusercontent.com:443",
-    "chatgpt.com:443",
-    "ab.chatgpt.com:443",
-];
-
 fn show_records(stub: &Stub) {
     for r in stub.records() {
         eprintln!(
@@ -127,24 +116,6 @@ fn show_records(stub: &Stub) {
             r.n, r.api, r.kind, r.body_len, r.tool_count, r.answered
         );
     }
-}
-
-pub(crate) fn write_codex_config(sb: &Sandbox, stub: &Stub) {
-    let windows_sandbox = if cfg!(windows) {
-        // Without it a sandbox dialog follows the first turn (measured once).
-        "[windows]\nsandbox = \"unelevated\"\n"
-    } else {
-        ""
-    };
-    std::fs::write(
-        sb.codex_home().join("config.toml"),
-        format!(
-            "model = \"stub-model\"\nmodel_provider = \"stub\"\n\n\
-             [model_providers.stub]\nname = \"Stub\"\nbase_url = \"{}\"\nwire_api = \"responses\"\n\n{windows_sandbox}",
-            stub.openai_base_url()
-        ),
-    )
-    .unwrap();
 }
 
 pub(crate) fn report(o: &Outcome, stub: &Stub) -> String {
@@ -195,8 +166,7 @@ fn real_codex_answers_one_scripted_turn() {
         Reply::text(CODEX_REPLY),
     ));
     let mut sb = Sandbox::new();
-    sb.route_through_proxy(&stub.proxy_url());
-    write_codex_config(&sb, &stub);
+    codex::prepare(&mut sb, &stub);
     let mut cmd = command(&sb, &exe);
     cmd.args(["exec", "--skip-git-repo-check", PROMPT]);
     let o = run(cmd);
@@ -208,11 +178,7 @@ fn real_codex_answers_one_scripted_turn() {
         "no request reached a rule\n{why}"
     );
     show_records(&stub);
-    let unknown: Vec<_> = stub
-        .proxy_hits()
-        .into_iter()
-        .filter(|h| !CODEX_KNOWN_HOSTS.contains(&h.target.as_str()))
-        .collect();
+    let unknown = codex::unknown_hosts(&stub);
     assert!(
         unknown.is_empty(),
         "a destination Codex did not use before: {unknown:?}\n{why}"
@@ -287,8 +253,7 @@ fn real_codex_takes_a_scripted_function_call_and_sends_back_its_output() {
         Reply::text("after-the-tool"),
     ));
     let mut sb = Sandbox::new();
-    sb.route_through_proxy(&stub.proxy_url());
-    write_codex_config(&sb, &stub);
+    codex::prepare(&mut sb, &stub);
     let mut cmd = command(&sb, &exe);
     cmd.args(["exec", "--skip-git-repo-check", PROMPT]);
     let o = run(cmd);

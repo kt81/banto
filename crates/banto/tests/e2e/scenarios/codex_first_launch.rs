@@ -7,16 +7,20 @@
 //! review" there, the answer is stored in the `CODEX_HOME`'s `config.toml`, and
 //! the pane is ended with banto's keys (nothing is typed into Codex's input).
 //! The Brigade is not formed by that `B`; the next one forms it. That second `B`
-//! is the verdict: a Director and a Worker open, the hook runs and records the
-//! Worker's briefing, and the first prompt in the launch's argv starts its first
-//! turn.
+//! is the verdict: a Director and a Worker open, the Worker's first turn runs on
+//! the prompt in its launch's argv, and the hook records the Worker's briefing in
+//! banto's database.
 
-use std::path::Path;
-use std::time::Duration;
+use std::cell::RefCell;
 
+use banto_core::model::PtyExitReason;
+use banto_io::codex_home::CodexHome;
+use banto_io::codex_trust::{HookTrustState, hook_trust_state};
+
+use crate::brigade::Brigade;
+use crate::codex;
 use crate::driver::{Key, Place, Ui};
-use crate::env::Sandbox;
-use crate::real_agents::{command, find_executable, report, run, skip_or_fail, write_codex_config};
+use crate::env::{Agents, Sandbox};
 use crate::stub::{Api, Reply, Rule, Stub, When};
 
 const SEED_PROMPT: &str = "e2e seed prompt 5521";
@@ -27,36 +31,9 @@ const WORKER_FIRST_PROMPT: &str = "This pane just started as a brigade member";
 const WORKER_FIRST_REPLY: &str = "e2e-worker-first-turn-8842";
 /// The start of the Worker briefing the hook hands Codex as `additionalContext`.
 const BRIEFING_START: &str = "You are worker-1, a Worker in banto brigade";
-
-const ENTER: Key = Key::Char('\r');
-const PREFIX: Key = Key::Char('\x02');
-
-/// The scenario's `config.toml`: Codex is the only product, and its binary is the
-/// one found on `PATH` (the world's `PATH` has system directories only).
-fn write_banto_config(sb: &Sandbox, codex: &Path) {
-    let mut binaries = toml::Table::new();
-    for product in ["claude", "agy"] {
-        binaries.insert(
-            product.to_string(),
-            toml::Value::String(sb.absent_binary(product).display().to_string()),
-        );
-    }
-    binaries.insert(
-        "codex".to_string(),
-        toml::Value::String(codex.display().to_string()),
-    );
-    let mut config = toml::Table::new();
-    config.insert(
-        "agents".to_string(),
-        toml::Value::String("codex".to_string()),
-    );
-    config.insert("agent_binaries".to_string(), toml::Value::Table(binaries));
-    std::fs::write(
-        sb.config(),
-        toml::to_string(&config).expect("a table of strings"),
-    )
-    .expect("write the config file");
-}
+const WORKER: &str = "worker-1";
+/// The rule that answers the Worker's first turn, by the order rules are added.
+const WORKER_TURN: usize = 1;
 
 /// What Codex printed after `Error:`, taken from the pane's columns of a frame:
 /// the pane's text wraps at its width, so a continuation row joins the line
@@ -75,26 +52,10 @@ fn codex_error(screen: &str) -> Option<String> {
     Some(words)
 }
 
-/// What the briefing columns of the Brigade's members hold, read from outside
-/// banto: `(member, briefed_at_ms, briefed_session_id)`.
-fn briefings(sb: &Sandbox) -> Vec<(String, Option<i64>, Option<String>)> {
-    let conn =
-        rusqlite::Connection::open_with_flags(sb.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .expect("open banto's database read-only");
-    let mut statement = conn
-        .prepare("SELECT member_token, briefed_at_ms, briefed_session_id FROM brigade_members")
-        .expect("prepare the members query");
-    statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .expect("query the members")
-        .map(|row| row.expect("read a member row"))
-        .collect()
-}
-
 #[test]
 fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
-    let Some(codex) = find_executable("codex") else {
-        return skip_or_fail("codex", "no codex executable on PATH");
+    let Some(codex) = codex::find() else {
+        return;
     };
     let stub = Stub::start().expect("start the stand-in model endpoint");
     stub.watch_marker("briefing", BRIEFING_START);
@@ -114,15 +75,14 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
     // The conversation the Brigade is formed on: made by Codex itself, with its
     // prompt on the command line, in a home that has no trust record.
     let mut sb = Sandbox::new();
-    sb.route_through_proxy(&stub.proxy_url());
-    write_codex_config(&sb, &stub);
-    let mut seed = command(&sb, &codex);
-    seed.args(["exec", "--skip-git-repo-check", SEED_PROMPT]);
-    let outcome = run(seed);
-    let why = report(&outcome, &stub);
-    assert_eq!(outcome.code, Some(0), "{why}");
-    assert!(outcome.stdout.contains(SEED_REPLY), "{why}");
-    write_banto_config(&sb, &codex);
+    codex::prepare(&mut sb, &stub);
+    let seed = codex::session_from_one_turn(&sb, &codex, &stub, SEED_PROMPT, SEED_REPLY);
+    sb.set_agents(&Agents {
+        listed: "codex",
+        binaries: vec![("codex", codex)],
+    });
+    let home = CodexHome::new(sb.codex_home());
+    assert_eq!(hook_trust_state(&home), HookTrustState::NotPrimed);
 
     let mut ui = Ui::start(&sb);
     ui.wait_for("the seeded Codex session in the list", |screen| {
@@ -130,13 +90,13 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
     });
 
     // First `B`: banto does not form the Brigade; it asks to open the trust pane.
+    const MODAL: &str = "Codex Hook Trust";
     ui.press(
         Place::List,
         Key::Char('B'),
         "banto's Codex hook trust modal",
-        |screen| screen.contains("Codex Hook Trust"),
+        |screen| screen.contains(MODAL),
     );
-    ui.send(ENTER);
 
     // Codex draws its input first and the hook review a moment later (measured:
     // 143 ms and 206-268 ms after the pane opened), so a wait for "the review or
@@ -149,9 +109,11 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
     // why and exits within a second, and banto drops the pane with it: the words
     // are on screen for a frame or two, so they are kept as they pass.
     const DIALOG: &str = "Hooks need review";
-    const INPUT: &str = "Ask Codex to do anything";
-    let said = std::cell::RefCell::new(String::new());
-    ui.wait_for(
+    let said = RefCell::new(String::new());
+    ui.press_when(
+        "banto's Codex hook trust modal",
+        |screen| screen.contains(MODAL),
+        Key::Enter,
         "Codex's hook review, or the end of the trust pane",
         |screen| {
             if said.borrow().is_empty()
@@ -177,55 +139,85 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
             said.borrow().clone()
         }
     );
-    // `2` moves the selection to "Trust all and continue"; Enter takes it.
-    ui.send(Key::Char('2'));
-    ui.wait_for("the selection on \"Trust all and continue\"", |screen| {
-        screen.contains("\u{203a} 2. Trust all and continue")
-    });
-    ui.send(ENTER);
-    ui.wait_for("Codex at its input after the answer", |screen| {
-        !screen.contains(DIALOG) && screen.contains(INPUT)
-    });
+    // `2` moves the selection to "Trust all and continue"; Enter takes it. The
+    // answer is judged by the record banto reads before it forms a Brigade.
+    const TRUST_ALL: &str = "\u{203a} 2. Trust all and continue";
+    ui.press_when(
+        "Codex's hook review",
+        |screen| screen.contains(DIALOG),
+        Key::Char('2'),
+        "the selection on \"Trust all and continue\"",
+        |screen| screen.contains(TRUST_ALL),
+    );
+    ui.press_when(
+        "the selection on \"Trust all and continue\"",
+        |screen| screen.contains(TRUST_ALL),
+        Key::Enter,
+        "the review gone and the trust in Codex's config",
+        |screen| !screen.contains(DIALOG) && hook_trust_state(&home) == HookTrustState::Primed,
+    );
 
     // End the trust pane with banto's keys: the prefix chord, `x`, and Enter on
-    // the confirmation.
-    ui.send(PREFIX);
-    ui.wait_for("the prefix chord armed", |screen| {
-        screen.contains("prefix: Esc cancel")
-    });
-    ui.send(Key::Char('x'));
-    ui.wait_for("the end-session confirmation", |screen| {
-        screen.contains("End Session")
-    });
-    ui.send(ENTER);
-    ui.wait_for("the trust pane gone", |screen| !screen.contains(INPUT));
+    // its confirmation, after which the keys are back on the list.
+    const PREFIX_ARMED: &str = "prefix: Esc cancel";
+    const END_SESSION: &str = "End Session";
+    ui.press(
+        Place::Pane,
+        Key::Ctrl('b'),
+        "the prefix chord armed",
+        |screen| screen.contains(PREFIX_ARMED),
+    );
+    ui.press_when(
+        "the prefix chord armed",
+        |screen| screen.contains(PREFIX_ARMED),
+        Key::Char('x'),
+        "the end-session confirmation",
+        |screen| screen.contains(END_SESSION),
+    );
+    ui.press_when(
+        "the end-session confirmation",
+        |screen| screen.contains(END_SESSION),
+        Key::Enter,
+        "the list with the keys, the trust pane ended",
+        |screen| Place::List.shown(screen),
+    );
 
     // Second `B`: the Brigade forms. A Director and a Worker open, and the
-    // Worker's first turn runs on the prompt in its launch.
-    ui.press(
-        Place::List,
-        Key::Char('B'),
-        "the Director and the Worker as panes",
-        |screen| screen.contains("worker-1") && screen.contains("director"),
-    );
-    ui.wait_for("the Worker's first turn answered", |screen| {
-        screen.contains(WORKER_FIRST_REPLY)
+    // Worker's first turn runs on the prompt in its launch, carrying the
+    // briefing the hook handed over.
+    let brigade = Brigade::form(&mut ui, &sb, &seed);
+    assert_eq!(brigade.tokens(), ["director", WORKER]);
+    let mut turn = None;
+    ui.wait_for("the Worker's first turn answered", |_| {
+        turn = stub
+            .records()
+            .into_iter()
+            .find(|record| record.rule == Some(WORKER_TURN));
+        turn.is_some()
     });
-    let briefed = stub.wait_for_request(Duration::from_secs(30), |r| {
-        r.any_markers.iter().any(|label| label == "briefing")
-    });
+    let turn = turn.expect("the wait ends only with the turn");
     assert!(
-        briefed.is_some(),
-        "no request carried the Worker's briefing, so the hook did not hand it over\n{}",
+        turn.any_markers.iter().any(|label| label == "briefing"),
+        "the Worker's first turn did not carry its briefing, so the hook did not hand it over\n{}",
         stub.describe_unscripted()
     );
-    let members = briefings(&sb);
-    let worker = members
-        .iter()
-        .find(|(member, ..)| member == "worker-1")
-        .unwrap_or_else(|| panic!("no worker-1 row: {members:?}"));
+    ui.wait_for("the Worker's briefing recorded by the hook", |_| {
+        brigade.member(WORKER).is_some_and(|member| {
+            member.briefed_at.is_some() && member.briefed_session_id.is_some()
+        })
+    });
+
+    ui.let_agents_age(brigade.formed_at);
+    ui.press(Place::Pane, Key::F(2), "the list with the keys", |screen| {
+        Place::List.shown(screen)
+    });
+    assert_eq!(
+        ui.press_to_exit(Place::List, Key::Char('q')),
+        PtyExitReason::Code(0)
+    );
+    let unknown = codex::unknown_hosts(&stub);
     assert!(
-        worker.1.is_some() && worker.2.is_some(),
-        "the Worker's briefing was not recorded: {members:?}"
+        unknown.is_empty(),
+        "a destination Codex did not use before: {unknown:?}"
     );
 }

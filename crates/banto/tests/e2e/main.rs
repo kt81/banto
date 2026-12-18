@@ -9,6 +9,7 @@
 
 mod brigade;
 mod claude;
+mod codex;
 mod crit;
 mod driver;
 mod env;

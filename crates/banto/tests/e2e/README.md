@@ -16,8 +16,9 @@ The target has `test = false`, so `cargo test --workspace` neither builds nor ru
 it; naming it is what runs it. CI lints it (`ci.yml`) and does not run it yet.
 
 `real_agents.rs` runs the real `claude` and `codex` against the stand-in model
-(`stub/`), and `scenarios::forming`, `scenarios::crit_without_planner` and
-`scenarios::relay_round_trip` form a brigade on a real Claude. They print
+(`stub/`), `scenarios::forming`, `scenarios::crit_without_planner` and
+`scenarios::relay_round_trip` form a brigade on a real Claude, and
+`scenarios::codex_first_launch` forms one on a real Codex. They print
 `skipped: <agent>: <reason>` when an agent is not installed;
 `BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
 
@@ -61,8 +62,12 @@ The stand-in's `plan` client ends by itself after two minutes.
    line, and `Brigade::form` presses `B` on it and waits for the brigade in the
    database (`brigade.rs`, which also calls a member's MCP tools). A stub `Rule`
    answers a member's request with text or a tool call (`Reply::tool`); the member
-   is told apart by its briefing (`When::anywhere_contains`).
-5. Drive it with `Ui::start`, `wait_for`, `press`, `press_to_exit` (`driver.rs`).
+   is told apart by its briefing (`When::anywhere_contains`). A real Codex has
+   the same pair in `codex.rs`; its home starts with no hook trust, so its first
+   `B` stops at banto's trust modal (`scenarios::codex_first_launch`).
+5. Drive it with `Ui::start`, `wait_for`, `press`, `press_to_exit` (`driver.rs`);
+   `press_when` for keys where no `Place` is shown, such as a modal or an agent's
+   own question.
 6. Read what banto wrote with `panes::lines_of` (`panes.log`), the store, or the
    stand-in's `calls()`.
 
