@@ -34,3 +34,12 @@ test = true
 name = "ptydrv"
 path = "examples/ptydrv/main.rs"
 test = true
+
+# The end-to-end harness (a real banto and real agents against a stand-in model
+# endpoint). `test = false` keeps it out of `cargo test --workspace`: it needs
+# the agents installed and takes minutes. Run it by name:
+# `cargo test -p banto --test e2e`.
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+test = false
