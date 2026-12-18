@@ -40,8 +40,11 @@ env:
   # `skipped: ...` and passes; with it a missing agent fails the test.
   BANTO_E2E_REQUIRE: claude,codex
   # Claude Code publishes two channels: `latest` is the newest build and `stable` trails it
-  # by about a week. `stable` is what the plan names. Change this one word to watch `latest`.
-  CLAUDE_CHANNEL: stable
+  # by about a week. `latest` is used: the plan's "newest stable" is read as the newest
+  # release that is not a pre-release, because the aim is to see upstream drift before the
+  # operator does, and the operator's own Claude Code is on `latest`. Change this one word
+  # to watch the slower channel.
+  CLAUDE_CHANNEL: latest
 
 # actions.lock pins the actions, as in ci.yml and release.yml (release.yml's header says
 # why). After changing a `uses:` version, run `gh actions-lock` and commit the lock with it.
