@@ -170,13 +170,23 @@ def sample_connections(stop):
 
 
 # ---- files under HOME -------------------------------------------------------------------
-SKIP_DIRS = {".cargo", ".rustup", "hostedtoolcache", ".npm", ".cache", "Library/Caches"}
+SKIP_DIRS = {".cargo", ".rustup", "hostedtoolcache", ".npm", ".cache", "actions-runner", "work", "agy-out"}
+# macOS background noise (Spotlight, system preferences), found in a first run to drown the diff.
+NOISE = ("Library/Metadata", "Library/Caches/com.apple", "Library/Preferences/com.apple", "Library/DuetExpertCenter",
+         "Library/IdentityServices", "Library/Keychains", "Library/HomeKit", "Library/CoreFollowUp", "Library/Logs/DiagnosticReports",
+         "appdata/local/microsoft", "appdata/local/temp", "appdata/roaming/microsoft", "appdata/local/packages",
+         "appdata/local/application data", "ntuser", "appdata/local/pip", "appdata/local/npm-cache")
+
+
+NOISE_L = tuple(n.lower() for n in NOISE)
 
 
 def snapshot():
     snap = {}
     for root, dirs, files in os.walk(HOME):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        # A Windows profile holds junctions that point back up ("Application Data"), which
+        # os.walk follows without end.
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (IS_WIN and os.path.isjunction(os.path.join(root, d)))]
         for f in files:
             p = os.path.join(root, f)
             try:
@@ -190,7 +200,9 @@ def snapshot():
 def diff(before, after, label):
     new = sorted(p for p in after if p not in before)
     changed = sorted(p for p in after if p in before and before[p] != after[p])
-    rel = lambda p: os.path.relpath(p, HOME)
+    rel = lambda p: os.path.relpath(p, HOME).replace(os.sep, "/")
+    new = [p for p in new if not rel(p).lower().startswith(NOISE_L)]
+    changed = [p for p in changed if not rel(p).lower().startswith(NOISE_L)]
     lines = [f"== {label}: {len(new)} new, {len(changed)} changed under HOME =="]
     lines += ["+ " + rel(p) for p in new[:150]] + ["~ " + rel(p) for p in changed[:60]]
     if len(new) > 150:
@@ -207,7 +219,10 @@ KEEP_ENV = ["PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "T
 
 
 def clean_env(extra=None):
-    env = {k: v for k, v in os.environ.items() if k in KEEP_ENV}
+    # Case-insensitive: Python shows Windows variable names upper-cased (SYSTEMROOT), and an agy
+    # started without SystemRoot cannot resolve `localhost` ("getaddrinfow", first run).
+    keep = {k.lower() for k in KEEP_ENV}
+    env = {k: v for k, v in os.environ.items() if k.lower() in keep}
     env.update(extra or {})
     return env
 
@@ -263,7 +278,7 @@ def main():
         cmd = ["powershell", "-NoProfile", "-Command", install]
         wd = str(HOME)
     else:
-        cmd = ["bash", "-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --skip-path"]
+        cmd = ["bash", "-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"]
         wd = str(HOME)
     code, _ = run(cmd, "install", os.environ.copy(), wd, timeout=300)
     after_install = snapshot()
