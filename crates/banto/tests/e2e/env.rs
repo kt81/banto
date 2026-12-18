@@ -185,6 +185,9 @@ pub fn refuse_protected(path: &Path, protected: &[PathBuf]) -> Result<(), String
 /// is under `root`, which is removed when this is dropped.
 pub struct Sandbox {
     dir: tempfile::TempDir,
+    /// Directories put ahead of the system's own on the child's `PATH`
+    /// ([`Sandbox::put_on_path`]).
+    path_dirs: Vec<PathBuf>,
 }
 
 impl Sandbox {
@@ -206,7 +209,10 @@ impl Sandbox {
             .map_err(|error| {
                 format!("cannot create a directory in {}: {error}", parent.display())
             })?;
-        let sandbox = Sandbox { dir };
+        let sandbox = Sandbox {
+            dir,
+            path_dirs: Vec::new(),
+        };
         refuse_protected(sandbox.root(), protected)?;
         let mut dirs = vec![
             sandbox.data(),
@@ -280,6 +286,24 @@ impl Sandbox {
         self.root().join("absent").join(product)
     }
 
+    /// Puts `dir` ahead of the system's directories on the child's `PATH`, for a
+    /// program a scenario stands in for (`crit`).
+    pub fn put_on_path(&mut self, dir: PathBuf) {
+        self.path_dirs.push(dir);
+    }
+
+    /// Changes the config file before banto starts: `change` gets the file's table.
+    pub fn configure(&self, change: impl FnOnce(&mut toml::Table)) {
+        let text = std::fs::read_to_string(self.config()).expect("read the config file");
+        let mut config: toml::Table = toml::from_str(&text).expect("parse the config file");
+        change(&mut config);
+        std::fs::write(
+            self.config(),
+            toml::to_string(&config).expect("a config table serializes"),
+        )
+        .expect("write the config file");
+    }
+
     /// `agents` names the products a scenario may meet and leaves agy out: agy has
     /// no variable that moves its home, so it would read the operator's own.
     fn config_text(&self) -> String {
@@ -326,7 +350,7 @@ impl Sandbox {
             })
             .collect();
         let text = |path: PathBuf| path.display().to_string();
-        set.push(("PATH".to_string(), system_path()));
+        set.push(("PATH".to_string(), self.path()));
         set.push(("CLAUDE_CONFIG_DIR".to_string(), text(self.claude_home())));
         set.push(("CODEX_HOME".to_string(), text(self.codex_home())));
         set.push(("HOME".to_string(), text(self.home())));
@@ -341,6 +365,20 @@ impl Sandbox {
             set.push(("TERM".to_string(), "xterm-256color".to_string()));
         }
         set
+    }
+
+    /// The child's `PATH`: [`Sandbox::put_on_path`]'s directories, then the system's.
+    fn path(&self) -> String {
+        let system = system_path();
+        let dirs = self
+            .path_dirs
+            .iter()
+            .cloned()
+            .chain(std::env::split_paths(&system));
+        std::env::join_paths(dirs)
+            .expect("the directories hold no path separator")
+            .to_string_lossy()
+            .into_owned()
     }
 
     /// [`Sandbox::vars`] as the PTY host takes them.
