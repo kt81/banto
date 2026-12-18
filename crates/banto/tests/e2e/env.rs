@@ -181,6 +181,31 @@ pub fn refuse_protected(path: &Path, protected: &[PathBuf]) -> Result<(), String
     Ok(())
 }
 
+/// The system's temporary directory by its [`full_path`]. A Windows runner's
+/// `TEMP` was `C:\Users\RUNNER~1\...`, and Claude 2.1.353 would not read a file
+/// under it without asking: the path "contains a suspicious Windows path
+/// pattern that requires manual approval".
+pub fn full_temp_dir() -> PathBuf {
+    full_path(&std::env::temp_dir())
+}
+
+/// `path` with its links and short names resolved ([`resolve`]).
+pub fn full_path(path: &Path) -> PathBuf {
+    resolve(path).map_or_else(|| path.to_path_buf(), without_verbatim_prefix)
+}
+
+/// `path` without the `\\?\` that `canonicalize` puts before a Windows drive
+/// letter: a world's paths reach agents as working directories and arguments,
+/// in the form a user would type.
+pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let plain = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+        .map(PathBuf::from);
+    plain.unwrap_or(path)
+}
+
 /// What a scenario's config file says.
 pub struct Config {
     /// `agents`: the products banto lists and may start. Never agy: it has no
@@ -214,10 +239,10 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// A world in the system's temporary directory; panics if that lies in a
-    /// protected place.
+    /// A world in the system's temporary directory ([`full_temp_dir`]); panics
+    /// if that lies in a protected place.
     pub fn new() -> Sandbox {
-        Sandbox::new_in(&std::env::temp_dir(), &protected_places())
+        Sandbox::new_in(&full_temp_dir(), &protected_places())
             .unwrap_or_else(|refusal| panic!("{refusal}"))
     }
 

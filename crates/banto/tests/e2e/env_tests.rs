@@ -12,7 +12,8 @@ use banto_core::model::PtyExitReason;
 use banto_io::pty::{PortablePtyHost, PtyHost};
 
 use super::e2e_env::{
-    Config, Sandbox, compose, protected_places, refuse_protected, reg_query_names,
+    Config, Sandbox, compose, full_path, protected_places, refuse_protected, reg_query_names,
+    without_verbatim_prefix,
 };
 
 #[test]
@@ -168,6 +169,40 @@ fn an_added_variable_replaces_the_worlds_own_of_that_name() {
     assert_eq!(values("E2E_ADDED"), ["added"]);
 }
 
+#[test]
+fn only_a_drive_paths_verbatim_prefix_is_dropped() {
+    let plain = |text: &str| without_verbatim_prefix(PathBuf::from(text));
+    assert_eq!(plain(r"\\?\C:\Users\a"), PathBuf::from(r"C:\Users\a"));
+    assert_eq!(
+        plain(r"\\?\UNC\host\share"),
+        PathBuf::from(r"\\?\UNC\host\share")
+    );
+    assert_eq!(plain(r"C:\Users\a"), PathBuf::from(r"C:\Users\a"));
+    assert_eq!(plain("/tmp/a"), PathBuf::from("/tmp/a"));
+}
+
+/// A check where the temporary directory's name has a short name or a link in
+/// it, as on the Windows runner; elsewhere both sides are the same path.
+#[test]
+fn a_world_is_named_by_its_full_path() {
+    let sandbox = Sandbox::new();
+    assert_eq!(sandbox.root(), full_path(sandbox.root()));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_full_path_writes_a_short_name_out() {
+    let short = Path::new(r"C:\PROGRA~1");
+    if !short.exists() {
+        eprintln!("skipped: the system drive has no 8.3 names");
+        return;
+    }
+    let full = full_path(short);
+    let text = full.to_str().unwrap();
+    assert!(!text.contains('~') && !text.starts_with(r"\\"), "{text}");
+    assert!(full.is_dir(), "{text}");
+}
+
 /// Where [`env_probe_child`] writes the environment it was started with.
 const PROBE_OUT: &str = "E2E_ENV_PROBE_OUT";
 
@@ -244,6 +279,12 @@ fn a_child_starts_with_only_the_listed_environment() {
     if cfg!(unix) {
         // The PTY host sets it last on Unix, past any removal (`env.rs`).
         allowed.insert("SHELL".to_string());
+    }
+    if cfg!(target_os = "macos") {
+        // The child had it on the macos-latest runner though the list does not
+        // name it: CoreFoundation's text encoding, nothing of banto's or an
+        // agent's.
+        allowed.insert("__CF_USER_TEXT_ENCODING".to_string());
     }
     let outside: Vec<&String> = seen
         .keys()
