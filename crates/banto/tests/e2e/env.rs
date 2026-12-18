@@ -208,14 +208,18 @@ impl Sandbox {
             })?;
         let sandbox = Sandbox { dir };
         refuse_protected(sandbox.root(), protected)?;
-        for dir in [
+        let mut dirs = vec![
             sandbox.data(),
             sandbox.claude_home().join("projects"),
             sandbox.codex_home(),
             sandbox.home(),
             sandbox.tmp(),
             sandbox.work(),
-        ] {
+        ];
+        if cfg!(windows) {
+            dirs.extend([sandbox.app_data(), sandbox.local_app_data()]);
+        }
+        for dir in dirs {
             std::fs::create_dir_all(&dir)
                 .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
         }
@@ -251,6 +255,14 @@ impl Sandbox {
     /// The child's home directory, `HOME` and on Windows `USERPROFILE`.
     pub fn home(&self) -> PathBuf {
         self.root().join("home")
+    }
+
+    fn app_data(&self) -> PathBuf {
+        self.home().join("AppData").join("Roaming")
+    }
+
+    fn local_app_data(&self) -> PathBuf {
+        self.home().join("AppData").join("Local")
     }
 
     pub fn tmp(&self) -> PathBuf {
@@ -299,10 +311,12 @@ impl Sandbox {
         ]
     }
 
-    /// The child's environment: [`INHERITED`], a `PATH` of the system's own
+    /// A child's whole environment: [`INHERITED`], a `PATH` of the system's own
     /// directories (an agent banto might look up there would be the operator's
-    /// real one), and this world's homes and temporary directory.
-    pub fn child_env(&self) -> ChildEnv {
+    /// real one), and this world's homes and temporary directory. What
+    /// `std::process::Command` takes after `env_clear`, which starts the child
+    /// with these alone; the PTY host needs [`Sandbox::child_env`].
+    pub fn vars(&self) -> Vec<(String, String)> {
         let mut set: Vec<(String, String)> = INHERITED
             .iter()
             .filter_map(|name| {
@@ -318,21 +332,20 @@ impl Sandbox {
         set.push(("HOME".to_string(), text(self.home())));
         if cfg!(windows) {
             set.push(("USERPROFILE".to_string(), text(self.home())));
-            set.push((
-                "APPDATA".to_string(),
-                text(self.home().join("AppData").join("Roaming")),
-            ));
-            set.push((
-                "LOCALAPPDATA".to_string(),
-                text(self.home().join("AppData").join("Local")),
-            ));
+            set.push(("APPDATA".to_string(), text(self.app_data())));
+            set.push(("LOCALAPPDATA".to_string(), text(self.local_app_data())));
             set.push(("TEMP".to_string(), text(self.tmp())));
             set.push(("TMP".to_string(), text(self.tmp())));
         } else {
             set.push(("TMPDIR".to_string(), text(self.tmp())));
             set.push(("TERM".to_string(), "xterm-256color".to_string()));
         }
-        compose(host_base_names(), set, cfg!(windows))
+        set
+    }
+
+    /// [`Sandbox::vars`] as the PTY host takes them.
+    pub fn child_env(&self) -> ChildEnv {
+        compose(host_base_names(), self.vars(), cfg!(windows))
     }
 }
 

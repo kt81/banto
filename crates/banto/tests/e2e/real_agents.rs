@@ -5,9 +5,8 @@
 //! This is the check that the stub speaks what the agents expect and that the
 //! preparation (onboarding, trust, provider) is enough for them to start. It
 //! is also where an upstream release that stops talking to the stub is seen
-//! first. The environment is built here from an allowlist; the harness's own
-//! builder (which also refuses paths inside an agent's real home) replaces it
-//! when the first scenario lands.
+//! first. The agents run in the scenarios' world (`env.rs`), with its
+//! environment and nothing else.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -17,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::env::Sandbox;
 use crate::stub::{Api, Reply, Rule, Stub, When};
 
 /// A turn that has not ended in this long is stuck. Far above the seconds a
@@ -53,97 +53,23 @@ fn find_executable(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Parent variables the agents need just to start. Everything else, above
-/// all `BANTO_*`, `CLAUDE*` and `CODEX_*` of the session this runs in, is
-/// left behind: a pane's environment points at the operator's real database.
-const PASSED_THROUGH: &[&str] = &[
-    "PATH",
-    "PATHEXT",
-    "SystemRoot",
-    "SYSTEMROOT",
-    "windir",
-    "COMSPEC",
-    "SystemDrive",
-    "ProgramFiles",
-    "ProgramFiles(x86)",
-    "ProgramW6432",
-    "ProgramData",
-    "PROCESSOR_ARCHITECTURE",
-    "NUMBER_OF_PROCESSORS",
-    "OS",
-    // Where Claude finds Git Bash on Windows, when it is not on a default path.
-    "CLAUDE_CODE_GIT_BASH_PATH",
-    "LANG",
-    "LC_ALL",
-    "TERM",
-];
-
-struct Sandbox {
-    _dir: tempfile::TempDir,
-    /// What `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and the temp
-    /// variables point at, so nothing the agent writes outside its own home
-    /// reaches the operator's.
-    fake_home: PathBuf,
-    agent_home: PathBuf,
-    work: PathBuf,
-}
-
-impl Sandbox {
-    /// Under the target directory, not the system temp: Codex warns about a
-    /// `CODEX_HOME` in temp.
-    fn new(agent_home_name: &str) -> Self {
-        let dir = tempfile::Builder::new()
-            .prefix("e2e-")
-            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-            .unwrap();
-        let root = dir.path().to_path_buf();
-        let (fake_home, agent_home, work) = (
-            root.join("home"),
-            root.join(agent_home_name),
-            root.join("work"),
-        );
-        for d in [&fake_home, &agent_home, &work] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        Self {
-            _dir: dir,
-            fake_home,
-            agent_home,
-            work,
-        }
+/// `env_clear` leaves the child the world's variables alone: `std` hands Windows
+/// an environment block of its own, which is not where the PTY host adds the
+/// saved variables (`env.rs`).
+fn command(sb: &Sandbox, exe: &Path, stub: &Stub) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.env_clear()
+        .envs(sb.vars())
+        .current_dir(sb.work())
+        .stdin(Stdio::null());
+    // Anything that honours a proxy goes to the stub's refusing one, which
+    // records the destination; the stub itself is reached directly.
+    let proxy = stub.proxy_url();
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+        cmd.env(key, &proxy);
     }
-
-    fn command(&self, exe: &Path, stub: &Stub) -> Command {
-        let mut cmd = Command::new(exe);
-        cmd.env_clear().current_dir(&self.work).stdin(Stdio::null());
-        for key in PASSED_THROUGH {
-            if let Some(v) = std::env::var_os(key) {
-                cmd.env(key, v);
-            }
-        }
-        for key in [
-            "HOME",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "TEMP",
-            "TMP",
-            "TMPDIR",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_CACHE_HOME",
-        ] {
-            cmd.env(key, &self.fake_home);
-        }
-        // Anything that honours a proxy goes to the stub's refusing one, which
-        // records the destination; the stub itself is reached directly.
-        let proxy = stub.proxy_url();
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
-            cmd.env(key, &proxy);
-        }
-        cmd.env("NO_PROXY", "127.0.0.1,localhost");
-        cmd
-    }
+    cmd.env("NO_PROXY", "127.0.0.1,localhost");
+    cmd
 }
 
 struct Outcome {
@@ -217,7 +143,7 @@ fn write_codex_config(sb: &Sandbox, stub: &Stub) {
         ""
     };
     std::fs::write(
-        sb.agent_home.join("config.toml"),
+        sb.codex_home().join("config.toml"),
         format!(
             "model = \"stub-model\"\nmodel_provider = \"stub\"\n\n\
              [model_providers.stub]\nname = \"Stub\"\nbase_url = \"{}\"\nwire_api = \"responses\"\n\n{windows_sandbox}",
@@ -248,20 +174,19 @@ fn real_claude_answers_one_scripted_turn() {
         When::default().api(Api::Messages).fresh_contains(PROMPT),
         Reply::text(CLAUDE_REPLY),
     ));
-    let sb = Sandbox::new("claude-home");
+    let sb = Sandbox::new();
     // Slash-separated: Claude compares the project key as written, and a
     // backslash key did not clear the trust dialog on Windows.
-    let work_key = sb.work.to_string_lossy().replace('\\', "/");
+    let work_key = sb.work().to_string_lossy().replace('\\', "/");
     std::fs::write(
-        sb.agent_home.join(".claude.json"),
+        sb.claude_home().join(".claude.json"),
         json!({"hasCompletedOnboarding": true,
                "projects": {work_key: {"hasTrustDialogAccepted": true}}})
         .to_string(),
     )
     .unwrap();
-    let mut cmd = sb.command(&exe, &stub);
-    cmd.env("CLAUDE_CONFIG_DIR", &sb.agent_home)
-        .env("ANTHROPIC_BASE_URL", stub.anthropic_base_url())
+    let mut cmd = command(&sb, &exe, &stub);
+    cmd.env("ANTHROPIC_BASE_URL", stub.anthropic_base_url())
         .env("ANTHROPIC_AUTH_TOKEN", "dummy-token-for-the-stub")
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -289,11 +214,10 @@ fn real_codex_answers_one_scripted_turn() {
         When::default().api(Api::Responses).fresh_contains(PROMPT),
         Reply::text(CODEX_REPLY),
     ));
-    let sb = Sandbox::new("codex-home");
+    let sb = Sandbox::new();
     write_codex_config(&sb, &stub);
-    let mut cmd = sb.command(&exe, &stub);
-    cmd.env("CODEX_HOME", &sb.agent_home)
-        .args(["exec", "--skip-git-repo-check", PROMPT]);
+    let mut cmd = command(&sb, &exe, &stub);
+    cmd.args(["exec", "--skip-git-repo-check", PROMPT]);
     let o = run(cmd);
     let why = report(&o, &stub);
     assert_eq!(o.code, Some(0), "{why}");
@@ -323,9 +247,13 @@ fn real_claude_takes_a_scripted_tool_call_and_sends_back_its_result() {
         return skip_or_fail("claude", "no claude executable on PATH");
     };
     let stub = Stub::start().unwrap();
-    let sb = Sandbox::new("claude-home");
-    std::fs::write(sb.work.join("note.txt"), "synthetic file for the tool call").unwrap();
-    let file = sb.work.join("note.txt").to_string_lossy().into_owned();
+    let sb = Sandbox::new();
+    std::fs::write(
+        sb.work().join("note.txt"),
+        "synthetic file for the tool call",
+    )
+    .unwrap();
+    let file = sb.work().join("note.txt").to_string_lossy().into_owned();
     stub.add_rule(Rule::new(
         When::default()
             .api(Api::Messages)
@@ -334,20 +262,23 @@ fn real_claude_takes_a_scripted_tool_call_and_sends_back_its_result() {
         Reply::text("reading").and_tool("Read", json!({"file_path": file})),
     ));
     stub.add_rule(Rule::new(
-        When::default().api(Api::Messages).fresh_tool_result(true),
+        When::default()
+            .api(Api::Messages)
+            .fresh_tool_result(true)
+            // What the tool read: a tool that failed would send a result too.
+            .fresh_contains("synthetic file for the tool call"),
         Reply::text("after-the-tool"),
     ));
-    let work_key = sb.work.to_string_lossy().replace('\\', "/");
+    let work_key = sb.work().to_string_lossy().replace('\\', "/");
     std::fs::write(
-        sb.agent_home.join(".claude.json"),
+        sb.claude_home().join(".claude.json"),
         json!({"hasCompletedOnboarding": true,
                "projects": {work_key: {"hasTrustDialogAccepted": true}}})
         .to_string(),
     )
     .unwrap();
-    let mut cmd = sb.command(&exe, &stub);
-    cmd.env("CLAUDE_CONFIG_DIR", &sb.agent_home)
-        .env("ANTHROPIC_BASE_URL", stub.anthropic_base_url())
+    let mut cmd = command(&sb, &exe, &stub);
+    cmd.env("ANTHROPIC_BASE_URL", stub.anthropic_base_url())
         .env("ANTHROPIC_AUTH_TOKEN", "dummy-token-for-the-stub")
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -378,14 +309,18 @@ fn real_codex_takes_a_scripted_function_call_and_sends_back_its_output() {
         Reply::tool("exec_command", json!({"cmd": "echo e2e-tool-ran"})),
     ));
     stub.add_rule(Rule::new(
-        When::default().api(Api::Responses).fresh_tool_result(true),
+        When::default()
+            .api(Api::Responses)
+            .fresh_tool_result(true)
+            // What the command printed: one that found no shell on the world's
+            // `PATH` (the system's directories only) would send output too.
+            .fresh_contains("e2e-tool-ran"),
         Reply::text("after-the-tool"),
     ));
-    let sb = Sandbox::new("codex-home");
+    let sb = Sandbox::new();
     write_codex_config(&sb, &stub);
-    let mut cmd = sb.command(&exe, &stub);
-    cmd.env("CODEX_HOME", &sb.agent_home)
-        .args(["exec", "--skip-git-repo-check", PROMPT]);
+    let mut cmd = command(&sb, &exe, &stub);
+    cmd.args(["exec", "--skip-git-repo-check", PROMPT]);
     let o = run(cmd);
     let why = report(&o, &stub);
     show_records(&stub);
