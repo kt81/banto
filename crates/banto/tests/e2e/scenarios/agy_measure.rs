@@ -149,30 +149,40 @@ fn agy_in_a_pane_takes_one_turn_against_the_stub() {
     notes.say(&format!("pane log: {:?}", panes::kinds(&sandbox)));
 
     // agy's first-run questions (colour scheme, then the terms) stand in front of the
-    // prompt, and a runner's home has never answered them. Go through them, writing down
-    // which key moved what, because nothing says how to leave the terms page.
-    let steps: [(&str, Key); 6] = [
-        ("Down", Key::Seq(b"\x1b[B")),
-        ("Enter", Key::Char('\r')),
+    // prompt, and a runner's home has never answered them. The terms page has a checkbox
+    // row and a button row: Enter on the checkbox toggles it, Down moves to the buttons
+    // with the cursor on Previous, which goes back. The way to Done is found by trying keys
+    // in turn, writing down what each did.
+    let way_to_done: [(&str, Key); 3] = [
         ("Right", Key::Seq(b"\x1b[C")),
-        ("Enter", Key::Char('\r')),
         ("Tab", Key::Char('\t')),
-        ("Enter", Key::Char('\r')),
+        ("Down", Key::Seq(b"\x1b[B")),
     ];
-    let mut next_step = 0;
-    for round in 0..14 {
+    let mut tried = 0;
+    for round in 0..16 {
         let screen = ui.text();
         if !screen.contains("Navigate") {
             break;
         }
+        let on_buttons = screen.contains("enter Confirm");
+        // The focused button loses its brackets and gets a ">" before it.
+        let on_done = screen.lines().any(|line| {
+            line.contains("Previous") && line.contains("Done") && !line.contains("[Done]")
+        });
         if screen.contains("color scheme") {
             notes.say(&format!("onboarding {round}: colour scheme, Enter"));
             ui.tap(Key::Char('\r'));
-        } else {
-            let (name, key) = steps[next_step % steps.len()];
-            next_step += 1;
-            notes.say(&format!("onboarding {round}: {name}"));
+        } else if on_buttons && on_done {
+            notes.say(&format!("onboarding {round}: cursor on Done, Enter"));
+            ui.tap(Key::Char('\r'));
+        } else if on_buttons {
+            let (name, key) = way_to_done[tried % way_to_done.len()];
+            tried += 1;
+            notes.say(&format!("onboarding {round}: on the buttons, {name}"));
             ui.tap(key);
+        } else {
+            notes.say(&format!("onboarding {round}: terms, Down to the buttons"));
+            ui.tap(Key::Seq(b"\x1b[B"));
         }
         ui.pump_for(Duration::from_secs(2));
         notes.screen(&format!("onboarding after round {round}"), &ui);
