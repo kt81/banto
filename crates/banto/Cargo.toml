@@ -35,10 +35,10 @@ name = "ptydrv"
 path = "examples/ptydrv/main.rs"
 test = true
 
-# The end-to-end harness (a real banto and real agents against a stand-in model
-# endpoint). `test = false` keeps it out of `cargo test --workspace`: it needs
-# the agents installed and takes minutes. Run it by name:
-# `cargo test -p banto --test e2e`.
+# The end-to-end scenarios: the real UI driven in a PTY. `test = false` keeps them
+# out of `cargo test --workspace`, which then does not build them either, and out of
+# `cargo clippy --all-targets`, which is why CI lints them by name. They run with
+# `cargo test -p banto --test e2e` (see `tests/e2e/main.rs`).
 [[test]]
 name = "e2e"
 path = "tests/e2e/main.rs"
