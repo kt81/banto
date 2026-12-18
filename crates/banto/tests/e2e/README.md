@@ -1,0 +1,96 @@
+# End-to-end scenarios
+
+The real `banto` binary, started in a PTY in a world of its own, driven one key at a
+time and judged by what is on its screen. Run a scenario before asking anyone to
+check a change by hand.
+
+## Running
+
+```
+cargo test -p banto --test e2e                  # everything
+cargo test -p banto --test e2e scenarios::crit  # one module
+cargo clippy -p banto --test e2e -- -D warnings # lint (not part of --all-targets)
+```
+
+The target has `test = false`, so `cargo test --workspace` neither builds nor runs
+it; naming it is what runs it. CI lints it (`ci.yml`) and does not run it yet.
+
+`real_agents.rs` runs the real `claude` and `codex` against the stand-in model
+(`stub/`). It prints `skipped: <agent>: <reason>` when an agent is not installed;
+`BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
+
+The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
+to be on `PATH` (or named in `RUSTC`).
+
+## Looking at a world by hand
+
+A scenario's starting state (its seeded brigade, config, stand-in `crit`) can be
+built without driving anything, then started by hand:
+
+```powershell
+$env:E2E_WORLD = "crit"   # or reading, startup, released, diff, same; unset lists them
+cargo test -q -p banto --test e2e -- --ignored --exact worlds::leave_a_world --nocapture
+```
+
+It prints where the world is, a `pwsh -NoProfile -File …\launch.ps1` line (and a
+`sh …/launch.sh` line), and the line that removes it. The launch script clears the
+shell's environment down to the scenario's own before it starts banto, so it is safe
+to run from inside a banto pane. Only the PowerShell script has been run so far;
+`worlds::the_launch_script_opens_the_world_and_quits_with_q` starts the `sh` one on
+Unix, where it has not run yet.
+
+A world left by hand is the operator's to look at and to remove; nothing removes it.
+The stand-in's `plan` client ends by itself after two minutes.
+
+## Adding a scenario
+
+1. Put it in `scenarios/<topic>.rs` and list the module in `scenarios/mod.rs`.
+2. Build its world in a `pub fn world() -> Sandbox` next to the test and use it from
+   the test, so that `worlds.rs` can leave the same world; add a row to `WORLDS`.
+3. World: `Sandbox::new()`, then `seed::claude_session` for the sessions, `seed::store`
+   and `seed::brigade` / `plan_draft` / `progress` for rows, `plans::*` for later Plan
+   versions, `sandbox.configure(..)` for config. `CritStandIn::install` for `crit`.
+4. Drive it with `Ui::start`, `wait_for`, `press`, `press_to_exit` (`driver.rs`).
+5. Read what banto wrote with `panes::lines_of` (`panes.log`), the store, or the
+   stand-in's `calls()`.
+
+## Rules
+
+- **The environment is a list, not an inheritance** (`env.rs`). The pane these tests
+  are run from carries a real banto's database and a Claude session's identity;
+  none of it may reach the banto under test. Config, data, `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME` and `HOME` are in the world's temporary directory and reach banto
+  through its public flags and variables.
+- **Never write outside the world.** `Sandbox::new` refuses a directory inside an
+  agent's home, banto's default data directory, `~/.crit` or this repository.
+  `[agent_binaries]` names all three products at paths that do not exist unless a
+  scenario means to start one, and `agents` leaves agy out.
+- **Synthetic data only.** Nothing from a real session, and no screen dump or stub
+  log goes into the repository. The stub's requests are reported by kind, size and
+  banto's markers, never by body: they carry the agent's own instructions and CI
+  logs are public.
+- **Wait for a screen, never for a time.** `wait_for` ends as soon as the condition
+  holds and fails with the screen attached. A fixed sleep is for an absence only, and
+  says so where it is used.
+- **One key at a time**, the next only once the screen shows what the last did:
+  characters, Enter and Tab that arrive within 25 ms are read as one paste. Check where
+  focus is before sending: right after a brigade is formed it is on the pane.
+  Keys whose bytes are ambiguous (Shift+Enter) are not sent.
+- **Judge by what banto depends on**: a pane opened (`panes.log`), a session id in the
+  database, a state that changed, a call the stand-in recorded. Do not depend on an
+  agent's own wording, except what is needed to answer its dialog. No whole-screen
+  snapshots.
+- **Do not test the clock.** A time that has to pass (a cooldown, a five-second
+  notice) belongs to the core's tests. Waiting, with a limit, for something a tick
+  does is fine.
+- **End with `q`.** Never force-kill a Claude younger than ten seconds: twice
+  switches full-screen rendering off for the whole machine (`YOUNG` in `driver.rs`).
+- **A missing agent is a skip with a reason, or a failure when it is required.** Never
+  a silent pass.
+- **No retry to green.** A flaky scenario is fixed or removed.
+- **A bug the scenario finds is reported, not fixed in the scenario.** Leave the
+  scenario checking up to the bug, say why in a comment, and put the regression test
+  in the core where it can live.
+- **A review that touches a browser uses the stand-in `crit`**, whose `status` never
+  says a daemon is running: with a real one banto would open the operator's browser
+  and the real `crit` would write to the operator's `~/.crit`.

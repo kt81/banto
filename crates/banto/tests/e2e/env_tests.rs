@@ -12,7 +12,7 @@ use banto_core::model::PtyExitReason;
 use banto_io::pty::{PortablePtyHost, PtyHost};
 
 use super::e2e_env::{
-    Config, Sandbox, compose, full_path, protected_places, refuse_protected, reg_query_names,
+    Agents, Sandbox, compose, full_path, protected_places, refuse_protected, reg_query_names,
     without_verbatim_prefix,
 };
 
@@ -139,12 +139,18 @@ fn the_config_runs_no_installed_agent_and_leaves_agy_out() {
 fn a_scenario_names_its_agents_and_only_the_binaries_it_runs_are_real() {
     let sandbox = Sandbox::new();
     let claude = sandbox.work().join("claude-for-this-scenario");
-    sandbox.configure(&Config {
-        agents: "claude,codex",
+    sandbox.configure(|config| {
+        let mut brigade = toml::Table::new();
+        brigade.insert("plan_reviewer".into(), toml::Value::String("crit".into()));
+        config.insert("brigade".into(), toml::Value::Table(brigade));
+    });
+    sandbox.set_agents(&Agents {
+        listed: "claude,codex",
         binaries: vec![("claude", claude.clone())],
     });
     let text = std::fs::read_to_string(sandbox.config()).unwrap();
     let config: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(config["brigade"]["plan_reviewer"].as_str(), Some("crit"));
     assert_eq!(config["agents"].as_str(), Some("claude,codex"));
     let binary = |product: &str| PathBuf::from(config["agent_binaries"][product].as_str().unwrap());
     assert_eq!(binary("claude"), claude);

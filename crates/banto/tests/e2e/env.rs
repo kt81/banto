@@ -206,11 +206,11 @@ pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     plain.unwrap_or(path)
 }
 
-/// What a scenario's config file says.
-pub struct Config {
+/// The agents a scenario's config file names ([`Sandbox::set_agents`]).
+pub struct Agents {
     /// `agents`: the products banto lists and may start. Never agy: it has no
     /// variable that moves its home, so it would read the operator's own.
-    pub agents: &'static str,
+    pub listed: &'static str,
     /// The products started from a real executable. Every other product's
     /// `[agent_binaries]` entry is a path with nothing at it, so that banto
     /// never falls back to `PATH`.
@@ -221,10 +221,10 @@ pub struct Config {
 /// trust recorded, banto's first status line is the Codex trust notice
 /// (`session.rs`), which holds the key hints the driver waits for off the
 /// screen for five seconds. A scenario that meets Codex lists it.
-impl Default for Config {
+impl Default for Agents {
     fn default() -> Self {
-        Config {
-            agents: "claude",
+        Agents {
+            listed: "claude",
             binaries: Vec::new(),
         }
     }
@@ -236,6 +236,9 @@ pub struct Sandbox {
     dir: tempfile::TempDir,
     /// Set over [`Sandbox::vars`]'s own: what an agent needs to reach the stub.
     added: Vec<(String, String)>,
+    /// Directories put ahead of the system's own on the child's `PATH`
+    /// ([`Sandbox::put_on_path`]).
+    path_dirs: Vec<PathBuf>,
 }
 
 impl Sandbox {
@@ -260,6 +263,7 @@ impl Sandbox {
         let sandbox = Sandbox {
             dir,
             added: Vec::new(),
+            path_dirs: Vec::new(),
         };
         refuse_protected(sandbox.root(), protected)?;
         let mut dirs = vec![
@@ -277,12 +281,19 @@ impl Sandbox {
             std::fs::create_dir_all(&dir)
                 .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
         }
-        sandbox.configure(&Config::default());
+        std::fs::write(sandbox.config(), "")
+            .map_err(|error| format!("cannot write the config file: {error}"))?;
+        sandbox.set_agents(&Agents::default());
         Ok(sandbox)
     }
 
     pub fn root(&self) -> &Path {
         self.dir.path()
+    }
+
+    /// Leaves the world where it is when this goes out of scope, and says where.
+    pub fn keep(self) -> PathBuf {
+        self.dir.keep()
     }
 
     pub fn config(&self) -> PathBuf {
@@ -333,15 +344,33 @@ impl Sandbox {
         self.root().join("absent").join(product)
     }
 
-    /// Writes the config file banto is started with (`banto_args`).
-    pub fn configure(&self, config: &Config) {
+    /// Puts `dir` ahead of the system's directories on the child's `PATH`, for a
+    /// program a scenario stands in for (`crit`).
+    pub fn put_on_path(&mut self, dir: PathBuf) {
+        self.path_dirs.push(dir);
+    }
+
+    /// Changes the config file before banto starts: `change` gets the file's table.
+    pub fn configure(&self, change: impl FnOnce(&mut toml::Table)) {
+        let text = std::fs::read_to_string(self.config()).expect("read the config file");
+        let mut config: toml::Table = toml::from_str(&text).expect("parse the config file");
+        change(&mut config);
+        std::fs::write(
+            self.config(),
+            toml::to_string(&config).expect("a config table serializes"),
+        )
+        .expect("write the config file");
+    }
+
+    /// Sets `agents` and `[agent_binaries]` in the config file, leaving the rest.
+    pub fn set_agents(&self, agents: &Agents) {
         assert!(
-            !config.agents.contains("agy"),
+            !agents.listed.contains("agy"),
             "agy would read the operator's own home"
         );
         let mut binaries = toml::Table::new();
         for product in ["claude", "codex", "agy"] {
-            let path = config
+            let path = agents
                 .binaries
                 .iter()
                 .find(|(name, _)| *name == product)
@@ -351,15 +380,13 @@ impl Sandbox {
                 toml::Value::String(path.display().to_string()),
             );
         }
-        let mut table = toml::Table::new();
-        table.insert(
-            "agents".to_string(),
-            toml::Value::String(config.agents.to_string()),
-        );
-        table.insert("agent_binaries".to_string(), toml::Value::Table(binaries));
-        let text = toml::to_string(&table).expect("a table of strings serializes");
-        std::fs::write(self.config(), text)
-            .unwrap_or_else(|error| panic!("cannot write the config file: {error}"));
+        self.configure(|table| {
+            table.insert(
+                "agents".to_string(),
+                toml::Value::String(agents.listed.to_string()),
+            );
+            table.insert("agent_binaries".to_string(), toml::Value::Table(binaries));
+        });
     }
 
     /// Adds a variable to [`Sandbox::vars`], replacing one of the same name.
@@ -405,7 +432,7 @@ impl Sandbox {
             })
             .collect();
         let text = |path: PathBuf| path.display().to_string();
-        set.push(("PATH".to_string(), system_path()));
+        set.push(("PATH".to_string(), self.path()));
         set.push(("CLAUDE_CONFIG_DIR".to_string(), text(self.claude_home())));
         set.push(("CODEX_HOME".to_string(), text(self.codex_home())));
         set.push(("HOME".to_string(), text(self.home())));
@@ -422,6 +449,20 @@ impl Sandbox {
         set.retain(|(name, _)| !self.added.iter().any(|(added, _)| added == name));
         set.extend(self.added.iter().cloned());
         set
+    }
+
+    /// The child's `PATH`: [`Sandbox::put_on_path`]'s directories, then the system's.
+    fn path(&self) -> String {
+        let system = system_path();
+        let dirs = self
+            .path_dirs
+            .iter()
+            .cloned()
+            .chain(std::env::split_paths(&system));
+        std::env::join_paths(dirs)
+            .expect("the directories hold no path separator")
+            .to_string_lossy()
+            .into_owned()
     }
 
     /// [`Sandbox::vars`] as the PTY host takes them.

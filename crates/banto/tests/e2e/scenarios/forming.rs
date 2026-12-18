@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::brigade::{Brigade, tile_word};
 use crate::claude;
 use crate::driver::{Key, Place, Ui};
-use crate::env::{Config, Sandbox};
+use crate::env::{Agents, Sandbox};
 use crate::stub::{Api, Reply, Rule, Stub, When};
 
 const SOURCE_PROMPT: &str = "e2e source session prompt 5170";
@@ -52,9 +52,9 @@ fn b_forms_a_brigade_on_a_real_claude_session_and_a_relayed_turn_goes_busy_then_
     );
     let mut sandbox = Sandbox::new();
     claude::prepare(&mut sandbox, &stub);
-    sandbox.configure(&Config {
+    sandbox.set_agents(&Agents {
         binaries: vec![("claude", claude_exe.clone())],
-        ..Config::default()
+        ..Agents::default()
     });
     let source = claude::session_from_one_turn(&sandbox, &claude_exe, SOURCE_PROMPT, SOURCE_REPLY);
 
