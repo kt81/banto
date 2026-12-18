@@ -106,9 +106,16 @@ impl Ui {
     /// banto with the sandbox's config, data directory and environment, started in
     /// its work folder.
     pub fn start(sandbox: &Sandbox) -> Ui {
+        Ui::start_with(sandbox, &[])
+    }
+
+    /// [`Ui::start`] with `extra` set in banto's environment as well: what a
+    /// scenario's agents are to inherit from it (a proxy, say).
+    pub fn start_with(sandbox: &Sandbox, extra: &[(String, String)]) -> Ui {
         let mut argv = vec![env!("CARGO_BIN_EXE_banto").to_string()];
         argv.extend(sandbox.banto_args());
-        let env = sandbox.child_env();
+        let mut env = sandbox.child_env();
+        env.set.extend(extra.iter().cloned());
         let io = PortablePtyHost
             .open(
                 &argv,
@@ -200,7 +207,7 @@ impl Ui {
         }
     }
 
-    fn send(&mut self, key: Key) {
+    pub fn send(&mut self, key: Key) {
         let input = self
             .input
             .as_mut()

@@ -31,7 +31,7 @@ const PROMPT: &str = "e2e smoke prompt: say anything";
 
 /// `BANTO_E2E_REQUIRE=claude,codex` turns a missing agent from a skip into a
 /// failure. CI sets it; a developer without one of them does not.
-fn skip_or_fail(agent: &str, reason: &str) {
+pub(crate) fn skip_or_fail(agent: &str, reason: &str) {
     let required = std::env::var("BANTO_E2E_REQUIRE").unwrap_or_default();
     if required.split(',').any(|r| r.trim() == agent) {
         panic!("{agent} is required (BANTO_E2E_REQUIRE) but: {reason}");
@@ -42,7 +42,7 @@ fn skip_or_fail(agent: &str, reason: &str) {
 /// The first `name` on `PATH` that is a real executable. On Windows only
 /// `.exe`: an npm wrapper (`.cmd`) starts the agent through another process,
 /// so the pid banto records would not be the agent's.
-fn find_executable(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_executable(name: &str) -> Option<PathBuf> {
     let file = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -56,7 +56,7 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 /// `env_clear` leaves the child the world's variables alone: `std` hands Windows
 /// an environment block of its own, which is not where the PTY host adds the
 /// saved variables (`env.rs`).
-fn command(sb: &Sandbox, exe: &Path, stub: &Stub) -> Command {
+pub(crate) fn command(sb: &Sandbox, exe: &Path, stub: &Stub) -> Command {
     let mut cmd = Command::new(exe);
     cmd.env_clear()
         .envs(sb.vars())
@@ -72,15 +72,15 @@ fn command(sb: &Sandbox, exe: &Path, stub: &Stub) -> Command {
     cmd
 }
 
-struct Outcome {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Outcome {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// Runs to the end or to `TURN_LIMIT`, then stops the process it started (by
 /// its handle, which is its pid).
-fn run(mut cmd: Command) -> Outcome {
+pub(crate) fn run(mut cmd: Command) -> Outcome {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -135,7 +135,7 @@ fn show_records(stub: &Stub) {
     }
 }
 
-fn write_codex_config(sb: &Sandbox, stub: &Stub) {
+pub(crate) fn write_codex_config(sb: &Sandbox, stub: &Stub) {
     let windows_sandbox = if cfg!(windows) {
         // Without it a sandbox dialog follows the first turn (measured once).
         "[windows]\nsandbox = \"unelevated\"\n"
@@ -153,7 +153,7 @@ fn write_codex_config(sb: &Sandbox, stub: &Stub) {
     .unwrap();
 }
 
-fn report(o: &Outcome, stub: &Stub) -> String {
+pub(crate) fn report(o: &Outcome, stub: &Stub) -> String {
     format!(
         "exit {:?}\nstdout: {}\nstderr: {}\n{}\nproxy hits: {:?}",
         o.code,
