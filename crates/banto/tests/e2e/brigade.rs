@@ -6,7 +6,9 @@
 
 use std::time::Instant;
 
-use banto_core::model::{BrigadeId, BrigadeMember, BrigadeRole, DIRECTOR_TOKEN, SessionId};
+use banto_core::model::{
+    AgentKind, BrigadeId, BrigadeMember, BrigadeRole, DIRECTOR_TOKEN, SessionId,
+};
 use banto_io::store::Store;
 use serde_json::Value;
 
@@ -98,6 +100,13 @@ impl Brigade {
         tool: &str,
         arguments: Value,
     ) -> (String, bool) {
+        let member = self
+            .member(token)
+            .unwrap_or_else(|| panic!("no member {token} in brigade {}", self.id));
+        if member.agent == Some(AgentKind::Codex) {
+            let server = mcp::codex_member_server(sandbox, self.id, token, member.role);
+            return mcp::call_server(sandbox, server, tool, arguments);
+        }
         let config = mcp::member_config(sandbox, self.id, token);
         mcp::call_tool(sandbox, &config, tool, arguments)
     }

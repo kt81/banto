@@ -165,7 +165,9 @@ pub struct RequestRecord {
     pub body_len: usize,
     pub stream: bool,
     pub model: Option<String>,
-    pub tool_count: usize,
+    /// The offered tools' names, a namespace's own name and then its tools'
+    /// (Codex), as the model would see them.
+    pub tools: Vec<String>,
     /// False when the body was not JSON.
     pub parsed: bool,
     /// Labels of watched markers found after the last assistant message.
@@ -313,7 +315,7 @@ impl Stub {
                     r.api.expect("unscripted records are model requests"),
                     r.kind,
                     r.body_len,
-                    r.tool_count,
+                    r.tools.len(),
                     r.stream
                 )
             })
@@ -463,7 +465,7 @@ fn answer_api(
             body_len: req.body.len(),
             stream: digest.stream,
             model: digest.model.clone(),
-            tool_count: digest.tools.len(),
+            tools: digest.tools.clone(),
             parsed: digest.parsed,
             fresh_markers: marker_hits(&digest.fresh_text),
             any_markers: marker_hits(&digest.all_text),
@@ -517,7 +519,7 @@ fn answer_other(
             body_len: req.body.len(),
             stream: false,
             model: None,
-            tool_count: 0,
+            tools: Vec::new(),
             parsed: false,
             fresh_markers: Vec::new(),
             any_markers: Vec::new(),

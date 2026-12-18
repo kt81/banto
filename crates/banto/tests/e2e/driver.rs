@@ -34,6 +34,9 @@ pub const LIMIT: Duration = Duration::from_secs(30);
 /// started (`Ui::let_agents_age`).
 pub const YOUNG: Duration = Duration::from_secs(10);
 
+/// The start of banto's quit question (`quit_prompt` in the engine).
+const QUIT_QUESTION: &str = "Esc again to quit";
+
 /// How long a banto that was hung up has to leave before it is killed.
 const HANGUP_GRACE: Duration = Duration::from_secs(5);
 
@@ -267,14 +270,41 @@ impl Ui {
 
     /// Send `key` once the screen shows banto at `at`, and wait for banto to exit.
     pub fn press_to_exit(&mut self, at: Place, key: Key) -> PtyExitReason {
+        self.press_to_exit_asked(at, key, |_| false).1
+    }
+
+    /// [`Ui::press_to_exit`] for a quit banto may ask about first: while a hosted
+    /// session is not known to be idle, a quit key puts banto's question on the
+    /// status line for a few seconds (`QUIT_CONFIRM_WINDOW`), and only the same
+    /// key again inside them quits. Returns the question's line when banto asked,
+    /// for the scenario to judge what it named.
+    pub fn quit_answering(&mut self, at: Place, key: Key) -> (Option<String>, PtyExitReason) {
+        self.press_to_exit_asked(at, key, |line| line.contains(QUIT_QUESTION))
+    }
+
+    /// Sends `key` at `at` and waits for banto to exit, sending it once more the
+    /// first time a line of the screen is `asked`.
+    fn press_to_exit_asked(
+        &mut self,
+        at: Place,
+        key: Key,
+        asked: impl Fn(&str) -> bool,
+    ) -> (Option<String>, PtyExitReason) {
         self.wait_for(&format!("{at:?}, before sending {key:?}"), |screen| {
             at.shown(screen)
         });
         self.send(key);
+        let mut question = None;
         let deadline = Instant::now() + LIMIT;
         loop {
             if let Some(reason) = &self.exit {
-                return reason.clone();
+                return (question, reason.clone());
+            }
+            if question.is_none()
+                && let Some(line) = self.text().lines().find(|line| asked(line))
+            {
+                question = Some(line.trim().to_string());
+                self.send(key);
             }
             let now = Instant::now();
             if now >= deadline {

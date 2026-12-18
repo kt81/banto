@@ -113,7 +113,12 @@ fn show_records(stub: &Stub) {
     for r in stub.records() {
         eprintln!(
             "  #{} {:?} {:?} {}B tools={} answered={}",
-            r.n, r.api, r.kind, r.body_len, r.tool_count, r.answered
+            r.n,
+            r.api,
+            r.kind,
+            r.body_len,
+            r.tools.len(),
+            r.answered
         );
     }
 }
