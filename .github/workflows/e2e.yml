@@ -92,7 +92,9 @@ jobs:
 
           bin="$RUNNER_TEMP/agents/bin"
           mkdir -p "$bin" "$RUNNER_TEMP/agents/dl"
-          sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+          # Read from stdin: given a path with backslashes (Windows), sha256sum prefixes the
+          # digest with a backslash.
+          sha() { if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
 
           # Claude Code
           base=https://downloads.claude.ai/claude-code-releases
