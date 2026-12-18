@@ -4,14 +4,16 @@
 //! a link to every run.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use banto_core::model::PtyExitReason;
 use banto_io::pty::{PortablePtyHost, PtyHost};
 
-use super::e2e_env::{Sandbox, compose, protected_places, refuse_protected, reg_query_names};
+use super::e2e_env::{
+    Config, Sandbox, compose, protected_places, refuse_protected, reg_query_names,
+};
 
 #[test]
 fn compose_removes_every_name_it_does_not_set() {
@@ -124,12 +126,46 @@ fn the_config_runs_no_installed_agent_and_leaves_agy_out() {
     let sandbox = Sandbox::new();
     let text = std::fs::read_to_string(sandbox.config()).unwrap();
     let config: toml::Table = toml::from_str(&text).unwrap();
-    assert_eq!(config["agents"].as_str(), Some("claude,codex"));
+    assert_eq!(config["agents"].as_str(), Some("claude"));
     for product in ["claude", "codex", "agy"] {
         let binary = config["agent_binaries"][product].as_str().unwrap();
         assert!(Path::new(binary).starts_with(sandbox.root()), "{product}");
         assert!(!Path::new(binary).exists(), "{product}");
     }
+}
+
+#[test]
+fn a_scenario_names_its_agents_and_only_the_binaries_it_runs_are_real() {
+    let sandbox = Sandbox::new();
+    let claude = sandbox.work().join("claude-for-this-scenario");
+    sandbox.configure(&Config {
+        agents: "claude,codex",
+        binaries: vec![("claude", claude.clone())],
+    });
+    let text = std::fs::read_to_string(sandbox.config()).unwrap();
+    let config: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(config["agents"].as_str(), Some("claude,codex"));
+    let binary = |product: &str| PathBuf::from(config["agent_binaries"][product].as_str().unwrap());
+    assert_eq!(binary("claude"), claude);
+    assert_eq!(binary("codex"), sandbox.absent_binary("codex"));
+    assert_eq!(binary("agy"), sandbox.absent_binary("agy"));
+}
+
+#[test]
+fn an_added_variable_replaces_the_worlds_own_of_that_name() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set_var("PATH", "first");
+    sandbox.set_var("PATH", "second");
+    sandbox.set_var("E2E_ADDED", "added");
+    let vars = sandbox.vars();
+    let values = |name: &str| {
+        vars.iter()
+            .filter(|(listed, _)| listed == name)
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("PATH"), ["second"]);
+    assert_eq!(values("E2E_ADDED"), ["added"]);
 }
 
 /// Where [`env_probe_child`] writes the environment it was started with.

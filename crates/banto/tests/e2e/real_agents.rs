@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::claude;
 use crate::env::Sandbox;
 use crate::stub::{Api, Reply, Rule, Stub, When};
 
@@ -31,7 +32,7 @@ const PROMPT: &str = "e2e smoke prompt: say anything";
 
 /// `BANTO_E2E_REQUIRE=claude,codex` turns a missing agent from a skip into a
 /// failure. CI sets it; a developer without one of them does not.
-fn skip_or_fail(agent: &str, reason: &str) {
+pub(crate) fn skip_or_fail(agent: &str, reason: &str) {
     let required = std::env::var("BANTO_E2E_REQUIRE").unwrap_or_default();
     if required.split(',').any(|r| r.trim() == agent) {
         panic!("{agent} is required (BANTO_E2E_REQUIRE) but: {reason}");
@@ -42,7 +43,7 @@ fn skip_or_fail(agent: &str, reason: &str) {
 /// The first `name` on `PATH` that is a real executable. On Windows only
 /// `.exe`: an npm wrapper (`.cmd`) starts the agent through another process,
 /// so the pid banto records would not be the agent's.
-fn find_executable(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_executable(name: &str) -> Option<PathBuf> {
     let file = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -56,19 +57,12 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 /// `env_clear` leaves the child the world's variables alone: `std` hands Windows
 /// an environment block of its own, which is not where the PTY host adds the
 /// saved variables (`env.rs`).
-fn command(sb: &Sandbox, exe: &Path, stub: &Stub) -> Command {
+fn command(sb: &Sandbox, exe: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.env_clear()
         .envs(sb.vars())
         .current_dir(sb.work())
         .stdin(Stdio::null());
-    // Anything that honours a proxy goes to the stub's refusing one, which
-    // records the destination; the stub itself is reached directly.
-    let proxy = stub.proxy_url();
-    for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
-        cmd.env(key, &proxy);
-    }
-    cmd.env("NO_PROXY", "127.0.0.1,localhost");
     cmd
 }
 
@@ -174,24 +168,10 @@ fn real_claude_answers_one_scripted_turn() {
         When::default().api(Api::Messages).fresh_contains(PROMPT),
         Reply::text(CLAUDE_REPLY),
     ));
-    let sb = Sandbox::new();
-    // Slash-separated: Claude compares the project key as written, and a
-    // backslash key did not clear the trust dialog on Windows.
-    let work_key = sb.work().to_string_lossy().replace('\\', "/");
-    std::fs::write(
-        sb.claude_home().join(".claude.json"),
-        json!({"hasCompletedOnboarding": true,
-               "projects": {work_key: {"hasTrustDialogAccepted": true}}})
-        .to_string(),
-    )
-    .unwrap();
-    let mut cmd = command(&sb, &exe, &stub);
-    cmd.env("ANTHROPIC_BASE_URL", stub.anthropic_base_url())
-        .env("ANTHROPIC_AUTH_TOKEN", "dummy-token-for-the-stub")
-        .env("DISABLE_AUTOUPDATER", "1")
-        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-        .env("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "1")
-        .args(["-p", PROMPT]);
+    let mut sb = Sandbox::new();
+    claude::prepare(&mut sb, &stub);
+    let mut cmd = command(&sb, &exe);
+    cmd.args(["-p", PROMPT]);
     let o = run(cmd);
     let why = report(&o, &stub);
     assert_eq!(o.code, Some(0), "{why}");
@@ -214,9 +194,10 @@ fn real_codex_answers_one_scripted_turn() {
         When::default().api(Api::Responses).fresh_contains(PROMPT),
         Reply::text(CODEX_REPLY),
     ));
-    let sb = Sandbox::new();
+    let mut sb = Sandbox::new();
+    sb.route_through_proxy(&stub.proxy_url());
     write_codex_config(&sb, &stub);
-    let mut cmd = command(&sb, &exe, &stub);
+    let mut cmd = command(&sb, &exe);
     cmd.args(["exec", "--skip-git-repo-check", PROMPT]);
     let o = run(cmd);
     let why = report(&o, &stub);
@@ -247,7 +228,7 @@ fn real_claude_takes_a_scripted_tool_call_and_sends_back_its_result() {
         return skip_or_fail("claude", "no claude executable on PATH");
     };
     let stub = Stub::start().unwrap();
-    let sb = Sandbox::new();
+    let mut sb = Sandbox::new();
     std::fs::write(
         sb.work().join("note.txt"),
         "synthetic file for the tool call",
@@ -269,21 +250,9 @@ fn real_claude_takes_a_scripted_tool_call_and_sends_back_its_result() {
             .fresh_contains("synthetic file for the tool call"),
         Reply::text("after-the-tool"),
     ));
-    let work_key = sb.work().to_string_lossy().replace('\\', "/");
-    std::fs::write(
-        sb.claude_home().join(".claude.json"),
-        json!({"hasCompletedOnboarding": true,
-               "projects": {work_key: {"hasTrustDialogAccepted": true}}})
-        .to_string(),
-    )
-    .unwrap();
-    let mut cmd = command(&sb, &exe, &stub);
-    cmd.env("ANTHROPIC_BASE_URL", stub.anthropic_base_url())
-        .env("ANTHROPIC_AUTH_TOKEN", "dummy-token-for-the-stub")
-        .env("DISABLE_AUTOUPDATER", "1")
-        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-        .env("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "1")
-        .args(["-p", PROMPT]);
+    claude::prepare(&mut sb, &stub);
+    let mut cmd = command(&sb, &exe);
+    cmd.args(["-p", PROMPT]);
     let o = run(cmd);
     let why = report(&o, &stub);
     show_records(&stub);
@@ -317,9 +286,10 @@ fn real_codex_takes_a_scripted_function_call_and_sends_back_its_output() {
             .fresh_contains("e2e-tool-ran"),
         Reply::text("after-the-tool"),
     ));
-    let sb = Sandbox::new();
+    let mut sb = Sandbox::new();
+    sb.route_through_proxy(&stub.proxy_url());
     write_codex_config(&sb, &stub);
-    let mut cmd = command(&sb, &exe, &stub);
+    let mut cmd = command(&sb, &exe);
     cmd.args(["exec", "--skip-git-repo-check", PROMPT]);
     let o = run(cmd);
     let why = report(&o, &stub);

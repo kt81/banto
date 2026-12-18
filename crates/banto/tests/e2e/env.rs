@@ -181,10 +181,36 @@ pub fn refuse_protected(path: &Path, protected: &[PathBuf]) -> Result<(), String
     Ok(())
 }
 
+/// What a scenario's config file says.
+pub struct Config {
+    /// `agents`: the products banto lists and may start. Never agy: it has no
+    /// variable that moves its home, so it would read the operator's own.
+    pub agents: &'static str,
+    /// The products started from a real executable. Every other product's
+    /// `[agent_binaries]` entry is a path with nothing at it, so that banto
+    /// never falls back to `PATH`.
+    pub binaries: Vec<(&'static str, PathBuf)>,
+}
+
+/// Claude alone. With Codex listed, a brigade in the database and no Codex hook
+/// trust recorded, banto's first status line is the Codex trust notice
+/// (`session.rs`), which holds the key hints the driver waits for off the
+/// screen for five seconds. A scenario that meets Codex lists it.
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            agents: "claude",
+            binaries: Vec::new(),
+        }
+    }
+}
+
 /// One scenario's world. Everything banto, or an agent it starts, could write to
 /// is under `root`, which is removed when this is dropped.
 pub struct Sandbox {
     dir: tempfile::TempDir,
+    /// Set over [`Sandbox::vars`]'s own: what an agent needs to reach the stub.
+    added: Vec<(String, String)>,
 }
 
 impl Sandbox {
@@ -206,7 +232,10 @@ impl Sandbox {
             .map_err(|error| {
                 format!("cannot create a directory in {}: {error}", parent.display())
             })?;
-        let sandbox = Sandbox { dir };
+        let sandbox = Sandbox {
+            dir,
+            added: Vec::new(),
+        };
         refuse_protected(sandbox.root(), protected)?;
         let mut dirs = vec![
             sandbox.data(),
@@ -223,8 +252,7 @@ impl Sandbox {
             std::fs::create_dir_all(&dir)
                 .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
         }
-        std::fs::write(sandbox.config(), sandbox.config_text())
-            .map_err(|error| format!("cannot write the config file: {error}"))?;
+        sandbox.configure(&Config::default());
         Ok(sandbox)
     }
 
@@ -280,23 +308,48 @@ impl Sandbox {
         self.root().join("absent").join(product)
     }
 
-    /// `agents` names the products a scenario may meet and leaves agy out: agy has
-    /// no variable that moves its home, so it would read the operator's own.
-    fn config_text(&self) -> String {
+    /// Writes the config file banto is started with (`banto_args`).
+    pub fn configure(&self, config: &Config) {
+        assert!(
+            !config.agents.contains("agy"),
+            "agy would read the operator's own home"
+        );
         let mut binaries = toml::Table::new();
         for product in ["claude", "codex", "agy"] {
+            let path = config
+                .binaries
+                .iter()
+                .find(|(name, _)| *name == product)
+                .map_or_else(|| self.absent_binary(product), |(_, path)| path.clone());
             binaries.insert(
                 product.to_string(),
-                toml::Value::String(self.absent_binary(product).display().to_string()),
+                toml::Value::String(path.display().to_string()),
             );
         }
-        let mut config = toml::Table::new();
-        config.insert(
+        let mut table = toml::Table::new();
+        table.insert(
             "agents".to_string(),
-            toml::Value::String("claude,codex".to_string()),
+            toml::Value::String(config.agents.to_string()),
         );
-        config.insert("agent_binaries".to_string(), toml::Value::Table(binaries));
-        toml::to_string(&config).expect("a table of strings serializes")
+        table.insert("agent_binaries".to_string(), toml::Value::Table(binaries));
+        let text = toml::to_string(&table).expect("a table of strings serializes");
+        std::fs::write(self.config(), text)
+            .unwrap_or_else(|error| panic!("cannot write the config file: {error}"));
+    }
+
+    /// Adds a variable to [`Sandbox::vars`], replacing one of the same name.
+    pub fn set_var(&mut self, name: &str, value: impl Into<String>) {
+        self.added.retain(|(added, _)| added != name);
+        self.added.push((name.to_string(), value.into()));
+    }
+
+    /// Anything that honours a proxy goes to `proxy` (the stub's refusing one,
+    /// which records the destination); the stub itself is reached directly.
+    pub fn route_through_proxy(&mut self, proxy: &str) {
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            self.set_var(name, proxy);
+        }
+        self.set_var("NO_PROXY", "127.0.0.1,localhost");
     }
 
     /// The flags that put banto's config and data in this world. The data
@@ -313,7 +366,8 @@ impl Sandbox {
 
     /// A child's whole environment: [`INHERITED`], a `PATH` of the system's own
     /// directories (an agent banto might look up there would be the operator's
-    /// real one), and this world's homes and temporary directory. What
+    /// real one), this world's homes and temporary directory, and what
+    /// [`Sandbox::set_var`] added. What
     /// `std::process::Command` takes after `env_clear`, which starts the child
     /// with these alone; the PTY host needs [`Sandbox::child_env`].
     pub fn vars(&self) -> Vec<(String, String)> {
@@ -340,6 +394,8 @@ impl Sandbox {
             set.push(("TMPDIR".to_string(), text(self.tmp())));
             set.push(("TERM".to_string(), "xterm-256color".to_string()));
         }
+        set.retain(|(name, _)| !self.added.iter().any(|(added, _)| added == name));
+        set.extend(self.added.iter().cloned());
         set
     }
 
