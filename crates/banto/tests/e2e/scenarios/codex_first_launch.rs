@@ -70,6 +70,23 @@ fn proxy_env(stub: &Stub) -> Vec<(String, String)> {
     env
 }
 
+/// What Codex printed after `Error:`, taken from the pane's columns of a frame:
+/// the pane's text wraps at its width, so a continuation row joins the line
+/// without a space.
+fn codex_error(screen: &str) -> Option<String> {
+    let rows: Vec<&str> = screen.lines().collect();
+    let at = rows.iter().position(|row| row.contains("Error:"))?;
+    let first = &rows[at][rows[at].find("Error:")?..];
+    let mut words = first.trim_end_matches(['\u{2502}', ' ']).to_string();
+    if let Some((_, pane)) = rows
+        .get(at + 1)
+        .and_then(|next| next.split_once("\u{2502}\u{2502}"))
+    {
+        words.push_str(pane.trim_end_matches(['\u{2502}', ' ']));
+    }
+    Some(words)
+}
+
 /// What the briefing columns of the Brigade's members hold, read from outside
 /// banto: `(member, briefed_at_ms, briefed_session_id)`.
 fn briefings(sb: &Sandbox) -> Vec<(String, Option<i64>, Option<String>)> {
@@ -138,9 +155,39 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
     // record, so the review is waited for; a Codex that no longer asks fails
     // here, which is the first launch no longer being the one this scenario
     // exercises.
+    //
+    // A Codex that rejects banto's hook override (an unknown field in it) prints
+    // why and exits within a second, and banto drops the pane with it: the words
+    // are on screen for a frame or two, so they are kept as they pass.
     const DIALOG: &str = "Hooks need review";
     const INPUT: &str = "Ask Codex to do anything";
-    ui.wait_for("Codex's hook review", |screen| screen.contains(DIALOG));
+    let said = std::cell::RefCell::new(String::new());
+    ui.wait_for(
+        "Codex's hook review, or the end of the trust pane",
+        |screen| {
+            if said.borrow().is_empty()
+                && let Some(words) = codex_error(screen)
+            {
+                *said.borrow_mut() = words;
+            }
+            screen.contains(DIALOG) || screen.contains("session ended:")
+        },
+    );
+    let screen = ui.text();
+    assert!(
+        screen.contains(DIALOG),
+        "the trust pane ended before Codex asked about the hook.\nbanto said: {}\nCodex printed: {}",
+        screen
+            .lines()
+            .find(|line| line.contains("session ended:"))
+            .unwrap_or("(nothing)")
+            .trim(),
+        if said.borrow().is_empty() {
+            "(nothing seen)".to_string()
+        } else {
+            said.borrow().clone()
+        }
+    );
     // `2` moves the selection to "Trust all and continue"; Enter takes it.
     ui.send(Key::Char('2'));
     ui.wait_for("the selection on \"Trust all and continue\"", |screen| {
