@@ -454,10 +454,6 @@ fn answer_api(
                 .map(|(label, _)| label.clone())
                 .collect()
         };
-        if rule.is_none() && digest.fresh_has_tool_result {
-            let head: String = digest.fresh_text.chars().take(600).collect();
-            eprintln!("TEMP-DIAG fresh text head: {head:?}");
-        }
         let record = RequestRecord {
             n,
             api: Some(api),
