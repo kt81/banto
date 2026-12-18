@@ -1,0 +1,45 @@
+name: agy-measure
+
+# MEASUREMENT ONLY, never merged into main. Runs the real agy against a stub on the runner's
+# loopback, with a dummy API key: no login, no secret. agy is installed by the publisher's own
+# script into the runner's disposable home. The stub keeps the shape of what agy sends, not the
+# text. It runs only for a push to this one branch.
+on:
+  push:
+    branches:
+      - e2e/agy-measure
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agy-measure-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Measure agy against the stub
+        run: |
+          py=python3; command -v python3 >/dev/null || py=python
+          "$py" .github/agy-measure/measure.py "$RUNNER_TEMP/agy-out"
+      - name: Keep the records
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: agy-probe-${{ runner.os }}
+          path: ${{ runner.temp }}/agy-out
+          retention-days: 7
