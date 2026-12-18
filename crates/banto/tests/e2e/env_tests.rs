@@ -4,14 +4,17 @@
 //! a link to every run.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use banto_core::model::PtyExitReason;
 use banto_io::pty::{PortablePtyHost, PtyHost};
 
-use super::e2e_env::{Sandbox, compose, protected_places, refuse_protected, reg_query_names};
+use super::e2e_env::{
+    Agents, Sandbox, compose, full_path, protected_places, refuse_protected, reg_query_names,
+    without_verbatim_prefix,
+};
 
 #[test]
 fn compose_removes_every_name_it_does_not_set() {
@@ -124,12 +127,86 @@ fn the_config_runs_no_installed_agent_and_leaves_agy_out() {
     let sandbox = Sandbox::new();
     let text = std::fs::read_to_string(sandbox.config()).unwrap();
     let config: toml::Table = toml::from_str(&text).unwrap();
-    assert_eq!(config["agents"].as_str(), Some("claude,codex"));
+    assert_eq!(config["agents"].as_str(), Some("claude"));
     for product in ["claude", "codex", "agy"] {
         let binary = config["agent_binaries"][product].as_str().unwrap();
         assert!(Path::new(binary).starts_with(sandbox.root()), "{product}");
         assert!(!Path::new(binary).exists(), "{product}");
     }
+}
+
+#[test]
+fn a_scenario_names_its_agents_and_only_the_binaries_it_runs_are_real() {
+    let sandbox = Sandbox::new();
+    let claude = sandbox.work().join("claude-for-this-scenario");
+    sandbox.configure(|config| {
+        let mut brigade = toml::Table::new();
+        brigade.insert("plan_reviewer".into(), toml::Value::String("crit".into()));
+        config.insert("brigade".into(), toml::Value::Table(brigade));
+    });
+    sandbox.set_agents(&Agents {
+        listed: "claude,codex",
+        binaries: vec![("claude", claude.clone())],
+    });
+    let text = std::fs::read_to_string(sandbox.config()).unwrap();
+    let config: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(config["brigade"]["plan_reviewer"].as_str(), Some("crit"));
+    assert_eq!(config["agents"].as_str(), Some("claude,codex"));
+    let binary = |product: &str| PathBuf::from(config["agent_binaries"][product].as_str().unwrap());
+    assert_eq!(binary("claude"), claude);
+    assert_eq!(binary("codex"), sandbox.absent_binary("codex"));
+    assert_eq!(binary("agy"), sandbox.absent_binary("agy"));
+}
+
+#[test]
+fn an_added_variable_replaces_the_worlds_own_of_that_name() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set_var("PATH", "first");
+    sandbox.set_var("PATH", "second");
+    sandbox.set_var("E2E_ADDED", "added");
+    let vars = sandbox.vars();
+    let values = |name: &str| {
+        vars.iter()
+            .filter(|(listed, _)| listed == name)
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("PATH"), ["second"]);
+    assert_eq!(values("E2E_ADDED"), ["added"]);
+}
+
+#[test]
+fn only_a_drive_paths_verbatim_prefix_is_dropped() {
+    let plain = |text: &str| without_verbatim_prefix(PathBuf::from(text));
+    assert_eq!(plain(r"\\?\C:\Users\a"), PathBuf::from(r"C:\Users\a"));
+    assert_eq!(
+        plain(r"\\?\UNC\host\share"),
+        PathBuf::from(r"\\?\UNC\host\share")
+    );
+    assert_eq!(plain(r"C:\Users\a"), PathBuf::from(r"C:\Users\a"));
+    assert_eq!(plain("/tmp/a"), PathBuf::from("/tmp/a"));
+}
+
+/// A check where the temporary directory's name has a short name or a link in
+/// it, as on the Windows runner; elsewhere both sides are the same path.
+#[test]
+fn a_world_is_named_by_its_full_path() {
+    let sandbox = Sandbox::new();
+    assert_eq!(sandbox.root(), full_path(sandbox.root()));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_full_path_writes_a_short_name_out() {
+    let short = Path::new(r"C:\PROGRA~1");
+    if !short.exists() {
+        eprintln!("skipped: the system drive has no 8.3 names");
+        return;
+    }
+    let full = full_path(short);
+    let text = full.to_str().unwrap();
+    assert!(!text.contains('~') && !text.starts_with(r"\\"), "{text}");
+    assert!(full.is_dir(), "{text}");
 }
 
 /// Where [`env_probe_child`] writes the environment it was started with.
@@ -208,6 +285,12 @@ fn a_child_starts_with_only_the_listed_environment() {
     if cfg!(unix) {
         // The PTY host sets it last on Unix, past any removal (`env.rs`).
         allowed.insert("SHELL".to_string());
+    }
+    if cfg!(target_os = "macos") {
+        // The child had it on the macos-latest runner though the list does not
+        // name it: CoreFoundation's text encoding, nothing of banto's or an
+        // agent's.
+        allowed.insert("__CF_USER_TEXT_ENCODING".to_string());
     }
     let outside: Vec<&String> = seen
         .keys()

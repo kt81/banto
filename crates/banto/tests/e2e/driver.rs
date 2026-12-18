@@ -29,8 +29,10 @@ pub const LIMIT: Duration = Duration::from_secs(30);
 /// A Claude Code force-killed while young, twice, turns full-screen rendering off
 /// for the whole machine (`examples/ptydrv/README.md`). A Claude banto starts is
 /// younger than banto and starts on a key, so the driver ends a banto that is
-/// still running only this long after its start and after the last key.
-const YOUNG: Duration = Duration::from_secs(10);
+/// still running only this long after its start and after the last key, and a
+/// scenario quits a banto with agents in its panes only this long after they
+/// started (`Ui::let_agents_age`).
+pub const YOUNG: Duration = Duration::from_secs(10);
 
 /// How long a banto that was hung up has to leave before it is killed.
 const HANGUP_GRACE: Duration = Duration::from_secs(5);
@@ -43,6 +45,8 @@ pub enum Place {
     List,
     /// The F5 reading screen, by its title.
     Reading,
+    /// A pane, by the key hints banto shows while one has the keys.
+    Pane,
 }
 
 impl Place {
@@ -51,6 +55,7 @@ impl Place {
         match self {
             Place::List => !reading && screen.contains("j/k move \u{b7} Enter open"),
             Place::Reading => reading,
+            Place::Pane => !reading && screen.contains("Ctrl+B prefix \u{b7} F2 list"),
         }
     }
 }
@@ -109,15 +114,20 @@ impl Ui {
         let mut argv = vec![env!("CARGO_BIN_EXE_banto").to_string()];
         argv.extend(sandbox.banto_args());
         let env = sandbox.child_env();
+        Ui::start_with(&argv, &sandbox.work(), &env.set, &env.remove_refs())
+    }
+
+    /// `argv` in a PTY, in `work` and with `set` over the PTY host's environment,
+    /// less `remove`. For a program that starts banto, such as the launch scripts
+    /// of `worlds.rs`; the scenarios use [`Ui::start`].
+    pub fn start_with(
+        argv: &[String],
+        work: &std::path::Path,
+        set: &[(String, String)],
+        remove: &[&str],
+    ) -> Ui {
         let io = PortablePtyHost
-            .open(
-                &argv,
-                Some(&sandbox.work()),
-                &env.set,
-                &env.remove_refs(),
-                ROWS,
-                COLS,
-            )
+            .open(argv, Some(work), set, remove, ROWS, COLS)
             .unwrap_or_else(|error| panic!("cannot start banto in a PTY: {error:#}"));
         Ui {
             input: Some(io.input),
@@ -183,7 +193,7 @@ impl Ui {
 
     /// Wait until `done` holds for the screen's text. Fails with the screen at the
     /// limit, or as soon as banto exits.
-    pub fn wait_for(&mut self, what: &str, done: impl Fn(&str) -> bool) {
+    pub fn wait_for(&mut self, what: &str, mut done: impl FnMut(&str) -> bool) {
         let deadline = Instant::now() + LIMIT;
         loop {
             if done(&self.text()) {
@@ -213,12 +223,20 @@ impl Ui {
 
     /// Send `key` once the screen shows banto at `at`, then wait until `effect`
     /// holds for the screen (`what` names it for a failure).
-    pub fn press(&mut self, at: Place, key: Key, what: &str, effect: impl Fn(&str) -> bool) {
+    pub fn press(&mut self, at: Place, key: Key, what: &str, effect: impl FnMut(&str) -> bool) {
         self.wait_for(&format!("{at:?}, before sending {key:?}"), |screen| {
             at.shown(screen)
         });
         self.send(key);
         self.wait_for(&format!("{what}, after {key:?}"), effect);
+    }
+
+    /// Keep reading the screen until [`YOUNG`] has passed since `started`, when
+    /// agents banto started in its panes are old enough to be ended.
+    pub fn let_agents_age(&mut self, started: Instant) {
+        while Instant::now() < started + YOUNG {
+            self.pump(Duration::from_millis(100));
+        }
     }
 
     /// Send `key` once the screen shows banto at `at`, and wait for banto to exit.

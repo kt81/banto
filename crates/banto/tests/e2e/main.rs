@@ -7,8 +7,14 @@
 //! with `cargo test -p banto --test e2e`; lint them with
 //! `cargo clippy -p banto --test e2e -- -D warnings`.
 
+mod brigade;
+mod claude;
+mod crit;
 mod driver;
 mod env;
+mod mcp;
+mod panes;
+mod plans;
 mod real_agents;
 mod scenarios;
 mod seed;
@@ -16,3 +22,4 @@ mod seed;
 // have no caller yet; its own tests (`stub::selftest`) exercise the rest.
 #[allow(dead_code)]
 mod stub;
+mod worlds;

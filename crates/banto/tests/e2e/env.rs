@@ -181,17 +181,71 @@ pub fn refuse_protected(path: &Path, protected: &[PathBuf]) -> Result<(), String
     Ok(())
 }
 
+/// The system's temporary directory by its [`full_path`]. A Windows runner's
+/// `TEMP` was `C:\Users\RUNNER~1\...`, and Claude 2.1.353 would not read a file
+/// under it without asking: the path "contains a suspicious Windows path
+/// pattern that requires manual approval".
+pub fn full_temp_dir() -> PathBuf {
+    full_path(&std::env::temp_dir())
+}
+
+/// `path` with its links and short names resolved ([`resolve`]).
+pub fn full_path(path: &Path) -> PathBuf {
+    resolve(path).map_or_else(|| path.to_path_buf(), without_verbatim_prefix)
+}
+
+/// `path` without the `\\?\` that `canonicalize` puts before a Windows drive
+/// letter: a world's paths reach agents as working directories and arguments,
+/// in the form a user would type.
+pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let plain = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+        .map(PathBuf::from);
+    plain.unwrap_or(path)
+}
+
+/// The agents a scenario's config file names ([`Sandbox::set_agents`]).
+pub struct Agents {
+    /// `agents`: the products banto lists and may start. Never agy: it has no
+    /// variable that moves its home, so it would read the operator's own.
+    pub listed: &'static str,
+    /// The products started from a real executable. Every other product's
+    /// `[agent_binaries]` entry is a path with nothing at it, so that banto
+    /// never falls back to `PATH`.
+    pub binaries: Vec<(&'static str, PathBuf)>,
+}
+
+/// Claude alone. With Codex listed, a brigade in the database and no Codex hook
+/// trust recorded, banto's first status line is the Codex trust notice
+/// (`session.rs`), which holds the key hints the driver waits for off the
+/// screen for five seconds. A scenario that meets Codex lists it.
+impl Default for Agents {
+    fn default() -> Self {
+        Agents {
+            listed: "claude",
+            binaries: Vec::new(),
+        }
+    }
+}
+
 /// One scenario's world. Everything banto, or an agent it starts, could write to
 /// is under `root`, which is removed when this is dropped.
 pub struct Sandbox {
     dir: tempfile::TempDir,
+    /// Set over [`Sandbox::vars`]'s own: what an agent needs to reach the stub.
+    added: Vec<(String, String)>,
+    /// Directories put ahead of the system's own on the child's `PATH`
+    /// ([`Sandbox::put_on_path`]).
+    path_dirs: Vec<PathBuf>,
 }
 
 impl Sandbox {
-    /// A world in the system's temporary directory; panics if that lies in a
-    /// protected place.
+    /// A world in the system's temporary directory ([`full_temp_dir`]); panics
+    /// if that lies in a protected place.
     pub fn new() -> Sandbox {
-        Sandbox::new_in(&std::env::temp_dir(), &protected_places())
+        Sandbox::new_in(&full_temp_dir(), &protected_places())
             .unwrap_or_else(|refusal| panic!("{refusal}"))
     }
 
@@ -206,7 +260,11 @@ impl Sandbox {
             .map_err(|error| {
                 format!("cannot create a directory in {}: {error}", parent.display())
             })?;
-        let sandbox = Sandbox { dir };
+        let sandbox = Sandbox {
+            dir,
+            added: Vec::new(),
+            path_dirs: Vec::new(),
+        };
         refuse_protected(sandbox.root(), protected)?;
         let mut dirs = vec![
             sandbox.data(),
@@ -223,13 +281,19 @@ impl Sandbox {
             std::fs::create_dir_all(&dir)
                 .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
         }
-        std::fs::write(sandbox.config(), sandbox.config_text())
+        std::fs::write(sandbox.config(), "")
             .map_err(|error| format!("cannot write the config file: {error}"))?;
+        sandbox.set_agents(&Agents::default());
         Ok(sandbox)
     }
 
     pub fn root(&self) -> &Path {
         self.dir.path()
+    }
+
+    /// Leaves the world where it is when this goes out of scope, and says where.
+    pub fn keep(self) -> PathBuf {
+        self.dir.keep()
     }
 
     pub fn config(&self) -> PathBuf {
@@ -280,23 +344,64 @@ impl Sandbox {
         self.root().join("absent").join(product)
     }
 
-    /// `agents` names the products a scenario may meet and leaves agy out: agy has
-    /// no variable that moves its home, so it would read the operator's own.
-    fn config_text(&self) -> String {
+    /// Puts `dir` ahead of the system's directories on the child's `PATH`, for a
+    /// program a scenario stands in for (`crit`).
+    pub fn put_on_path(&mut self, dir: PathBuf) {
+        self.path_dirs.push(dir);
+    }
+
+    /// Changes the config file before banto starts: `change` gets the file's table.
+    pub fn configure(&self, change: impl FnOnce(&mut toml::Table)) {
+        let text = std::fs::read_to_string(self.config()).expect("read the config file");
+        let mut config: toml::Table = toml::from_str(&text).expect("parse the config file");
+        change(&mut config);
+        std::fs::write(
+            self.config(),
+            toml::to_string(&config).expect("a config table serializes"),
+        )
+        .expect("write the config file");
+    }
+
+    /// Sets `agents` and `[agent_binaries]` in the config file, leaving the rest.
+    pub fn set_agents(&self, agents: &Agents) {
+        assert!(
+            !agents.listed.contains("agy"),
+            "agy would read the operator's own home"
+        );
         let mut binaries = toml::Table::new();
         for product in ["claude", "codex", "agy"] {
+            let path = agents
+                .binaries
+                .iter()
+                .find(|(name, _)| *name == product)
+                .map_or_else(|| self.absent_binary(product), |(_, path)| path.clone());
             binaries.insert(
                 product.to_string(),
-                toml::Value::String(self.absent_binary(product).display().to_string()),
+                toml::Value::String(path.display().to_string()),
             );
         }
-        let mut config = toml::Table::new();
-        config.insert(
-            "agents".to_string(),
-            toml::Value::String("claude,codex".to_string()),
-        );
-        config.insert("agent_binaries".to_string(), toml::Value::Table(binaries));
-        toml::to_string(&config).expect("a table of strings serializes")
+        self.configure(|table| {
+            table.insert(
+                "agents".to_string(),
+                toml::Value::String(agents.listed.to_string()),
+            );
+            table.insert("agent_binaries".to_string(), toml::Value::Table(binaries));
+        });
+    }
+
+    /// Adds a variable to [`Sandbox::vars`], replacing one of the same name.
+    pub fn set_var(&mut self, name: &str, value: impl Into<String>) {
+        self.added.retain(|(added, _)| added != name);
+        self.added.push((name.to_string(), value.into()));
+    }
+
+    /// Anything that honours a proxy goes to `proxy` (the stub's refusing one,
+    /// which records the destination); the stub itself is reached directly.
+    pub fn route_through_proxy(&mut self, proxy: &str) {
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            self.set_var(name, proxy);
+        }
+        self.set_var("NO_PROXY", "127.0.0.1,localhost");
     }
 
     /// The flags that put banto's config and data in this world. The data
@@ -313,7 +418,8 @@ impl Sandbox {
 
     /// A child's whole environment: [`INHERITED`], a `PATH` of the system's own
     /// directories (an agent banto might look up there would be the operator's
-    /// real one), and this world's homes and temporary directory. What
+    /// real one), this world's homes and temporary directory, and what
+    /// [`Sandbox::set_var`] added. What
     /// `std::process::Command` takes after `env_clear`, which starts the child
     /// with these alone; the PTY host needs [`Sandbox::child_env`].
     pub fn vars(&self) -> Vec<(String, String)> {
@@ -326,7 +432,7 @@ impl Sandbox {
             })
             .collect();
         let text = |path: PathBuf| path.display().to_string();
-        set.push(("PATH".to_string(), system_path()));
+        set.push(("PATH".to_string(), self.path()));
         set.push(("CLAUDE_CONFIG_DIR".to_string(), text(self.claude_home())));
         set.push(("CODEX_HOME".to_string(), text(self.codex_home())));
         set.push(("HOME".to_string(), text(self.home())));
@@ -340,7 +446,23 @@ impl Sandbox {
             set.push(("TMPDIR".to_string(), text(self.tmp())));
             set.push(("TERM".to_string(), "xterm-256color".to_string()));
         }
+        set.retain(|(name, _)| !self.added.iter().any(|(added, _)| added == name));
+        set.extend(self.added.iter().cloned());
         set
+    }
+
+    /// The child's `PATH`: [`Sandbox::put_on_path`]'s directories, then the system's.
+    fn path(&self) -> String {
+        let system = system_path();
+        let dirs = self
+            .path_dirs
+            .iter()
+            .cloned()
+            .chain(std::env::split_paths(&system));
+        std::env::join_paths(dirs)
+            .expect("the directories hold no path separator")
+            .to_string_lossy()
+            .into_owned()
     }
 
     /// [`Sandbox::vars`] as the PTY host takes them.
