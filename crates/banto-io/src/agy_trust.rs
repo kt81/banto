@@ -37,8 +37,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            trusted_workspace(&home, "C:/foo/bar", TrustRule::Windows),
+            trusted_workspace(&home, "C:/foo", TrustRule::Windows),
             Some(true)
+        );
+        assert_eq!(
+            trusted_workspace(&home, "C:/foo/bar", TrustRule::Windows),
+            Some(false)
         );
         assert_eq!(
             trusted_workspace(&home, "C:/foobar", TrustRule::Windows),

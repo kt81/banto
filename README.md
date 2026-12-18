@@ -221,9 +221,10 @@ What to do or know:
   an agy Worker.** If the Worker's folder is not in `trustedWorkspaces`, the Worker is not
   created and banto says so; trust the folder in agy first. On macOS the folder itself has
   to be listed, spelled as agy spells it, capitals included: agy 1.5.32 asked about a folder
-  under a listed one. On Windows a listed folder above it counts too, which is how banto
-  started reading it and was not measured there. A file banto cannot read as expected does
-  not stop the Worker.
+  under a listed one. On Windows the folder itself has to be listed too: agy 1.6.0 asked
+  about a folder under a listed one, in two cases. banto ignores capitals and the `\\?\`
+  prefix there; whether agy ignores capitals on Windows was not measured. A file banto
+  cannot read as expected does not stop the Worker.
 - **An agy Worker can have no open turn.** A resumed one has none after a banto restart, and
   an Esc leaves the same state, whether it comes while the Worker waits, while a tool runs or
   while a background task runs; so does an empty Enter in a waiting pane (measured on macOS,
@@ -262,8 +263,7 @@ hooks on macOS"):
   line typed into its pane starts it again.
 - Not measured: a hold of the full 24 hours, or on macOS longer than 600 s; thousands of
   continuations in one run; whether the briefing survives agy's compaction; a sub-agent that
-  finishes during a hold; whether a trusted parent folder covers a child folder in agy itself
-  on Windows.
+  finishes during a hold; whether agy on Windows ignores the case of a listed folder.
 - **Not confirmed on a real machine:** a Claude Code or Codex Director with an agy Worker.
 
 ### Commands

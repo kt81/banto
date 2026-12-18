@@ -520,6 +520,23 @@ and timings describe these runs.
   seconds and the input ran at +0.44 seconds as a new turn with
   `executionNum=0`.
 
+## Workspace trust and a listed parent folder (2026-12-18, Windows 11, agy 1.6.0)
+
+Two runs asked whether a folder in `trustedWorkspaces` covers the folders under it. Each
+started agy in a folder that was not itself listed, below a listed one. Counts describe these runs; the folder names are synthetic.
+
+- **Listed home folder, folder below it:** the home directory was in the list and agy was
+  started in a fresh folder under its `AppData\Local\Temp`. agy showed
+  `Do you trust the contents of this project?`.
+- **Listed project folder, folder below it:** a project folder that was listed and already
+  trusted had a new folder created in it, and agy started there showed the same
+  screen.
+
+So on Windows a listed parent did not cover a child, as on macOS (its own file). banto's
+`TrustRule::Windows` had read it the other way until this was measured. Not measured: whether
+agy ignores the case of a listed folder, whether it drops a trailing separator, and the
+`\\?\` spelling.
+
 ## Not covered
 
 A turn's end that the watch misses, on Windows: one of the two watched runs above
@@ -529,7 +546,7 @@ file, "What banto does with it"). Windows has no such read, because nothing here
 measured a delay there; whether it needs one is open.
 
 Linux (macOS: its own file); paid plans other than Google AI Pro; agy versions other than 1.5.26, 1.5.27 and 1.5.30 (the latter two only
-where a section says so); whether a running agy reads again a server or a plugin
+where a section says so; 1.6.0 only for the workspace trust section above); whether a running agy reads again a server or a plugin
 that was added after it started; a hook that waits for the full 86400 s; `/exit`
 typed during a hook's wait; a real report's steps being followed after a
 continuation; a conversation's `status`
@@ -543,9 +560,10 @@ exiting before the second (on Windows; macOS has one run of it, in its own file)
 Further unmeasured: a `PostInvocation` hold for the full 24 hours; thousands of
 calls within one execution up to `MAX_INVOCATIONS`; whether briefing survives
 compaction in one never-ending execution; a subagent finishing during a hold;
-parent-to-child folder inheritance of `trustedWorkspaces` on Windows (on macOS a listed
-parent was measured not to cover a child, in its own file, "An agy Worker's hooks on
-macOS", which also has `PostInvocation` returning `{}` there with the 1.1.0 plugin).
+whether agy on Windows ignores the case of a listed `trustedWorkspaces` folder (its
+parent-to-child inheritance was measured on 2026-12-18, below; on macOS a listed parent was
+measured not to cover a child, in its own file, "An agy Worker's hooks on macOS", which also
+has `PostInvocation` returning `{}` there with the 1.1.0 plugin).
 
 The supplied run records do not establish the 67-database scan, metadata sizes,
 trusted workspace path format, or subagent message files.

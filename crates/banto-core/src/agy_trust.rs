@@ -5,11 +5,13 @@
 /// `cfg`, so both arms are tested everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustRule {
-    /// Windows paths: a leading `\\?\` is dropped, `\` is read as `/`, case is
-    /// ignored, and a listed folder covers the folders under it. Neither the case
-    /// rule nor the inheritance was measured on Windows; this is the reading
-    /// banto started with, and a wrong one starts a Worker that agy then asks
-    /// about.
+    /// Windows paths: a leading `\\?\` is dropped, `\` is read as `/`, a trailing
+    /// separator is dropped and case is ignored, then the whole path is compared.
+    /// A folder under a listed one is not covered: agy 1.6.0 on Windows 11 showed
+    /// its trust screen for one under a listed parent (two cases, 2026-12-18; the
+    /// first under the home folder, the second under a listed project folder).
+    /// The case rule was not measured there; it is the reading banto started with,
+    /// and a wrong one starts a Worker that agy then asks about.
     Windows,
     /// Whole-path, case-sensitive equality, which is what agy 1.5.32 was measured
     /// to do on macOS: a folder under a listed one still got the trust screen. A
@@ -119,14 +121,12 @@ pub fn trusted_workspace(settings: &str, cwd: &str, rule: TrustRule) -> Option<b
     Some(entries.iter().any(|entry| {
         let parent = normalize(entry);
         // Keep the root directory meaningful after removing its trailing slash.
+        // Only the `Exact` rule has a `/` root: a Windows path always names a
+        // drive or a share, so no Windows `cwd` is empty once normalized.
         if parent.is_empty() {
-            return entry.starts_with('/') && cwd_is_absolute && (windows || cwd.is_empty());
+            return !windows && entry.starts_with('/') && cwd_is_absolute && cwd.is_empty();
         }
         cwd == parent
-            || (windows
-                && cwd
-                    .strip_prefix(&parent)
-                    .is_some_and(|rest| rest.starts_with('/')))
     }))
 }
 
@@ -201,32 +201,54 @@ mod tests {
     }
 
     #[test]
-    fn windows_covers_whole_path_components_under_a_listed_folder() {
+    fn windows_trusts_the_listed_folder_and_no_folder_under_it() {
         let settings = r#"{"trustedWorkspaces":["C:/foo/"]}"#;
         let said = |cwd| trusted_workspace(settings, cwd, TrustRule::Windows);
         assert_eq!(said("C:/foo"), Some(true));
-        assert_eq!(said("C:/foo/bar"), Some(true));
+        assert_eq!(said("C:/foo/"), Some(true));
+        // Measured with agy 1.6.0 on Windows 11 (2026-12-18): a folder under a
+        // listed one got the trust screen, whether the listed one was a home
+        // folder or a project folder.
+        assert_eq!(said("C:/foo/bar"), Some(false));
+        assert_eq!(said("C:/foo/bar/baz"), Some(false));
         assert_eq!(said("C:/foobar"), Some(false));
+        // A drive root listed is the root itself and nothing on the drive.
+        let root = r#"{"trustedWorkspaces":["C:/"]}"#;
         assert_eq!(
-            trusted_workspace(
-                r#"{"trustedWorkspaces":["C:/"]}"#,
-                "C:/a",
-                TrustRule::Windows
-            ),
+            trusted_workspace(root, "C:/", TrustRule::Windows),
             Some(true)
         );
+        assert_eq!(
+            trusted_workspace(root, "C:/a", TrustRule::Windows),
+            Some(false)
+        );
+        // A `/` entry is no Windows place, and covers neither a share nor a drive.
+        let slash = r#"{"trustedWorkspaces":["/","\\"]}"#;
+        for cwd in ["C:/a", r"\\server\share", "//server/share"] {
+            assert_eq!(
+                trusted_workspace(slash, cwd, TrustRule::Windows),
+                Some(false),
+                "{cwd:?}"
+            );
+        }
     }
 
     #[test]
     fn windows_prefix_separators_and_case_are_normalized() {
         let settings = r#"{"trustedWorkspaces":["C:\\Foo\\"]}"#;
+        let said = |cwd| trusted_workspace(settings, cwd, TrustRule::Windows);
+        // Spelled with the prefix, another case and either separator, it is the
+        // listed folder; one component more is not.
+        assert_eq!(said(r"\\?\c:\FOO"), Some(true));
+        assert_eq!(said(r"\\?\c:\FOO\"), Some(true));
+        assert_eq!(said("c:/foo"), Some(true));
+        assert_eq!(said(r"\\?\c:\FOO\bar"), Some(false));
+        assert_eq!(said(r"c:\foobar"), Some(false));
+        // The listed entry is read the same way: prefix, case and separators.
+        let listed = r#"{"trustedWorkspaces":["\\\\?\\C:\\Foo\\Bar"]}"#;
         assert_eq!(
-            trusted_workspace(settings, r"\\?\c:\FOO\bar", TrustRule::Windows),
+            trusted_workspace(listed, "c:/foo/bar/", TrustRule::Windows),
             Some(true)
-        );
-        assert_eq!(
-            trusted_workspace(settings, r"c:\foobar", TrustRule::Windows),
-            Some(false)
         );
         assert_eq!(
             trusted_workspace(
@@ -234,19 +256,19 @@ mod tests {
                 r"c:\a",
                 TrustRule::Windows
             ),
-            Some(true)
+            Some(false)
         );
     }
 
     #[test]
-    fn windows_answers_every_absolute_form_as_before() {
+    fn windows_answers_every_absolute_form_by_the_whole_path() {
         let settings = r#"{"trustedWorkspaces":["C:\\Foo\\","\\\\server\\share"]}"#;
         let said = |cwd| trusted_workspace(settings, cwd, TrustRule::Windows);
         assert_eq!(said(r"C:\foo"), Some(true));
-        assert_eq!(said("C:/foo/bar"), Some(true));
+        assert_eq!(said("C:/foo/bar"), Some(false));
         assert_eq!(said(r"\\?\C:\foo"), Some(true));
         assert_eq!(said(r"\\server\share"), Some(true));
-        assert_eq!(said(r"\\server\share\sub"), Some(true));
+        assert_eq!(said(r"\\server\share\sub"), Some(false));
         assert_eq!(said(r"D:\foo"), Some(false));
         assert_eq!(said(r"\\?\D:\foo"), Some(false));
         assert_eq!(said(r"\\server\other"), Some(false));

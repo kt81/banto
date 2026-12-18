@@ -148,12 +148,15 @@ a **new** agy Worker is written, banto reads `~/.gemini/antigravity-cli/settings
 alone (no `canonicalize`: on Windows it adds `\\?\` and would make everything differ), by
 the rule of the operating system (`TrustRule`, chosen in `agy_trust_rule_here` for both
 the UI and `_mcp`): on Windows a leading `\\?\` is removed, separators are unified, a
-trailing one is removed, case is ignored, and a listed parent covers a child (neither the
-case rule nor the inheritance was measured there, so this is the reading banto started
-with). On macOS the whole path is compared, case-sensitively, with a trailing `/` removed
-on both sides and no inheritance: agy 1.5.32 was measured to show its trust screen for a
-folder under a listed one, so a listed parent does not cover a child there (whether agy
-drops a trailing `/` was not measured). Only "read, and not listed" refuses, with
+trailing one is removed and case is ignored, then the whole path is compared, with no
+inheritance: agy 1.6.0 on Windows 11 was measured to show its trust screen for a folder
+under a listed one (two cases, 2026-12-18: one under a listed home folder, one under a
+listed project folder), so a listed parent does not cover a child there. The case rule was
+not measured there, so that part is the reading banto started with. On macOS the whole path
+is compared, case-sensitively, with a trailing `/` removed on both sides and no
+inheritance: agy 1.5.32 was measured to show its trust screen for a folder under a listed
+one, so a listed parent does not cover a child there either (whether agy drops a trailing
+`/` was not measured). Only "read, and not listed" refuses, with
 `agy has not trusted this workspace; trust it in agy and try again`, and nothing is
 written. "Read" means valid JSON with the
 key, an array, every element a string; any other outcome (no file, a different shape) is
