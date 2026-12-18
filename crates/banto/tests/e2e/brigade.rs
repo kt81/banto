@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use banto_core::model::{BrigadeId, BrigadeRole, DIRECTOR_TOKEN, SessionId};
+use banto_core::model::{BrigadeId, BrigadeMember, BrigadeRole, DIRECTOR_TOKEN, SessionId};
 use banto_io::store::Store;
 use serde_json::Value;
 
@@ -73,16 +73,19 @@ impl Brigade {
     pub fn session_of(&self, ui: &mut Ui, token: &str) -> SessionId {
         let mut session = None;
         ui.wait_for(&format!("{token}'s session in the database"), |_| {
-            session = self
-                .store
-                .brigade_members(self.id)
-                .expect("read the members")
-                .into_iter()
-                .find(|member| member.token == token)
-                .and_then(|member| member.session_id);
+            session = self.member(token).and_then(|member| member.session_id);
             session.is_some()
         });
         session.expect("the wait ends only with a session")
+    }
+
+    /// `token`'s row as banto has it now, or `None` while it has none.
+    pub fn member(&self, token: &str) -> Option<BrigadeMember> {
+        self.store
+            .brigade_members(self.id)
+            .expect("read the members")
+            .into_iter()
+            .find(|member| member.token == token)
     }
 
     /// Calls `tool` as the member `token`, on a second copy of that member's own

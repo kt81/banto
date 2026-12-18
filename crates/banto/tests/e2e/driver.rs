@@ -63,6 +63,9 @@ impl Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
+    Enter,
+    /// Control and a letter: `Ctrl('b')` is banto's prefix.
+    Ctrl(char),
     Esc,
     /// F1 to F12.
     F(u8),
@@ -73,6 +76,11 @@ impl Key {
     fn bytes(self) -> Vec<u8> {
         match self {
             Key::Char(c) => c.to_string().into_bytes(),
+            Key::Enter => b"\r".to_vec(),
+            Key::Ctrl(c) => {
+                assert!(c.is_ascii_lowercase(), "no Ctrl+{c:?}");
+                vec![c as u8 - b'a' + 1]
+            }
             Key::Esc => b"\x1b".to_vec(),
             Key::F(n) => match n {
                 1 => b"\x1bOP".to_vec(),
@@ -224,9 +232,27 @@ impl Ui {
     /// Send `key` once the screen shows banto at `at`, then wait until `effect`
     /// holds for the screen (`what` names it for a failure).
     pub fn press(&mut self, at: Place, key: Key, what: &str, effect: impl FnMut(&str) -> bool) {
-        self.wait_for(&format!("{at:?}, before sending {key:?}"), |screen| {
-            at.shown(screen)
-        });
+        self.press_when(
+            &format!("{at:?}"),
+            |screen| at.shown(screen),
+            key,
+            what,
+            effect,
+        );
+    }
+
+    /// [`Ui::press`] where the keys are somewhere a [`Place`] does not name, such
+    /// as banto's modal or an agent's own question in a pane: `key` goes once
+    /// `ready` holds for the screen (`at` names it for a failure).
+    pub fn press_when(
+        &mut self,
+        at: &str,
+        ready: impl FnMut(&str) -> bool,
+        key: Key,
+        what: &str,
+        effect: impl FnMut(&str) -> bool,
+    ) {
+        self.wait_for(&format!("{at}, before sending {key:?}"), ready);
         self.send(key);
         self.wait_for(&format!("{what}, after {key:?}"), effect);
     }
