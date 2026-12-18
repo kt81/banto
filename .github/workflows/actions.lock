@@ -6,6 +6,8 @@ workflows:
     '.github/workflows/agy-measure.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
+        - 'dtolnay/rust-toolchain@master'
+        - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/audit.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/ci.yml':

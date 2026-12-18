@@ -24,7 +24,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -32,7 +32,17 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      # Restores only: a measurement branch writes no cache.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: agy-measure
+          save-if: false
       - name: Measure agy against the stub
+        env:
+          RUN_BANTO: "1"
         run: |
           py=python3; command -v python3 >/dev/null || py=python
           "$py" .github/agy-measure/measure.py "$RUNNER_TEMP/agy-out"

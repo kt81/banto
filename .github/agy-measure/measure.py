@@ -333,6 +333,15 @@ def main():
         n = stub_before()
         run([agy, "-p", "say anything"], "C-settings-file", api_env, str(work), 120)
         say(f"   stub requests: {stub_before() - n}")
+    if os.environ.get("RUN_BANTO") == "1":
+        # Stage 2: the same agy in a banto pane, the stub and proxy above still serving.
+        log("stub.jsonl", {"marker": "stage 2: banto pane"})
+        env = os.environ.copy()
+        env.update({"BANTO_AGY_MEASURE_OUT": str(OUT), "BANTO_AGY_STUB_PORT": str(stub_port),
+                    "BANTO_AGY_PROXY_PORT": str(proxy_port), "BANTO_AGY_BIN": agy})
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        run(["cargo", "test", "-p", "banto", "--test", "e2e", "agy_in_a_pane", "--", "--ignored", "--nocapture"],
+            "banto-pane", env, str(repo), timeout=2400)
     stop.set()
     time.sleep(0.5)
     diff(before, snapshot(), "run")

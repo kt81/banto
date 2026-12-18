@@ -216,6 +216,43 @@ impl Ui {
         self.last_key = Some(Instant::now());
     }
 
+    /// Measurement scenarios only: a key with no check of where it lands, for a screen
+    /// the scenario does not know yet.
+    pub fn tap(&mut self, key: Key) {
+        self.send(key);
+    }
+
+    /// `text` a key at a time, with a pause that keeps banto from reading it as a paste.
+    pub fn tap_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.send(Key::Char(c));
+            self.pump(Duration::from_millis(40));
+        }
+    }
+
+    /// Read what arrives for `span`, and nothing else.
+    pub fn pump_for(&mut self, span: Duration) {
+        let until = Instant::now() + span;
+        while Instant::now() < until {
+            self.pump(Duration::from_millis(50));
+        }
+    }
+
+    /// Like [`Ui::wait_for`], but a miss is `false` and not a failure.
+    pub fn wait_soft(&mut self, limit: Duration, done: impl Fn(&str) -> bool) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            if done(&self.text()) {
+                return true;
+            }
+            let now = Instant::now();
+            if self.exit.is_some() || now >= deadline {
+                return false;
+            }
+            self.pump((deadline - now).min(Duration::from_millis(50)));
+        }
+    }
+
     /// Send `key` once the screen shows banto at `at`, then wait until `effect`
     /// holds for the screen (`what` names it for a failure).
     pub fn press(&mut self, at: Place, key: Key, what: &str, effect: impl Fn(&str) -> bool) {
