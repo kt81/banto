@@ -210,7 +210,7 @@ impl Ui {
         }
     }
 
-    fn send(&mut self, key: Key) {
+    pub fn send(&mut self, key: Key) {
         let input = self
             .input
             .as_mut()
