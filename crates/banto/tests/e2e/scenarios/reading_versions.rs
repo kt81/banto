@@ -14,9 +14,6 @@ const PLAN_TITLE: &str = "e2e versions plan 4471";
 /// has put through its versions.
 fn world(build: impl FnOnce(&mut banto_io::store::Store, banto_core::model::BrigadeId)) -> Sandbox {
     let sandbox = Sandbox::new();
-    sandbox.configure(|config| {
-        config.insert("agents".into(), toml::Value::String("claude".into()));
-    });
     let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
     let mut store = seed::store(&sandbox);
     let brigade = seed::brigade(&mut store, "e2e versions brigade", &director);

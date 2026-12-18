@@ -22,9 +22,6 @@ const PANE_OPENING: &[&str] = &[
 /// A brigade with a Plan, its Director in the list and no pane for anyone.
 pub fn world() -> (Sandbox, banto_core::model::BrigadeId) {
     let sandbox = Sandbox::new();
-    sandbox.configure(|config| {
-        config.insert("agents".into(), toml::Value::String("claude".into()));
-    });
     let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
     let mut store = seed::store(&sandbox);
     let brigade = seed::brigade(&mut store, "e2e startup brigade", &director);

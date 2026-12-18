@@ -16,7 +16,8 @@ The target has `test = false`, so `cargo test --workspace` neither builds nor ru
 it; naming it is what runs it. CI lints it (`ci.yml`) and does not run it yet.
 
 `real_agents.rs` runs the real `claude` and `codex` against the stand-in model
-(`stub/`). It prints `skipped: <agent>: <reason>` when an agent is not installed;
+(`stub/`), and `scenarios::forming` forms a brigade on a real Claude. They print
+`skipped: <agent>: <reason>` when an agent is not installed;
 `BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
 
 The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
@@ -35,9 +36,9 @@ cargo test -q -p banto --test e2e -- --ignored --exact worlds::leave_a_world --n
 It prints where the world is, a `pwsh -NoProfile -File …\launch.ps1` line (and a
 `sh …/launch.sh` line), and the line that removes it. The launch script clears the
 shell's environment down to the scenario's own before it starts banto, so it is safe
-to run from inside a banto pane. Only the PowerShell script has been run so far;
+to run from inside a banto pane. Only the PowerShell script has been run by hand;
 `worlds::the_launch_script_opens_the_world_and_quits_with_q` starts the `sh` one on
-Unix, where it has not run yet.
+Unix, and has passed on Linux (WSL) but not yet run on macOS.
 
 A world left by hand is the operator's to look at and to remove; nothing removes it.
 The stand-in's `plan` client ends by itself after two minutes.
@@ -46,12 +47,20 @@ The stand-in's `plan` client ends by itself after two minutes.
 
 1. Put it in `scenarios/<topic>.rs` and list the module in `scenarios/mod.rs`.
 2. Build its world in a `pub fn world() -> Sandbox` next to the test and use it from
-   the test, so that `worlds.rs` can leave the same world; add a row to `WORLDS`.
+   the test, so that `worlds.rs` can leave the same world; add a row to `WORLDS`. A
+   world that needs the stub running (a real agent) has none: the stub ends with
+   the test.
 3. World: `Sandbox::new()`, then `seed::claude_session` for the sessions, `seed::store`
    and `seed::brigade` / `plan_draft` / `progress` for rows, `plans::*` for later Plan
    versions, `sandbox.configure(..)` for config. `CritStandIn::install` for `crit`.
-4. Drive it with `Ui::start`, `wait_for`, `press`, `press_to_exit` (`driver.rs`).
-5. Read what banto wrote with `panes::lines_of` (`panes.log`), the store, or the
+   The config lists Claude alone; `sandbox.set_agents(..)` lists others or names a
+   real executable.
+4. With a real Claude: `claude::prepare` points it at the stub,
+   `claude::session_from_one_turn` makes a session from a prompt on its command
+   line, and `Brigade::form` presses `B` on it and waits for the brigade in the
+   database (`brigade.rs`, which also calls a member's MCP tools).
+5. Drive it with `Ui::start`, `wait_for`, `press`, `press_to_exit` (`driver.rs`).
+6. Read what banto wrote with `panes::lines_of` (`panes.log`), the store, or the
    stand-in's `calls()`.
 
 ## Rules
@@ -85,6 +94,8 @@ The stand-in's `plan` client ends by itself after two minutes.
   does is fine.
 - **End with `q`.** Never force-kill a Claude younger than ten seconds: twice
   switches full-screen rendering off for the whole machine (`YOUNG` in `driver.rs`).
+  `q` ends the agents in banto's panes, so a scenario that started them waits with
+  `Ui::let_agents_age` first.
 - **A missing agent is a skip with a reason, or a failure when it is required.** Never
   a silent pass.
 - **No retry to green.** A flaky scenario is fixed or removed.

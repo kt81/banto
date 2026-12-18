@@ -16,11 +16,6 @@ const PLAN_BODY: &str = "e2e crit plan body 8052";
 /// stand-in as `crit`.
 pub fn world() -> (Sandbox, CritStandIn) {
     let mut sandbox = Sandbox::new();
-    // Only Claude's sessions are in the list, so that startup has no Codex notice
-    // to wait out (`ui.wait_for` below would otherwise take five seconds).
-    sandbox.configure(|config| {
-        config.insert("agents".into(), toml::Value::String("claude".into()));
-    });
     let crit = CritStandIn::install(&mut sandbox);
     let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
     let mut store = seed::store(&sandbox);
