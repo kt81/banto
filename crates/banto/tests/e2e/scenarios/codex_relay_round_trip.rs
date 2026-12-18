@@ -211,9 +211,12 @@ fn a_message_to_a_codex_worker_is_answered_and_the_answer_wakes_the_codex_direct
     ui.press(Place::Pane, Key::F(2), "the list with the keys", |screen| {
         Place::List.shown(screen)
     });
-    // Both members were woken a moment ago, and banto counts a pane it gave a
-    // message to as not idle for a few seconds after (`QUIT_RECENT_INPUT_WINDOW`
-    // in the engine), so `q` may be asked about. Any it names are for that reason.
+    // The Director was woken a moment ago, and banto counts a member it woke as
+    // "nudged", not idle, for a few seconds after the wake and until it has
+    // judged it, a look at the relay behind the turn (`prompted_recently` in the
+    // engine). Measured once: `q` right after the Director's read was asked
+    // about the Director, and the question was gone within a quarter of a
+    // second. Any pane it names must be for that reason.
     let (asked, exit) = ui.quit_answering(Place::List, Key::Char('q'));
     if let Some(question) = &asked {
         let reasons: Vec<&str> = question
