@@ -4,7 +4,7 @@
 //! the two clients (Claude's fetch, Codex's reqwest) send plain JSON POSTs.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -191,4 +191,29 @@ pub fn write_response(
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+/// Ends a connection the polite way: send FIN, then drain what the peer still
+/// sends until it closes too.
+///
+/// Dropping the socket instead made a client that read the response to its end
+/// fail with `ConnectionReset` on Windows, about half the runs of this
+/// module's own tests while the real-agent tests ran in the same process, and
+/// none of the runs once this was in place (23 passed, 10 runs of 10). The
+/// cause is an inference: a close with bytes still unread in the receive queue
+/// is answered with a reset, and a reset discards what the peer has not read.
+/// Socket handle inheritance by the spawned agents was checked and ruled out
+/// (the inherit flag was already clear on every socket).
+pub fn close_gracefully(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut sink = [0u8; 1024];
+    let mut reader = stream;
+    // Bounded: a peer that never closes costs this much and no more.
+    for _ in 0..64 {
+        match reader.read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
 }

@@ -39,7 +39,9 @@ impl Answer {
 
 fn read_answer(stream: &mut TcpStream) -> Answer {
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).unwrap();
+    if let Err(e) = stream.read_to_end(&mut raw) {
+        panic!("read failed after {} bytes: {e}", raw.len());
+    }
     let text = String::from_utf8(raw).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").expect("a header block");
     let status = head

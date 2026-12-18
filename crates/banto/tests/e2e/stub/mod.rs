@@ -394,7 +394,11 @@ fn serve_api(stream: TcpStream, shared: &Shared) {
     let mut stream = stream;
     while let Ok(Some(req)) = http::read_request(&mut reader, &shared.stop) {
         let close = req.wants_close();
-        if answer_api(&mut stream, shared, &req, close).is_err() || close {
+        if answer_api(&mut stream, shared, &req, close).is_err() {
+            return;
+        }
+        if close {
+            http::close_gracefully(&stream);
             return;
         }
     }
