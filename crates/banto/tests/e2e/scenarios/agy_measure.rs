@@ -148,6 +148,40 @@ fn agy_in_a_pane_takes_one_turn_against_the_stub() {
     notes.screen("agy launched", &ui);
     notes.say(&format!("pane log: {:?}", panes::kinds(&sandbox)));
 
+    // agy's first-run questions (colour scheme, then the terms) stand in front of the
+    // prompt, and a runner's home has never answered them. Go through them, writing down
+    // which key moved what, because nothing says how to leave the terms page.
+    let steps: [(&str, Key); 6] = [
+        ("Down", Key::Seq(b"\x1b[B")),
+        ("Enter", Key::Char('\r')),
+        ("Right", Key::Seq(b"\x1b[C")),
+        ("Enter", Key::Char('\r')),
+        ("Tab", Key::Char('\t')),
+        ("Enter", Key::Char('\r')),
+    ];
+    let mut next_step = 0;
+    for round in 0..14 {
+        let screen = ui.text();
+        if !screen.contains("Navigate") {
+            break;
+        }
+        if screen.contains("color scheme") {
+            notes.say(&format!("onboarding {round}: colour scheme, Enter"));
+            ui.tap(Key::Char('\r'));
+        } else {
+            let (name, key) = steps[next_step % steps.len()];
+            next_step += 1;
+            notes.say(&format!("onboarding {round}: {name}"));
+            ui.tap(key);
+        }
+        ui.pump_for(Duration::from_secs(2));
+        notes.screen(&format!("onboarding after round {round}"), &ui);
+    }
+    notes.say(&format!(
+        "onboarding finished: {}",
+        !ui.text().contains("Navigate")
+    ));
+
     ui.tap_text("say anything");
     ui.pump_for(Duration::from_secs(1));
     ui.tap(Key::Char('\r'));

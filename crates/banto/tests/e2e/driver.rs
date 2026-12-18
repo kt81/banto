@@ -61,6 +61,8 @@ pub enum Key {
     Esc,
     /// F1 to F12.
     F(u8),
+    /// Bytes as they are, for a key the scenarios above never need (measurement only).
+    Seq(&'static [u8]),
 }
 
 impl Key {
@@ -69,6 +71,7 @@ impl Key {
         match self {
             Key::Char(c) => c.to_string().into_bytes(),
             Key::Esc => b"\x1b".to_vec(),
+            Key::Seq(bytes) => bytes.to_vec(),
             Key::F(n) => match n {
                 1 => b"\x1bOP".to_vec(),
                 2 => b"\x1bOQ".to_vec(),
