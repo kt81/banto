@@ -498,6 +498,17 @@ pub(super) const MIGRATIONS: &[&str] = &[
     ALTER TABLE brigade_members ADD COLUMN agy_stop_nudged_id INTEGER;
     ALTER TABLE brigade_members ADD COLUMN agy_stop_reason TEXT;
     ALTER TABLE brigade_members ADD COLUMN agy_turn_open INTEGER;",
+    // v29: how the operator's approval of a version arrived. `kind` stays
+    // `operator_approved` on every route, so the rules that mean "the operator's
+    // approval" (the start of a Plan's release list) read the same whichever way it
+    // came; `approved_via` says which: `key` (the reading screen), `crit`, or
+    // `director` (the Director's `approve_plan`, reporting the operator's words, which
+    // `approved_words` holds and no other route fills). NULL is "not an operator's
+    // approval", every draft and release included; every approval from before this
+    // version was the key, which was then the only route.
+    "ALTER TABLE plan_versions ADD COLUMN approved_via TEXT;
+    ALTER TABLE plan_versions ADD COLUMN approved_words TEXT;
+    UPDATE plan_versions SET approved_via = 'key' WHERE kind = 'operator_approved';",
 ];
 
 /// The schema version this build migrates to and knows how to read.
@@ -935,7 +946,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 28);
+        assert_eq!(version, MIGRATIONS.len() as i64);
         let member = store.brigade_member(1, "worker-1").unwrap().unwrap();
         assert_eq!(member.session_id.unwrap().0, "session");
         let marks = store.hook_marks(1, "worker-1").unwrap().unwrap();
@@ -959,6 +970,67 @@ mod tests {
         assert!(
             backup
                 .prepare("SELECT agy_bound_conversation FROM brigade_members")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn v28_to_v29_labels_every_old_approval_as_the_key_and_leaves_drafts_unlabelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("banto.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            for script in &MIGRATIONS[..28] {
+                conn.execute_batch(script).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO brigades (id, name, created_at_ms, worker_seq) VALUES (1, 'cell', 3000, 1);
+                 INSERT INTO plans (brigade_id, number, title, request, state, opened_at_ms)
+                 VALUES (1, 1, 'Plan', 'ask', 'approved', 3000);
+                 INSERT INTO plan_versions (brigade_id, plan_number, version, body, summary, kind, created_at_ms, approved_at_ms)
+                 VALUES (1, 1, 1, 'one', 'first', 'operator_approved', 3500, 4000),
+                        (1, 1, 2, 'two', 'second', 'planner_released', 4500, NULL),
+                        (1, 1, 3, 'three', 'third', 'draft', 5000, NULL);",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 28).unwrap();
+        }
+        let store = Store::open(&db).unwrap();
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        let rows: Vec<(i64, Option<String>, Option<String>)> = store
+            .conn
+            .prepare(
+                "SELECT version, approved_via, approved_words FROM plan_versions ORDER BY version",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (1, Some("key".to_string()), None),
+                (2, None, None),
+                (3, None, None),
+            ],
+            "only an operator approval is labelled, and as the key: it was the only route"
+        );
+        let view = store.open_plan_view(1).unwrap().unwrap();
+        assert_eq!(
+            view.in_force
+                .map(|version| (version.version, version.approval)),
+            Some((2, None)),
+            "the released version in force is not an approval"
+        );
+        let backup = rusqlite::Connection::open(dir.path().join("banto.db.before-v29")).unwrap();
+        assert!(
+            backup
+                .prepare("SELECT approved_via FROM plan_versions")
                 .is_err()
         );
     }

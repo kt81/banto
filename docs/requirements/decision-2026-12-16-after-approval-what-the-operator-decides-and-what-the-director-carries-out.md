@@ -1,5 +1,7 @@
 # Decision (2026-12-16): after approval, what the operator decides and what the Director carries out
 
+*Status (2026-12-17): the rejection of an approval tool is reversed, and item 3's "the key" reads as the operator's approval by any route: [Decision (2026-12-17): a Plan is approved by the key, in crit, or on the operator's words](decision-2026-12-17-a-plan-is-approved-by-the-key-in-crit-or-on-the-operators-words.md).*
+
 Approval of a Plan's first version is the operator's key. Everything after it used to be
 sorted by whether it was "splitting or reordering tasks" (the Planner's to release) or
 anything else (a new version for the key). That line stopped work for questions that

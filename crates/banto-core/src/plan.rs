@@ -35,6 +35,10 @@ pub const PLAN_BODY_MAX_CHARS: usize = 30_000;
 pub const PLAN_SUMMARY_MAX_CHARS: usize = 200;
 /// The longest `request`, and the longest `known`, in characters.
 pub const PLAN_REQUEST_MAX_CHARS: usize = 20_000;
+/// The longest `words` of the Director's `approve_plan`, in characters: one line
+/// the operator wrote, as it stands. Over it the call is refused and nothing is cut,
+/// because a cut quotation is no longer what they wrote.
+pub const APPROVAL_WORDS_MAX_CHARS: usize = 500;
 /// The most versions one Plan holds. The Planner rewrites the whole body each
 /// time, so this bounds the table and not any one reader's context.
 pub const PLAN_VERSIONS_MAX: i64 = 100;
@@ -152,6 +156,83 @@ impl VersionKind {
     }
 }
 
+/// How the operator's approval of a version arrived. All three routes put the
+/// version in force through the same store operation and leave the version's
+/// kind `operator_approved`: they differ in what the record says about the route
+/// and, for the Director, about the words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Approval {
+    /// The operator's key on the reading screen.
+    Key,
+    /// The operator's Approve in crit, read from the client's exit.
+    Crit,
+    /// The Director's `approve_plan`, reporting the operator's words. banto
+    /// records them and does not check them; why is item 3 of
+    /// `docs/requirements/decision-2026-12-17-a-plan-is-approved-by-the-key-in-crit-or-on-the-operators-words.md`.
+    Director { words: String },
+}
+
+impl Approval {
+    /// The word `approved_via` holds.
+    pub fn as_token(&self) -> &'static str {
+        match self {
+            Approval::Key => "key",
+            Approval::Crit => "crit",
+            Approval::Director { .. } => "director",
+        }
+    }
+
+    /// The words, for the one route that records them.
+    pub fn words(&self) -> Option<&str> {
+        match self {
+            Approval::Director { words } => Some(words),
+            Approval::Key | Approval::Crit => None,
+        }
+    }
+
+    /// The route from the two columns. `None` for a word this build does not know,
+    /// and for a Director approval with no words: a row that says less than a
+    /// Director's approval always does is not one this build wrote.
+    pub fn from_columns(via: &str, words: Option<&str>) -> Option<Approval> {
+        match (via, words) {
+            ("key", _) => Some(Approval::Key),
+            ("crit", _) => Some(Approval::Crit),
+            ("director", Some(words)) => Some(Approval::Director {
+                words: words.to_string(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// How the approval is told wherever it is shown: `read_plan`, the export and
+    /// the reading screen. The same words in each, so that a reader who has seen
+    /// one place knows the others.
+    pub fn phrase(&self) -> String {
+        match self {
+            Approval::Key => "approved by the operator".to_string(),
+            Approval::Crit => "approved by the operator in crit".to_string(),
+            Approval::Director { words } => format!(
+                "approved by the Director, reporting the operator's words: \u{ab}{words}\u{bb}"
+            ),
+        }
+    }
+}
+
+/// `approve_plan`'s `words` checked and reduced to one line. The line is kept
+/// whole: one over [`APPROVAL_WORDS_MAX_CHARS`] is refused, not cut.
+pub fn check_approval_words(input: &str) -> Result<String, PlanRejection> {
+    let words = display_name(input).ok_or(PlanRejection::NothingVisible { what: "words" })?;
+    let chars = words.chars().count();
+    if chars > APPROVAL_WORDS_MAX_CHARS {
+        return Err(PlanRejection::TooLong {
+            what: "words",
+            limit: APPROVAL_WORDS_MAX_CHARS,
+            chars,
+        });
+    }
+    Ok(words)
+}
+
 /// One version of a Plan's text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanVersion {
@@ -165,14 +246,17 @@ pub struct PlanVersion {
     /// When the operator approved it; `None` for a draft and for a version the
     /// Planner released.
     pub approved_at_ms: Option<i64>,
+    /// How the operator's approval arrived: `Some` exactly for a version of kind
+    /// [`VersionKind::OperatorApproved`].
+    pub approval: Option<Approval>,
 }
 
-/// What changed after the operator last approved with the key: the versions the
-/// Planner released since, oldest first. A release takes effect without a key, so
-/// this list is how the operator sees later what took effect.
+/// What changed after the operator last approved, by any route: the versions the
+/// Planner released since, oldest first. A release takes effect without an approval,
+/// so this list is how the operator sees later what took effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseHistory {
-    /// The newest version approved with the key; the releases are all newer.
+    /// The newest version the operator approved, by any route; the releases are all newer.
     pub approved_version: i64,
     pub releases: Vec<ReleaseSummary>,
 }
@@ -318,6 +402,13 @@ impl std::fmt::Display for PlanRejection {
                 "`{what}` is {chars} characters; the limit is {limit}. Nothing was written. \
                  Shorten it to one line; when it begins with the operator's words, quote \
                  only the words that name the change."
+            ),
+            PlanRejection::TooLong { what, limit, chars } if *what == "words" => write!(
+                f,
+                "`{what}` is {chars} characters; the limit is {limit}. Nothing was approved. \
+                 Quote what the operator wrote as it stands: when they wrote more than the \
+                 approval, quote the sentence that approves, in their own words, and do not \
+                 summarise."
             ),
             PlanRejection::TooLong { what, limit, chars } => write!(
                 f,
@@ -471,6 +562,67 @@ pub fn operator_close_result(state: PlanState, progress: Option<&Progress>) -> P
     }
 }
 
+/// How a version that is in force and not a release was approved. The store reads a
+/// row with no route as the key, so the key's wording here is only for a view built
+/// without one.
+fn approved_phrase(version: &PlanVersion) -> String {
+    version
+        .approval
+        .as_ref()
+        .map_or_else(|| Approval::Key.phrase(), Approval::phrase)
+}
+
+/// What `read_plan` with `pending: true` gives the Director: the newest draft, which
+/// no other read gives it, so that it can tell the operator what is waiting and
+/// approve it on their words. The draft is whole: the operator's section comes
+/// first in it because the Planner writes it first, and part 1 of the parts
+/// ([`read_pending_parts`]) holds it.
+pub fn read_pending_text(view: Option<&PlanView>) -> String {
+    let Some(view) = view else {
+        return "This brigade has no open Plan.".to_string();
+    };
+    let Some(draft) = &view.pending else {
+        return format!(
+            "No draft of Plan {} is waiting for the operator. What is in force is what \
+             read_plan without `pending` shows.",
+            view.plan.number
+        );
+    };
+    format!(
+        "Not approved: do not start work on it or pass it to Workers.\n\
+         It is approved by the operator with the key on banto's reading screen (F5, A) or in \
+         crit when `plan_reviewer` is set, or by you with approve_plan(number {}, version {}, \
+         words), quoting what the operator wrote.\n\n\
+         Plan {} \u{2014} {}\nDraft, version {} \u{2014} {}\n\n{}\n",
+        view.plan.number,
+        draft.version,
+        view.plan.number,
+        view.plan.title,
+        draft.version,
+        draft.summary,
+        draft.body
+    )
+}
+
+/// [`read_pending_text`] as the parts one call hands over, as [`read_plan_parts`]
+/// cuts a view: the header of a part names the draft, so a reader holding parts of
+/// two drafts knows to start over.
+pub fn read_pending_parts(view: Option<&PlanView>, budget: usize) -> Vec<String> {
+    let text = read_pending_text(view);
+    let Some(view) = view else {
+        return vec![text];
+    };
+    let number = view.plan.number;
+    let in_force = view.in_force.as_ref().map(|version| version.version);
+    let draft = view.pending.as_ref().map(|version| version.version);
+    split_into_parts(
+        &text,
+        budget,
+        |part, of| part_header(number, in_force, draft, part, of),
+        part_footer,
+    )
+}
+
 /// The text of `read_plan` for a caller of `role`: the request, the version in
 /// force with how it came to be in force, and what is pending.
 ///
@@ -497,8 +649,9 @@ pub fn read_plan_text(role: BrigadeRole, view: Option<&PlanView>) -> String {
                 VersionKind::PlannerReleased => {
                     "released by the Planner; a summary that begins with the operator's \
                      words in quotation marks rests on them"
+                        .to_string()
                 }
-                _ => "approved by the operator",
+                _ => approved_phrase(version),
             };
             out.push_str(&format!(
                 "\nVersion in force: {} ({by}) \u{2014} {}\n\n{}\n",
@@ -724,8 +877,8 @@ pub fn render_export(
     match (&view.in_force, &view.pending) {
         (Some(version), pending) => {
             let by = match version.kind {
-                VersionKind::PlannerReleased => "released by the Planner",
-                _ => "approved by the operator",
+                VersionKind::PlannerReleased => "released by the Planner".to_string(),
+                _ => approved_phrase(version),
             };
             out.push_str(&format!(
                 "\n## Plan \u{2014} version {} ({by})\n\n{}\n",
@@ -859,11 +1012,41 @@ pub fn draft_notice(number: i64, version: i64, level: Option<GoinkyoConsult>) ->
 /// The message banto writes to the Director in the transaction that records the
 /// operator's approval. banto's own words, from [`crate::model::BANTO_SENDER`]:
 /// nothing about it came from another AI.
-pub fn approval_notice(number: i64, version: i64, level: Option<GoinkyoConsult>) -> String {
+pub fn approval_notice(
+    number: i64,
+    version: i64,
+    level: Option<GoinkyoConsult>,
+    approval: &Approval,
+) -> String {
+    let how = match approval {
+        Approval::Key => {
+            format!(
+                "The operator approved Plan {number}, version {version}, with the key on banto's reading screen."
+            )
+        }
+        Approval::Crit => {
+            format!("The operator approved Plan {number}, version {version}, in crit.")
+        }
+        Approval::Director { words } => format!(
+            "You approved Plan {number}, version {version}, reporting the operator's words: \
+             \u{ab}{words}\u{bb}. banto recorded them as you gave them and did not check them."
+        ),
+    };
+    // The Director who approved read the draft a moment ago with `read_plan(pending)`,
+    // and what is in force now is that text: sending it to read again would spend its
+    // context on the same body, in parts when it is long.
+    let next = match approval {
+        Approval::Director { .. } => {
+            "What is now in force is the draft you read with read_plan (pending: true): copy \
+             its tasks into Progress with update_progress."
+        }
+        Approval::Key | Approval::Crit => {
+            "Call read_plan to see what is now in force, and copy its tasks into Progress with \
+             update_progress."
+        }
+    };
     format!(
-        "The operator approved Plan {number}, version {version}, with the key on banto's \
-         reading screen. Call read_plan to see what is now in force, and copy its tasks into \
-         Progress with update_progress. Give each the id the Plan gives it, and set \
+        "{how} {next} Give each the id the Plan gives it, and set \
          outside_plan only on a task that is not this Plan's work. From now on you start no \
          work outside the Plan on your own initiative.\n\n\
          How the Plan is carried out is yours: the order, who does what, how many errands, \
@@ -991,6 +1174,7 @@ mod tests {
             kind,
             created_at_ms: n,
             approved_at_ms: (kind == VersionKind::OperatorApproved).then_some(n),
+            approval: (kind == VersionKind::OperatorApproved).then_some(Approval::Key),
         }
     }
 
@@ -1551,6 +1735,168 @@ mod tests {
         assert_eq!(worker.concat().matches("draft line").count(), 0);
     }
 
+    fn approved_by(approval: Option<Approval>) -> PlanView {
+        let mut in_force = version(1, VersionKind::OperatorApproved);
+        in_force.approval = approval;
+        PlanView {
+            release_history: None,
+            plan: plan(PlanState::Approved),
+            in_force: Some(in_force),
+            pending: None,
+        }
+    }
+
+    #[test]
+    fn every_route_says_how_it_was_approved_in_read_plan_and_in_the_export() {
+        let words = "Go ahead, but keep the key.";
+        for (approval, said) in [
+            (Some(Approval::Key), "approved by the operator)"),
+            (None, "approved by the operator)"),
+            (Some(Approval::Crit), "approved by the operator in crit)"),
+            (
+                Some(Approval::Director {
+                    words: words.to_string(),
+                }),
+                "approved by the Director, reporting the operator's words: \
+                 \u{ab}Go ahead, but keep the key.\u{bb})",
+            ),
+        ] {
+            let view = approved_by(approval.clone());
+            let read = read_plan_text(BrigadeRole::Director, Some(&view));
+            assert!(
+                read.contains(&format!("Version in force: 1 ({said}")),
+                "{approval:?}: {read}"
+            );
+            let export = render_export(7, &view, None);
+            assert!(
+                export.contains(&format!("## Plan \u{2014} version 1 ({said}")),
+                "{approval:?}: {export}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pending_draft_read_by_the_director_is_whole_and_headed_not_approved() {
+        let mut draft = version(2, VersionKind::Draft);
+        draft.body = "first\nsecond\nthird".to_string();
+        let view = PlanView {
+            release_history: None,
+            plan: plan(PlanState::Approved),
+            in_force: Some(version(1, VersionKind::OperatorApproved)),
+            pending: Some(draft),
+        };
+        let text = read_pending_text(Some(&view));
+        assert!(
+            text.starts_with("Not approved: do not start work on it or pass it to Workers.\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("approve_plan(number 3, version 2, words)"),
+            "{text}"
+        );
+        assert!(text.contains("first\nsecond\nthird"), "{text}");
+        assert!(
+            !text.contains("BODY-1"),
+            "the version in force is not what is asked for: {text}"
+        );
+        let none_waiting = approved_by(Some(Approval::Key));
+        assert!(read_pending_text(Some(&none_waiting)).contains("No draft of Plan 3 is waiting"),);
+        assert_eq!(read_pending_text(None), "This brigade has no open Plan.");
+    }
+
+    #[test]
+    fn the_approval_tokens_and_columns_round_trip_and_refuse_what_they_cannot_read() {
+        for approval in [
+            Approval::Key,
+            Approval::Crit,
+            Approval::Director {
+                words: "yes".to_string(),
+            },
+        ] {
+            assert_eq!(
+                Approval::from_columns(approval.as_token(), approval.words()),
+                Some(approval)
+            );
+        }
+        assert_eq!(Approval::from_columns("director", None), None);
+        assert_eq!(Approval::from_columns("telepathy", None), None);
+        // Words that came with a route that has none are not the route's.
+        assert_eq!(
+            Approval::from_columns("key", Some("stray")),
+            Some(Approval::Key)
+        );
+    }
+
+    #[test]
+    fn the_operators_words_are_folded_to_one_line_and_refused_when_empty_or_too_long() {
+        assert_eq!(
+            check_approval_words("  ok,\n go \t ahead "),
+            Ok("ok, go ahead".to_string())
+        );
+        for empty in ["", "   ", "\n\t", "\u{200b}"] {
+            assert!(
+                matches!(
+                    check_approval_words(empty),
+                    Err(PlanRejection::NothingVisible { what: "words" })
+                ),
+                "{empty:?}"
+            );
+        }
+        let at_limit = "w".repeat(APPROVAL_WORDS_MAX_CHARS);
+        assert_eq!(check_approval_words(&at_limit), Ok(at_limit.clone()));
+        let too_long = format!("{at_limit}w");
+        let refusal = check_approval_words(&too_long).unwrap_err();
+        assert!(
+            matches!(refusal, PlanRejection::TooLong { what: "words", .. }),
+            "{refusal:?}"
+        );
+        assert!(
+            refusal
+                .to_string()
+                .starts_with("`words` is 501 characters; the limit is 500."),
+            "{refusal}"
+        );
+        // Multi-byte text counts characters, not bytes.
+        let japanese = "\u{3042}".repeat(APPROVAL_WORDS_MAX_CHARS);
+        assert_eq!(check_approval_words(&japanese), Ok(japanese.clone()));
+    }
+
+    #[test]
+    fn the_notice_to_the_director_tells_the_route_and_the_key_s_text_is_unchanged() {
+        let key = approval_notice(3, 2, None, &Approval::Key);
+        assert!(
+            key.starts_with(
+                "The operator approved Plan 3, version 2, with the key on banto's reading screen. \
+                 Call read_plan"
+            ),
+            "{key}"
+        );
+        let crit = approval_notice(3, 2, None, &Approval::Crit);
+        assert!(
+            crit.starts_with("The operator approved Plan 3, version 2, in crit. Call read_plan"),
+            "{crit}"
+        );
+        let words = Approval::Director {
+            words: "go".to_string(),
+        };
+        let director = approval_notice(3, 2, None, &words);
+        assert!(
+            director.starts_with(
+                "You approved Plan 3, version 2, reporting the operator's words: \u{ab}go\u{bb}. \
+                 banto recorded them as you gave them and did not check them. What is now in \
+                 force is the draft you read with read_plan (pending: true): copy its tasks \
+                 into Progress with update_progress."
+            ),
+            "{director}"
+        );
+        // The Director already read the draft, so it is not told to read it again; every
+        // route gets the same rest of the message, from the ids on.
+        assert!(!director.contains("Call read_plan"), "{director}");
+        let tail = |text: &str| text[text.find(" Give each the id").unwrap()..].to_string();
+        assert_eq!(tail(&key), tail(&crit));
+        assert_eq!(tail(&key), tail(&director));
+    }
+
     #[test]
     fn the_export_shows_the_version_in_force_and_never_a_pending_drafts_body() {
         let view = PlanView {
@@ -1638,7 +1984,7 @@ mod tests {
 
     #[test]
     fn the_notices_are_banto_words_that_name_the_plan_and_version() {
-        let approval = approval_notice(3, 2, Some(GoinkyoConsult::Design));
+        let approval = approval_notice(3, 2, Some(GoinkyoConsult::Design), &Approval::Key);
         assert!(approval.contains("Plan 3") && approval.contains("version 2"));
         assert!(approval.contains("read_plan") && approval.contains("update_progress"));
         assert!(
@@ -1734,7 +2080,7 @@ mod tests {
             Some(GoinkyoConsult::Design),
             Some(GoinkyoConsult::Decisions),
         ] {
-            let t = approval_notice(1, 2, level);
+            let t = approval_notice(1, 2, level, &Approval::Key);
             assert!(
                 t.contains(
                     "If you already sent a draft of this Plan to the Goinkyo before this approval \
@@ -1747,7 +2093,7 @@ mod tests {
 
     #[test]
     fn the_approval_notice_says_what_each_consultation_level_does_with_a_plan() {
-        let text = |level| approval_notice(1, 1, level);
+        let text = |level| approval_notice(1, 1, level, &Approval::Key);
         for level in [
             None,
             Some(GoinkyoConsult::Off),

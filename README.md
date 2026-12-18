@@ -97,9 +97,18 @@ opened; `planner_agent = "claude"` keeps it on Claude. A Codex Planner runs read
 with no approval prompts, like a Codex Goinkyo, and keeps Codex's shell, web search
 and apps, so it can still read through read-type app tools, other Codex threads and
 fetched web pages. Nothing is
-settled until you read a draft on the reading screen (`F5`) and press `A` (Shift) to
-approve the version on screen; if the Planner has written a newer version since you
-opened the screen, banto refuses and tells you to read it first. Approval sends the
+settled until you approve a draft, by one of three routes: you read it on the reading
+screen (`F5`) and press `A` (Shift) to approve the version on screen; you finish a crit
+review with approval (below); or you tell the Director in words, in its pane or over
+Remote Control, and it passes them on with `approve_plan`. banto records the words
+of that third route and shows them on `F5` without checking them. If the Planner has
+written a newer version than the one being approved, banto refuses on every route and
+says to read it first. With
+`plan_reviewer = "crit"`, `o` opens that version in crit
+instead: finishing the review there with approval approves it, and finishing without
+approval hands your comments to the Planner. Any process on the same machine can
+finish a crit review and so approve, an agent in one of banto's panes included. That is
+known and accepted, and it makes a crit approval weaker than pressing `A`. Approval sends the
 Director a message from banto, which also says whether the Plan goes to the Goinkyo for
 review, by `goinkyo_consult`; the Director splits the approved Plan into errands.
 Starting no Worker on a draft is an instruction in the `read_plan` tool's description,
@@ -556,7 +565,7 @@ process. Each session is then closed in turn and given up to 5 seconds to finish
 | `B` / `b` | Appoint Director + auto-spawn Workers (on a Director: disband) / spawn one more Worker into the staged brigade |
 | `x` | End what the selected row runs (confirm). On a Director: close its brigade: every process of the brigade ends, nothing is deleted, and Enter on the Director's row brings it all back. On a single session with an open pane: end its process. It never dismisses a Worker; use `Ctrl+B x` on that Worker's tile |
 | `F2` / `F3` / `F4` | Move focus between the list and the panes (from the bench, back to the list) / cycle the Director, open tiles and bench (from the list, cycle open panes and keep list focus) / ring the bell even while the pane that went quiet is focused, a Director's or a lone session's (toggle) |
-| `F5` | Read a brigade's open decision, Progress and Plan on a read-only screen (`A` approves the Plan's draft on screen), from the list (the selected row's brigade, else the staged one) or from a pane or the bench (the staged one). Arrows, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `Esc` closes it; with a decision open, `Enter` closes it and goes to the Director's pane. Opening the screen starts and resumes nothing |
+| `F5` | Read a brigade's open decision, Progress and Plan on a read-only screen (`A` approves the Plan's draft on screen; `o` reads it in crit when `plan_reviewer = "crit"`), from the list (the selected row's brigade, else the staged one) or from a pane or the bench (the staged one). Arrows, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End` scroll; `Esc` closes it; with a decision open, `Enter` closes it and goes to the Director's pane. Opening the screen starts and resumes nothing |
 | `Ctrl+B` … | tmux-style prefix (configurable), from the list, bench or a pane: focus, tile order, collapse, solo, jump to pane N. Numbers 1–9 count only open panes, Director first and then open tiles from the top. While it is armed, the status bar shows the full binding table |
 | … `x` | dismiss the focused Worker/Goinkyo (or the selected bench member) from its brigade (confirm; it leaves for good, and its session is archived, not deleted); on a Director or a single session, the same as `x` on the list |
 
@@ -632,6 +641,10 @@ worker_agent = "inherit"   # "inherit" (the Director's product) | "claude" | "co
 # 100000..=1000000, or "" (no flag). Codex takes only a token count. Directors and Goinkyo never get it.
 worker_autocompact = 250000
 relay = "auto"      # "auto" | "manual" — the wake-up nudge engine
+# Read and approve a Plan version in crit: on the F5 screen, o opens the version in crit,
+# and finishing the review there approves it or sends your comments to the Planner. Needs
+# crit on the PATH. Leave the key out for none; "crit" is the only other value.
+# plan_reviewer = "crit"
 # Append every brigade message, in full, to <data dir>/logs/brigade-<id>.log. The
 # file holds real conversation content and is never rotated or deleted: don't commit it.
 message_log = false

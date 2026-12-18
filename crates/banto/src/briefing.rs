@@ -28,7 +28,7 @@ const CODEX_MEMBER_TOOLS: [&str; 4] = [
 /// three above, and the four Director tools added after it never reached it, so a
 /// Codex Director had no name to call them by; a test in `crate::mcp` now checks
 /// every advertised tool against these lists and [`CODEX_PLANNER_TOOLS`].
-const CODEX_DIRECTOR_TOOLS: [&str; 10] = [
+const CODEX_DIRECTOR_TOOLS: [&str; 11] = [
     "mcp__banto__add_workers",
     "mcp__banto__remove_workers",
     "mcp__banto__request_decision",
@@ -39,6 +39,7 @@ const CODEX_DIRECTOR_TOOLS: [&str; 10] = [
     "mcp__banto__update_progress",
     "mcp__banto__open_planner",
     "mcp__banto__close_planner",
+    "mcp__banto__approve_plan",
 ];
 
 /// The tools only the Planner may call, named to a Codex Planner as the Director's
@@ -75,12 +76,12 @@ fn codex_addendum(role: BrigadeRole) -> String {
         .collect();
     let (last, rest) = named.split_last().expect("every role may call a tool");
     format!(
-        "banto's tools are not listed among your available tools — this product loads \
+        "banto's tools are not listed among your tools: this product loads \
          MCP tools lazily. {} and {last} work when called by those exact names, so \
          call them; do not conclude from their absence that you have no channel.\n\n\
-         The brigade is not this product's own multi-agent feature, and you are not \
+         The brigade is not this product's multi-agent feature, and you are not \
          its primary agent. Do not spawn sub-agents for brigade work: work through \
-         your brigade peers, via banto.\n\n\
+         your peers, via banto.\n\n\
          {BRIEFING_LAST_SENTENCE}",
         rest.join(", ")
     )
@@ -419,8 +420,9 @@ fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
          {first_turn}\n\n\
          Write the Plan with write_plan, once per version, in the operator's language: each \
          call is a new version and nothing is in force until the operator approves one. They \
-         approve the version they are reading with the key A on banto's reading screen (F5); \
-         you are not told when, the Director is. What is in scope and what is out, the \
+         approve the version they are reading with the key A on banto's reading screen (F5), in \
+         crit if they set it up, or in words the Director reports; you are not told when, \
+         the Director is. What is in scope and what is out, the \
          completion conditions, and any choice the Plan says is the operator's are theirs.\n\n\
          After the first approval, release_plan puts your latest draft in force with no key. \
          Use it for a change that leaves what is theirs alone: a correction of fact, a \
@@ -436,9 +438,10 @@ fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
          without quoting them, and neither is a yes given before the question was asked. \
          If they have not said it yet, ask the Director to put the question with \
          request_decision, the change itself in the question, and wait: after the approval \
-         their window is the Director's pane. The key is needed only for the first \
-         approval, when they say they want to read a change before deciding, and when they \
-         have rebuilt the Plan with you in this pane.\n\n\
+         their window is the Director's pane. Their approval (the key, crit, or the Director \
+         reporting their words) is needed only for the first version, when they say they \
+         want to read a change before deciding, and when they have rebuilt the Plan with \
+         you in this pane.\n\n\
          Work already under way that the request covers is a task of the Plan: write it with \
          the rest, saying that it began before the Plan and what done means for it. Its state \
          is not written into the Plan, because state lives in Progress, and it is not listed \
@@ -649,7 +652,7 @@ mod tests {
         "mcp__banto__read_plan",
     ];
 
-    const DIRECTOR_TOOLS: [&str; 10] = [
+    const DIRECTOR_TOOLS: [&str; 11] = [
         "mcp__banto__add_workers",
         "mcp__banto__remove_workers",
         "mcp__banto__request_decision",
@@ -660,6 +663,7 @@ mod tests {
         "mcp__banto__update_progress",
         "mcp__banto__open_planner",
         "mcp__banto__close_planner",
+        "mcp__banto__approve_plan",
     ];
 
     #[test]
@@ -1288,7 +1292,7 @@ mod tests {
                 "a question for the operator after the approval",
                 "a review finding that leaves what is theirs alone",
                 "a yes given before the question was asked",
-                "The key is needed only for the first approval",
+                "is needed only for the first version, when they say they want to read a change",
             ] {
                 assert!(text.contains(part), "{agent:?}: {part:?} not in {text}");
             }

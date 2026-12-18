@@ -128,6 +128,20 @@ fn every_text_carrying_variant_leaves_its_marker_out() {
         Event::StartupNotices {
             notices: vec![MARKER.to_string()],
         },
+        // crit's stderr is its own text, and the shell's reason is an error message.
+        Event::CritClientEnded {
+            brigade_id: 9,
+            generation: 2,
+            result: Ok(crate::crit::CritExit {
+                code: Some(0),
+                stderr: format!("approved: true\n{MARKER}"),
+            }),
+        },
+        Event::CritClientEnded {
+            brigade_id: 9,
+            generation: 3,
+            result: Err(MARKER.to_string()),
+        },
         // A conversation's id is the product's own text.
         Event::AgyIndexRead {
             panes: vec![SessionKey::from_id(MARKER)],
@@ -182,6 +196,14 @@ fn every_text_carrying_variant_leaves_its_marker_out() {
             why: Some(crate::model::InterruptWhy::Starting),
         }),
         Cmd::KillPty { key: key.clone() },
+        // The Plan's text goes to crit and not to a line.
+        Cmd::StartCrit {
+            brigade_id: 9,
+            number: 3,
+            version: 2,
+            generation: 4,
+            body: MARKER.to_string(),
+        },
         Cmd::OpenCodexTrustPane { key: key.clone() },
         Cmd::RekeyPty {
             from: key.clone(),
@@ -361,6 +383,102 @@ fn spawn_failure_line_carries_the_refusal_word_and_os_error_number() {
 }
 
 #[test]
+fn a_crit_review_leaves_its_start_reopen_stop_and_how_the_client_ended_and_an_ignored_key_its_reason()
+ {
+    let start = Cmd::StartCrit {
+        brigade_id: 1,
+        number: 2,
+        version: 3,
+        generation: 4,
+        body: "text".to_string(),
+    };
+    assert_eq!(
+        cmd_line(&start, "Input", CmdFacts::default())
+            .unwrap()
+            .body(),
+        "CritStart by=Input brigade=1 plan=2 version=3 generation=4"
+    );
+    let stop = Cmd::StopCrit {
+        brigade_id: 1,
+        number: 2,
+        reason: crate::crit::CritStopReason::PlanGone,
+    };
+    assert_eq!(
+        cmd_line(&stop, "PlannerObserved", CmdFacts::default())
+            .unwrap()
+            .body(),
+        "CritStop by=PlannerObserved brigade=1 plan=2 reason=plan_gone"
+    );
+    let reopen = Cmd::OpenCritBrowser {
+        brigade_id: 1,
+        number: 2,
+    };
+    assert_eq!(
+        cmd_line(&reopen, "Input", CmdFacts::default())
+            .unwrap()
+            .body(),
+        "CritReopen by=Input brigade=1 plan=2"
+    );
+    for (reason, word) in [
+        (crate::crit::CritKeyIgnored::NotConfigured, "not_configured"),
+        (
+            crate::crit::CritKeyIgnored::NothingToRead,
+            "nothing_to_read",
+        ),
+    ] {
+        assert_eq!(
+            cmd_line(
+                &Cmd::NoteCritKeyIgnored { reason },
+                "Input",
+                CmdFacts::default()
+            )
+            .unwrap()
+            .body(),
+            format!("CritKeyIgnored by=Input reason={word}")
+        );
+    }
+    let ended = |result| {
+        event_lines(
+            &Event::CritClientEnded {
+                brigade_id: 1,
+                generation: 4,
+                result,
+            },
+            &PaneFacts::default(),
+        )
+        .iter()
+        .map(Line::body)
+        .collect::<Vec<_>>()
+    };
+    let exit = |code, stderr: &str| {
+        Ok(crate::crit::CritExit {
+            code,
+            stderr: stderr.to_string(),
+        })
+    };
+    assert_eq!(
+        ended(exit(Some(0), "approved: true\n")),
+        ["CritClientEnded brigade=1 generation=4 exit=code code=0 verdict=approved"]
+    );
+    assert_eq!(
+        ended(exit(Some(0), "approved: false\n")),
+        ["CritClientEnded brigade=1 generation=4 exit=code code=0 verdict=rejected"]
+    );
+    assert_eq!(
+        ended(exit(Some(1), "")),
+        ["CritClientEnded brigade=1 generation=4 exit=code code=1 verdict=none"]
+    );
+    assert_eq!(
+        ended(exit(None, "")),
+        ["CritClientEnded brigade=1 generation=4 exit=no_code verdict=none"]
+    );
+    assert_eq!(
+        ended(Err("could not run crit".to_string())),
+        ["CritClientEnded brigade=1 generation=4 exit=error verdict=none"]
+    );
+}
+
+#[test]
 fn a_membership_resolution_is_one_line_per_roster_entry() {
     let ev = Event::MembershipResolved {
         session_id: "dir-1".to_string(),
@@ -496,6 +614,25 @@ fn is_logged_cmd_agrees_with_the_line_cmd_line_writes() {
             id: "s".to_string(),
             title: "t".to_string(),
         }),
+        Cmd::StartCrit {
+            brigade_id: 1,
+            number: 2,
+            version: 3,
+            generation: 4,
+            body: String::new(),
+        },
+        Cmd::StopCrit {
+            brigade_id: 1,
+            number: 2,
+            reason: crate::crit::CritStopReason::PlanGone,
+        },
+        Cmd::OpenCritBrowser {
+            brigade_id: 1,
+            number: 2,
+        },
+        Cmd::NoteCritKeyIgnored {
+            reason: crate::crit::CritKeyIgnored::NothingToRead,
+        },
         Cmd::Reload,
         Cmd::WritePty {
             key: SessionKey::from_id("s"),

@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::app::{App, Modal};
-use crate::config::BrigadeConfig;
+use crate::config::{BrigadeConfig, PlanReviewerSetting};
+use crate::crit::{CritComments, CritExit, ReviewDelivery};
 use crate::input::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::model::{Activity, AgentKind, SessionRow};
 use crate::plan::{
-    Plan, PlanApprovalReport, PlanGlance, PlanReading, PlanState, PlanVersion, PlanView,
-    VersionKind,
+    Approval, Plan, PlanApprovalReport, PlanGlance, PlanReading, PlanResult, PlanState,
+    PlanVersion, PlanView, VersionKind,
 };
 use crate::progress::{
     BrigadeReading, DecisionReading, Progress, ProgressGlance, ProgressReading, ProgressTask,
@@ -72,6 +73,7 @@ fn facts(brigade_id: BrigadeId, director: &str, progress_seq: Option<i64>) -> Br
             updated_at_ms: 0,
         }),
         plan: None,
+        plan_unreadable: false,
     }
 }
 
@@ -818,6 +820,7 @@ fn plan_version(version: i64, kind: VersionKind, body: &str) -> PlanVersion {
         kind,
         created_at_ms: 1_000,
         approved_at_ms: (kind == VersionKind::OperatorApproved).then_some(2_000),
+        approval: (kind == VersionKind::OperatorApproved).then_some(Approval::Key),
     }
 }
 
@@ -862,6 +865,7 @@ fn approvals(cmds: &[Cmd]) -> Vec<(BrigadeId, i64, i64)> {
                 brigade_id,
                 number,
                 version,
+                approval: Approval::Key,
             }) => Some((*brigade_id, *number, *version)),
             _ => None,
         })
@@ -1083,4 +1087,803 @@ fn a_recording_that_predates_plans_still_parses() {
     let reading: BrigadeReading =
         serde_json::from_str(r#"{"decision":null,"progress":null}"#).unwrap();
     assert_eq!(reading.plan, None);
+}
+
+// ---- crit as the reader and approver of a Plan version ----
+
+fn crit_config() -> BrigadeConfig {
+    BrigadeConfig {
+        plan_reviewer: PlanReviewerSetting::Crit,
+        ..BrigadeConfig::default()
+    }
+}
+
+fn crit_send(state: &mut EmporiumState, app: &mut App, event: Event) -> Vec<Cmd> {
+    update(state, app, &crit_config(), event, now())
+}
+
+fn press_o(state: &mut EmporiumState, app: &mut App, config: &BrigadeConfig) -> Vec<Cmd> {
+    update(
+        state,
+        app,
+        config,
+        Event::Input(InputEvent::Key(KeyEvent::new(
+            KeyCode::Char('o'),
+            Modifiers::NONE,
+        ))),
+        now(),
+    )
+}
+
+/// The reading screen on a draft, version 2, of Plan 3, with the reviewer on.
+fn crit_open() -> (EmporiumState, App) {
+    let draft = plan_version(2, VersionKind::Draft, "the second draft");
+    let (mut state, mut app) = open_with_plan(Some(plan_reading(Some(draft), None)));
+    // Any event carries the config to the state; the screen is told by the sync.
+    crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: Vec::new(),
+        },
+    );
+    (state, app)
+}
+
+fn starts(cmds: &[Cmd]) -> Vec<(i64, i64, u64, String)> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::StartCrit {
+                number,
+                version,
+                generation,
+                body,
+                ..
+            } => Some((*number, *version, *generation, body.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stops(cmds: &[Cmd]) -> Vec<(BrigadeId, i64)> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::StopCrit {
+                brigade_id, number, ..
+            } => Some((*brigade_id, *number)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn client_ended(generation: u64, code: Option<i32>, stderr: &str) -> Event {
+    Event::CritClientEnded {
+        brigade_id: 1,
+        generation,
+        result: Ok(CritExit {
+            code,
+            stderr: stderr.to_string(),
+        }),
+    }
+}
+
+fn crit_view(app: &App) -> crate::crit::CritView {
+    app.reading().unwrap().crit().clone()
+}
+
+#[test]
+fn o_does_nothing_unless_the_config_names_crit() {
+    let draft = plan_version(2, VersionKind::Draft, "x");
+    let (mut state, mut app) = open_with_plan(Some(plan_reading(Some(draft), None)));
+    let cmds = press_o(&mut state, &mut app, &BrigadeConfig::default());
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::NoteCritKeyIgnored {
+                reason: crate::crit::CritKeyIgnored::NotConfigured
+            }]
+        ),
+        "{cmds:?}"
+    );
+    assert!(!app.reading().unwrap().review_offered());
+}
+
+#[test]
+fn o_opens_the_version_on_screen_in_crit_and_the_screen_says_it_waits() {
+    let (mut state, mut app) = crit_open();
+    assert!(app.reading().unwrap().review_offered());
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert_eq!(
+        starts(&cmds),
+        vec![(3, 2, 1, "the second draft".to_string())]
+    );
+    assert!(stops(&cmds).is_empty());
+    assert_eq!(crit_view(&app).waiting_on, Some(2));
+    assert!(
+        state
+            .displayed_status()
+            .is_some_and(|s| s.contains("Starting crit for version 2")),
+        "the press is answered at once"
+    );
+    // Pressed again on the same version while its client waits: crit is not
+    // started again (that would add the text as a version of its own and a round),
+    // the browser is only opened on the review that is there.
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert!(starts(&cmds).is_empty(), "{cmds:?}");
+    assert!(stops(&cmds).is_empty(), "{cmds:?}");
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::OpenCritBrowser {
+            brigade_id: 1,
+            number: 3
+        }]
+    ));
+    assert_eq!(crit_view(&app).waiting_on, Some(2));
+    // The client is still the first one, so its verdict still counts.
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: true\n"),
+    );
+    assert!(matches!(
+        cmds.as_slice(),
+        [Cmd::Store(StoreIntent::ApprovePlan {
+            number: 3,
+            version: 2,
+            ..
+        })]
+    ));
+}
+
+#[test]
+fn o_starts_crit_again_when_the_client_is_on_another_version_or_has_ended() {
+    // Another version of the same Plan is open in crit: the screen's version
+    // replaces it.
+    let (mut state, mut app) = crit_open();
+    state.crit.start(1, 3, 1, true);
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert_eq!(starts(&cmds).len(), 1, "{cmds:?}");
+    assert!(
+        !cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::OpenCritBrowser { .. }))
+    );
+
+    // A client that ended with no verdict is gone: `o` starts one, as the first
+    // press did, and a version is added again.
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(&mut state, &mut app, client_ended(1, Some(1), "Error: x\n"));
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert_eq!(starts(&cmds).len(), 1, "{cmds:?}");
+    assert_eq!(starts(&cmds)[0].2, 2);
+}
+
+#[test]
+fn a_browser_that_could_not_be_opened_says_so_in_the_status_line() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert!(matches!(cmds.as_slice(), [Cmd::OpenCritBrowser { .. }]));
+    assert!(
+        state
+            .displayed_status()
+            .is_some_and(|s| s.contains("Opening version 2"))
+    );
+    crit_send(
+        &mut state,
+        &mut app,
+        Event::CritBrowserOpened {
+            brigade_id: 1,
+            result: Err("no opener".to_string()),
+        },
+    );
+    assert!(
+        state
+            .displayed_status()
+            .is_some_and(|s| s.contains("could not open the review: no opener"))
+    );
+    assert_eq!(
+        crit_view(&app).waiting_on,
+        Some(2),
+        "the client is untouched"
+    );
+}
+
+#[test]
+fn o_with_no_version_on_screen_says_so_and_starts_nothing() {
+    let (mut state, mut app) = open_with_plan(None);
+    crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: Vec::new(),
+        },
+    );
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::NoteCritKeyIgnored {
+                reason: crate::crit::CritKeyIgnored::NothingToRead
+            }]
+        ),
+        "{cmds:?}"
+    );
+    assert!(
+        state
+            .displayed_status()
+            .is_some_and(|s| s.contains("Nothing to read in crit"))
+    );
+    assert!(!app.reading().unwrap().review_offered());
+}
+
+#[test]
+fn an_approved_verdict_approves_the_launched_version_as_crits() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "saved\napproved: true\n"),
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::Store(StoreIntent::ApprovePlan {
+            brigade_id: 1,
+            number: 3,
+            version: 2,
+            approval: Approval::Crit,
+        })]
+    );
+    assert_eq!(crit_view(&app).waiting_on, None);
+}
+
+#[test]
+fn a_rejected_verdict_reads_the_comments_and_sends_them_to_the_planner_by_file_name() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::ReadCritComments {
+            brigade_id: 1,
+            number: 3,
+            version: 2,
+            generation: 1,
+        }]
+    );
+    assert_eq!(crit_view(&app).waiting_on, None, "nothing waits any more");
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::CritCommentsRead {
+            brigade_id: 1,
+            generation: 1,
+            result: Ok(CritComments {
+                count: 2,
+                path: Some(PathBuf::from("/data/plans/1-3/comments-v2.json")),
+            }),
+        },
+    );
+    let [
+        Cmd::Store(StoreIntent::SendPlanReview {
+            brigade_id: 1,
+            number: 3,
+            body,
+        }),
+    ] = cmds.as_slice()
+    else {
+        panic!("{cmds:?}");
+    };
+    assert!(body.contains("comments-v2.json") && body.contains("version 2"));
+    // A delivery that failed is shown, and does not pretend to have told anyone.
+    crit_send(
+        &mut state,
+        &mut app,
+        Event::PlanReviewSent {
+            brigade_id: 1,
+            result: Ok(ReviewDelivery::NoPlanner),
+        },
+    );
+    assert!(
+        crit_view(&app)
+            .note
+            .is_some_and(|note| note.contains("no Planner"))
+    );
+}
+
+#[test]
+fn a_rejection_with_no_comments_sends_nothing_and_says_why() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::CritCommentsRead {
+            brigade_id: 1,
+            generation: 1,
+            result: Ok(CritComments {
+                count: 0,
+                path: None,
+            }),
+        },
+    );
+    assert!(cmds.is_empty());
+    assert!(
+        crit_view(&app)
+            .note
+            .is_some_and(|note| note.contains("no comments"))
+    );
+}
+
+#[test]
+fn an_exit_with_no_verdict_approves_and_sends_nothing_and_stops_the_directory() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(1), "Error: Review file\n"),
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    assert!(!cmds.iter().any(|cmd| matches!(cmd, Cmd::Store(_))));
+    assert!(crit_view(&app).note.is_some());
+    // A client that could not run at all is the same.
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::CritClientEnded {
+            brigade_id: 1,
+            generation: 2,
+            result: Err("could not run crit".to_string()),
+        },
+    );
+    assert!(!cmds.iter().any(|cmd| matches!(cmd, Cmd::Store(_))));
+}
+
+#[test]
+fn a_version_approved_by_any_route_stops_the_client() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlanApprovalAnswered {
+            brigade_id: 1,
+            result: Ok(PlanApprovalReport::Approved {
+                number: 3,
+                version: 2,
+                export: Ok("/data/plans/1-3.md".to_string()),
+            }),
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    assert_eq!(crit_view(&app).waiting_on, None);
+}
+
+#[test]
+fn a_plan_that_closes_or_a_brigade_with_no_plan_and_no_planner_stops_the_client() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlannerClosed {
+            brigade_id: 1,
+            result: Ok(Some(PlanCloseReport {
+                cause: PlanCloseCause::Operator,
+                number: 3,
+                result: PlanResult::Completed,
+                export: Ok("/data/plans/1-3.md".to_string()),
+            })),
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlannerObserved {
+            observation: PlannerObservation::NoPlanner { brigade_id: 1 },
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+}
+
+#[test]
+fn an_open_plan_without_a_planner_keeps_its_review_until_the_plan_is_gone() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let tick = |state: &mut EmporiumState, app: &mut App, plan: Option<PlanGlance>| {
+        let mut brigade = facts(1, "dir", None);
+        brigade.plan = plan;
+        crit_send(
+            state,
+            app,
+            Event::Tick {
+                relay: Vec::new(),
+                brigades: vec![brigade],
+            },
+        )
+    };
+    let no_planner = |state: &mut EmporiumState, app: &mut App| {
+        crit_send(
+            state,
+            app,
+            Event::PlannerObserved {
+                observation: PlannerObservation::NoPlanner { brigade_id: 1 },
+            },
+        )
+    };
+    // Tick after tick: the Plan is open, the Planner row is not there.
+    for _ in 0..3 {
+        assert!(stops(&tick(&mut state, &mut app, Some(glance(2, true)))).is_empty());
+        let cmds = no_planner(&mut state, &mut app);
+        assert!(stops(&cmds).is_empty(), "{cmds:?}");
+    }
+    assert_eq!(
+        state.crit.waiting_on(1),
+        Some(2),
+        "the client is still waited on"
+    );
+    // The operator can still read and approve in crit: a second `o` on the same
+    // version only shows the browser.
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert!(starts(&cmds).is_empty(), "{cmds:?}");
+    // A Plan the tick could not read is not one that is gone, with or without a
+    // Planner row.
+    let mut unread = facts(1, "dir", None);
+    unread.plan_unreadable = true;
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: vec![unread],
+        },
+    );
+    assert!(stops(&cmds).is_empty(), "{cmds:?}");
+    assert!(stops(&no_planner(&mut state, &mut app)).is_empty());
+    // The Plan closed by another process takes its Planner row with it: the tick
+    // that reads it as gone stops the review, whatever the roster says yet.
+    assert_eq!(stops(&tick(&mut state, &mut app, None)), vec![(1, 3)]);
+    assert_eq!(
+        state.status.as_deref(),
+        Some("crit was closed: the Plan is no longer open")
+    );
+    assert_eq!(
+        crit_view(&app).note.as_deref(),
+        Some("the Plan is no longer open")
+    );
+}
+
+#[test]
+fn the_note_of_a_review_that_ended_with_its_plan_survives_the_ticks_and_planner_observations_after_it()
+ {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let tick = |state: &mut EmporiumState, app: &mut App| {
+        crit_send(
+            state,
+            app,
+            Event::Tick {
+                relay: Vec::new(),
+                brigades: vec![facts(1, "dir", None)],
+            },
+        )
+    };
+    let no_planner = |state: &mut EmporiumState, app: &mut App| {
+        crit_send(
+            state,
+            app,
+            Event::PlannerObserved {
+                observation: PlannerObservation::NoPlanner { brigade_id: 1 },
+            },
+        )
+    };
+    assert_eq!(stops(&tick(&mut state, &mut app)), vec![(1, 3)]);
+    // The same drain, then the seconds after it: the brigade has no Plan, no
+    // Planner and no client, and every one of these asks to stop what is not there.
+    for _ in 0..3 {
+        assert!(stops(&no_planner(&mut state, &mut app)).is_empty());
+        assert!(stops(&tick(&mut state, &mut app)).is_empty());
+    }
+    assert_eq!(
+        crit_view(&app).note.as_deref(),
+        Some("the Plan is no longer open")
+    );
+}
+
+#[test]
+fn a_plan_read_as_gone_between_the_glance_and_the_roster_stops_the_review_without_a_planner_observation()
+ {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    // The roster of this tick still listed a Planner (no `NoPlanner` is ever
+    // observed), and the glance read no Plan.
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: vec![facts(1, "dir", None)],
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    // Said once: the client is forgotten, and a second tick has nothing to stop.
+    state.status = None;
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: vec![facts(1, "dir", None)],
+        },
+    );
+    assert!(stops(&cmds).is_empty());
+    assert_eq!(state.status, None);
+}
+
+#[test]
+fn a_review_that_banto_stops_for_the_operator_says_nothing_extra() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(
+        &mut state,
+        &mut app,
+        Event::PlannerClosed {
+            brigade_id: 1,
+            result: Ok(Some(PlanCloseReport {
+                cause: PlanCloseCause::Operator,
+                number: 3,
+                result: PlanResult::Completed,
+                export: Ok("/data/plans/1-3.md".to_string()),
+            })),
+        },
+    );
+    assert_eq!(crit_view(&app).note, None);
+}
+
+#[test]
+fn a_glance_that_shows_the_draft_gone_or_another_plan_stops_the_client_and_an_unread_one_does_not()
+{
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let tick = |state: &mut EmporiumState, app: &mut App, plan: Option<PlanGlance>| {
+        let mut brigade = facts(1, "dir", None);
+        brigade.plan = plan;
+        crit_send(
+            state,
+            app,
+            Event::Tick {
+                relay: Vec::new(),
+                brigades: vec![brigade],
+            },
+        )
+    };
+    let mut unread = facts(1, "dir", None);
+    unread.plan_unreadable = true;
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: vec![unread],
+        },
+    );
+    assert!(stops(&cmds).is_empty(), "unreadable says nothing");
+    assert!(stops(&tick(&mut state, &mut app, Some(glance(2, true)))).is_empty());
+    assert_eq!(
+        stops(&tick(&mut state, &mut app, Some(glance(2, false)))),
+        vec![(1, 3)]
+    );
+    assert_eq!(
+        state.status.as_deref(),
+        Some("crit was closed: the Plan was decided another way or replaced, so its review ended")
+    );
+    assert!(crit_view(&app).note.is_some());
+}
+
+#[test]
+fn a_newer_draft_that_another_route_approves_stops_the_client_opened_on_the_older_one() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let tick = |state: &mut EmporiumState, app: &mut App, plan: PlanGlance| {
+        let mut brigade = facts(1, "dir", None);
+        brigade.plan = Some(plan);
+        crit_send(
+            state,
+            app,
+            Event::Tick {
+                relay: Vec::new(),
+                brigades: vec![brigade],
+            },
+        )
+    };
+    // Version 3 is written while the client waits on version 2: it stays.
+    assert!(stops(&tick(&mut state, &mut app, glance(3, true))).is_empty());
+    assert_eq!(crit_view(&app).waiting_on, Some(2));
+    // Later, on another tick, version 3 is approved elsewhere.
+    assert_eq!(
+        stops(&tick(&mut state, &mut app, glance(3, false))),
+        vec![(1, 3)]
+    );
+    assert_eq!(crit_view(&app).waiting_on, None);
+}
+
+#[test]
+fn an_approval_crit_gave_that_banto_refused_stays_on_the_screen_as_a_note() {
+    let refused = [
+        (
+            Ok(PlanApprovalReport::Stale { latest: 3 }),
+            "version 3 is newer",
+        ),
+        (Ok(PlanApprovalReport::NothingToApprove), "not a draft"),
+        (Ok(PlanApprovalReport::NoOpenPlan), "no longer open"),
+        (Err("disk full".to_string()), "disk full"),
+    ];
+    for (result, reason) in refused {
+        let (mut state, mut app) = crit_open();
+        press_o(&mut state, &mut app, &crit_config());
+        crit_send(
+            &mut state,
+            &mut app,
+            client_ended(1, Some(0), "approved: true\n"),
+        );
+        crit_send(
+            &mut state,
+            &mut app,
+            Event::PlanApprovalAnswered {
+                brigade_id: 1,
+                result,
+            },
+        );
+        let note = crit_view(&app).note.expect("the refusal is on the screen");
+        assert!(
+            note.contains("approved version 2 in crit") && note.contains(reason),
+            "{note}"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_of_the_keys_own_approval_leaves_no_crit_note() {
+    let (mut state, mut app) = crit_open();
+    crit_send(
+        &mut state,
+        &mut app,
+        Event::PlanApprovalAnswered {
+            brigade_id: 1,
+            result: Ok(PlanApprovalReport::Stale { latest: 3 }),
+        },
+    );
+    assert_eq!(crit_view(&app).note, None);
+}
+
+#[test]
+fn disbanding_or_a_plan_closed_by_another_process_stops_the_client() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlannerClosed {
+            brigade_id: 1,
+            result: Ok(None),
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)], "closed by someone else");
+
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::Disbanded {
+            brigade_id: 1,
+            result: Ok((HashSet::new(), HashSet::new())),
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)], "disbanded");
+}
+
+#[test]
+fn the_screen_says_what_o_does_by_whether_it_shows_the_version_crit_is_open_on() {
+    let text = |app: &App| -> String {
+        crate::reading::reading_lines(app.reading().unwrap(), now(), 100)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // A client on version 1 of Plan 3 while the screen shows the draft, version 2:
+    // `o` replaces that review with this one and adds a version.
+    let (mut state, mut app) = crit_open();
+    state.crit.start(1, 3, 1, true);
+    crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: Vec::new(),
+        },
+    );
+    let other = text(&app);
+    assert!(other.contains("crit is open on version 1"), "{other}");
+    assert!(other.contains("This screen shows version 2"), "{other}");
+    assert!(!other.contains("adds no version"), "{other}");
+    // The same version of another Plan is no more the one that is open.
+    let (mut state, mut app) = crit_open();
+    state.crit.start(1, 9, 2, true);
+    crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: Vec::new(),
+        },
+    );
+    assert!(text(&app).contains("This screen shows version 2"));
+    // The version the screen shows: `o` only shows the review again.
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let same = text(&app);
+    assert!(same.contains("adds no version"), "{same}");
+    assert!(!same.contains("This screen shows"), "{same}");
+}
+
+#[test]
+fn the_screen_draws_the_wait_and_the_note_only_when_crit_is_configured() {
+    let text = |app: &App| -> String {
+        crate::reading::reading_lines(app.reading().unwrap(), now(), 100)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (mut state, mut app) = crit_open();
+    assert!(!text(&app).contains("crit is open"));
+    press_o(&mut state, &mut app, &crit_config());
+    let waiting = text(&app);
+    assert!(waiting.contains("crit is open on version 2"), "{waiting}");
+    assert!(waiting.contains("adds no version"), "{waiting}");
+    crit_send(&mut state, &mut app, client_ended(1, Some(1), "Error: x\n"));
+    let after = text(&app);
+    assert!(!after.contains("crit is open"), "{after}");
+    assert!(after.contains("crit: exited with code 1"), "{after}");
+    // The same state under a config with no reviewer draws none of it.
+    update(
+        &mut state,
+        &mut app,
+        &BrigadeConfig::default(),
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: Vec::new(),
+        },
+        now(),
+    );
+    assert!(!text(&app).contains("crit:"));
 }

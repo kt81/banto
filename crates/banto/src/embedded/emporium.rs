@@ -49,6 +49,7 @@ use banto_core::config::{
     AgentBinaries, AttentionConfig, BrigadeConfig, GoinkyoConsult, HostNotify, KeysConfig,
     RelayMode, ResolvedAgents,
 };
+use banto_core::crit::ReviewDelivery;
 use banto_core::engine::{
     self, Axis, BellCause, BrigadeNameFacts, ButtonKind, Cmd, EmporiumState, Event, Focus, Ghost,
     GoinkyoLook, GoinkyoRow, GroupJoinTargetData, LiveStatus, PlannerLook, PrefixKey,
@@ -66,7 +67,7 @@ use banto_core::model::{
 };
 use banto_core::pane_log as pane_lines;
 use banto_core::plan::{
-    PlanApprovalReport, PlanCloseCause, PlanCloseReport, PlanResult, render_export,
+    Approval, PlanApprovalReport, PlanCloseCause, PlanCloseReport, PlanResult, render_export,
 };
 use banto_core::replay::{STREAM_VERSION, TimedEvent};
 use banto_core::screen::{SPAWN_COLS, SPAWN_ROWS, Screen};
@@ -79,6 +80,7 @@ use banto_io::codex_catalog::{CodexCatalogSource, CodexCli};
 use banto_io::codex_home::CodexHome;
 use banto_io::codex_liveness::SysinfoStartTime;
 use banto_io::codex_queue::CodexQueueCli;
+use banto_io::crit::CritCli;
 use banto_io::data_dir::DataDir;
 use banto_io::data_dir::write_plan_export;
 use banto_io::file_identity::DirectorySpellings;
@@ -94,7 +96,8 @@ use banto_io::status::{
     claude_quiescence, live_activity, live_reports_busy, read_live_sessions, waiting_on_a_dialog,
 };
 use banto_io::store::{
-    ClosedPlan, Notice, PlanApproval, PlanClosed, PlanClosing, SCHEMA_VERSION, Store,
+    ClosedPlan, Notice, PlanApproval, PlanClosed, PlanClosing, PlanReviewSent, SCHEMA_VERSION,
+    Store,
 };
 use banto_tui::paint;
 use banto_tui::strip::{StripData, render_bench_status, render_stage_line, render_title_status};
@@ -109,6 +112,7 @@ use super::agy_index_stat_watch;
 use super::agy_presence_watch;
 use super::agy_watch;
 use super::convert;
+use super::crit_worker::{CritCommentsRequest, CritHost, CritOpen, CritStart, CritWorker};
 use super::link_merge::LinkMergeBackend;
 use super::paste_accum::{PasteAccumulator, is_in_scope};
 use super::queue_worker::{CodexQueue, CodexQueueWorker, QueueRequest};
@@ -508,6 +512,10 @@ pub fn run(
         .collect();
 
     let codex_queue = CodexQueueWorker::spawn(Box::new(CodexQueueCli));
+    let crit = CritWorker::new(
+        std::sync::Arc::new(CritCli::new()),
+        std::sync::Arc::new(banto_io::browser::SystemBrowser),
+    );
     let agy_shell = crate::agy_launch::agy_shell_here();
     let agy_install = crate::agy_launch::AgyInstallWorker::spawn(
         Box::new(crate::agy_cli::FilesProbe::new(
@@ -530,6 +538,7 @@ pub fn run(
         enabled_agents,
         codex_catalog: &CodexCli,
         codex_queue: &codex_queue,
+        crit: &crit,
         child: Some(settings.child),
         pane_env: settings.pane_env,
         agy_install: &agy_install,
@@ -545,6 +554,11 @@ pub fn run(
         settings.attention.notify == HostNotify::Osc777,
         startup_events,
     );
+    // Every client banto started is ended and every daemon it left is stopped, so
+    // a quit leaves nothing of crit's behind (and only banto's own: never `--all`).
+    // It runs before the terminal is given back so that the wait, at most a few
+    // seconds, is spent on the last frame and not on an empty screen.
+    crit.stop_all();
     let restored = restore_terminal();
     result.and(restored)
 }
@@ -641,6 +655,8 @@ struct Deps<'a> {
     /// What runs `codex queue`, off the loop's thread: the worker in a real run,
     /// a stand-in in a test (see [`CodexQueue`]).
     codex_queue: &'a dyn CodexQueue,
+    /// Runs `crit` for `[brigade] plan_reviewer = "crit"`.
+    crit: &'a dyn CritHost,
     /// What a brigade member's banto children are told to resolve (see
     /// [`EmporiumSettings::child`]); `None` in a test, which then builds the
     /// argv and environment a hand-started child would get.
@@ -1482,6 +1498,47 @@ fn execute_cmd(
             message,
         } => execute_queue_codex_message(key, session_id, message, deps),
         Cmd::SweepDataDir => execute_sweep_data_dir(deps),
+        Cmd::StartCrit {
+            brigade_id,
+            number,
+            version,
+            generation,
+            body,
+        } => deps.crit.start(CritStart {
+            brigade_id,
+            number,
+            version,
+            generation,
+            body,
+            dir: plan_review_dir(deps, brigade_id, number),
+        }),
+        Cmd::OpenCritBrowser { brigade_id, number } => deps.crit.open_browser(CritOpen {
+            brigade_id,
+            dir: plan_review_dir(deps, brigade_id, number),
+        }),
+        Cmd::NoteCritKeyIgnored { .. } => Vec::new(),
+        Cmd::StopCrit {
+            brigade_id, number, ..
+        } => {
+            deps.crit.stop(
+                brigade_id,
+                number,
+                plan_review_dir(deps, brigade_id, number),
+            );
+            Vec::new()
+        }
+        Cmd::ReadCritComments {
+            brigade_id,
+            number,
+            version,
+            generation,
+        } => deps.crit.read_comments(CritCommentsRequest {
+            brigade_id,
+            number,
+            version,
+            generation,
+            dir: plan_review_dir(deps, brigade_id, number),
+        }),
         Cmd::OpenCodexTrustPane { key } => execute_open_codex_trust_pane(key, deps, handles),
         Cmd::Store(intent) => execute_store_intent_with(
             intent,
@@ -2353,16 +2410,16 @@ fn plan_close_report(
 fn approve_plan_report(
     store: &mut Store,
     brigade_id: BrigadeId,
-    number: i64,
-    version: i64,
+    // Bundled so the function stays under clippy's `too_many_arguments`.
+    (number, version, approval): (i64, i64, Approval),
     plans_dir: Option<&Path>,
     consult: Option<GoinkyoConsult>,
     notice_log: Option<&BrigadeLog>,
 ) -> Result<PlanApprovalReport, String> {
-    let approval = store
-        .approve_plan(brigade_id, number, version, consult)
+    let answer = store
+        .approve_plan(brigade_id, number, version, consult, approval)
         .map_err(|err| err.to_string())?;
-    Ok(match approval {
+    Ok(match answer {
         PlanApproval::Approved {
             number,
             version,
@@ -2789,17 +2846,36 @@ fn execute_store_intent_with(
             brigade_id,
             number,
             version,
+            approval,
         } => {
             let result = approve_plan_report(
                 &mut store.borrow_mut(),
                 brigade_id,
-                number,
-                version,
+                (number, version, approval),
                 plans_dir,
                 consult,
                 notice_log,
             );
             vec![Event::PlanApprovalAnswered { brigade_id, result }]
+        }
+        StoreIntent::SendPlanReview {
+            brigade_id,
+            number,
+            body,
+        } => {
+            let mut store = store.borrow_mut();
+            let result = store
+                .send_plan_review(brigade_id, number, &body)
+                .map(|sent| match sent {
+                    PlanReviewSent::Sent(notice) => {
+                        log_notice_after_commit(notice_log, &store, brigade_id, Some(&notice));
+                        ReviewDelivery::Sent
+                    }
+                    PlanReviewSent::NoOpenPlan => ReviewDelivery::NoOpenPlan,
+                    PlanReviewSent::NoPlanner => ReviewDelivery::NoPlanner,
+                })
+                .map_err(|err| err.to_string());
+            vec![Event::PlanReviewSent { brigade_id, result }]
         }
         StoreIntent::DismissWorker { brigade_id, token } => {
             let mut store = store.borrow_mut();
@@ -3481,6 +3557,7 @@ fn gather_relay_observations_from(
             Ok(request) => request.map(|seq| banto_core::engine::RequestFact { seq }),
             Err(_) => continue,
         };
+        let plan_read = store.borrow().open_plan_glance(brigade.id);
         glance_gate.brigades.push(BrigadeNameFacts {
             brigade_id: brigade.id,
             name: brigade.name.clone(),
@@ -3506,8 +3583,11 @@ fn gather_relay_observations_from(
                 .brigade_progress_glance(brigade.id)
                 .unwrap_or(None),
             // Read the same way, for the same reason: a Plan row that cannot be
-            // read is none for this tick, and the open screen asks again.
-            plan: store.borrow().open_plan_glance(brigade.id).unwrap_or(None),
+            // read is none for this tick, and the open screen asks again. The core
+            // is told it was not read, because a Plan read as absent ends the
+            // brigade's crit review and one that was not read must not.
+            plan: plan_read.as_ref().ok().cloned().flatten(),
+            plan_unreadable: plan_read.is_err(),
         });
         for member in members {
             let Some(session_id) = member.session_id.as_ref() else {
@@ -4783,6 +4863,11 @@ fn data_dir_of(deps: &Deps) -> Option<DataDir> {
         Some(child) => child.data_dir(),
         None => DataDir::default_root().map(DataDir::new),
     }
+}
+
+/// The directory a Plan's crit client runs in, under the data directory.
+fn plan_review_dir(deps: &Deps, brigade_id: BrigadeId, number: i64) -> Option<PathBuf> {
+    data_dir_of(deps)?.plan_review_dir(brigade_id, number)
 }
 
 /// Where `crate::mcp::tool_consult_goinkyo` wrote this brigade's consultation
@@ -6546,6 +6631,7 @@ fn unix_ms(at: SystemTime) -> i64 {
 /// stop coming, since a wake with no answer is only held by the clock, 30 s later.
 fn collect_codex_answers(deps: &Deps, events: &mut VecDeque<Event>) {
     events.extend(deps.codex_queue.answers());
+    events.extend(deps.crit.answers());
     events.extend(deps.agy_install.answers());
 }
 
@@ -6654,12 +6740,14 @@ mod tests {
 
     use banto_core::engine::Stage;
     use banto_core::model::{Activity, AgentKind, SessionRow};
+    use banto_core::plan::Approval;
     use banto_io::input::mock::MockInputReader;
     use banto_io::pty::mock::MockPtyHost;
     use banto_io::status::ProcessProbe;
 
     use ratatui::widgets::Widget as _;
 
+    use super::super::crit_worker::NoCrit;
     use super::*;
 
     /// A Codex that is not there: what every test of the emporium that is not
@@ -9522,6 +9610,7 @@ mod tests {
                     roster: Vec::new(),
                     progress: None,
                     plan: None,
+                    plan_unreadable: false,
                 }],
             },
             now,
@@ -11022,6 +11111,7 @@ mod tests {
                 roster: vec!["director".to_string(), "worker-1".to_string()],
                 progress: None,
                 plan: None,
+                plan_unreadable: false,
             })
         );
         assert_eq!(
@@ -11036,6 +11126,7 @@ mod tests {
                 roster: vec!["director".to_string()],
                 progress: None,
                 plan: None,
+                plan_unreadable: false,
             })
         );
         assert_eq!(by_id(3).map(|f| f.director_session), Some(None));
@@ -11112,6 +11203,7 @@ mod tests {
                     roster: Vec::new(),
                     progress: None,
                     plan: None,
+                    plan_unreadable: false,
                 }],
             },
             now,
@@ -11168,6 +11260,7 @@ mod tests {
                         updated_at_ms: STAGE_CLOCK_MS - age.as_millis() as i64,
                     }),
                     plan: None,
+                    plan_unreadable: false,
                 }],
             },
             now,
@@ -13610,6 +13703,7 @@ mod tests {
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
+            crit: &NoCrit,
             child: None,
             pane_env: &[],
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
@@ -13680,6 +13774,7 @@ mod tests {
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
+            crit: &NoCrit,
             child: None,
             pane_env: &[],
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
@@ -13754,6 +13849,7 @@ mod tests {
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
+            crit: &NoCrit,
             child: None,
             pane_env: &[],
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
@@ -13903,6 +13999,7 @@ mod tests {
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
+            crit: &NoCrit,
             child: None,
             pane_env: &[],
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
@@ -13957,6 +14054,7 @@ mod tests {
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
+            crit: &NoCrit,
             child: None,
             pane_env: &[],
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
@@ -18223,6 +18321,7 @@ mod tests {
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
+            crit: &NoCrit,
             child: None,
             pane_env: &[],
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
@@ -18311,6 +18410,7 @@ mod tests {
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
             codex_queue: &NoQueue,
+            crit: &NoCrit,
             child: None,
             pane_env: &[],
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
@@ -18766,6 +18866,7 @@ mod tests {
                 brigade_id: 1,
                 number: 1,
                 version: 1,
+                approval: Approval::Key,
             },
             &store,
             Some(dir.path()),
@@ -18804,6 +18905,7 @@ mod tests {
                 brigade_id: 1,
                 number: 1,
                 version: 1,
+                approval: Approval::Key,
             },
             &store,
             Some(dir.path()),
@@ -18833,6 +18935,7 @@ mod tests {
                     brigade_id: 1,
                     number: 1,
                     version: 1,
+                    approval: Approval::Key,
                 },
                 &store,
                 plans_dir.map(|_| blocker.as_path()),
@@ -18867,6 +18970,7 @@ mod tests {
                 brigade_id: 1,
                 number: 1,
                 version: 1,
+                approval: Approval::Key,
             },
             &store,
             None,
@@ -18895,6 +18999,7 @@ mod tests {
                 brigade_id: 1,
                 number: 7,
                 version: 1,
+                approval: Approval::Key,
             },
             &store,
             None,
@@ -18979,6 +19084,7 @@ mod tests {
             brigade_id: 1,
             number: 1,
             version: 1,
+            approval: Approval::Key,
         });
         run(StoreIntent::ClosePlanner { brigade_id: 1 });
 
@@ -19006,6 +19112,50 @@ mod tests {
     }
 
     #[test]
+    fn the_review_sent_to_the_planner_reaches_the_message_log_when_it_is_on() {
+        let (store, _state, _app) = staged_planner(Some("p1"));
+        let data = tempfile::tempdir().unwrap();
+        let logs = BrigadeLog::new(data.path().join("logs"));
+        let events = execute_store_intent_with(
+            StoreIntent::SendPlanReview {
+                brigade_id: 1,
+                number: 1,
+                body: "the operator's comments are in a file".to_string(),
+            },
+            &store,
+            Some(data.path()),
+            None,
+            Some(&logs),
+        );
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::PlanReviewSent {
+                    result: Ok(ReviewDelivery::Sent),
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+        let mail = store
+            .borrow_mut()
+            .fetch_brigade_messages(1, "planner", BrigadeRole::Planner)
+            .unwrap();
+        assert_eq!(mail.len(), 1);
+        let text = std::fs::read_to_string(logs.path_for(1)).unwrap();
+        assert!(
+            text.contains(&format!(
+                "message #{} from={} to=planner bytes={}\n{}\n\n",
+                mail[0].id,
+                banto_core::model::BANTO_SENDER,
+                mail[0].body.len(),
+                mail[0].body
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn with_the_log_off_the_notices_write_no_file() {
         let (store, _state, _app) = staged_planner(Some("p1"));
         store
@@ -19018,6 +19168,7 @@ mod tests {
                 brigade_id: 1,
                 number: 1,
                 version: 1,
+                approval: Approval::Key,
             },
             &store,
             Some(data.path()),
@@ -20509,6 +20660,7 @@ mod tests {
                 enabled_agents: &self.enabled_agents,
                 codex_catalog: &NoCatalog,
                 codex_queue: &NoQueue,
+                crit: &NoCrit,
                 child: None,
                 pane_env: &[],
                 agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
@@ -22581,6 +22733,7 @@ second line"
             },
             &Deps {
                 codex_queue: queue,
+                crit: &NoCrit,
                 agent_binaries: binaries,
                 ..fixture.deps()
             },
@@ -22652,6 +22805,7 @@ second line"
         let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
         let deps = Deps {
             codex_queue: &worker,
+            crit: &NoCrit,
             ..fixture.deps()
         };
         let start = Instant::now();
@@ -22765,6 +22919,7 @@ second line"
         let fixture = SpawnFixture::new(PathBuf::from("/nonexistent"));
         let deps = Deps {
             codex_queue: &worker,
+            crit: &NoCrit,
             ..fixture.deps()
         };
         for thread in ["a", "b", "c"] {

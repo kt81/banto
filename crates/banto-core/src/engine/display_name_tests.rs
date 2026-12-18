@@ -224,6 +224,7 @@ fn a_stream_recorded_before_names_existed_still_parses() {
         roster: Vec::new(),
         progress: None,
         plan: None,
+        plan_unreadable: false,
     };
     let json = serde_json::to_string(&named).unwrap();
     assert_eq!(
@@ -477,6 +478,7 @@ fn tick_stating(scene: &mut Scene, named: &[(&str, &str)]) {
             roster: Vec::new(),
             progress: None,
             plan: None,
+            plan_unreadable: false,
         }],
     });
 }
@@ -615,6 +617,7 @@ fn a_brigade_listed_with_no_names_clears_and_one_not_listed_keeps_what_it_had() 
             roster: Vec::new(),
             progress: None,
             plan: None,
+            plan_unreadable: false,
         }],
     });
     assert_eq!(shown(&scene, "worker-1").as_deref(), Some("impl"));

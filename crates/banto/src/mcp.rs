@@ -78,8 +78,8 @@ use banto_core::model::{
     InterruptOutcome, MemberToken, SessionId, newest_worker_product_here,
 };
 use banto_core::plan::{
-    PlanResult, check_known, check_request, check_write, read_plan_parts, render_export,
-    render_request_file,
+    Approval, PlanResult, check_approval_words, check_known, check_request, check_write,
+    read_pending_parts, read_plan_parts, render_export, render_request_file,
 };
 use banto_core::progress::{Progress, RawTask, check_progress, check_question};
 use banto_io::brigade_log::{BrigadeLog, Entry, EntryKind, Party, Recipient};
@@ -97,8 +97,8 @@ use banto_io::status::{
     SysinfoProbe, entry_is_alive, read_live_sessions,
 };
 use banto_io::store::{
-    InterruptState, MemberNaming, Notice, OpenedPlanner, PlanClosed, PlanClosing, PlanReleased,
-    PlanWritten, Store, StoreError, UnreadInterrupt, WorkerSpec,
+    InterruptState, MemberNaming, Notice, OpenedPlanner, PlanApproval, PlanClosed, PlanClosing,
+    PlanReleased, PlanWritten, Store, StoreError, UnreadInterrupt, WorkerSpec,
 };
 
 /// Who banto launched this server for — passed in via the `_mcp` args at
@@ -722,7 +722,8 @@ fn tools_list_result() -> Value {
                                 version in force, saying whether the operator approved it or \
                                 the Planner released it. A draft the operator has not approved \
                                 is not in force and is not shown to anyone but the Planner, who \
-                                wrote it, and the Goinkyo, who reviews it. \
+                                wrote it, the Goinkyo, who reviews it, and the Director, who \
+                                asks for it with `pending: true`. \
                                 Only the version in force is settled: work from it, and from \
                                 nothing else. Whether a version is approved is what this tool \
                                 says; a message that says so only tells you to look. A long \
@@ -738,6 +739,13 @@ fn tools_list_result() -> Value {
                             "minimum": 1,
                             "description": "Optional. Which part of a Plan too long for one \
                                             result to read, counting from 1. Omitted, part 1."
+                        },
+                        "pending": {
+                            "type": "boolean",
+                            "description": "Director only. True: the newest draft instead, \
+                                            whole, headed by whether it can be started on \
+                                            (it cannot) and how it is approved. Omitted or \
+                                            false: what is in force, as for everyone."
                         }
                     },
                     "additionalProperties": false,
@@ -747,7 +755,8 @@ fn tools_list_result() -> Value {
                 "name": "write_plan",
                 "description": "Planner only. Record a draft of the Plan. Each call is a new \
                                 version and replaces nothing that is in force: the operator \
-                                approves a version with a key on banto's reading screen, and \
+                                approves a version (with the key on banto's reading screen, in \
+                                crit, or through the Director, who reports their words), and \
                                 until then it is a draft. Write the Plan in the operator's \
                                 language: the spec, the tasks, and the completion conditions. \
                                 Limits: body 30000 characters, summary 200 (one line), at \
@@ -791,8 +800,9 @@ fn tools_list_result() -> Value {
                                 Otherwise the draft stays a draft: ask the Director to put the \
                                 question with request_decision, the change itself in it. \
                                 Adopting work already under way changes what done means, so it \
-                                takes their words like any change to the scope. The key is \
-                                needed only for a first approval, when they said they will read \
+                                takes their words like any change to the scope. Their approval \
+                                (the key, crit, or the Director reporting their words) is needed \
+                                only for a first version, when they said they will read \
                                 a change first, and when they rebuilt the Plan with you in \
                                 your pane.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
@@ -816,6 +826,50 @@ fn tools_list_result() -> Value {
                         }
                     },
                     "required": ["result"],
+                    "additionalProperties": false,
+                },
+            },
+            {
+                "name": "approve_plan",
+                "description": "Director only. Put the Planner's newest draft in force on the \
+                                operator's words, which you quote in `words`: the same approval \
+                                as the key on banto's reading screen, recorded as yours, and \
+                                shown beside the version everywhere an approval is shown. Use it \
+                                when the operator tells you, in your pane (over Remote Control \
+                                too) or in their answer to request_decision, that this draft \
+                                is approved. What counts as their words: what they wrote to you \
+                                there. What does not: another member saying they agreed, or a \
+                                yes given before this version existed. banto checks that you \
+                                are the Director, that the Plan is open with this `number`, \
+                                that `version` is the newest and still a draft, and that \
+                                `words` is given and short; it does not check that they wrote \
+                                it, so quote them as they stand and never summarise or make \
+                                one up. Read the draft first with read_plan (pending: true) \
+                                and tell the operator what version they are approving. banto \
+                                then sends you the approval message: read it with \
+                                check_messages.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "number": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "The Plan's number, as read_plan shows it."
+                        },
+                        "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "The draft's version. A new Plan restarts at version \
+                                            1, so the number is needed too."
+                        },
+                        "words": {
+                            "type": "string",
+                            "description": "The operator's line, as they wrote it. Line breaks and \
+                                            runs of spaces are folded to single spaces. At most \
+                                            500 characters; a longer one is refused, not cut."
+                        }
+                    },
+                    "required": ["number", "version", "words"],
                     "additionalProperties": false,
                 },
             },
@@ -1015,6 +1069,7 @@ fn tools_call_result(ctx: &mut ServerContext, msg: &Value) -> Value {
         "write_plan" => tool_write_plan(ctx, msg),
         "release_plan" => tool_release_plan(ctx),
         "close_planner" => tool_close_planner(ctx, msg),
+        "approve_plan" => tool_approve_plan(ctx, msg),
         "name_member" => tool_name_member(ctx, msg),
         "request_decision" => tool_request_decision(ctx, msg),
         "update_progress" => tool_update_progress(ctx, msg),
@@ -1996,9 +2051,10 @@ fn log_message(
     );
 }
 
-/// Log a message banto wrote to the Director itself, once the transaction that
-/// wrote it has committed. The same entry a peer's message gets, from banto's own
-/// sender, which has no display name. Returns the append's error rather than
+/// Log a message banto wrote to a member itself (the Director's notices, the
+/// Planner's copy of the operator's comments), once the transaction that wrote it
+/// has committed. The same entry a peer's message gets, from banto's own sender,
+/// which has no display name. Returns the append's error rather than
 /// printing it: the UI process calls this with the terminal in raw mode, where a
 /// line on stderr would land in the middle of the screen.
 pub(crate) fn log_banto_notice(
@@ -2013,7 +2069,7 @@ pub(crate) fn log_banto_notice(
         brigade,
         BANTO_SENDER,
         notice.queue_id,
-        (BrigadeRole::Director, Some(&notice.to_member)),
+        (notice.to_role, Some(&notice.to_member)),
         &notice.body,
         |entry| result = log.append(brigade, entry),
     );
@@ -3961,14 +4017,28 @@ fn tool_read_plan(ctx: &mut ServerContext, msg: &Value) -> Value {
         Ok(part) => part.unwrap_or(1),
         Err(err) => return tool_error(&err),
     };
+    let pending = match parse_pending_arg(msg) {
+        Ok(pending) => pending,
+        Err(err) => return tool_error(&err),
+    };
     let (brigade, _, role) = match live_membership(ctx) {
         Ok(Some(membership)) => membership,
         Ok(None) => return not_in_brigade(),
         Err(err) => return tool_error(&format!("failed to resolve brigade membership: {err}")),
     };
+    if pending && role != BrigadeRole::Director {
+        return tool_error(
+            "`pending` is for the Director only: a draft the operator has not approved is not \
+             for anyone else to act on.",
+        );
+    }
     match ctx.store.open_plan_view(brigade) {
         Ok(view) => {
-            let mut parts = read_plan_parts(role, view.as_ref(), TOOL_RESULT_BUDGET);
+            let mut parts = if pending {
+                read_pending_parts(view.as_ref(), TOOL_RESULT_BUDGET)
+            } else {
+                read_plan_parts(role, view.as_ref(), TOOL_RESULT_BUDGET)
+            };
             if part > parts.len() {
                 return tool_error(&format!(
                     "`part` is {part}, but this Plan has {} part(s).",
@@ -3978,6 +4048,26 @@ fn tool_read_plan(ctx: &mut ServerContext, msg: &Value) -> Value {
             tool_text(parts.swap_remove(part - 1), false)
         }
         Err(err) => tool_error(&format!("failed to read the Plan: {err}")),
+    }
+}
+
+/// The optional `pending` of `read_plan`: a boolean, false when omitted.
+fn parse_pending_arg(msg: &Value) -> Result<bool, String> {
+    match msg.pointer("/params/arguments/pending") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(pending)) => Ok(*pending),
+        Some(_) => Err("`pending` must be true or false.".to_string()),
+    }
+}
+
+/// A required whole number of 1 or more, named for the error.
+fn require_positive_int_arg(msg: &Value, name: &str) -> Result<i64, String> {
+    match msg.pointer(&format!("/params/arguments/{name}")) {
+        None | Some(Value::Null) => Err(format!("`{name}` is required.")),
+        Some(value) => match value.as_i64() {
+            Some(number) if number >= 1 => Ok(number),
+            _ => Err(format!("`{name}` must be a whole number of 1 or more.")),
+        },
     }
 }
 
@@ -4050,8 +4140,8 @@ fn tool_write_plan(ctx: &mut ServerContext, msg: &Value) -> Value {
             tool_text(
                 format!(
                     "Recorded as version {version} of Plan {number}. It is a draft: the operator \
-                     approves it with a key on banto's reading screen, and until then it is not in \
-                     force. You may end your turn here with no text for the operator beyond what \
+                     approves it (with the key on banto's reading screen, in crit, or through the \
+                     Director), and until then it is not in force. You may end your turn here with no text for the operator beyond what \
                      you were already saying to them.{review}"
                 ),
                 false,
@@ -4110,8 +4200,8 @@ fn tool_release_plan(ctx: &mut ServerContext) -> Value {
         Ok(PlanReleased::NoOpenPlan) => tool_error("This brigade has no open Plan."),
         Ok(PlanReleased::NotApproved) => tool_error(
             "The operator has not approved any version of this Plan, so there is nothing to \
-             release: a first version is put in force by the operator's key on banto's reading \
-             screen. Nothing was changed.",
+             release: a first version is put in force by the operator's approval: the key on banto's \
+             reading screen, crit, or the Director reporting their words. Nothing was changed.",
         ),
         Ok(PlanReleased::NothingToRelease) => tool_error(
             "Your newest version is not a draft (it is already in force). Write the change \
@@ -4175,6 +4265,109 @@ fn tool_close_planner(ctx: &mut ServerContext, msg: &Value) -> Value {
             "close_planner refused: {refusal} Nothing was changed."
         )),
         Err(err) => tool_error(&format!("failed to close the Plan: {err}")),
+    }
+}
+
+/// `approve_plan`: the Director puts a draft in force on the operator's words, which
+/// it quotes. The same store operation as the key and crit, recorded as the
+/// Director's. banto checks what the store knows (the caller is this brigade's
+/// Director, the Plan is open with that number, the version is the newest and a
+/// draft, `words` is there and within the limit) and nothing about whether the
+/// operator wrote the words: the route is made visible instead, and the reason is
+/// in `docs/requirements/decision-2026-12-17-a-plan-is-approved-by-the-key-in-crit-or-on-the-operators-words.md`. The export is written after the
+/// approval, as the reading screen's key does, and its failure never undoes it.
+fn tool_approve_plan(ctx: &mut ServerContext, msg: &Value) -> Value {
+    let brigade = match director_brigade(ctx, "approve_plan") {
+        Ok(brigade) => brigade,
+        Err(refusal) => return refusal,
+    };
+    let number = match require_positive_int_arg(msg, "number") {
+        Ok(number) => number,
+        Err(message) => return tool_error(&message),
+    };
+    let version = match require_positive_int_arg(msg, "version") {
+        Ok(version) => version,
+        Err(message) => return tool_error(&message),
+    };
+    let words = match require_string_arg(msg, "words") {
+        Ok(value) => match check_approval_words(value) {
+            Ok(words) => words,
+            Err(rejection) => return tool_error(&rejection.to_string()),
+        },
+        Err(message) => return tool_error(&message),
+    };
+    let approval = Approval::Director {
+        words: words.clone(),
+    };
+    match ctx.store.approve_plan(
+        brigade,
+        number,
+        version,
+        ctx.goinkyo_policy.review,
+        approval,
+    ) {
+        Ok(PlanApproval::Approved {
+            number,
+            version,
+            notice,
+        }) => {
+            // After the commit: a log that cannot be written never undoes an approval.
+            if let Some(notice) = &notice {
+                log_message(
+                    ctx,
+                    brigade,
+                    BANTO_SENDER,
+                    notice.queue_id,
+                    (BrigadeRole::Director, Some(&notice.to_member)),
+                    &notice.body,
+                );
+            }
+            let exported = match ctx.plans_dir.clone() {
+                None => "No export was written: banto has no data directory.".to_string(),
+                Some(dir) => match ctx.store.open_plan_view(brigade) {
+                    Ok(Some(view)) => write_plan_export(
+                        &dir,
+                        brigade,
+                        number,
+                        &render_export(brigade, &view, None),
+                    )
+                    .map(|path| format!("Exported to {}.", path.display()))
+                    .unwrap_or_else(|err| {
+                        format!(
+                            "The export could not be written ({err}); the Plan is kept \
+                                     in banto's database."
+                        )
+                    }),
+                    _ => "The export could not be written: the Plan could not be read back; it \
+                          is kept in banto's database."
+                        .to_string(),
+                },
+            };
+            tool_text(
+                format!(
+                    "Version {version} of Plan {number} is in force, approved on the words you \
+                     gave: \u{ab}{words}\u{bb}. Tell the operator in one line which version \
+                     was approved, with which words. banto has sent you its message about the \
+                     approval: read it with check_messages. Do not reread the draft you just \
+                     read: it is now the version in force. {exported}"
+                ),
+                false,
+            )
+        }
+        Ok(PlanApproval::NoOpenPlan) => tool_error(&format!(
+            "This brigade has no open Plan {number}. Nothing was approved."
+        )),
+        Ok(PlanApproval::Stale { latest }) => tool_error(&format!(
+            "Not approved: the newest version of Plan {number} is {latest}, not {version}. The \
+             operator's words were about a version that is no longer the newest. Read the new \
+             draft with read_plan (pending: true), tell the operator what changed, and approve \
+             it only on words they say about it."
+        )),
+        Ok(PlanApproval::NothingToApprove) => tool_error(&format!(
+            "Nothing to approve: the newest version of Plan {number} is not a draft (it is \
+             already in force), or there is none. Nothing was changed."
+        )),
+        Err(err) => tool_error(&format!("failed to approve the Plan: {err}")),
     }
 }
 
@@ -5407,7 +5600,13 @@ mod tests {
 
         // A version in force.
         ctx.store
-            .approve_plan(1, 1, 1, Some(banto_core::config::GoinkyoConsult::Design))
+            .approve_plan(
+                1,
+                1,
+                1,
+                Some(banto_core::config::GoinkyoConsult::Design),
+                Approval::Key,
+            )
             .unwrap();
         check(&mut ctx, "approved");
 
@@ -11898,7 +12097,13 @@ enabled = true
 
         planner
             .store
-            .approve_plan(1, 1, 1, Some(banto_core::config::GoinkyoConsult::Design))
+            .approve_plan(
+                1,
+                1,
+                1,
+                Some(banto_core::config::GoinkyoConsult::Design),
+                Approval::Key,
+            )
             .unwrap();
         run_tool(
             &mut planner,
@@ -11930,6 +12135,406 @@ enabled = true
         );
     }
 
+    /// A Plan with one draft written, and the Director speaking.
+    fn director_with_a_draft() -> (ServerContext, tempfile::TempDir) {
+        let (director, tmp) = planner_opened();
+        let mut planner = speaking_as(director, "planner", BrigadeRole::Planner);
+        let (failed, text) = run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": "OPERATOR SECTION\n\nTasks", "summary": "first cut" }),
+        );
+        assert!(!failed, "{text}");
+        (speaking_as(planner, "director", BrigadeRole::Director), tmp)
+    }
+
+    #[test]
+    fn approve_plan_puts_the_draft_in_force_on_the_quoted_words_and_says_what_to_do_next() {
+        let (mut director, tmp) = director_with_a_draft();
+        let (failed, text) = run_tool(
+            &mut director,
+            "approve_plan",
+            json!({ "number": 1, "version": 1, "words": "  OK, go ahead\nwith this one " }),
+        );
+        assert!(!failed, "{text}");
+        assert!(
+            text.contains("Version 1 of Plan 1 is in force")
+                && text.contains("\u{ab}OK, go ahead with this one\u{bb}"),
+            "the reply says which version and with which words, folded to a line: {text}"
+        );
+        assert!(
+            text.contains("Tell the operator in one line")
+                && text.contains("check_messages")
+                && text.contains("Do not reread the draft"),
+            "{text}"
+        );
+        let view = director.store.open_plan_view(1).unwrap().unwrap();
+        let in_force = view.in_force.unwrap();
+        assert_eq!(
+            in_force.kind,
+            banto_core::plan::VersionKind::OperatorApproved
+        );
+        assert_eq!(
+            in_force.approval,
+            Some(Approval::Director {
+                words: "OK, go ahead with this one".to_string()
+            })
+        );
+        assert!(view.pending.is_none());
+
+        // The Director's own message from banto says whose approval it was.
+        let (failed, inbox) = run_tool(&mut director, "check_messages", json!({}));
+        assert!(!failed, "{inbox}");
+        assert!(
+            inbox.contains("You approved Plan 1, version 1")
+                && inbox.contains("did not check them"),
+            "{inbox}"
+        );
+        assert!(
+            !inbox.contains("Call read_plan"),
+            "the reply says not to reread the draft, so the message must not say to: {inbox}"
+        );
+
+        // `read_plan` and the export both tell the route.
+        let (_, read) = run_tool(&mut director, "read_plan", json!({}));
+        assert!(
+            read.contains(
+                "approved by the Director, reporting the operator's words: \
+                 \u{ab}OK, go ahead with this one\u{bb}"
+            ),
+            "{read}"
+        );
+        let path =
+            banto_io::data_dir::DataDir::plan_export_path_in(&tmp.path().join("plans"), 1, 1)
+                .unwrap();
+        let export = std::fs::read_to_string(path).unwrap();
+        assert!(
+            export.contains("approved by the Director, reporting the operator's words"),
+            "{export}"
+        );
+    }
+
+    #[test]
+    fn approve_plan_is_the_directors_alone() {
+        let (director, _tmp) = director_with_a_draft();
+        let mut current = director;
+        for (token, role) in [
+            ("planner", BrigadeRole::Planner),
+            ("worker-1", BrigadeRole::Worker),
+            ("goinkyo", BrigadeRole::Goinkyo),
+        ] {
+            current = speaking_as(current, token, role);
+            let (failed, text) = run_tool(
+                &mut current,
+                "approve_plan",
+                json!({ "number": 1, "version": 1, "words": "go" }),
+            );
+            assert!(
+                failed && text.contains("approve_plan may only be called by a Director"),
+                "{token}: {text}"
+            );
+        }
+        let view = current.store.open_plan_view(1).unwrap().unwrap();
+        assert!(view.in_force.is_none(), "nothing was approved");
+    }
+
+    #[test]
+    fn approve_plan_refuses_empty_missing_and_over_long_words_and_changes_nothing() {
+        let (mut director, _tmp) = director_with_a_draft();
+        for (arguments, expect) in [
+            (json!({ "number": 1, "version": 1 }), "`words` is required"),
+            (
+                json!({ "number": 1, "version": 1, "words": "   " }),
+                "`words` must not be an empty string",
+            ),
+            (
+                json!({ "number": 1, "version": 1, "words": "\u{200b}\u{7}" }),
+                "`words` has nothing visible",
+            ),
+            (
+                json!({ "number": 1, "version": 1, "words": "w".repeat(501) }),
+                "`words` is 501 characters; the limit is 500",
+            ),
+            (
+                json!({ "version": 1, "words": "go" }),
+                "`number` is required",
+            ),
+            (
+                json!({ "number": 1, "words": "go" }),
+                "`version` is required",
+            ),
+            (
+                json!({ "number": 0, "version": 1, "words": "go" }),
+                "`number` must be a whole number of 1 or more",
+            ),
+            (
+                json!({ "number": 1, "version": "1", "words": "go" }),
+                "`version` must be a whole number of 1 or more",
+            ),
+        ] {
+            let (failed, text) = run_tool(&mut director, "approve_plan", arguments.clone());
+            assert!(failed && text.contains(expect), "{arguments}: {text}");
+        }
+        let view = director.store.open_plan_view(1).unwrap().unwrap();
+        assert!(view.in_force.is_none() && view.pending.is_some());
+
+        // At the limit it is accepted, whole.
+        let words = "w".repeat(500);
+        let (failed, text) = run_tool(
+            &mut director,
+            "approve_plan",
+            json!({ "number": 1, "version": 1, "words": words }),
+        );
+        assert!(!failed, "{text}");
+        let approved = director.store.open_plan_view(1).unwrap().unwrap();
+        assert_eq!(
+            approved.in_force.unwrap().approval.unwrap().words(),
+            Some(words.as_str()),
+            "a quotation at the limit is stored whole, never cut"
+        );
+    }
+
+    #[test]
+    fn approve_plan_is_refused_for_a_stale_version_a_wrong_plan_and_a_version_already_in_force() {
+        let (mut director, _tmp) = director_with_a_draft();
+        let mut planner = speaking_as(director, "planner", BrigadeRole::Planner);
+        run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": "two", "summary": "second" }),
+        );
+        director = speaking_as(planner, "director", BrigadeRole::Director);
+
+        let (failed, text) = run_tool(
+            &mut director,
+            "approve_plan",
+            json!({ "number": 1, "version": 1, "words": "go" }),
+        );
+        assert!(
+            failed
+                && text.contains("the newest version of Plan 1 is 2, not 1")
+                && text.contains("read_plan (pending: true)"),
+            "{text}"
+        );
+        let (failed, text) = run_tool(
+            &mut director,
+            "approve_plan",
+            json!({ "number": 9, "version": 2, "words": "go" }),
+        );
+        assert!(failed && text.contains("no open Plan 9"), "{text}");
+        assert!(
+            director
+                .store
+                .open_plan_view(1)
+                .unwrap()
+                .unwrap()
+                .in_force
+                .is_none(),
+            "nothing was approved by a refused call"
+        );
+
+        let (failed, text) = run_tool(
+            &mut director,
+            "approve_plan",
+            json!({ "number": 1, "version": 2, "words": "go" }),
+        );
+        assert!(!failed, "{text}");
+        let (failed, text) = run_tool(
+            &mut director,
+            "approve_plan",
+            json!({ "number": 1, "version": 2, "words": "go again" }),
+        );
+        assert!(failed && text.contains("Nothing to approve"), "{text}");
+        let view = director.store.open_plan_view(1).unwrap().unwrap();
+        assert_eq!(
+            view.in_force.unwrap().approval.unwrap().words(),
+            Some("go"),
+            "the second call changed nothing, its words included"
+        );
+    }
+
+    #[test]
+    fn read_plan_pending_gives_the_director_the_draft_whole_and_nobody_else() {
+        let (mut director, _tmp) = director_with_a_draft();
+        let (failed, text) = run_tool(&mut director, "read_plan", json!({ "pending": true }));
+        assert!(!failed, "{text}");
+        assert!(
+            text.starts_with("Not approved: do not start work on it or pass it to Workers."),
+            "{text}"
+        );
+        assert!(
+            text.contains("approve_plan(number 1, version 1, words)")
+                && text.contains("crit")
+                && text.contains("F5, A"),
+            "one line on how it is approved: {text}"
+        );
+        assert!(
+            text.contains("OPERATOR SECTION\n\nTasks") && text.contains("first cut"),
+            "the draft is whole, summary and body: {text}"
+        );
+
+        // Without `pending` the Director is still given no draft.
+        let (_, plain) = run_tool(&mut director, "read_plan", json!({}));
+        assert!(!plain.contains("OPERATOR SECTION"), "{plain}");
+        let (_, explicit_false) = run_tool(&mut director, "read_plan", json!({ "pending": false }));
+        assert_eq!(plain, explicit_false);
+
+        let mut other = director;
+        for (token, role) in [
+            ("planner", BrigadeRole::Planner),
+            ("worker-1", BrigadeRole::Worker),
+            ("goinkyo", BrigadeRole::Goinkyo),
+        ] {
+            other = speaking_as(other, token, role);
+            let (failed, text) = run_tool(&mut other, "read_plan", json!({ "pending": true }));
+            assert!(
+                failed && text.contains("`pending` is for the Director only"),
+                "{token}: {text}"
+            );
+            assert!(!text.contains("OPERATOR SECTION"), "{token}: {text}");
+        }
+        let mut director = speaking_as(other, "director", BrigadeRole::Director);
+        let (failed, text) = run_tool(&mut director, "read_plan", json!({ "pending": "yes" }));
+        assert!(
+            failed && text.contains("`pending` must be true or false"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn read_plan_pending_beside_a_version_in_force_names_both_in_each_part_header() {
+        let (mut director, _tmp) = director_with_a_draft();
+        let (failed, text) = run_tool(
+            &mut director,
+            "approve_plan",
+            json!({ "number": 1, "version": 1, "words": "go" }),
+        );
+        assert!(!failed, "{text}");
+        let mut planner = speaking_as(director, "planner", BrigadeRole::Planner);
+        let body: String = (0..2_000)
+            .map(|n| format!("\u{3042}\u{3044}\u{3046}\u{3048}\u{304a}{n:04}\n"))
+            .collect();
+        let (failed, text) = run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": body, "summary": "second cut" }),
+        );
+        assert!(!failed, "{text}");
+        let mut director = speaking_as(planner, "director", BrigadeRole::Director);
+        let (failed, first) = run_tool(&mut director, "read_plan", json!({ "pending": true }));
+        assert!(!failed, "{first}");
+        assert!(
+            first.starts_with("[banto] Plan 1, version in force 1, draft 2, part 1 of 2\n\n"),
+            "{}",
+            &first[..first.len().min(120)]
+        );
+        assert!(
+            first.contains("Not approved: do not start work on it or pass it to Workers.")
+                && first.contains("second cut"),
+            "{first}"
+        );
+        assert!(
+            !first.contains("OPERATOR SECTION"),
+            "the version in force is not part of what is asked for"
+        );
+    }
+
+    #[test]
+    fn read_plan_pending_says_so_when_no_draft_is_waiting_or_no_plan_is_open() {
+        let (mut ctx, _tmp) = planner_world();
+        let (failed, text) = run_tool(&mut ctx, "read_plan", json!({ "pending": true }));
+        assert!(
+            !failed && text == "This brigade has no open Plan.",
+            "{text}"
+        );
+
+        let (mut director, _tmp) = director_with_a_draft();
+        let (failed, text) = run_tool(
+            &mut director,
+            "approve_plan",
+            json!({ "number": 1, "version": 1, "words": "go" }),
+        );
+        assert!(!failed, "{text}");
+        let (failed, text) = run_tool(&mut director, "read_plan", json!({ "pending": true }));
+        assert!(
+            !failed && text.contains("No draft of Plan 1 is waiting"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn read_plan_pending_is_cut_into_parts_headed_with_the_draft() {
+        // The request is not part of the pending view, and a body may be 30,000
+        // characters against a part of 32,000 bytes: only multi-byte text outgrows one.
+        let (mut ctx, _tmp) = planner_world();
+        let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+        assert!(!failed, "{text}");
+        let mut planner = speaking_as(ctx, "planner", BrigadeRole::Planner);
+        let body: String = (0..2_000)
+            .map(|n| format!("\u{3042}\u{3044}\u{3046}\u{3048}\u{304a}{n:04}\n"))
+            .collect();
+        let (failed, text) = run_tool(
+            &mut planner,
+            "write_plan",
+            json!({ "body": body, "summary": "long" }),
+        );
+        assert!(!failed, "{text}");
+        let mut director = speaking_as(planner, "director", BrigadeRole::Director);
+        let (failed, first) = run_tool(&mut director, "read_plan", json!({ "pending": true }));
+        assert!(!failed, "{first}");
+        assert!(
+            first.starts_with("[banto] Plan 1, version in force none, draft 1, part 1 of 2\n\n"),
+            "{}",
+            &first[..first.len().min(120)]
+        );
+        assert!(
+            first.contains("Not approved: do not start work on it"),
+            "part 1 carries the warning and the start of the body"
+        );
+        let (failed, second) = run_tool(
+            &mut director,
+            "read_plan",
+            json!({ "pending": true, "part": 2 }),
+        );
+        assert!(!failed, "{second}");
+        assert!(
+            second.ends_with("\u{304a}1999\n"),
+            "the body is not cut: {}",
+            &second[second.len() - 40..]
+        );
+        let (failed, text) = run_tool(
+            &mut director,
+            "read_plan",
+            json!({ "pending": true, "part": 99 }),
+        );
+        assert!(failed && text.contains("part(s)"), "{text}");
+    }
+
+    #[test]
+    fn approve_plan_is_advertised_and_its_description_says_what_counts_as_words() {
+        let tools = tools_list_result();
+        let tool = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "approve_plan")
+            .expect("approve_plan is advertised");
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.starts_with("Director only."), "{description}");
+        for needle in [
+            "what they wrote to you",
+            "another member saying they agreed",
+            "a yes given before this version existed",
+            "does not check that they wrote it",
+        ] {
+            assert!(description.contains(needle), "{needle}: {description}");
+        }
+        assert_eq!(
+            tool["inputSchema"]["required"],
+            json!(["number", "version", "words"])
+        );
+    }
+
     #[test]
     fn a_release_is_logged_as_banto_s_own_message_after_it_commits() {
         let (ctx, tmp) = planner_opened();
@@ -11946,7 +12551,13 @@ enabled = true
         );
         planner
             .store
-            .approve_plan(1, 1, 1, Some(banto_core::config::GoinkyoConsult::Design))
+            .approve_plan(
+                1,
+                1,
+                1,
+                Some(banto_core::config::GoinkyoConsult::Design),
+                Approval::Key,
+            )
             .unwrap();
         run_tool(
             &mut planner,
@@ -12020,7 +12631,13 @@ enabled = true
         );
         planner
             .store
-            .approve_plan(1, 1, 1, Some(banto_core::config::GoinkyoConsult::Design))
+            .approve_plan(
+                1,
+                1,
+                1,
+                Some(banto_core::config::GoinkyoConsult::Design),
+                Approval::Key,
+            )
             .unwrap();
         let (failed, text) = run_tool(
             &mut planner,
@@ -12098,7 +12715,13 @@ enabled = true
         );
         planner
             .store
-            .approve_plan(1, 1, 1, Some(banto_core::config::GoinkyoConsult::Design))
+            .approve_plan(
+                1,
+                1,
+                1,
+                Some(banto_core::config::GoinkyoConsult::Design),
+                Approval::Key,
+            )
             .unwrap();
         let mut director = speaking_as(planner, "director", BrigadeRole::Director);
         let complete = |ctx: &mut ServerContext| {

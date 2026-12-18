@@ -930,6 +930,7 @@ pub struct BrigadeConfig {
     pub goinkyo_prompt: String,     // role briefing template for a Goinkyo; also substitutes {request}
     pub goinkyo_agent: GoinkyoAgentSetting, // Inherit (default) | Claude | Codex — see "Goinkyo's product" below; a Codex Goinkyo gets none of the Claude settings in `claude`, and its own two in `codex`
     pub planner_agent: PlannerAgentSetting, // Inherit (default) | Claude | Codex — see **The Planner's settings.** below; fixed per Planner when it opens
+    pub plan_reviewer: PlanReviewerSetting, // None (default, key absent) | Crit — F5's `o` opens a Plan version in crit and its Finish approves or sends comments to the Planner (see the Plan section of the-emporium-hosted-panes.md); any other value is a startup error
     pub message_log: bool,          // append every brigade message to a plain-text file under banto's data dir (see "Message log" below); default false
     // The legacy flat spellings, still read; each holds its legacy value, or the built-in when the file writes none:
     pub worker_model: String,       // = [brigade.claude] worker_model
@@ -970,7 +971,7 @@ the Goinkyo and the Planner, with `goinkyo_disallowed_tools` and `planner_tools`
 Codex's holds the model and effort of the Worker, the Goinkyo and the Planner.
 `[brigade]` keeps what is not about one product: `workers`, `worker_agent`,
 `goinkyo_agent`, `planner`, `planner_agent`, `worker_autocompact`, `relay`,
-`request_attention`, `goinkyo_consult`, `message_log` and the four prompts
+`request_attention`, `goinkyo_consult`, `plan_reviewer`, `message_log` and the four prompts
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
 `[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
@@ -1609,7 +1610,8 @@ a Planner exists exactly while its Plan is open. The flow: the operator gives th
 a request; for work that spans several errands and whose scope or completion the
 operator's words leave unsettled, the Director opens a Planner with `open_planner`; the
 operator works the Plan out in the Planner's pane; **the operator approves a saved draft
-with `A` on the reading screen**, which is the one thing "approved" means; the Director is
+with `A` on the reading screen, in crit, or in words the Director reports with
+`approve_plan`** ("Decision (2026-12-17): a Plan is approved by the key, in crit, or on the operator's words"), which are the only things "approved" means; the Director is
 told, sends the Plan to the Goinkyo for review or does not (when the Plan's first draft is
 saved the Director is already told, so that the review can run while the operator reads),
 the Workers build, and the Director closes the Plan. The Director and the Planner reach each other with `send_to_peer`
@@ -1756,7 +1758,12 @@ operator writes is not shaped by one product's display limit.
   **What a Planner and its Director are told.**); a later draft writes none. A version is a `draft`, an
   `operator_approved` one or a `planner_released` one; the version in force is the newest
   of the last two.
-- *Approval.* On the reading screen `A` approves exactly the version displayed
+- *Approval.* The operator's approval has three routes, stored on the version as
+  `approved_via` (`key`, `crit`, `director`; a row from before the column is `key`) and, for
+  the Director's, `approved_words`; the kind is `operator_approved` on all three, and the
+  route is shown in `read_plan`, the export and the reading screen and in the Director's
+  message. The Director's route records the words it reports and does not check them
+  ("Decision (2026-12-17): a Plan is approved by the key, in crit, or on the operator's words"). On the reading screen `A` approves exactly the version displayed
   (**The Plan section.** in "The emporium: hosted panes"). It refuses when the Planner has
   written a newer version after the screen read (the screen re-reads) and when the newest version is not a draft. The approval
   and a message to the Director are written in one transaction, so a failed second step
@@ -1781,7 +1788,8 @@ operator writes is not shaped by one product's display limit.
 - *Export.* On approval and on close, a closing forced by a disband included, banto writes
   `<data dir>/plans/<brigade>-<number>.md`, overwriting it. It holds the title, the brigade,
   the state (for a closed Plan, the result and who closed it), the request, the version in
-  force (marked as approved by the operator or released by the Planner, with a note when a
+  force (marked as approved by the operator, by the operator in crit, by the Director
+  reporting the operator's words, or released by the Planner, with a note when a
   newer draft was never approved) or, when none was ever approved, the latest draft marked as
   one, and, at the end, Progress (the stage and the tasks, with "Outside the Plan:" for the
   marked ones while a version was in force). The `plans/` directory is never swept and is

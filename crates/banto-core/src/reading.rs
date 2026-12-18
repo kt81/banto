@@ -26,9 +26,10 @@ use unicode_segmentation::UnicodeSegmentation;
 #[cfg(test)]
 use unicode_width::UnicodeWidthStr;
 
+use crate::crit::CritView;
 use crate::display_text::display_lines;
 use crate::model::{BrigadeId, humanize_age};
-use crate::plan::{PlanGlance, PlanReading, PlanState, PlanVersion, VersionKind};
+use crate::plan::{Approval, PlanGlance, PlanReading, PlanState, PlanVersion, VersionKind};
 use crate::progress::{BrigadeReading, ProgressTask, TaskState};
 
 mod diff;
@@ -107,6 +108,20 @@ pub struct ReadingState {
     /// body is asked for again. A new section of the screen (a Plan) adds a
     /// member here.
     asked: ReadingTrigger,
+    /// What the reviewer (crit) is doing for this brigade's Plan, set by the
+    /// engine each time it changes; the screen only draws it.
+    crit: CritView,
+}
+
+/// The Plan version the reviewer key opens: the one the screen shows whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reviewable {
+    pub number: i64,
+    pub version: i64,
+    pub body: String,
+    /// Whether it is the draft awaiting approval, as opposed to the version in
+    /// force.
+    pub draft: bool,
 }
 
 impl ReadingState {
@@ -117,7 +132,43 @@ impl ReadingState {
             scroll: 0,
             body: ReadingBody::Loading,
             asked,
+            crit: CritView::default(),
         }
+    }
+
+    pub fn crit(&self) -> &CritView {
+        &self.crit
+    }
+
+    pub fn set_crit(&mut self, crit: CritView) {
+        self.crit = crit;
+    }
+
+    /// The version the body on screen shows whole, which the reviewer key opens:
+    /// the draft awaiting approval when there is one, else the version in force.
+    /// Read from the body, like [`Self::approvable`], so the key opens exactly what
+    /// is displayed.
+    pub fn reviewable(&self) -> Option<Reviewable> {
+        let ReadingBody::Loaded { reading, .. } = &self.body else {
+            return None;
+        };
+        let view = &reading.plan.as_ref()?.view;
+        let (version, draft) = match (&view.pending, &view.in_force) {
+            (Some(pending), _) => (pending, true),
+            (None, Some(in_force)) => (in_force, false),
+            (None, None) => return None,
+        };
+        Some(Reviewable {
+            number: view.plan.number,
+            version: version.version,
+            body: version.body.clone(),
+            draft,
+        })
+    }
+
+    /// Whether the screen offers the reviewer key.
+    pub fn review_offered(&self) -> bool {
+        self.crit.configured && self.reviewable().is_some()
     }
 
     pub fn brigade_id(&self) -> BrigadeId {
@@ -628,9 +679,56 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
                 elapsed,
                 width,
             );
+            crit_lines(&mut lines, &state.crit, state.reviewable().as_ref(), width);
         }
     }
     lines
+}
+
+/// What the reviewer is doing, under the Plan section: that crit is open and on
+/// which version, what `o` does from this screen (it opens the review again only
+/// when the screen shows the very version crit is open on; any other version it
+/// opens as a review of its own, replacing the one that waits), and why the last
+/// client ended in nothing the operator decided. Nothing while there is nothing
+/// to say.
+fn crit_lines(
+    lines: &mut Vec<ReadingLine>,
+    crit: &CritView,
+    shown: Option<&Reviewable>,
+    width: usize,
+) {
+    if !crit.configured {
+        return;
+    }
+    if let Some(version) = crit.waiting_on {
+        let same = shown.is_none_or(|shown| {
+            crit.waiting_plan == Some(shown.number) && shown.version == version
+        });
+        let text = match shown {
+            Some(shown) if !same => format!(
+                "crit is open on version {version}: finish the review there. This screen shows \
+                 version {}: o closes that review and opens this one in crit, which adds it \
+                 as a version of its own.",
+                shown.version
+            ),
+            _ => format!(
+                "crit is open on version {version}: finish the review there. o shows that \
+                 review in the browser again; it adds no version."
+            ),
+        };
+        lines.push(ReadingLine::blank());
+        hanging(lines, Vec::new(), &text, Tone::Dim, width);
+    }
+    if let Some(note) = &crit.note {
+        lines.push(ReadingLine::blank());
+        hanging(
+            lines,
+            vec![("crit: ".to_string(), Tone::Warn)],
+            &display_lines(note),
+            Tone::Warn,
+            width,
+        );
+    }
 }
 
 /// The Plan section: which Plan and where it stands, then the version in force,
@@ -642,7 +740,7 @@ pub fn reading_lines(state: &ReadingState, now: Instant, width: usize) -> Vec<Re
 /// summaries share the first screen with the draft following whole. With no draft
 /// the version in force is shown whole. A body is drawn by [`version_lines`], as
 /// the Markdown subset and not as written. When the Planner has released versions
-/// since the operator's key last approved one, they are listed under the version
+/// since the operator last approved one (by any route), they are listed under the version
 /// in force, each with its summary, and that version's own summary is not drawn
 /// again after the list.
 fn plan_lines(
@@ -684,7 +782,19 @@ fn plan_lines(
             (VersionKind::PlannerReleased, _) => {
                 format!("released by the Planner {}", age_of(version.created_at_ms))
             }
-            (_, Some(at)) => format!("approved {}", age_of(at)),
+            (_, Some(at)) => {
+                // The route as the other places that show an approval tell it, from
+                // the operator's side of the screen: the key is theirs and needs no
+                // saying, and a Director's report is their words as it gave them.
+                let route = match &version.approval {
+                    Some(Approval::Crit) => " in crit".to_string(),
+                    Some(Approval::Director { words }) => {
+                        format!(" by the Director, reporting your words: \u{ab}{words}\u{bb}")
+                    }
+                    Some(Approval::Key) | None => String::new(),
+                };
+                format!("approved {}{route}", age_of(at))
+            }
             (_, None) => format!("written {}", age_of(version.created_at_ms)),
         };
         hanging(lines, Vec::new(), &how, Tone::Dim, width);
@@ -961,6 +1071,8 @@ mod tests {
             kind,
             created_at_ms: 1_000,
             approved_at_ms: (kind == crate::plan::VersionKind::OperatorApproved).then_some(4_000),
+            approval: (kind == crate::plan::VersionKind::OperatorApproved)
+                .then_some(crate::plan::Approval::Key),
         }
     }
 
@@ -1419,6 +1531,35 @@ mod tests {
             lines[at("In force, version 1") + 1].contains("approved 1h ago"),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn the_approved_line_names_a_route_only_when_it_was_not_the_key() {
+        use crate::plan::{Approval, VersionKind::OperatorApproved};
+        for (approval, expect, absent) in [
+            (Approval::Key, "approved 1h ago", "in crit"),
+            (Approval::Crit, "approved 1h ago in crit", "Director"),
+            (
+                Approval::Director {
+                    words: "Go, my words".to_string(),
+                },
+                "approved 1h ago by the Director, reporting your words: \u{ab}Go, my words\u{bb}",
+                "in crit",
+            ),
+        ] {
+            let mut in_force = plan_version(1, OperatorApproved, "the old body");
+            in_force.approval = Some(approval.clone());
+            let state = loaded(with_plan(None, Some(in_force)));
+            let lines = texts(&reading_lines(&state, now(), 100));
+            assert!(
+                lines.iter().any(|l| l.contains(expect)),
+                "{approval:?}: {lines:?}"
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains(absent)),
+                "{approval:?}: {lines:?}"
+            );
+        }
     }
 
     #[test]

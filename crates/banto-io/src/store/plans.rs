@@ -22,8 +22,8 @@ use rusqlite::{OptionalExtension, params};
 use banto_core::config::GoinkyoConsult;
 use banto_core::model::{AgentKind, BANTO_SENDER, BrigadeId, BrigadeRole, PLANNER_TOKEN};
 use banto_core::plan::{
-    CompletionRefusal, PLAN_VERSIONS_MAX, Plan, PlanCloser, PlanGlance, PlanResult, PlanState,
-    PlanVersion, PlanView, ReleaseHistory, ReleaseSummary, VersionKind, approval_notice,
+    Approval, CompletionRefusal, PLAN_VERSIONS_MAX, Plan, PlanCloser, PlanGlance, PlanResult,
+    PlanState, PlanVersion, PlanView, ReleaseHistory, ReleaseSummary, VersionKind, approval_notice,
     completion_refusal, draft_notice, operator_close_notice, operator_close_result, release_notice,
 };
 use banto_core::progress::Progress;
@@ -53,7 +53,10 @@ pub struct ClosedPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub queue_id: i64,
-    /// The Director's token, which the message was addressed to.
+    /// Who the message was addressed to: the Director for the notices a Plan's
+    /// approval and release send, the Planner for the operator's comments.
+    pub to_role: BrigadeRole,
+    /// The recipient's token.
     pub to_member: String,
     pub body: String,
 }
@@ -120,6 +123,19 @@ pub enum PlanApproval {
     NothingToApprove,
 }
 
+/// What [`Store::send_plan_review`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanReviewSent {
+    /// Written to the Planner's queue. The notice is for the message log, like the
+    /// ones an approval sends the Director.
+    Sent(Notice),
+    /// The Plan with that number is no longer the brigade's open one: the comments
+    /// were the operator's on a Plan that closed, and nobody is told.
+    NoOpenPlan,
+    /// The Plan is open and has no Planner member to tell.
+    NoPlanner,
+}
+
 /// What [`Store::release_plan`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanReleased {
@@ -172,7 +188,8 @@ const PLAN_COLUMNS: &str = "CAST(number AS INTEGER), title, state, request, resu
      CAST(opened_at_ms AS INTEGER), CAST(closed_at_ms AS INTEGER)";
 
 const VERSION_COLUMNS: &str = "CAST(version AS INTEGER), body, summary, \
-     CAST(created_at_ms AS INTEGER), kind, CAST(approved_at_ms AS INTEGER)";
+     CAST(created_at_ms AS INTEGER), kind, CAST(approved_at_ms AS INTEGER), \
+     approved_via, approved_words";
 
 /// The brigade's open Plan's number and state, `None` when there is none. A row
 /// whose state is not a word this build knows is an error, not a missing Plan:
@@ -283,17 +300,34 @@ fn plan_view_on(
 }
 
 /// A version as [`VERSION_COLUMNS`] selects it: version, body, summary, created,
-/// kind, approved.
+/// kind, approved, route, words.
+///
+/// The route is read only for an operator's approval. One with no route recorded
+/// is read as the key, which was the only route before the column existed; a route
+/// word this build does not know is an error, as an unknown kind is.
 fn version_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanVersion> {
     let kind: String = row.get(4)?;
+    let kind = VersionKind::from_token(&kind)
+        .ok_or_else(|| unreadable(4, format!("unrecognized version kind {kind:?}")))?;
+    let approval = if kind == VersionKind::OperatorApproved {
+        let via: Option<String> = row.get(6)?;
+        let words: Option<String> = row.get(7)?;
+        Some(match via {
+            None => Approval::Key,
+            Some(via) => Approval::from_columns(&via, words.as_deref())
+                .ok_or_else(|| unreadable(6, format!("unrecognized approval route {via:?}")))?,
+        })
+    } else {
+        None
+    };
     Ok(PlanVersion {
         version: row.get(0)?,
         body: row.get(1)?,
         summary: row.get(2)?,
         created_at_ms: row.get(3)?,
-        kind: VersionKind::from_token(&kind)
-            .ok_or_else(|| unreadable(4, format!("unrecognized version kind {kind:?}")))?,
+        kind,
         approved_at_ms: row.get(5)?,
+        approval,
     })
 }
 
@@ -395,6 +429,7 @@ pub(super) fn close_open_plan_on(
         )?;
         notice = Some(Notice {
             queue_id,
+            to_role: BrigadeRole::Director,
             to_member: director,
             body,
         });
@@ -569,6 +604,7 @@ impl Store {
             )?;
             notice = Some(Notice {
                 queue_id,
+                to_role: BrigadeRole::Director,
                 to_member: director,
                 body,
             });
@@ -584,7 +620,16 @@ impl Store {
     /// The operator's approval of exactly version `version` of Plan `number`, and,
     /// in the same transaction, the message to the Director that says so. The
     /// message is banto's own ([`BANTO_SENDER`]), never the Planner's: the approval
-    /// is the operator's act, and nothing an agent wrote may stand in for it.
+    /// is the operator's approval whichever route it took, and nothing the Planner wrote may
+    /// stand in for it.
+    ///
+    /// `approval` is how it arrived and is recorded with the version; the three
+    /// routes (the key, crit, the Director reporting the operator's words) run this
+    /// one operation, and the version's kind is `operator_approved` for each. The
+    /// store does not check that a Director's `words` are the operator's, nor that
+    /// the caller is the Director: the MCP tool checks the second, and nothing
+    /// checks the first (see
+    /// `docs/requirements/decision-2026-12-17-a-plan-is-approved-by-the-key-in-crit-or-on-the-operators-words.md`).
     ///
     /// `review` is the operator's `goinkyo_consult`, which the message turns into what
     /// the Director does about a review ([`banto_core::plan::review_step`]); the store
@@ -599,6 +644,7 @@ impl Store {
         number: i64,
         version: i64,
         review: Option<GoinkyoConsult>,
+        approval: Approval,
     ) -> Result<PlanApproval, StoreError> {
         let tx = self
             .conn
@@ -618,14 +664,17 @@ impl Store {
         }
         let now = system_time_to_unix_ms(SystemTime::now());
         tx.execute(
-            "UPDATE plan_versions SET kind = ?4, approved_at_ms = ?5
+            "UPDATE plan_versions
+             SET kind = ?4, approved_at_ms = ?5, approved_via = ?6, approved_words = ?7
              WHERE brigade_id = ?1 AND plan_number = ?2 AND version = ?3",
             params![
                 brigade_id,
                 number,
                 version,
                 VersionKind::OperatorApproved.as_token(),
-                now
+                now,
+                approval.as_token(),
+                approval.words()
             ],
         )?;
         tx.execute(
@@ -634,7 +683,7 @@ impl Store {
         )?;
         let mut notice = None;
         if let Some(director) = director_token_on(&tx, brigade_id)? {
-            let body = approval_notice(number, version, review);
+            let body = approval_notice(number, version, review, &approval);
             let queue_id = enqueue_message_on(
                 &tx,
                 brigade_id,
@@ -645,6 +694,7 @@ impl Store {
             )?;
             notice = Some(Notice {
                 queue_id,
+                to_role: BrigadeRole::Director,
                 to_member: director,
                 body,
             });
@@ -716,6 +766,7 @@ impl Store {
             )?;
             notice = Some(Notice {
                 queue_id,
+                to_role: BrigadeRole::Director,
                 to_member: director,
                 body,
             });
@@ -744,6 +795,45 @@ impl Store {
             tx.commit()?;
         }
         Ok(closed)
+    }
+
+    /// banto's message to the Planner of open Plan `number`, telling it the
+    /// operator reviewed a version in crit and left comments (`body` names where
+    /// they are). Written in banto's own name, like the notice an approval sends
+    /// the Director, and only while the Plan is still the open one with a Planner
+    /// to read it: the operator's comments on a Plan that closed meanwhile are not
+    /// carried into the next.
+    pub fn send_plan_review(
+        &mut self,
+        brigade_id: BrigadeId,
+        number: i64,
+        body: &str,
+    ) -> Result<PlanReviewSent, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        match open_plan_on(&tx, brigade_id)? {
+            Some((open, _)) if open == number => {}
+            _ => return Ok(PlanReviewSent::NoOpenPlan),
+        }
+        if !is_member_with_role_on(&tx, brigade_id, PLANNER_TOKEN, BrigadeRole::Planner)? {
+            return Ok(PlanReviewSent::NoPlanner);
+        }
+        let queue_id = enqueue_message_on(
+            &tx,
+            brigade_id,
+            BANTO_SENDER,
+            BrigadeRole::Planner,
+            Some(PLANNER_TOKEN),
+            body,
+        )?;
+        tx.commit()?;
+        Ok(PlanReviewSent::Sent(Notice {
+            queue_id,
+            to_role: BrigadeRole::Planner,
+            to_member: PLANNER_TOKEN.to_string(),
+            body: body.to_string(),
+        }))
     }
 }
 
@@ -806,13 +896,67 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_review_reaches_the_planner_in_banto_s_name_and_only_while_the_plan_is_open() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        let PlanReviewSent::Sent(notice) = store.send_plan_review(br, 1, "comments").unwrap()
+        else {
+            panic!("the open Plan's review is delivered");
+        };
+        assert_eq!(notice.to_role, BrigadeRole::Planner);
+        assert_eq!(notice.to_member, PLANNER_TOKEN);
+        assert_eq!(notice.body, "comments");
+        assert!(unseen(&store, br, PLANNER_TOKEN, BrigadeRole::Planner));
+        let messages = store
+            .fetch_brigade_messages(br, PLANNER_TOKEN, BrigadeRole::Planner)
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].body, "comments");
+        assert_eq!(messages[0].from_token, BANTO_SENDER);
+        assert_eq!(
+            store.send_plan_review(br, 2, "other").unwrap(),
+            PlanReviewSent::NoOpenPlan,
+            "a number that is not the open Plan's"
+        );
+        assert!(!unseen(&store, br, PLANNER_TOKEN, BrigadeRole::Planner));
+        store.close_plan(br, &PlanClosing::Operator).unwrap();
+        assert_eq!(
+            store.send_plan_review(br, 1, "late").unwrap(),
+            PlanReviewSent::NoOpenPlan
+        );
+    }
+
+    #[test]
+    fn a_plan_review_with_no_planner_member_is_not_written() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        store
+            .conn
+            .execute(
+                "DELETE FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2",
+                params![br, PLANNER_TOKEN],
+            )
+            .unwrap();
+        assert_eq!(
+            store.send_plan_review(br, 1, "comments").unwrap(),
+            PlanReviewSent::NoPlanner
+        );
+        assert!(
+            store
+                .fetch_brigade_messages(br, PLANNER_TOKEN, BrigadeRole::Planner)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn release_history_starts_after_the_latest_operator_approval() {
         let mut store = Store::open_in_memory().unwrap();
         let br = opened(&mut store);
         store
             .write_plan(br, PLANNER_TOKEN, "one", "first", None)
             .unwrap();
-        store.approve_plan(br, 1, 1, None).unwrap();
+        store.approve_plan(br, 1, 1, None, Approval::Key).unwrap();
         assert!(
             store
                 .open_plan_view(br)
@@ -847,7 +991,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(2, "second"), (3, "third")]
         );
-        store.approve_plan(br, 1, 4, None).unwrap();
+        store.approve_plan(br, 1, 4, None, Approval::Key).unwrap();
         assert!(
             store
                 .open_plan_view(br)
@@ -884,7 +1028,7 @@ mod tests {
         store
             .write_plan(br, PLANNER_TOKEN, "one", "first", None)
             .unwrap();
-        store.approve_plan(br, 1, 1, None).unwrap();
+        store.approve_plan(br, 1, 1, None, Approval::Key).unwrap();
         store
             .write_plan(br, PLANNER_TOKEN, "two", "superseded", None)
             .unwrap();
@@ -915,7 +1059,7 @@ mod tests {
         store
             .write_plan(br, PLANNER_TOKEN, "one", "first", None)
             .unwrap();
-        store.approve_plan(br, 1, 1, None).unwrap();
+        store.approve_plan(br, 1, 1, None, Approval::Key).unwrap();
         store
             .write_plan(br, PLANNER_TOKEN, "two", "of plan one", None)
             .unwrap();
@@ -930,7 +1074,7 @@ mod tests {
         store
             .write_plan(br, PLANNER_TOKEN, "one", "first", None)
             .unwrap();
-        store.approve_plan(br, 2, 1, None).unwrap();
+        store.approve_plan(br, 2, 1, None, Approval::Key).unwrap();
         // Plan 2 is approved and nothing released since: no list, whatever Plan 1 held.
         assert!(
             store
@@ -1253,7 +1397,7 @@ mod tests {
         let br = opened(&mut store);
         assert_eq!(
             store
-                .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design))
+                .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design), Approval::Key)
                 .unwrap(),
             PlanApproval::NothingToApprove,
             "nothing written yet"
@@ -1266,14 +1410,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design))
+                .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design), Approval::Key)
                 .unwrap(),
             PlanApproval::Stale { latest: 2 },
             "the operator was looking at version 1 and version 2 arrived"
         );
         assert_eq!(
             store
-                .approve_plan(br, 9, 2, Some(GoinkyoConsult::Design))
+                .approve_plan(br, 9, 2, Some(GoinkyoConsult::Design), Approval::Key)
                 .unwrap(),
             PlanApproval::NoOpenPlan
         );
@@ -1282,7 +1426,7 @@ mod tests {
             "a refused approval tells nobody"
         );
         let approved = store
-            .approve_plan(br, 1, 2, Some(GoinkyoConsult::Design))
+            .approve_plan(br, 1, 2, Some(GoinkyoConsult::Design), Approval::Key)
             .unwrap();
         let PlanApproval::Approved {
             number: 1,
@@ -1305,7 +1449,7 @@ mod tests {
         // The same version cannot be approved twice.
         assert_eq!(
             store
-                .approve_plan(br, 1, 2, Some(GoinkyoConsult::Design))
+                .approve_plan(br, 1, 2, Some(GoinkyoConsult::Design), Approval::Key)
                 .unwrap(),
             PlanApproval::NothingToApprove
         );
@@ -1321,13 +1465,145 @@ mod tests {
         assert_eq!(mail[0].from_token, BANTO_SENDER);
         assert_eq!(
             mail[0].body,
-            approval_notice(1, 2, Some(GoinkyoConsult::Design))
+            approval_notice(1, 2, Some(GoinkyoConsult::Design), &Approval::Key)
         );
         assert_eq!(mail[0].to_member.as_deref(), Some("director"));
         assert!(
             !unseen(&store, br, PLANNER_TOKEN, BrigadeRole::Planner),
             "the Planner is not told by mail"
         );
+    }
+
+    #[test]
+    fn the_route_of_an_approval_is_recorded_and_read_back_whole() {
+        let words =
+            "Yes, go: \u{627f}\u{77e5}\u{3057}\u{307e}\u{3057}\u{305f} \u{ab}as written\u{bb}";
+        for approval in [
+            Approval::Key,
+            Approval::Crit,
+            Approval::Director {
+                words: words.to_string(),
+            },
+        ] {
+            let mut store = Store::open_in_memory().unwrap();
+            let br = opened(&mut store);
+            store
+                .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+                .unwrap();
+            let answer = store
+                .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design), approval.clone())
+                .unwrap();
+            let PlanApproval::Approved {
+                notice: Some(notice),
+                ..
+            } = answer
+            else {
+                panic!("{answer:?}");
+            };
+            let in_force = store.open_plan_view(br).unwrap().unwrap().in_force.unwrap();
+            assert_eq!(in_force.kind, VersionKind::OperatorApproved, "{approval:?}");
+            assert_eq!(in_force.approval.as_ref(), Some(&approval));
+            // The message to the Director is queued in the same transaction, and
+            // is the one for this route.
+            assert_eq!(
+                notice.body,
+                approval_notice(1, 1, Some(GoinkyoConsult::Design), &approval)
+            );
+            let (via, stored): (String, Option<String>) = store
+                .conn
+                .query_row(
+                    "SELECT approved_via, approved_words FROM plan_versions",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(via, approval.as_token());
+            assert_eq!(
+                stored.as_deref(),
+                approval.words(),
+                "words only for the Director"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_approval_leaves_no_route_and_no_words_behind() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        let director = Approval::Director {
+            words: "go".to_string(),
+        };
+        assert_eq!(
+            store
+                .approve_plan(br, 1, 1, None, director.clone())
+                .unwrap(),
+            PlanApproval::NothingToApprove
+        );
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
+        store
+            .write_plan(br, PLANNER_TOKEN, "two", "second", None)
+            .unwrap();
+        assert_eq!(
+            store
+                .approve_plan(br, 1, 1, None, director.clone())
+                .unwrap(),
+            PlanApproval::Stale { latest: 2 }
+        );
+        assert_eq!(
+            store
+                .approve_plan(br, 7, 2, None, director.clone())
+                .unwrap(),
+            PlanApproval::NoOpenPlan
+        );
+        let rows: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM plan_versions
+                 WHERE approved_via IS NOT NULL OR approved_words IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+
+        // A second approval of the same version cannot overwrite the first one's words.
+        store.approve_plan(br, 1, 2, None, Approval::Key).unwrap();
+        assert_eq!(
+            store.approve_plan(br, 1, 2, None, director).unwrap(),
+            PlanApproval::NothingToApprove
+        );
+        let in_force = store.open_plan_view(br).unwrap().unwrap().in_force.unwrap();
+        assert_eq!(in_force.approval, Some(Approval::Key));
+    }
+
+    #[test]
+    fn a_row_whose_route_cannot_be_read_is_an_error_not_a_guess() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = opened(&mut store);
+        store
+            .write_plan(br, PLANNER_TOKEN, "one", "first", None)
+            .unwrap();
+        store.approve_plan(br, 1, 1, None, Approval::Key).unwrap();
+        // A row an older banto wrote has no route and reads as the key; one with a
+        // route this banto does not know, or the Director's without words, does not.
+        store
+            .conn
+            .execute("UPDATE plan_versions SET approved_via = NULL", [])
+            .unwrap();
+        let in_force = store.open_plan_view(br).unwrap().unwrap().in_force.unwrap();
+        assert_eq!(in_force.approval, Some(Approval::Key));
+        for (via, words) in [("telepathy", None::<&str>), ("director", None)] {
+            store
+                .conn
+                .execute(
+                    "UPDATE plan_versions SET approved_via = ?1, approved_words = ?2",
+                    rusqlite::params![via, words],
+                )
+                .unwrap();
+            assert!(store.open_plan_view(br).is_err(), "{via}");
+        }
     }
 
     #[test]
@@ -1351,7 +1627,7 @@ mod tests {
             );
         }
         store
-            .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design))
+            .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design), Approval::Key)
             .unwrap();
         assert_eq!(
             store.release_plan(br, PLANNER_TOKEN).unwrap(),
@@ -1390,7 +1666,7 @@ mod tests {
         assert_eq!(
             bodies,
             [
-                approval_notice(1, 1, Some(GoinkyoConsult::Design)).as_str(),
+                approval_notice(1, 1, Some(GoinkyoConsult::Design), &Approval::Key).as_str(),
                 release_notice(1, 2, "tasks split").as_str()
             ]
         );
@@ -1414,7 +1690,7 @@ mod tests {
             .write_plan(br, PLANNER_TOKEN, "one", "first", None)
             .unwrap();
         store
-            .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design))
+            .approve_plan(br, 1, 1, Some(GoinkyoConsult::Design), Approval::Key)
             .unwrap();
         assert_eq!(refused(&mut store), CompletionRefusal::NoTasks);
         store
@@ -1509,7 +1785,7 @@ mod tests {
             .unwrap();
         store.write_plan(br, PLANNER_TOKEN, "b", "s", None).unwrap();
         store
-            .approve_plan(br, 2, 1, Some(GoinkyoConsult::Design))
+            .approve_plan(br, 2, 1, Some(GoinkyoConsult::Design), Approval::Key)
             .unwrap();
         store
             .set_progress(br, "director", &tasks(&[("T1", TaskState::Done)]))

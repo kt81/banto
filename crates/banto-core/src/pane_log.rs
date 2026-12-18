@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::hash::Hash;
 
+use crate::crit;
 use crate::engine::{Cmd, Event, GoinkyoLook, GoinkyoRow, SessionKey, StoreIntent};
 use crate::model::{AgentKind, BrigadeId, MemberToken, PtyExitReason, Quiescence};
 
@@ -243,6 +244,10 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::WorkersObserved { .. } => "WorkersObserved",
         Event::PlannerClosed { .. } => "PlannerClosed",
         Event::PlanApprovalAnswered { .. } => "PlanApprovalAnswered",
+        Event::CritClientEnded { .. } => "CritClientEnded",
+        Event::CritBrowserOpened { .. } => "CritBrowserOpened",
+        Event::CritCommentsRead { .. } => "CritCommentsRead",
+        Event::PlanReviewSent { .. } => "PlanReviewSent",
         Event::WindowFocusChanged { .. } => "WindowFocusChanged",
     }
 }
@@ -303,6 +308,10 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::WorkersObserved { .. }
         | Event::PlannerClosed { .. }
         | Event::PlanApprovalAnswered { .. }
+        | Event::CritClientEnded { .. }
+        | Event::CritBrowserOpened { .. }
+        | Event::CritCommentsRead { .. }
+        | Event::PlanReviewSent { .. }
         | Event::WindowFocusChanged { .. } => None,
     }
 }
@@ -482,6 +491,38 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
                 Err(_) => line.word("bound", "unreadable"),
             }]
         }
+        // What the client came to: `code` with its number, `no_code` for an end with
+        // none (a signal, or banto's own stop; a pane line's `exit=none` means
+        // something else), `error` when crit could not be started or waited for,
+        // and the verdict `read_client_end` made of it. Whether the end was still wanted (a client
+        // stopped by banto ends after its stop line, and is then ignored) is the
+        // order of the lines, not a field.
+        Event::CritClientEnded {
+            brigade_id,
+            generation,
+            result,
+        } => {
+            let line = Line::new("CritClientEnded")
+                .num("brigade", brigade_id)
+                .num("generation", generation);
+            vec![match result {
+                Ok(exit) => {
+                    let line = match exit.code {
+                        Some(code) => line.word("exit", "code").num("code", code),
+                        None => line.word("exit", "no_code"),
+                    };
+                    line.word(
+                        "verdict",
+                        match crit::read_client_end(exit.code, &exit.stderr) {
+                            crit::ClientEnd::Approved => "approved",
+                            crit::ClientEnd::Rejected => "rejected",
+                            crit::ClientEnd::Unknown(_) => "none",
+                        },
+                    )
+                }
+                Err(_) => line.word("exit", "error").word("verdict", "none"),
+            }]
+        }
         Event::Input(_)
         | Event::Resized { .. }
         | Event::PtyOutput { .. }
@@ -516,6 +557,9 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::WorkersObserved { .. }
         | Event::PlannerClosed { .. }
         | Event::PlanApprovalAnswered { .. }
+        | Event::CritBrowserOpened { .. }
+        | Event::CritCommentsRead { .. }
+        | Event::PlanReviewSent { .. }
         | Event::WindowFocusChanged { .. } => Vec::new(),
     }
 }
@@ -543,6 +587,11 @@ pub fn cmd_handle_key(cmd: &Cmd) -> Option<&SessionKey> {
         | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
+        | Cmd::StartCrit { .. }
+        | Cmd::StopCrit { .. }
+        | Cmd::OpenCritBrowser { .. }
+        | Cmd::NoteCritKeyIgnored { .. }
+        | Cmd::ReadCritComments { .. }
         | Cmd::ForwardClipboardToHost { .. }
         | Cmd::RingHostBell { .. }
         | Cmd::NotifyHost { .. }
@@ -560,7 +609,11 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         | Cmd::OpenCodexTrustPane { .. }
         | Cmd::HangUpPty { .. }
         | Cmd::KillPty { .. }
-        | Cmd::RekeyPty { .. } => true,
+        | Cmd::RekeyPty { .. }
+        | Cmd::StartCrit { .. }
+        | Cmd::StopCrit { .. }
+        | Cmd::OpenCritBrowser { .. }
+        | Cmd::NoteCritKeyIgnored { .. } => true,
         Cmd::Store(intent) => store_line(intent, "").is_some(),
         Cmd::WritePty { .. }
         | Cmd::ResizePty { .. }
@@ -573,6 +626,7 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
+        | Cmd::ReadCritComments { .. }
         | Cmd::ForwardClipboardToHost { .. }
         | Cmd::RingHostBell { .. }
         | Cmd::NotifyHost { .. }
@@ -631,6 +685,34 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
             .key("to", to)
             .word("by", by)
             .flag("handle", facts.handle_present),
+        Cmd::StartCrit {
+            brigade_id,
+            number,
+            version,
+            generation,
+            ..
+        } => Line::new("CritStart")
+            .word("by", by)
+            .num("brigade", brigade_id)
+            .num("plan", number)
+            .num("version", version)
+            .num("generation", generation),
+        Cmd::StopCrit {
+            brigade_id,
+            number,
+            reason,
+        } => Line::new("CritStop")
+            .word("by", by)
+            .num("brigade", brigade_id)
+            .num("plan", number)
+            .word("reason", reason.as_word()),
+        Cmd::OpenCritBrowser { brigade_id, number } => Line::new("CritReopen")
+            .word("by", by)
+            .num("brigade", brigade_id)
+            .num("plan", number),
+        Cmd::NoteCritKeyIgnored { reason } => Line::new("CritKeyIgnored")
+            .word("by", by)
+            .word("reason", reason.as_word()),
         Cmd::Store(intent) => return store_line(intent, by),
         Cmd::WritePty { .. }
         | Cmd::ResizePty { .. }
@@ -643,6 +725,7 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
         | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
+        | Cmd::ReadCritComments { .. }
         | Cmd::ForwardClipboardToHost { .. }
         | Cmd::RingHostBell { .. }
         | Cmd::NotifyHost { .. }
@@ -687,12 +770,22 @@ fn store_line(intent: &StoreIntent, by: &'static str) -> Option<Line> {
             brigade_id,
             number,
             version,
+            approval,
         } => Line::new("Store")
             .word("intent", "ApprovePlan")
             .word("by", by)
             .num("brigade", brigade_id)
             .num("plan", number)
-            .num("version", version),
+            .num("version", version)
+            .word("via", approval.as_token()),
+        // The Plan, never the message: it names the operator's comments' file.
+        StoreIntent::SendPlanReview {
+            brigade_id, number, ..
+        } => Line::new("Store")
+            .word("intent", "SendPlanReview")
+            .word("by", by)
+            .num("brigade", brigade_id)
+            .num("plan", number),
         StoreIntent::DismissWorker { brigade_id, token } => Line::new("Store")
             .word("intent", "DismissWorker")
             .word("by", by)

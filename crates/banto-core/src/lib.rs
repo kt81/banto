@@ -27,6 +27,7 @@
 //! - [`display_text`] the one policy for someone else's text shown on a banto line
 //! - [`member_name`] the rule for a brigade member's display name
 //! - [`path_completion`] the new-session dialog's path rules: what is a path, `~`, and what Tab fills in
+//! - [`crit`] crit as the place a Plan version is read and approved: what its clients' exits mean, and which client is current
 //! - [`consultation`] the rule for a Goinkyo consultation's title, and how the list shows it
 //! - [`progress`] a Director's Progress and a decision's question, and the rule that accepts a write
 //! - [`reading`] the F5 reading screen: its state, geometry and wrapped lines
@@ -44,6 +45,7 @@ pub mod codex_model;
 pub mod codex_queue;
 pub mod config;
 pub mod consultation;
+pub mod crit;
 pub mod display_text;
 pub mod engine;
 pub mod input;

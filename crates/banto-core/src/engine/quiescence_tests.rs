@@ -55,6 +55,7 @@ fn listed(state: &EmporiumState) -> Vec<BrigadeNameFacts> {
             roster: Vec::new(),
             progress: None,
             plan: None,
+            plan_unreadable: false,
         })
         .collect()
 }
@@ -3451,6 +3452,7 @@ fn a_brigade_nothing_hosts_yet_shows_its_stored_request_on_its_directors_row_wit
         roster: Vec::new(),
         progress: None,
         plan: None,
+        plan_unreadable: false,
     };
     let cmds = send(
         &mut state,

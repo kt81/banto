@@ -140,6 +140,7 @@ fn tick_reading(
         roster: rig.roster.clone(),
         progress: None,
         plan: None,
+        plan_unreadable: false,
     }];
     update(
         &mut rig.state,
@@ -795,6 +796,7 @@ fn tick_brigades(
             roster,
             progress: None,
             plan: None,
+            plan_unreadable: false,
         })
         .collect();
     update(

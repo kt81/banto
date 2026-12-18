@@ -224,6 +224,7 @@ impl Scene {
             roster: Vec::new(),
             progress: None,
             plan: None,
+            plan_unreadable: false,
         };
         self.feed(Event::Tick {
             relay,

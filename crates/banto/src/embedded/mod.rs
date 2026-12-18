@@ -13,6 +13,7 @@ mod agy_index_stat_watch;
 mod agy_presence_watch;
 mod agy_watch;
 mod convert;
+mod crit_worker;
 mod emporium;
 mod link_merge;
 mod paste_accum;

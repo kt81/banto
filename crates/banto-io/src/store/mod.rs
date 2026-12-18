@@ -40,7 +40,7 @@ pub use ledger::LedgerRead;
 pub use migrations::SCHEMA_VERSION;
 pub use plans::{
     ClosedPlan, Notice, OpenedPlanner, PlanApproval, PlanClosed, PlanClosing, PlanReleased,
-    PlanWritten,
+    PlanReviewSent, PlanWritten,
 };
 
 use std::path::{Path, PathBuf};

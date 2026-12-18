@@ -281,6 +281,10 @@ fn render_reading_modal(frame: &mut Frame, state: &ReadingState, full_area: Rect
     if state.approvable().is_some() {
         hint.push_str(" A approve the draft ");
     }
+    // Named only when the config has a reviewer and a version is on screen to open.
+    if state.review_offered() {
+        hint.push_str(" o review in crit ");
+    }
     hint.push_str(" Esc close ");
     let mut block = Block::default()
         .borders(Borders::ALL)
@@ -1089,6 +1093,7 @@ mod tests {
             kind,
             created_at_ms: 0,
             approved_at_ms: None,
+            approval: None,
         };
         let mut state = open_reading(None, 1, t);
         state.set_loaded(
@@ -1168,6 +1173,7 @@ mod tests {
                             kind: VersionKind::PlannerReleased,
                             created_at_ms: 0,
                             approved_at_ms: None,
+                            approval: None,
                         }),
                         pending: None,
                         release_history: Some(ReleaseHistory {
@@ -1225,6 +1231,7 @@ mod tests {
                     kind: VersionKind::Draft,
                     created_at_ms: 0,
                     approved_at_ms: None,
+                    approval: None,
                 }),
             },
             read_at_ms: 0,
@@ -1245,6 +1252,60 @@ mod tests {
         }
         let (text, _) = reading_text(&open_reading(None, 1, t), 100, 30, t);
         assert!(!text.contains("A approve"), "{text}");
+    }
+
+    #[test]
+    fn the_reviewer_key_is_named_only_with_a_reviewer_and_a_version_on_screen() {
+        use banto_core::crit::CritView;
+        use banto_core::plan::{Plan, PlanReading, PlanState, PlanVersion, PlanView, VersionKind};
+        let t = now();
+        let reading = |with_version: bool| PlanReading {
+            view: PlanView {
+                release_history: None,
+                plan: Plan {
+                    number: 1,
+                    title: "A plan".to_string(),
+                    request: "r".to_string(),
+                    state: PlanState::Drafting,
+                    result: None,
+                    closed_by: None,
+                    opened_at_ms: 0,
+                    closed_at_ms: None,
+                },
+                in_force: None,
+                pending: with_version.then(|| PlanVersion {
+                    version: 1,
+                    body: "the draft body".to_string(),
+                    summary: "s".to_string(),
+                    kind: VersionKind::Draft,
+                    created_at_ms: 0,
+                    approved_at_ms: None,
+                    approval: None,
+                }),
+            },
+            read_at_ms: 0,
+        };
+        for (configured, with_version, hinted) in [
+            (true, true, true),
+            (false, true, false),
+            (true, false, false),
+        ] {
+            let mut state = open_reading(None, 1, t);
+            state.set_loaded(
+                banto_core::progress::BrigadeReading {
+                    decision: None,
+                    progress: None,
+                    plan: Some(Box::new(reading(with_version))),
+                },
+                t,
+            );
+            state.set_crit(CritView {
+                configured,
+                ..CritView::default()
+            });
+            let (text, _) = reading_text(&state, 100, 30, t);
+            assert_eq!(text.contains("o review in crit"), hinted, "{text}");
+        }
     }
 
     #[test]

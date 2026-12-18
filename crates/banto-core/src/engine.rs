@@ -31,6 +31,9 @@ use crate::app::{
 use crate::config::{
     AgyInstall, BrigadeConfig, RelayMode, WorkerAgentSetting, resolve_goinkyo_agent,
 };
+use crate::crit::{
+    self, ClientEnd, CommentsAnswered, CritComments, CritExit, CritReviews, Ended, ReviewDelivery,
+};
 use crate::display_text::{display_name, shorten_to_columns};
 use crate::input::{
     InputEvent, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -48,7 +51,7 @@ use crate::model::{
     UnseenBatch,
 };
 use crate::pane_log::PaneFacts;
-use crate::plan::{PlanApprovalReport, PlanCloseCause, PlanCloseReport, PlanGlance};
+use crate::plan::{Approval, PlanApprovalReport, PlanCloseCause, PlanCloseReport, PlanGlance};
 use crate::program_state::{BlockedKind, ReportedState};
 use crate::progress::{BrigadeReading, ProgressGlance};
 use crate::reading::{ReadingState, ReadingTrigger, reading_max_scroll, reading_text_size};
@@ -724,10 +727,22 @@ pub struct BrigadeNameFacts {
     /// The brigade's open Plan, as the store held it when the tick read it: the
     /// newest version, the state, whether that version is a draft. No body: the
     /// reading screen reads that while it is open, and asks again when this
-    /// changes. `None`: no Plan is open, the store could not be read, or a stream
-    /// recorded before Plans existed.
+    /// changes. `None`: no Plan is open, the store could not be read (see
+    /// [`Self::plan_unreadable`]), or a stream recorded before Plans existed.
     #[serde(default)]
     pub plan: Option<PlanGlance>,
+    /// The read of [`Self::plan`] failed, so its `None` says nothing about whether a
+    /// Plan is open. What ends a crit review because the Plan is gone must see a
+    /// Plan that was read as absent, not one that was not read.
+    #[serde(default)]
+    pub plan_unreadable: bool,
+}
+
+impl BrigadeNameFacts {
+    /// Whether this tick read the brigade's Plan and found none open.
+    fn plan_read_as_gone(&self) -> bool {
+        self.plan.is_none() && !self.plan_unreadable
+    }
 }
 
 /// One `interrupt_worker` request the UI has not decided or its Worker has not
@@ -1704,6 +1719,12 @@ pub struct EmporiumState {
     /// operator-facing statuses (see [`Self::brigade_name`]). Seeded at
     /// formation, replaced each tick, dropped on disband.
     brigade_names: HashMap<BrigadeId, BrigadeNameFacts>,
+    /// The `crit plan` clients banto has started, one per brigade at most
+    /// (`crate::crit`).
+    crit: CritReviews,
+    /// `[brigade] plan_reviewer` is `crit`, as of the last event: the reading
+    /// screen's reviewer key is live only then.
+    plan_reviewer_crit: bool,
     /// The order each brigade's members joined it, by token: what places a
     /// tile the operator never moved (`layout::sort_stack`). Seeded from the
     /// store's roster whenever a brigade is staged — the store is the one
@@ -2412,6 +2433,8 @@ impl EmporiumState {
             member_facts: HashMap::new(),
             persisted_layouts: HashMap::new(),
             brigade_names: HashMap::new(),
+            crit: CritReviews::default(),
+            plan_reviewer_crit: false,
             member_order: HashMap::new(),
             member_names: HashMap::new(),
             stated_names: HashMap::new(),
@@ -5198,14 +5221,24 @@ pub enum StoreIntent {
     ClosePlanner {
         brigade_id: BrigadeId,
     },
-    /// The operator's capital `A` on the reading screen: approve version `version`
-    /// of Plan `number`, which is the draft the screen showed, and, in the same
-    /// transaction, tell the Director in banto's own words. Answered by
+    /// The operator's approval of version `version` of Plan `number`, which is the
+    /// draft they were shown: the capital `A` on the reading screen
+    /// ([`Approval::Key`]) or crit's Approve ([`Approval::Crit`]). In the same
+    /// transaction the Director is told in banto's own words. Answered by
     /// [`Event::PlanApprovalAnswered`], after the Plan's export is written.
     ApprovePlan {
         brigade_id: BrigadeId,
         number: i64,
         version: i64,
+        approval: Approval,
+    },
+    /// Tell the Planner of open Plan `number`, in banto's own name, that the
+    /// operator left comments in crit (`body` is the whole message). Answered by
+    /// [`Event::PlanReviewSent`].
+    SendPlanReview {
+        brigade_id: BrigadeId,
+        number: i64,
+        body: String,
     },
     /// Remove a Worker whose pane ended without banto asking and could not be
     /// relaunched (`update_pty_exited`): the same store operation as
@@ -5256,7 +5289,8 @@ pub enum GroupJoinTargetData {
 }
 
 /// An instruction for the shell to execute — plain data, never executed
-/// here. Derives `Serialize`/`Deserialize` alongside `Event` even though
+/// here. One kind carries only a line for `panes.log` and executes nothing
+/// ([`Cmd::NoteCritKeyIgnored`]). Derives `Serialize`/`Deserialize` alongside `Event` even though
 /// only `Event` is ever written to a record/replay stream (`crate::replay`,
 /// `docs/DISCIPLINE.md` §8) — the discipline's own §5.5 treats a `Cmd`
 /// history as "comparable and snapshotable wholesale", which needs
@@ -5442,6 +5476,53 @@ pub enum Cmd {
     /// answers with nothing; a file it could not delete is a candidate again at
     /// the next.
     SweepDataDir,
+    /// Open version `version` of Plan `number` in crit for the operator to read and
+    /// approve: write `body` to a file in the Plan's own directory under banto's
+    /// data directory and run the blocking `crit plan` client on it there,
+    /// replacing the brigade's earlier client (stopped first, its end dropped).
+    /// Answered by [`Event::CritClientEnded`] carrying `generation`, once the
+    /// operator finishes the review in crit, or at once when it cannot start.
+    StartCrit {
+        brigade_id: BrigadeId,
+        number: i64,
+        version: i64,
+        generation: u64,
+        body: String,
+    },
+    /// Open the review the brigade's client of Plan `number` is waiting on in the
+    /// operator's browser, without starting anything: ask crit in the Plan's
+    /// directory where its daemon listens (`crit status --json`) and hand that
+    /// address to the system's opener. Answered by [`Event::CritBrowserOpened`].
+    OpenCritBrowser {
+        brigade_id: BrigadeId,
+        number: i64,
+    },
+    /// The reviewer key did nothing. Nothing is executed: the Cmd exists so that the
+    /// dispatch loop writes the press and its reason to `panes.log` (an Event
+    /// carries no state, so a press that changed nothing would otherwise leave no
+    /// line at all).
+    NoteCritKeyIgnored {
+        reason: crit::CritKeyIgnored,
+    },
+    /// Stop the brigade's `crit plan` client if it belongs to Plan `number`, and
+    /// run `crit stop` in that Plan's directory to stop the daemon crit keeps for
+    /// it. `reason` is only for `panes.log`. No answer; there is nothing to do when
+    /// the Plan never had a directory.
+    StopCrit {
+        brigade_id: BrigadeId,
+        number: i64,
+        reason: crit::CritStopReason,
+    },
+    /// Read the operator's comments on version `version` of Plan `number` back
+    /// from crit (`crit comments --plan <slug> --json`), write them to a file in
+    /// the Plan's directory when there are any, and answer with
+    /// [`Event::CritCommentsRead`] carrying `generation`.
+    ReadCritComments {
+        brigade_id: BrigadeId,
+        number: i64,
+        version: i64,
+        generation: u64,
+    },
     /// Open a solo pane running Codex's own trust-review startup (`codex -c
     /// <hook override>`, via `crate::codex_trust::trust_argv` — no cwd, no
     /// resume, no MCP overrides, nothing else) under `key`. Confirming
@@ -6131,6 +6212,31 @@ pub enum Event {
         brigade_id: BrigadeId,
         result: Result<PlanApprovalReport, String>,
     },
+    /// A `crit plan` client banto started ([`Cmd::StartCrit`]) ended, or could not
+    /// start. `generation` is the start's: an end from a client that was replaced
+    /// since is dropped.
+    CritClientEnded {
+        brigade_id: BrigadeId,
+        generation: u64,
+        result: Result<CritExit, String>,
+    },
+    /// The answer to [`Cmd::OpenCritBrowser`]: the address was handed to the
+    /// opener, or why it was not.
+    CritBrowserOpened {
+        brigade_id: BrigadeId,
+        result: Result<(), String>,
+    },
+    /// The answer to [`Cmd::ReadCritComments`].
+    CritCommentsRead {
+        brigade_id: BrigadeId,
+        generation: u64,
+        result: Result<CritComments, String>,
+    },
+    /// The answer to [`StoreIntent::SendPlanReview`].
+    PlanReviewSent {
+        brigade_id: BrigadeId,
+        result: Result<ReviewDelivery, String>,
+    },
     /// banto's own process gained or lost OS focus (crossterm's
     /// `FocusGained`/`FocusLost`, reported only once `EnableFocusChange` is
     /// on) — distinct from *which pane* has focus within banto, tracked
@@ -6257,6 +6363,33 @@ fn refuse_agy_director(state: &mut EmporiumState, now: Instant) -> bool {
 /// be reopened, a Brigade written to the store, Workers started) comes after the
 /// reading, so a refusal leaves nothing behind.
 pub fn update(
+    state: &mut EmporiumState,
+    app: &mut App,
+    brigade: &BrigadeConfig,
+    ev: Event,
+    now: Instant,
+) -> Vec<Cmd> {
+    state.plan_reviewer_crit = brigade.plan_reviewer.is_crit();
+    let cmds = update_event(state, app, brigade, ev, now);
+    sync_reading_crit(state, app);
+    cmds
+}
+
+/// What the open reading screen is told about the reviewer: whether it is
+/// configured, whether a client waits and what the last one ended in. After every
+/// event, so the screen never draws what the state has moved past.
+fn sync_reading_crit(state: &EmporiumState, app: &mut App) {
+    if let Some(reading) = app.reading_mut() {
+        let view = state
+            .crit
+            .view(reading.brigade_id(), state.plan_reviewer_crit);
+        if *reading.crit() != view {
+            reading.set_crit(view);
+        }
+    }
+}
+
+fn update_event(
     state: &mut EmporiumState,
     app: &mut App,
     brigade: &BrigadeConfig,
@@ -6748,7 +6881,7 @@ pub fn update(
             update_goinkyo_awaiting_spawn(state, brigade, observation)
         }
         Event::PlannerObserved { observation } => {
-            update_planner_observed(state, brigade, observation)
+            update_planner_observed(state, brigade, observation, now)
         }
         Event::WorkersObserved { observation } => {
             update_workers_observed(state, brigade, observation, now)
@@ -6758,6 +6891,25 @@ pub fn update(
         }
         Event::PlanApprovalAnswered { brigade_id, result } => {
             update_plan_approval_answered(state, app, brigade_id, result, now)
+        }
+        Event::CritClientEnded {
+            brigade_id,
+            generation,
+            result,
+        } => update_crit_client_ended(state, brigade_id, generation, result, now),
+        Event::CritBrowserOpened { result, .. } => {
+            if let Err(why) = result {
+                state.set_status(format!("crit: could not open the review: {why}"), now);
+            }
+            Vec::new()
+        }
+        Event::CritCommentsRead {
+            brigade_id,
+            generation,
+            result,
+        } => update_crit_comments_read(state, brigade_id, generation, result, now),
+        Event::PlanReviewSent { brigade_id, result } => {
+            update_plan_review_sent(state, brigade_id, result, now)
         }
         Event::WindowFocusChanged { focused } => {
             state.window_focused = focused;
@@ -7970,18 +8122,280 @@ fn update_plan_approval_answered(
     result: Result<PlanApprovalReport, String>,
     now: Instant,
 ) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
     match result {
-        Ok(report) => state.set_status(report.status_line(), now),
-        Err(error) => state.set_status(format!("failed to approve the Plan: {error}"), now),
+        Ok(report) => {
+            state.set_status(report.status_line(), now);
+            // A version approved, by whichever route, is not read in crit any
+            // more: its client and the daemon crit keeps for the Plan go. When the
+            // approval was crit's own the client is gone already (it ends the
+            // daemon itself, too), and what is left to stop is nothing.
+            match &report {
+                PlanApprovalReport::Approved { .. } => {
+                    cmds.extend(crit_stop(state, brigade_id, crit::CritStopReason::Approved))
+                }
+                PlanApprovalReport::Stale { latest } => state.crit.approval_declined(
+                    brigade_id,
+                    &format!("version {latest} is newer; open it with o"),
+                ),
+                PlanApprovalReport::NothingToApprove => state
+                    .crit
+                    .approval_declined(brigade_id, "the newest version is not a draft"),
+                PlanApprovalReport::NoOpenPlan => state
+                    .crit
+                    .approval_declined(brigade_id, "the Plan is no longer open"),
+            }
+        }
+        Err(error) => {
+            state.crit.approval_declined(brigade_id, &error);
+            state.set_status(format!("failed to approve the Plan: {error}"), now);
+        }
     }
     let open_here = app
         .reading_mut()
         .is_some_and(|reading| reading.brigade_id() == brigade_id);
     if open_here {
-        vec![Cmd::Store(StoreIntent::ReadBrigadeReading { brigade_id })]
-    } else {
-        Vec::new()
+        cmds.push(Cmd::Store(StoreIntent::ReadBrigadeReading { brigade_id }));
     }
+    cmds
+}
+
+/// Forget the brigade's crit client and tell the shell to stop it and its daemon:
+/// the Plan it was opened on closed, was approved elsewhere, or is gone.
+fn crit_stop(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    reason: crit::CritStopReason,
+) -> Vec<Cmd> {
+    state
+        .crit
+        .forget(brigade_id)
+        .map(|number| Cmd::StopCrit {
+            brigade_id,
+            number,
+            reason,
+        })
+        .into_iter()
+        .collect()
+}
+
+/// [`crit_stop`], and the reason said to the operator when the stop was not
+/// their own doing.
+fn crit_stop_telling(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    reason: crit::CritStopReason,
+    now: Instant,
+) -> Vec<Cmd> {
+    // Asked every tick while a brigade has no open Plan: with nothing to stop, it
+    // must also leave the note an earlier stop put on the reading screen, which
+    // `forget` would clear.
+    if !state.crit.has_review(brigade_id) {
+        return Vec::new();
+    }
+    let cmds = crit_stop(state, brigade_id, reason);
+    tell_why_crit_stopped(state, brigade_id, reason, now);
+    cmds
+}
+
+/// What the operator sees when crit stops under a tab they may have open, for a
+/// reason that is not an operator's own action: the status line (seen wherever the
+/// operator is) and the reading screen's note (still there when they look). The
+/// client was forgotten before it was stopped, so its end is ignored and says
+/// nothing itself.
+fn tell_why_crit_stopped(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    reason: crit::CritStopReason,
+    now: Instant,
+) {
+    if let Some(notice) = reason.notice() {
+        state.set_status(format!("crit was closed: {notice}"), now);
+        state.crit.set_note(brigade_id, notice.to_string());
+    }
+}
+
+/// The reviewer key: open the version the screen shows whole in crit. When the
+/// brigade's client is already waiting on that very version, only the browser is
+/// opened on its review: starting again would add the same text to crit as a
+/// version of its own and a round the operator has not asked for. Otherwise the
+/// brigade's earlier client, if any, is replaced. Nothing unless
+/// `plan_reviewer = "crit"`.
+fn open_in_crit(state: &mut EmporiumState, app: &mut App, now: Instant) -> Vec<Cmd> {
+    let ignored = |reason| vec![Cmd::NoteCritKeyIgnored { reason }];
+    if !state.plan_reviewer_crit {
+        return ignored(crit::CritKeyIgnored::NotConfigured);
+    }
+    // The key reaches here through the reading screen's handler, which has
+    // checked that one is open.
+    let Some(reading) = app.reading_mut() else {
+        return Vec::new();
+    };
+    let brigade_id = reading.brigade_id();
+    let Some(version) = reading.reviewable() else {
+        state.set_status(
+            "Nothing to read in crit: no Plan version is on this screen",
+            now,
+        );
+        return ignored(crit::CritKeyIgnored::NothingToRead);
+    };
+    if state
+        .crit
+        .is_waiting_on(brigade_id, version.number, version.version)
+    {
+        state.set_status(
+            format!("Opening version {} in the browser…", version.version),
+            now,
+        );
+        return vec![Cmd::OpenCritBrowser {
+            brigade_id,
+            number: version.number,
+        }];
+    }
+    // Said at once: crit takes a while to be up (the client, then the daemon, then
+    // the browser), and nothing else on screen answers the key until then.
+    state.set_status(
+        format!("Starting crit for version {}…", version.version),
+        now,
+    );
+    let started = state
+        .crit
+        .start(brigade_id, version.number, version.version, version.draft);
+    // An earlier client of another Plan of this brigade (one that closed unseen):
+    // its directory still holds a daemon.
+    let mut cmds: Vec<Cmd> = started
+        .left_behind
+        .map(|number| Cmd::StopCrit {
+            brigade_id,
+            number,
+            reason: crit::CritStopReason::LeftBehind,
+        })
+        .into_iter()
+        .collect();
+    cmds.push(Cmd::StartCrit {
+        brigade_id,
+        number: version.number,
+        version: version.version,
+        generation: started.generation,
+        body: version.body,
+    });
+    cmds
+}
+
+/// Answers [`Event::CritClientEnded`]. Only the current client's end counts, and
+/// only a verdict acts: approval goes to the store as the operator's, a rejection
+/// goes on to read the comments, and anything else is shown and does nothing.
+fn update_crit_client_ended(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    generation: u64,
+    result: Result<CritExit, String>,
+    now: Instant,
+) -> Vec<Cmd> {
+    let end = match result {
+        Ok(exit) => crit::read_client_end(exit.code, &exit.stderr),
+        Err(why) => ClientEnd::Unknown(why),
+    };
+    match state.crit.ended(brigade_id, generation, end) {
+        Ended::Ignore => Vec::new(),
+        Ended::Undecided { number } => {
+            if let Some(note) = state.crit.view(brigade_id, true).note {
+                state.set_status(format!("crit: {note}"), now);
+            }
+            // A client that ended on its own may have left its daemon.
+            vec![Cmd::StopCrit {
+                brigade_id,
+                number,
+                reason: crit::CritStopReason::ClientEnded,
+            }]
+        }
+        Ended::Approve { number, version } => {
+            vec![Cmd::Store(StoreIntent::ApprovePlan {
+                brigade_id,
+                number,
+                version,
+                approval: Approval::Crit,
+            })]
+        }
+        Ended::ReadComments {
+            number,
+            version,
+            generation,
+        } => vec![Cmd::ReadCritComments {
+            brigade_id,
+            number,
+            version,
+            generation,
+        }],
+    }
+}
+
+/// Answers [`Event::CritCommentsRead`]: the comments of a version the operator did
+/// not approve go to the Planner as a message naming their file. No comments, or
+/// comments that could not be read, send nothing and say so.
+fn update_crit_comments_read(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    generation: u64,
+    result: Result<CritComments, String>,
+    now: Instant,
+) -> Vec<Cmd> {
+    let (counted, comments) = match result {
+        Ok(comments) => (Ok(comments.count), Some(comments)),
+        Err(why) => (Err(why), None),
+    };
+    match state.crit.comments_read(brigade_id, generation, counted) {
+        CommentsAnswered::Ignore => Vec::new(),
+        CommentsAnswered::Mismatch | CommentsAnswered::Failed => {
+            if let Some(note) = state.crit.view(brigade_id, true).note {
+                state.set_status(format!("crit: {note}"), now);
+            }
+            Vec::new()
+        }
+        CommentsAnswered::Send { number, version } => {
+            let Some(CritComments {
+                count,
+                path: Some(path),
+            }) = comments
+            else {
+                state.crit.set_note(
+                    brigade_id,
+                    "crit's comments were read but not saved; nothing was sent".to_string(),
+                );
+                return Vec::new();
+            };
+            vec![Cmd::Store(StoreIntent::SendPlanReview {
+                brigade_id,
+                number,
+                body: crit::rejection_message(number, version, count, &path),
+            })]
+        }
+    }
+}
+
+/// Answers [`Event::PlanReviewSent`].
+fn update_plan_review_sent(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    result: Result<ReviewDelivery, String>,
+    now: Instant,
+) -> Vec<Cmd> {
+    let line = match result {
+        Ok(ReviewDelivery::Sent) => {
+            state.set_status("The Planner was told about your comments in crit", now);
+            return Vec::new();
+        }
+        Ok(ReviewDelivery::NoOpenPlan) => {
+            "your comments were not sent: the Plan is no longer open".to_string()
+        }
+        Ok(ReviewDelivery::NoPlanner) => {
+            "your comments were not sent: the Plan has no Planner".to_string()
+        }
+        Err(why) => format!("your comments were not sent: {why}"),
+    };
+    state.set_status(format!("crit: {line}"), now);
+    state.crit.set_note(brigade_id, line);
+    Vec::new()
 }
 
 /// A key on the reading screen: scroll, Esc to close, Enter to go to the
@@ -8026,6 +8440,7 @@ fn update_reading_key(
                     brigade_id,
                     number,
                     version,
+                    approval: Approval::Key,
                 })],
                 None => {
                     state.set_status("Nothing to approve: no draft is on this screen", now);
@@ -8033,6 +8448,8 @@ fn update_reading_key(
                 }
             };
         }
+        // The reviewer, only when the config names one (`open_in_crit` checks).
+        KeyCode::Char('o') => return open_in_crit(state, app, now),
         KeyCode::Enter => {
             if !reading.decision_open() {
                 return Vec::new();
@@ -14798,6 +15215,7 @@ fn update_brigade_formed(
             roster: Vec::new(),
             progress: None,
             plan: None,
+            plan_unreadable: false,
         },
     );
     // A brigade formed in this run had no request when it was formed, so one that
@@ -15092,6 +15510,7 @@ fn update_disbanded(
                 state.settle_focus();
             }
             state.disbanding.insert(brigade_id);
+            let crit_cleanup = crit_stop(state, brigade_id, crit::CritStopReason::Disbanded);
             drop_leftovers_of_ended_panes(state, brigade_id, &other_keys);
             state.brigade_layouts.remove(&brigade_id);
             state.persisted_layouts.remove(&brigade_id);
@@ -15118,6 +15537,7 @@ fn update_disbanded(
                 .into_iter()
                 .filter_map(|key| kill_pane(state, key))
                 .collect();
+            cmds.extend(crit_cleanup);
             cmds.push(Cmd::Reload);
             cmds
         }
@@ -15705,6 +16125,27 @@ fn update_tick(
                 .flatten()
                 .map(|fact| (brigade_id, fact)),
         );
+        // The Plan's glance is what shows the draft crit was opened on approved
+        // some other way, or the Plan replaced: that client has nothing to wait for.
+        if let Some(number) = state.crit.sync_glance(brigade_id, facts.plan.as_ref()) {
+            cmds.push(Cmd::StopCrit {
+                brigade_id,
+                number,
+                reason: crit::CritStopReason::PlanMoved,
+            });
+            tell_why_crit_stopped(state, brigade_id, crit::CritStopReason::PlanMoved, now);
+        } else if facts.plan_read_as_gone() {
+            // Also what ends the review of a Plan that another process closed (which
+            // takes its Planner row with it) whatever the roster says about the
+            // Planner on this tick: the roster is read after the glance, and a close
+            // between the two reads must not leave the review behind.
+            cmds.extend(crit_stop_telling(
+                state,
+                brigade_id,
+                crit::CritStopReason::PlanGone,
+                now,
+            ));
+        }
         state.brigade_names.insert(brigade_id, facts);
         cmds.extend(apply_request_fact(
             state, app, brigade, brigade_id, request, now,
@@ -16497,13 +16938,15 @@ fn update_planner_closed(
         }
         Ok(None) => {
             state.set_status("the brigade has no open Plan to close", now);
-            Vec::new()
+            // Someone else closed it: what crit holds for it is of no use either.
+            crit_stop(state, brigade_id, crit::CritStopReason::PlanClosedElsewhere)
         }
         Ok(Some(report)) => {
-            let cmds = match report.cause {
+            let mut cmds = crit_stop(state, brigade_id, crit::CritStopReason::PlanClosed);
+            cmds.extend(match report.cause {
                 PlanCloseCause::Operator => release_planner(state, brigade_id),
                 PlanCloseCause::Disband => Vec::new(),
-            };
+            });
             if let Some(line) = report.status_line() {
                 let line = match (report.cause, state.status.take()) {
                     (PlanCloseCause::Disband, Some(earlier)) => format!("{earlier}; {line}"),
@@ -16528,8 +16971,9 @@ fn update_planner_closed(
 /// outlives its panes. Its product is the row's (`open_planner` fixed it when the
 /// Plan opened), never re-resolved from the setting here: Claude when the row
 /// names none. The `NoPlanner` arm is how the UI learns of a Plan closed by another process (the
-/// Director's `close_planner` or `release_plan`), and it also reloads when the
-/// roster still listed the Planner, because closing the Plan archived its session
+/// Director's `close_planner` or `release_plan`); it ends the Plan's crit review only
+/// as a backstop (the tick's glance ends it when it reads no open Plan), and it also
+/// reloads when the roster still listed the Planner, because closing the Plan archived its session
 /// and the hidden set is read once. And nothing here removes the row: a Planner
 /// that cannot start keeps its row and its Plan, and says so through
 /// `brigade_status`, because the Plan is the operator's and a failed process must
@@ -16538,10 +16982,28 @@ fn update_planner_observed(
     state: &mut EmporiumState,
     brigade: &BrigadeConfig,
     observation: PlannerObservation,
+    now: Instant,
 ) -> Vec<Cmd> {
     let candidate = match observation {
         PlannerObservation::NoPlanner { brigade_id } => {
-            return release_planner(state, brigade_id);
+            // The review belongs to the Plan, not to its Planner: a Plan still open
+            // without a Planner is the operator's to read and approve in crit, and
+            // a rejection tells them there is no one to send it to. What ends the
+            // review is the Plan going, which the tick's glance reads (a Plan closed
+            // by another process takes its Planner row with it) and stops there, so
+            // this is the backstop for a brigade whose facts were never read. A tick
+            // that could not read the Plan says nothing about it.
+            let plan_gone = state
+                .brigade_names
+                .get(&brigade_id)
+                .is_none_or(BrigadeNameFacts::plan_read_as_gone);
+            let mut cmds = if plan_gone {
+                crit_stop_telling(state, brigade_id, crit::CritStopReason::PlanGone, now)
+            } else {
+                Vec::new()
+            };
+            cmds.extend(release_planner(state, brigade_id));
+            return cmds;
         }
         // A brigade being closed is not running: its Planner starts, like any
         // member without a session, when the brigade is opened again.
@@ -30117,6 +30579,7 @@ mod tests {
             roster: Vec::new(),
             progress: None,
             plan: None,
+            plan_unreadable: false,
         }
     }
 

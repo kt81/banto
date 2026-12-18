@@ -37,7 +37,7 @@ banto は MCP 上でメンバー間のメッセージを中継します。各メ
 
 Goinkyo は、Director が `consult_goinkyo` で相談する助言役のセッションです。既定では Director と同じプロダクトで動くため、Codex の Director の Goinkyo は Codex になります（`goinkyo_agent`）。`goinkyo_agent = "claude"` にすると Claude のままです。Codex の Goinkyo は読み取り専用で、承認の確認なしに動くので、ビルドやテストはできません。Codex がまだ信頼していないディレクトリでの最初の相談は、Codex 自身の信頼の質問で止まり、Goinkyo のペインで答えるまで待ちます。
 
-Planner は複数の用事にまたがり、かつ範囲や完了条件があなたの言葉で決まっていない作業を頼まれたときに、Director が `open_planner` で開くセッションです。Planner は専用のペインであなたと Plan を詰め、下書きを `write_plan` で書きます。Claude の Planner がコードを読むのは `Read`、`Grep`、`Glob` だけです。Planner は Director と同じプロダクトで動き（`planner_agent`）、プロダクトは Planner を開いたときに決まります。`planner_agent = "claude"` にすると Claude のままです。Codex の Planner は Codex の Goinkyo と同じく読み取り専用で、承認の確認なしに動き、Codex のシェル、Web 検索、アプリはそのまま使えるので、読み取り型のアプリのツール、ほかの Codex のスレッド、取得した Web ページの中身は読めます。読み取り画面（`F5`）で下書きを読み、`A`（Shift）を押して画面に出ている版を承認するまで、何も確定しません。画面を開いた後に Planner がもっと新しい版を書いていたときは、banto は承認を断り、先にその版を読むよう伝えます。承認すると banto から Director にメッセージが届きます。メッセージには `goinkyo_consult` に従って Plan を Goinkyo のレビューに回すかどうかも書かれています。Director は承認された Plan を用事に分けます。下書きの段階で Worker を始めないのは、`read_plan` ツールの説明にある指示で、banto が確かめるわけではありません。Director は `close_planner` で Plan を終え、banto は Planner のセッションをアーカイブして、Plan の Markdown の書き出しを残します。
+Planner は複数の用事にまたがり、かつ範囲や完了条件があなたの言葉で決まっていない作業を頼まれたときに、Director が `open_planner` で開くセッションです。Planner は専用のペインであなたと Plan を詰め、下書きを `write_plan` で書きます。Claude の Planner がコードを読むのは `Read`、`Grep`、`Glob` だけです。Planner は Director と同じプロダクトで動き（`planner_agent`）、プロダクトは Planner を開いたときに決まります。`planner_agent = "claude"` にすると Claude のままです。Codex の Planner は Codex の Goinkyo と同じく読み取り専用で、承認の確認なしに動き、Codex のシェル、Web 検索、アプリはそのまま使えるので、読み取り型のアプリのツール、ほかの Codex のスレッド、取得した Web ページの中身は読めます。下書きを承認するまで、何も確定しません。承認の経路は 3 つあります。読み取り画面（`F5`）で下書きを読み、`A`（Shift）を押して画面に出ている版を承認する経路、crit のレビューを承認して終える経路（後述）、Director にペインや Remote Control で言葉で伝え、Director が `approve_plan` で渡す経路です。3 つ目の経路の言葉は、banto が確かめずにそのまま記録し、`F5` に表示します。承認しようとした版より新しい版を Planner が書いていたときは、どの経路でも banto は承認を断り、先にその版を読むよう伝えます。`plan_reviewer = "crit"` のときは `o` でその版を crit で開けます。crit で承認してレビューを終えるとその版を承認し、承認せずに終えるとコメントを Planner に渡します。このマシン上のどのプロセスでも crit のレビューを終えて承認できます。banto のペイン内のエージェントも含みます。これは承知のうえで受け入れており、crit での承認は `A` を押すより弱い確認です。承認すると banto から Director にメッセージが届きます。メッセージには `goinkyo_consult` に従って Plan を Goinkyo のレビューに回すかどうかも書かれています。Director は承認された Plan を用事に分けます。下書きの段階で Worker を始めないのは、`read_plan` ツールの説明にある指示で、banto が確かめるわけではありません。Director は `close_planner` で Plan を終え、banto は Planner のセッションをアーカイブして、Plan の Markdown の書き出しを残します。
 
 各メンバーには所属する Brigade、トークン、同僚を示す役割ブリーフィングも渡します。Claude Code ではシステムプロンプトへ追記し、Codex では banto 自身の `SessionStart` フックで届けます。中継されたメッセージには別の AI から来たものだと明示する枠を付けるので、操作者の入力と取り違えられることはありません。banto の自動リレーは、未読メッセージがあるアイドルのメンバーを起こします。Claude Code では起動用フックを使い、Codex では短い定型の Nudge（催促）を `codex queue` で積みます。そのため Director→Worker→Director の往復に人手の橋渡しは要りません。`relay = "auto"` のとき、この起こし方はメンバーの文脈全体に対するターンを始めるので、メッセージに依頼の中身がなくても、アイドルのメンバーは 1 ターン分の費用を使うことがあります。このリポジトリの大部分はこのループで作られました。
 
@@ -252,7 +252,7 @@ banto を終了し、同じインストール行を実行して、banto をま�
 | `B` / `b` | Director を任命し、Worker を自動起動する（Director の上では: 解散（disband））/ stage 済みの Brigade に Worker をもうひとつ起こす |
 | `x` | 選択した行が動かしているものを終了する（確認あり）。Director ではその Brigade を畳む（Close Brigade）。Brigade のすべてのプロセスが終わり、何も削除されないので、Director の行で Enter を押せばすべてが戻る。ペインが開いている単独のセッションでは、そのプロセスを終了する。Worker を Brigade から外すことは決してない。それには、その Worker のタイルで `Ctrl+B x` を使う |
 | `F2` / `F3` / `F4` | フォーカスを一覧とペインの間で移動する（bench からは一覧へ）/ Director、開いたタイル、bench を巡回する（一覧からはフォーカスを保ち開いたペインだけを巡回） / 静まったペイン（Director か、単独のセッション）にフォーカスがあってもベルを鳴らす（切り替え） |
-| `F5` | Brigade の未回答の判断、Progress、Plan を、読み取り専用の画面で読む（`A` で画面に出ている Plan の下書きを承認する）。一覧からは選択行の Brigade（なければ stage 済みのもの）、ペインまたは bench からは stage 済みのものを読む。矢印、`j`/`k`、`PgUp`/`PgDn`、`Home`/`End` でスクロールし、`Esc` で閉じる。判断が開いているときは `Enter` で閉じて Director のペインへ移る。画面を開くだけでは何も起動も再開もしない |
+| `F5` | Brigade の未回答の判断、Progress、Plan を、読み取り専用の画面で読む（`A` で画面に出ている Plan の下書きを承認する。`plan_reviewer = "crit"` のときは `o` で crit で読む）。一覧からは選択行の Brigade（なければ stage 済みのもの）、ペインまたは bench からは stage 済みのものを読む。矢印、`j`/`k`、`PgUp`/`PgDn`、`Home`/`End` でスクロールし、`Esc` で閉じる。判断が開いているときは `Enter` で閉じて Director のペインへ移る。画面を開くだけでは何も起動も再開もしない |
 | `Ctrl+B` … | tmux 風のプレフィックス（設定可能）。一覧、bench、ペインから使える。フォーカス、タイルの順序、折りたたみ、Solo、ペイン N への移動ができる。番号 1〜9 は開いたペインだけを数え、Director、開いたタイルの上から順になる。有効なあいだは、ステータスバーが全キーバインド表を表示する |
 | … `x` | フォーカス中の Worker/Goinkyo（ご隠居）、または bench で選んだ人を Brigade から外す（dismiss。確認あり。二度と Brigade には戻らず、セッションはアーカイブされる。削除はされない）。Director や単独のセッションでは、一覧の `x` と同じ |
 
@@ -307,6 +307,10 @@ worker_agent = "inherit"   # "inherit"（Director と同じプロダクト）| "
 # 100000..=1000000 の整数、または ""（フラグなし）。Codex はトークン数だけを受け付けます。Director と Goinkyo には渡しません。
 worker_autocompact = 250000
 relay = "auto"      # "auto" | "manual" — 起こすための Nudge エンジン
+# Plan の版を crit で読んで承認します。F5 の画面で o を押すとその版を crit で開き、
+# crit でレビューを終えると、承認ならその版を承認し、承認しなければコメントを Planner に送ります。
+# crit が PATH 上に必要です。キーを書かなければ使いません。値は "crit" だけです。
+# plan_reviewer = "crit"
 # Brigade のメッセージをすべて全文のまま <data dir>/logs/brigade-<id>.log に追記します。
 # このファイルには実際の会話内容が入り、ローテーションも削除もされません。コミットしないでください。
 message_log = false

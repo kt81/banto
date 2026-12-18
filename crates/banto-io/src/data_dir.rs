@@ -155,6 +155,16 @@ impl DataDir {
         Self::plan_export_path_in(&self.plans_dir(), brigade, number)
     }
 
+    /// `<root>/plans/<brigade>-<number>`: where a Plan's versions are written for
+    /// crit and where its client runs. A directory of its own because `crit stop`
+    /// with no argument finds the daemon by the working directory. Beside the
+    /// exports, whose names end in `.md`, and under the data directory so a review
+    /// never touches the repository.
+    pub fn plan_review_dir(&self, brigade: BrigadeId, number: i64) -> Option<PathBuf> {
+        (is_issued_brigade(brigade) && number >= 1)
+            .then(|| self.plans_dir().join(format!("{brigade}-{number}")))
+    }
+
     /// The same for a caller that holds only the directory (the MCP server).
     pub fn plan_export_path_in(dir: &Path, brigade: BrigadeId, number: i64) -> Option<PathBuf> {
         (is_issued_brigade(brigade) && number >= 1)

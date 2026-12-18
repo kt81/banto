@@ -661,9 +661,9 @@ is Claude Code's, and Codex reads the same `tools/list`:
   in flight is finished first or kept in Progress in words, and that `send_to_peer(to: "planner")` is for
   an answer to a check the Planner asked for, an amendment or a review finding, several
   together, never status, because each message wakes it over its whole context.
-- `read_plan(part?)` — every member: the brigade's open Plan, or "This brigade has no open
+- `read_plan(part?, pending?)` — every member: the brigade's open Plan, or "This brigade has no open
   Plan." It gives the request in the operator's words and the version in force, saying
-  whether the operator approved it or the Planner released it, and the state. Only the
+  whether the operator approved it or the Planner released it, and the state. Without `pending`, only the
   Planner and the Goinkyo are given a pending draft's body (the Goinkyo reviews a first
   draft before the operator approves it, and is told that it is not approved and that a newer
   one may replace it); anyone else is told that a newer draft awaits the
@@ -682,7 +682,29 @@ is Claude Code's, and Codex reads the same `tools/list`:
   more is an argument error. The versions are in the header because the Plan can change
   between two calls and nothing holds a reader's place: the description tells a reader whose
   header shows another version than the previous part's to start again from part 1. There
-  is no argument for a version.
+  is no argument for a version. The line for a version that is not a release says how it was
+  approved: by the operator (the key), by the operator in crit, or by the Director,
+  reporting the operator's words, with the words in quotation marks. `pending: true` is the
+  Director's alone (anyone else is refused, saying so) and gives the newest draft whole
+  through the same parts, headed "Not approved: do not start work on it or pass it to
+  Workers.", with one line on how it can be approved and the draft's version in each part's
+  header; the body is never cut. With no draft waiting it says so. Without `pending` the
+  Director is given what it always was: no draft.
+- `approve_plan(number, version, words)` — Director-only: puts the newest draft in force as
+  the operator's approval, on the Director's report of the operator's words. All three are
+  required. `number` and `version` are what the Director read; a newer draft answers "Stale"
+  and names it, a version already in force or a Plan with no such draft answers that
+  nothing was approved, and a Plan that is not open answers that no such Plan is open.
+  `words` is folded to one line, refused when empty and refused with the limit (500
+  characters) when longer, never cut. banto checks only that the caller is this brigade's
+  Director and the three facts above; it does not check that the operator wrote the words
+  ("Decision (2026-12-17): a Plan is approved by the key, in crit, or on the operator's words", item 3). The description says what counts as the operator's words (their text
+  in the Director's pane, Remote Control included, and their answer to `request_decision`) and
+  what does not (another member saying they agreed, a yes given before the version existed).
+  The approval and the message to the Director are written in one transaction, as the key's
+  are, and the export is written as after the key. The reply tells the Director to say in one
+  line which version was approved with which words, that banto's message is read with
+  `check_messages`, and not to reread the draft.
 - `write_plan(body, summary)` — Planner-only: records a new draft version and never replaces
   what is in force. The limits are those of "The Plan." in "Brigade"
   and a limit exceeded is refused with nothing written. The result says the version

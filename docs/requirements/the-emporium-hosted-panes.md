@@ -103,10 +103,10 @@ member, `was=idle|not_idle|background|unknown`, and `input_ago_ms=<n>|none`), `P
 pid), `DiscoveryResult`, `MemberSessionForked` and `PaneSessionMoved` (a brigade member's
 or a solo pane's own process now reports another session id; `held_by_row=yes|no`), `MembershipResolved` and
 `MembershipRoster` (tokens, roles and session ids), `BrigadeFormed`, `WorkerAdded`,
-`WorkerDismissed`, `ExitedWorkerDismissed`, `Disbanded`; and the Cmds `OpenEmbedded`
+`WorkerDismissed`, `ExitedWorkerDismissed`, `Disbanded`, `CritClientEnded`; and the Cmds `OpenEmbedded`
 (with `replaced=yes` when it displaced a live handle under its key), `OpenCodexTrustPane`
 (the same, with `pid`), `HangUpPty`, `KillPty` and
-`RekeyPty` (with `handle=yes|no`), and the store intents that set,
+`RekeyPty` (with `handle=yes|no`), `CritStart`, `CritReopen`, `CritKeyIgnored` and `CritStop` (a Plan's review in crit; see the Cleanup and Log notes on `o`), and the store intents that set,
 clear or remove a member's session or row, or record an interrupt's outcome
 (`Store intent=RecordInterruptOutcome`, with `outcome=`, and `why=` only on the folded
 outcomes). Every Cmd line carries `by=<the Event that produced it>`: for a `HangUpPty` held back
@@ -693,10 +693,15 @@ Progress out for that tick, and does not hide the brigade itself.
 **The Plan section.** The last section of the reading screen, headed "Plan". With no open
 Plan it says "No Plan is open." Otherwise it shows a line "Plan N · drafting, nothing
 approved yet", "· approved" or "· closed", the title, and then the versions. The version in
-force comes under "In force, version V" with how it got there ("approved" or "released by the Planner")
-and how long ago. When a Planner-released version is in force, a list follows ("Released
-by the Planner since you approved version V:") with each version the Planner released after
-the last one approved with the key, oldest first, as "vN — summary". The summary is
+force comes under "In force, version V" with how it got there and how long ago:
+"approved" for the key, "approved … in crit", "approved … by the Director, reporting your
+words: «…»" (the words as the Director gave them, which banto did not check), or "released
+by the Planner". The route is told from the operator's side of the screen, so it is
+second person here ("your words"), while `read_plan` and the export, which other members
+read, say "the operator's words"; the key needs no saying. When a Planner-released version
+is in force, a list follows ("Released by the Planner since you approved version V:") with
+each version the Planner released after the last one the operator approved, by any route,
+oldest first, as "vN — summary". The summary is
 drawn plain, not dim, and wrapped whole under its own text: a release takes effect without
 a key, and the summary opens with the operator's words and where they were said, so the
 list is how the operator sees later what took effect. The last line of the list is the
@@ -738,6 +743,119 @@ reading screen.**).
   hint for a key that answers "nothing to approve" teaches the operator to press it for
   nothing. A successful approval puts "Plan N version V approved — exported to <path>" (or "…;
   its export failed: …") in the status line, and the Director is told ("The Plan." in "Brigade").
+- *Reading and approving in crit* (`[brigade] plan_reviewer = "crit"`; absent means none, any
+  other value is refused when the file is read). `o` opens the version the body on the screen
+  shows (the draft, else the version in force) in crit, and the hint " o review in crit " is
+  in the bottom border only when the setting is on and such a version is on the screen. The
+  version is written to `<data dir>/plans/<brigade>-<number>/v<version>.md`, a directory per
+  Plan under banto's own data directory, never in a repository, and `crit plan --name
+  banto-<tag>-<brigade>-<number> <file>` runs there as a blocking client behind
+  `banto_io::crit::Crit`, with the operator's own `~/.crit`. `<tag>` is eight hex digits of a
+  hash of that directory's resolved path (`banto_core::crit::scope_tag`). crit keeps a plan's
+  review under its slug alone, in the one `~/.crit`, and carries the unresolved comments of an
+  earlier round into the next; brigade and Plan numbers start at 1 in every database, so
+  without the tag a throwaway data directory or a second banto would meet another one's review
+  and its comments would reach this Planner as the operator's. The tag cannot tell a data
+  directory that was deleted and made again at the same path from the one it replaced. The
+  client runs off the loop (`embedded::crit_worker`), one per brigade at most. `o` while that
+  client is waiting on the very version the screen shows (same Plan, same version; the
+  core's `CritReviews::is_waiting_on`) starts nothing: it only opens the browser on the review
+  that is already there (`Cmd::OpenCritBrowser`), because `crit plan` saves the text as a new
+  version of its own every time it is run and, once a review has been finished, as a new round
+  as well (both measured with crit 0.25.1). The address is `http://localhost:<port>`, the port
+  from `daemon.port` of `crit status --json` run in the Plan's directory
+  (`banto_core::crit::daemon_url`, `banto_io::crit::Crit::daemon_url`), and
+  `banto_io::browser::BrowserOpener` hands it to the system's opener (`rundll32
+  url.dll,FileProtocolHandler` on Windows, `open` on macOS, `xdg-open` elsewhere; only an
+  `http(s)` address with no whitespace is handed over, and the opener is started, not waited
+  on, so one that starts and then fails is not seen). A crit that names no running daemon, or
+  an opener that cannot be run, is shown in the status line and changes nothing else. `o` on
+  another version, or when the client has ended (a rejection being read, an exit without a
+  verdict), starts a client as the first press does: a new one replaces the old, whose exit is
+  dropped by its generation, and crit adds the text as a new version. That version is shown
+  whole by default, not as a difference: measured with crit 0.25.1, for the same text again
+  `/api/file/diff` has no hunks and the content is the whole text (the browser itself was not
+  driven; that the web UI opens a plan in its Document view, with the diff behind a "Toggle
+  Diff" button, is read from crit's source). While a client waits the screen says crit is open
+  on version N and, when the screen shows that very version, that `o` shows that review in the
+  browser again and adds no version; when the screen shows another one (a newer draft was
+  written meanwhile), it says that `o` closes the waiting review and opens the version on the
+  screen in crit, which adds it as a version of its own.
+  The browser is opened on `localhost`, the name crit opens its own tab on, because the
+  operator's unsent comments are kept by the browser per origin and `127.0.0.1` would show a tab
+  without them (measured with crit 0.25.1: `crit status --json` has no address of its own, only
+  `daemon.pid`, `port` and `running`, and the page answers on `localhost`; the effect on a
+  browser's storage is read from crit's source, not seen). A `host` or `public_url` the operator
+  set for crit, and its `open_cmd`, are not followed. `o` pressed again before crit's daemon has
+  registered itself says in the status line that the daemon is not running and may still be
+  starting; the first press's own tab opens as usual.
+  *What the exit means* is decided from the exit code and stderr alone (`banto_core::crit::
+  read_client_end`); stdout holds the operator's comment text and is never read or forwarded.
+  Exit 0 with exactly one line `approved: true` approves the version the client was opened on
+  (`Approval::Crit`), exactly as `A` does it, so a version that was replaced meanwhile or is
+  not a draft is answered as `A`'s is ("Not approved: …", "Nothing to approve: …"). The
+  operator is in the browser when that answer comes, so a refusal is kept on the reading
+  screen as a note ("crit: approved version V in crit, but banto did not approve it: …") as
+  well as in the status line. Exit 0 with `approved: false` runs `crit comments --plan <slug>
+  --json` in the same directory and writes the comments to `comments-v<version>.json` there,
+  then a message from banto goes to the Planner with the file's path: the comments are the
+  operator's own words, `carried_forward: true` marks one left unresolved from an earlier
+  round, and the Planner can neither reply to a comment nor resolve it (resolving is the
+  operator's, in crit). The message is appended to the opt-in message log, as the notices to
+  the Director are. An empty list after `approved: false` is a mismatch: nothing is sent and
+  the screen says so. Anything else (another exit code, no verdict line, two of them, a
+  client stopped from outside, a crit that could not be run) neither approves nor sends, and
+  the screen shows why until the next `o`.
+  A new client is answered at once on the status line (`Starting crit for version N…`): the
+  client, the daemon and the browser follow in that order and nothing else on screen
+  answers the key until the browser opens.
+  *Cleanup.* The client and the daemon crit keeps for the Plan are stopped when a version is
+  approved by any route, when the Plan closes (`close_planner`, a disband, or a tick whose
+  glance read the Plan and found none open; a glance that could not be read says nothing,
+  and a Plan still open without a Planner keeps its review, so the operator can read and
+  approve it, and a rejection says there is no Planner to send the comments to), when the open Plan's glance shows another Plan or shows a version at least as new as
+  the draft the client was opened on that is no longer a draft (it was approved or released
+  by another route, on any later tick), and when banto exits. The client is ended first and
+  the daemon stopped after it is gone, because killing a client does not stop its daemon. The
+  daemon is stopped by `crit stop` with no argument in the Plan's own directory, which is why
+  each Plan has one. Measured once with crit 0.25.1 on Windows: run in the directory of a plan
+  review it stopped that review's daemon (also while a client was waiting, which then exited 1
+  with no verdict line), and run in any other directory it found none (exit 1). `crit stop
+  --all` and crit's shutdown endpoint are never used, because they reach the operator's own
+  reviews.
+  *Log.* `panes.log` has one line for each press of `o` (`CritStart`: brigade, Plan, version,
+  generation, for a new client; `CritReopen`: brigade, Plan, for the browser opened on the
+  review that waits; `CritKeyIgnored reason=not_configured|nothing_to_read`
+  for a press that did nothing), each stop (`CritStop`, with `reason=` one of `plan_closed`,
+  `plan_closed_elsewhere`, `plan_gone`, `approved`, `plan_moved`, `client_ended`,
+  `disbanded`, `left_behind`) and each client end (`CritClientEnded`: `exit=code code=<n>`,
+  `exit=no_code` for an end with no exit code (a signal, or banto's own stop), or `exit=error`
+  when crit could not be started or waited for, and `verdict=approved|rejected|none`, the
+  reading of the exit code and stderr), so that a review that ended without a note on the
+  screen can be told from one crit ended. A client that banto stopped ends after its
+  `CritStop` line and is then ignored. A stop the operator did not cause (`plan_gone`,
+  `plan_moved`) is said on the status line and as the reading screen's note, because the
+  tab they may be writing comments in stops taking them; the other reasons follow an action
+  of the operator's own that says what happened. A banto that exits stops its reviews
+  without a line.
+  Known limits: why a tab opened on a review the operator had been reading once showed no text
+  and took no comments is not confirmed: the likely cause, found by reading a trial store and
+  by running crit as banto launches it, is that banto's own tick stopped the daemon under the
+  tab while a Plan was open without a Planner row, which is fixed in the code (the fix is not
+  yet confirmed in a real banto); the note a stop leaves on the reading screen stays until the
+  next press of `o`, also when another Plan of the brigade opens; a newer version, a rejection
+  or an ended client still add a version to the same review, as the first press does. A version
+  approved by another route in the same tick that a newer draft is
+  written is not seen as moot until that draft is decided; a Plan closed by another process
+  is seen through the next tick whose glance can be read (the review stays while the store
+  cannot be read); the files in a Plan's directory are never deleted; a banto that is killed or
+  crashes leaves its daemons running (crit has no idle timeout) and nothing banto stores
+  records them, so the next banto does not know them: `o` on the same Plan reuses the one in
+  its directory, and otherwise `crit stop` run by hand in that Plan's directory stops it.
+  `crit plan`'s Finish has no authentication (a loopback Host and a Sec-Fetch-Site check
+  only; the port is in crit's session file in plain text), so any process on the same machine
+  can finish a review, and with it approve, an agent inside a pane included; the operator
+  knows this and accepts it.
 - *The body is drawn as a subset of Markdown.* Not as CommonMark: its emphasis rules are
   written for English and read a Japanese `。**次の文**` as literal stars. The body's
   lines are kept, one by one, and wrapped by display width. Headings (one to six `#` and a

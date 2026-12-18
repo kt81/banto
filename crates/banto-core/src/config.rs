@@ -249,6 +249,45 @@ impl<'de> Deserialize<'de> for PlannerSetting {
     }
 }
 
+/// Which program the operator reads a Plan version and approves it in, from the
+/// reading screen — `[brigade] plan_reviewer` in config.toml. The one value is
+/// `"crit"`; the way to have no reviewer is to omit the key, so a typo cannot
+/// read as "none" and silently leave the reviewer key off the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlanReviewerSetting {
+    /// No reviewer: the reading screen offers no key for one. The built-in.
+    #[default]
+    None,
+    /// crit (`crit plan`), started on the operator's `o` on the reading screen.
+    Crit,
+}
+
+impl PlanReviewerSetting {
+    /// Case-insensitive and whitespace-trimmed. `None` for anything else, an
+    /// empty string included.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "crit" => Some(Self::Crit),
+            _ => None,
+        }
+    }
+
+    /// Whether a reviewer is configured.
+    pub fn is_crit(self) -> bool {
+        self == Self::Crit
+    }
+}
+
+impl<'de> Deserialize<'de> for PlanReviewerSetting {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).ok_or_else(|| not_accepted("plan_reviewer", &raw, "\"crit\""))
+    }
+}
+
 /// Which product an auto-spawned Goinkyo runs as — `[brigade] goinkyo_agent` in
 /// config.toml. The built-in is [`Self::Inherit`], so a Codex Director's
 /// Goinkyo is Codex; `claude` keeps the product a Goinkyo had before the key
@@ -1000,6 +1039,9 @@ pub struct BrigadeConfig {
     /// [`CodexBrigadeConfig::planner_effort`]) and none of the Claude-only flags;
     /// like a Codex Goinkyo it is held read-only by Codex's own sandbox flags.
     pub planner_agent: PlannerAgentSetting,
+    /// See [`PlanReviewerSetting`]. Changes only the reading screen: a key that
+    /// opens the version on it in the reviewer.
+    pub plan_reviewer: PlanReviewerSetting,
     /// See [`GoinkyoAgentSetting`]. A Codex Goinkyo takes its model
     /// and effort from `[brigade.codex]` ([`CodexBrigadeConfig::goinkyo_model`],
     /// [`CodexBrigadeConfig::goinkyo_effort`]), never from the Claude ones, and
@@ -1352,6 +1394,7 @@ impl Default for BrigadeConfig {
             planner: PlannerSetting::default(),
             planner_prompt: DEFAULT_PLANNER_PROMPT.to_string(),
             planner_agent: PlannerAgentSetting::default(),
+            plan_reviewer: PlanReviewerSetting::default(),
             goinkyo_agent: GoinkyoAgentSetting::default(),
             goinkyo_model: "opus".to_string(),
             goinkyo_effort: "xhigh".to_string(),
@@ -2047,7 +2090,7 @@ fn table_then_legacy<'a>(table: &'a Option<String>, legacy: &'a str) -> &'a str 
 /// `the_key_lists_name_every_field_their_struct_has` fails to compile when a
 /// field is added to [`BrigadeConfig`] and passes only when this list, the two
 /// below and [`LEGACY_BRIGADE_KEYS`] still cover it.
-const PLAIN_BRIGADE_KEYS: [&str; 16] = [
+const PLAIN_BRIGADE_KEYS: [&str; 17] = [
     "max_workers",
     "worker_profiles",
     "workers",
@@ -2063,6 +2106,7 @@ const PLAIN_BRIGADE_KEYS: [&str; 16] = [
     "planner",
     "planner_prompt",
     "planner_agent",
+    "plan_reviewer",
     "message_log",
 ];
 
@@ -4145,6 +4189,36 @@ agent = \"{token}\"
     }
 
     #[test]
+    fn plan_reviewer_is_off_unless_the_config_says_crit_and_refuses_the_rest() {
+        assert_eq!(
+            BrigadeConfig::default().plan_reviewer,
+            PlanReviewerSetting::None
+        );
+        assert_eq!(
+            parse("[brigade]\nworkers = 2\n").brigade.plan_reviewer,
+            PlanReviewerSetting::None
+        );
+        for text in ["crit", " CRIT ", "Crit"] {
+            assert_eq!(
+                parse(&format!("[brigade]\nplan_reviewer = \"{text}\"\n"))
+                    .brigade
+                    .plan_reviewer,
+                PlanReviewerSetting::Crit
+            );
+        }
+        for bad in ["\"\"", "\"none\"", "\"off\"", "\"crit2\"", "\"vim\""] {
+            assert_refused_naming(
+                &format!("[brigade]\nplan_reviewer = {bad}\n"),
+                "plan_reviewer",
+                bad.trim_matches('"'),
+                &["crit"],
+            );
+        }
+        assert_wrong_type("[brigade]\nplan_reviewer = true\n", "a string");
+        assert_eq!(PlanReviewerSetting::parse(""), None, "empty is not a value");
+    }
+
+    #[test]
     fn the_planner_prompt_is_the_built_in_unless_written_and_empty_means_none() {
         let built_in = BrigadeConfig::default();
         let text = built_in.prompt_for(BrigadeRole::Planner).unwrap();
@@ -4860,6 +4934,7 @@ agent = \"{token}\"
             ("planner", "\"off\""),
             ("planner_prompt", "\"p\""),
             ("planner_agent", "\"codex\""),
+            ("plan_reviewer", "\"crit\""),
             ("message_log", "true"),
         ] {
             assert!(PLAIN_BRIGADE_KEYS.contains(&key), "{key}");
@@ -4885,6 +4960,7 @@ agent = \"{token}\"
             planner: _,
             planner_prompt: _,
             planner_agent: _,
+            plan_reviewer: _,
             message_log: _,
             worker_model: _,
             worker_effort: _,
@@ -4897,11 +4973,11 @@ agent = \"{token}\"
             worker_effort_codex: _,
             legacy_keys: _,
         } = built_in;
-        // 29 fields: the 16 plain keys, the three tables, the 9 legacy keys and
+        // 30 fields: the 17 plain keys, the three tables, the 9 legacy keys and
         // `legacy_keys`.
         assert_eq!(
             PLAIN_BRIGADE_KEYS.len() + 3 + LEGACY_BRIGADE_KEYS.len() + 1,
-            29
+            30
         );
     }
 
