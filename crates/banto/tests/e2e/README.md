@@ -16,9 +16,10 @@ The target has `test = false`, so `cargo test --workspace` neither builds nor ru
 it; naming it is what runs it. CI lints it (`ci.yml`) and does not run it yet.
 
 `real_agents.rs` runs the real `claude` and `codex` against the stand-in model
-(`stub/`), and `scenarios::forming` and `scenarios::crit_without_planner` form a
-brigade on a real Claude. They print `skipped: <agent>: <reason>` when an agent is
-not installed; `BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
+(`stub/`), and `scenarios::forming`, `scenarios::crit_without_planner` and
+`scenarios::relay_round_trip` form a brigade on a real Claude. They print
+`skipped: <agent>: <reason>` when an agent is not installed;
+`BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
 
 The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
 to be on `PATH` (or named in `RUSTC`).
@@ -58,7 +59,9 @@ The stand-in's `plan` client ends by itself after two minutes.
 4. With a real Claude: `claude::prepare` points it at the stub,
    `claude::session_from_one_turn` makes a session from a prompt on its command
    line, and `Brigade::form` presses `B` on it and waits for the brigade in the
-   database (`brigade.rs`, which also calls a member's MCP tools).
+   database (`brigade.rs`, which also calls a member's MCP tools). A stub `Rule`
+   answers a member's request with text or a tool call (`Reply::tool`); the member
+   is told apart by its briefing (`When::anywhere_contains`).
 5. Drive it with `Ui::start`, `wait_for`, `press`, `press_to_exit` (`driver.rs`).
 6. Read what banto wrote with `panes::lines_of` (`panes.log`), the store, or the
    stand-in's `calls()`.
