@@ -24,6 +24,56 @@ fn world(build: impl FnOnce(&mut banto_io::store::Store, banto_core::model::Brig
     sandbox
 }
 
+/// Version 1 approved by the operator, versions 2 and 3 released by the Planner.
+pub fn released_world() -> Sandbox {
+    world(|store, brigade| {
+        seed::plan_draft(store, brigade, PLAN_TITLE, "e2e released body one");
+        plans::approve(store, brigade, 1);
+        plans::draft(
+            store,
+            brigade,
+            "e2e released body two",
+            "e2e released summary two",
+        );
+        plans::release(store, brigade);
+        plans::draft(
+            store,
+            brigade,
+            "e2e released body three",
+            "e2e released summary three",
+        );
+        plans::release(store, brigade);
+    })
+}
+
+/// Version 1 approved, and a draft of version 2 that changes one line of it.
+pub fn diff_world() -> Sandbox {
+    world(|store, brigade| {
+        seed::plan_draft(
+            store,
+            brigade,
+            PLAN_TITLE,
+            "e2e diff keeps this line\ne2e diff old line\ne2e diff last line",
+        );
+        plans::approve(store, brigade, 1);
+        plans::draft(
+            store,
+            brigade,
+            "e2e diff keeps this line\ne2e diff new line\ne2e diff last line",
+            "e2e diff summary two",
+        );
+    })
+}
+
+/// Version 1 approved, and a draft of version 2 with the same body.
+pub fn same_world() -> Sandbox {
+    world(|store, brigade| {
+        seed::plan_draft(store, brigade, PLAN_TITLE, "e2e same body 9027");
+        plans::approve(store, brigade, 1);
+        plans::draft(store, brigade, "e2e same body 9027", "e2e same summary two");
+    })
+}
+
 /// Starts banto, opens the reading screen and waits for `until` on it.
 fn read(sandbox: &Sandbox, until: &str) -> Ui {
     let mut ui = Ui::start(sandbox);
@@ -55,24 +105,7 @@ fn leave(mut ui: Ui) {
 /// version in force.
 #[test]
 fn f5_lists_what_the_planner_released_since_the_operator_approved() {
-    let sandbox = world(|store, brigade| {
-        seed::plan_draft(store, brigade, PLAN_TITLE, "e2e released body one");
-        plans::approve(store, brigade, 1);
-        plans::draft(
-            store,
-            brigade,
-            "e2e released body two",
-            "e2e released summary two",
-        );
-        plans::release(store, brigade);
-        plans::draft(
-            store,
-            brigade,
-            "e2e released body three",
-            "e2e released summary three",
-        );
-        plans::release(store, brigade);
-    });
+    let sandbox = released_world();
     let ui = read(&sandbox, "Released by the Planner since you approved");
     let screen = ui.text();
     for expected in [
@@ -107,21 +140,7 @@ fn f5_lists_what_the_planner_released_since_the_operator_approved() {
 /// change, the lines the draft removes and adds, ahead of the draft's whole body.
 #[test]
 fn f5_shows_what_the_draft_changes_in_the_version_in_force() {
-    let sandbox = world(|store, brigade| {
-        seed::plan_draft(
-            store,
-            brigade,
-            PLAN_TITLE,
-            "e2e diff keeps this line\ne2e diff old line\ne2e diff last line",
-        );
-        plans::approve(store, brigade, 1);
-        plans::draft(
-            store,
-            brigade,
-            "e2e diff keeps this line\ne2e diff new line\ne2e diff last line",
-            "e2e diff summary two",
-        );
-    });
+    let sandbox = diff_world();
     let ui = read(&sandbox, "Changes from version 1 in force:");
     let screen = ui.text();
     for expected in [
@@ -145,11 +164,7 @@ fn f5_shows_what_the_draft_changes_in_the_version_in_force() {
 /// and does not draw as a change.
 #[test]
 fn f5_says_when_the_draft_has_the_body_in_force() {
-    let sandbox = world(|store, brigade| {
-        seed::plan_draft(store, brigade, PLAN_TITLE, "e2e same body 9027");
-        plans::approve(store, brigade, 1);
-        plans::draft(store, brigade, "e2e same body 9027", "e2e same summary two");
-    });
+    let sandbox = same_world();
     let ui = read(&sandbox, "Body is the same as version 1 in force.");
     let screen = ui.text();
     assert!(!screen.contains("Changes from version"), "{screen}");

@@ -19,3 +19,4 @@ mod seed;
 // have no caller yet; its own tests (`stub::selftest`) exercise the rest.
 #[allow(dead_code)]
 mod stub;
+mod worlds;

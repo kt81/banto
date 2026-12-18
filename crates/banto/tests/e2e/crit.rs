@@ -82,6 +82,13 @@ impl CritStandIn {
         }
     }
 
+    /// Lets a `plan` client the world's banto started go on after this is gone.
+    /// A world left for someone to start by hand has nobody to ask the clients to
+    /// end but banto's own exit.
+    pub fn leave(self) {
+        std::mem::forget(self);
+    }
+
     pub fn calls(&self) -> Vec<Call> {
         let Ok(text) = std::fs::read_to_string(self.record.join("calls.log")) else {
             return Vec::new();

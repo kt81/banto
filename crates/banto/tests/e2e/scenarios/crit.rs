@@ -12,14 +12,9 @@ const DIRECTOR_TITLE: &str = "e2e crit director 7340";
 const PLAN_TITLE: &str = "e2e crit plan 2916";
 const PLAN_BODY: &str = "e2e crit plan body 8052";
 
-/// `o` on the reading screen opens the Plan in crit. Opening it again, while crit
-/// still waits on that same version, brings the review back in the browser and
-/// does not start crit a second time: crit saves every `plan` it is started with
-/// as a new version of the review, so each extra start would add the same text as
-/// another round (`open_in_crit`, `is_waiting_on`). Judged by the `plan` calls the
-/// stand-in records, and by `panes.log`, which says which of the two ran.
-#[test]
-fn o_again_reopens_the_review_and_starts_no_second_crit() {
+/// The world the scenario starts in: a brigade with a Plan in draft, and the
+/// stand-in as `crit`.
+pub fn world() -> (Sandbox, CritStandIn) {
     let mut sandbox = Sandbox::new();
     // Only Claude's sessions are in the list, so that startup has no Codex notice
     // to wait out (`ui.wait_for` below would otherwise take five seconds).
@@ -28,11 +23,21 @@ fn o_again_reopens_the_review_and_starts_no_second_crit() {
     });
     let crit = CritStandIn::install(&mut sandbox);
     let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
-    {
-        let mut store = seed::store(&sandbox);
-        let brigade = seed::brigade(&mut store, "e2e crit brigade", &director);
-        seed::plan_draft(&mut store, brigade, PLAN_TITLE, PLAN_BODY);
-    }
+    let mut store = seed::store(&sandbox);
+    let brigade = seed::brigade(&mut store, "e2e crit brigade", &director);
+    seed::plan_draft(&mut store, brigade, PLAN_TITLE, PLAN_BODY);
+    (sandbox, crit)
+}
+
+/// `o` on the reading screen opens the Plan in crit. Opening it again, while crit
+/// still waits on that same version, brings the review back in the browser and
+/// does not start crit a second time: crit saves every `plan` it is started with
+/// as a new version of the review, so each extra start would add the same text as
+/// another round (`open_in_crit`, `is_waiting_on`). Judged by the `plan` calls the
+/// stand-in records, and by `panes.log`, which says which of the two ran.
+#[test]
+fn o_again_reopens_the_review_and_starts_no_second_crit() {
+    let (sandbox, crit) = world();
 
     let mut ui = Ui::start(&sandbox);
     ui.wait_for("the seeded Director in the list", |screen| {

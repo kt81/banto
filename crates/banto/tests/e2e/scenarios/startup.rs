@@ -7,7 +7,7 @@ use crate::env::Sandbox;
 use crate::{panes, seed};
 
 const DIRECTOR_ID: &str = "e2e00000-0000-4000-8000-000000000021";
-const DIRECTOR_TITLE: &str = "e2e startup director 3185";
+pub const DIRECTOR_TITLE: &str = "e2e startup director 3185";
 
 /// The kinds of `panes.log` line that say an agent's pane was opened, or tried
 /// to be: banto's command to open one, the trust review it opens for Codex, and
@@ -18,6 +18,20 @@ const PANE_OPENING: &[&str] = &[
     "Spawned",
     "SpawnFailed",
 ];
+
+/// A brigade with a Plan, its Director in the list and no pane for anyone.
+pub fn world() -> (Sandbox, banto_core::model::BrigadeId) {
+    let sandbox = Sandbox::new();
+    sandbox.configure(|config| {
+        config.insert("agents".into(), toml::Value::String("claude".into()));
+    });
+    let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
+    let mut store = seed::store(&sandbox);
+    let brigade = seed::brigade(&mut store, "e2e startup brigade", &director);
+    seed::plan_draft(&mut store, brigade, "e2e startup plan", "e2e startup body");
+    drop(store);
+    (sandbox, brigade)
+}
 
 /// A banto started over a database that has a brigade does not open a pane for
 /// any of its members by itself. A pane is a running agent: in a throwaway world
@@ -38,17 +52,8 @@ const PANE_OPENING: &[&str] = &[
 /// when it comes up: without it an empty result could be a log that is not there.
 #[test]
 fn banto_opens_no_agent_pane_by_itself() {
-    let sandbox = Sandbox::new();
-    sandbox.configure(|config| {
-        config.insert("agents".into(), toml::Value::String("claude".into()));
-    });
-    let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
-    let (brigade, members_before) = {
-        let mut store = seed::store(&sandbox);
-        let brigade = seed::brigade(&mut store, "e2e startup brigade", &director);
-        seed::plan_draft(&mut store, brigade, "e2e startup plan", "e2e startup body");
-        (brigade, members(&store, brigade))
-    };
+    let (sandbox, brigade) = world();
+    let members_before = members(&seed::store(&sandbox), brigade);
 
     let mut ui = Ui::start(&sandbox);
     ui.wait_for("the seeded Director in the list", |screen| {
@@ -107,15 +112,7 @@ fn members(store: &banto_io::store::Store, brigade: banto_core::model::BrigadeId
 /// that does not exist, so the pane does not start; the attempt is what is logged.
 #[test]
 fn opening_the_director_by_hand_is_logged_as_a_pane_opening() {
-    let sandbox = Sandbox::new();
-    sandbox.configure(|config| {
-        config.insert("agents".into(), toml::Value::String("claude".into()));
-    });
-    let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
-    {
-        let mut store = seed::store(&sandbox);
-        seed::brigade(&mut store, "e2e startup brigade", &director);
-    }
+    let (sandbox, _) = world();
 
     let mut ui = Ui::start(&sandbox);
     ui.wait_for("the seeded Director in the list", |screen| {

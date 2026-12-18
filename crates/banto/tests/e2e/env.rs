@@ -238,6 +238,11 @@ impl Sandbox {
         self.dir.path()
     }
 
+    /// Leaves the world where it is when this goes out of scope, and says where.
+    pub fn keep(self) -> PathBuf {
+        self.dir.keep()
+    }
+
     pub fn config(&self) -> PathBuf {
         self.root().join("config.toml")
     }

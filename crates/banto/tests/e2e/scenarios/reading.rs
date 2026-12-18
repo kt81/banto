@@ -15,16 +15,19 @@ const PLAN_BODY: &str = "e2e plan body 3306";
 /// The only session in the list is a brigade's Director, so it is the row the
 /// cursor starts on and `F5` reads its brigade. The brigade is not staged: its
 /// Director has no pane, so no agent is started.
-#[test]
-fn f5_reads_the_seeded_brigade_and_q_quits() {
+pub fn world() -> Sandbox {
     let sandbox = Sandbox::new();
     let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
-    {
-        let mut store = seed::store(&sandbox);
-        let brigade = seed::brigade(&mut store, "e2e brigade", &director);
-        seed::progress(&mut store, brigade, STAGE, "t1");
-        seed::plan_draft(&mut store, brigade, PLAN_TITLE, PLAN_BODY);
-    }
+    let mut store = seed::store(&sandbox);
+    let brigade = seed::brigade(&mut store, "e2e brigade", &director);
+    seed::progress(&mut store, brigade, STAGE, "t1");
+    seed::plan_draft(&mut store, brigade, PLAN_TITLE, PLAN_BODY);
+    sandbox
+}
+
+#[test]
+fn f5_reads_the_seeded_brigade_and_q_quits() {
+    let sandbox = world();
 
     let mut ui = Ui::start(&sandbox);
     ui.wait_for("the seeded Director in the list", |screen| {

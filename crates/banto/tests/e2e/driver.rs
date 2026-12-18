@@ -109,15 +109,20 @@ impl Ui {
         let mut argv = vec![env!("CARGO_BIN_EXE_banto").to_string()];
         argv.extend(sandbox.banto_args());
         let env = sandbox.child_env();
+        Ui::start_with(&argv, &sandbox.work(), &env.set, &env.remove_refs())
+    }
+
+    /// `argv` in a PTY, in `work` and with `set` over the PTY host's environment,
+    /// less `remove`. For a program that starts banto, such as the launch scripts
+    /// of `worlds.rs`; the scenarios use [`Ui::start`].
+    pub fn start_with(
+        argv: &[String],
+        work: &std::path::Path,
+        set: &[(String, String)],
+        remove: &[&str],
+    ) -> Ui {
         let io = PortablePtyHost
-            .open(
-                &argv,
-                Some(&sandbox.work()),
-                &env.set,
-                &env.remove_refs(),
-                ROWS,
-                COLS,
-            )
+            .open(argv, Some(work), set, remove, ROWS, COLS)
             .unwrap_or_else(|error| panic!("cannot start banto in a PTY: {error:#}"));
         Ui {
             input: Some(io.input),
