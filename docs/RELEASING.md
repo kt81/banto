@@ -16,6 +16,8 @@ checks below, and it publishes the exact files the workflow produced.
 3. Write the release notes in English in `docs/release-notes/v<version>.md`, using the
    Cargo version exactly, including any prerelease suffix (for example,
    `docs/release-notes/v0.2.0-rc.1.md`). This file becomes the draft release body.
+   In release notes and commit bodies, say what was checked rather than who checked it
+   (do not write phrases such as "the operator checked").
 4. Commit the version changes and release notes before tagging, then tag `v<version>`
    and push the tag. The tag **must equal Cargo's version
    exactly**, prerelease suffix included: tag `v0.2.0-rc.1` needs version `0.2.0-rc.1`.
