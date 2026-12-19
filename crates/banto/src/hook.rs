@@ -95,7 +95,7 @@ pub(crate) fn read_identity(get: impl Fn(&str) -> Option<String>) -> HookIdentit
 /// paragraph points at. Built from the same [`DataDir`] path
 /// `crate::mcp::tool_consult_goinkyo` and `tool_open_planner` wrote the file to,
 /// so the briefing and the file cannot disagree about where it is.
-fn request_path(identity: &HookIdentity, data_dir: Option<&DataDir>) -> Option<String> {
+pub(crate) fn request_path(identity: &HookIdentity, data_dir: Option<&DataDir>) -> Option<String> {
     let data_dir = data_dir?;
     let brigade_id = identity.brigade_id?;
     match identity.role? {

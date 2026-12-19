@@ -537,6 +537,118 @@ So on Windows a listed parent did not cover a child, as on macOS (its own file).
 agy ignores the case of a listed folder, whether it drops a trailing separator, and the
 `\\?\` spelling.
 
+## An agy Goinkyo and an agy Planner (2026-12-18 and 2026-12-19, Windows 11, agy 1.6.0)
+
+Measurements for an agy Goinkyo and an agy Planner in a Brigade, and for the pieces they rest
+on. One machine, Google AI Pro, a debug build of banto for the live runs, synthetic folders,
+no real conversation kept here. Counts describe the runs: most are one run (n=1) and say so.
+The behaviour built on them is in "The `agents` setting", "agy as a Goinkyo and a Planner
+(Windows)", and "Waking an agy Goinkyo and an agy Planner" (`auto-relay.md`).
+
+**The write deny (M1, one run).** `--settings` carried `{"permissions":{"allow":["mcp(banto/*)"],"deny":["write_file(*)"]}}`
+with banto's real `_agy_mcp` and the hold.
+- `check_messages` and `send_to_peer` ran with no approval screen.
+- `write_file` was refused at once (3 s) with `Permission denied for write_file(<path>).
+  Matches user-configured deny rule.`, and no approval screen. The same rule refused
+  `edit_file`.
+- The `PostInvocation` hold and the wake still worked.
+- Not measured: a deny of `command(*)`; an Esc during a hold; the hold after a denied
+  `edit_file`.
+
+**A subagent (T2, one run).** The deny in the parent's `--settings` applied to a subagent
+the parent started with `invoke_subagent` and `TypeName: "self"`: its `write_file` and its
+`edit_file` were both refused by the same rule, with no approval screen, and the files kept
+their sha256. Not measured: a subagent's shell write; other subagent types (`research` and
+so on); a subagent in a banto-launched agy; a resume.
+
+**Size of what crosses the MCP boundary.**
+- *Argument direction (M2a, one run):* one `send_to_peer` call of 8,200 characters
+  (24,200 UTF-8 bytes; the tool's limit is 25,000) reached the server byte for byte (equal
+  sha256) on the first attempt, in 48.7 s. A `write_plan` of 25-28 KB was not measured in this
+  run (it was in the live runs below).
+- *Return direction (M2b):* two mails of exactly 16,000 bytes were read through
+  `check_messages`, which pages one mail per call (about 16,313 bytes a page and the
+  "N message(s) waiting" tail). agy saved such a result to a file and said so (`The output was
+  large and was saved to: file:///.../output.txt`), then the member read it with `read_file`;
+  the last lines matched. Results of 388-476 bytes came inline and 16,237-16,313 bytes did
+  not; the threshold between is not measured.
+
+**The briefing in the first `PreInvocation` (M3).** Baselines: a Worker's briefing is 1,882
+bytes and a Director's 9,101. A payload of 10,002 bytes was quoted by the model with all three
+markers verbatim, and the `SYSTEM_MESSAGE` step in the transcript held it byte for byte. A
+payload of 39,978 bytes (40,286 on the hook's stdout) was quoted with the three markers
+verbatim again, on `gemini-4-hydrogen-high` with a fresh start, one run, no ceiling sought.
+Not measured: survival across agy's compaction; the briefing on a `--conversation` resume.
+A hand-launched agy under a PTY driver never started `_agy_mcp`, while the panes banto
+launched did; the difference is not explained.
+
+**Models (N1, N2).**
+- `agy models` printed 23 slugs after "Fetching available models…" (exit 0, 4.2 s). It asks
+  the service, so the list depends on the account and the day. `gemini-4-neon-high` was in it.
+- An unknown `--model` (`gemini-4-nosuch-high` and `gemini-4-neon-nosuch`, n=2, on a creation)
+  was not fatal and showed nothing on the screen. agy wrote an error line and a warning line
+  (`model <slug> is not recognized…`) to its CLI log and started on the model named in
+  `antigravity-cli/settings.json`; the transcript's `model` field read the requested slug in
+  both runs.
+- Not measured: a resume with an unknown `--model`; an unknown slug when `settings.json` names
+  no model; `agy -p`.
+- No local model catalogue was found under `~/.gemini`: the slug occurs only in
+  `conversation_summaries.db`, as each past conversation's model.
+
+**A Goinkyo, live (T12, 10 items, all passed).** An agy Director with `inherit`, one agy Worker
+on `gemini-4-hydrogen-high`, the Goinkyo on `gemini-4-neon-high`.
+- The first launch was `-i "<one ASCII line>" --mode auto --model gemini-4-neon-high
+  --settings <JSON above>`; no approval screen. Its first turn read the request file the
+  briefing named and answered with `send_to_peer`.
+- After the turn the store held `hold_generation` 1, `wake_waiter` 1 and `agy_turn_open` 1.
+- `write_file` and `edit_file` were refused; the shell search (`Get-ChildItem`,
+  `Select-String`) ran.
+- After an Esc the tile read `agy · idle · no turn`, the status line said the Goinkyo had no
+  open turn and to type a line in its pane or dismiss and consult again, and the
+  Director's `send_to_peer` note said it would not wake automatically.
+- After a banto quit and a start the Goinkyo was resumed with `--settings <JSON>
+  --conversation <id>` and no `-i`, `--mode` or `--model`; one typed line revived it.
+- `dismiss_goinkyo` then `consult_goinkyo` in one turn gave a new conversation id and
+  archived the old one. "The old agy was still running" was not exercised: its process had
+  already ended.
+- A Worker whose `worker_model` was not agy's default ran on agy's default after the
+  restart, since the resume carries no `--model`.
+- `brigade_status` never read a live member as `not running`; the Director read `waiting for
+  the operator - mail will not be read until a line is typed in its pane`.
+- The `~/.gemini` files that were hashed (11) were unchanged.
+
+**A Planner, live (T13, 12 items, all passed).** The Planner and the Goinkyo on `neon-high`,
+the Worker on `hydrogen-high`, the Director on `neon-high`.
+- The first launch had the Goinkyo's command line; the first step read the request file under
+  the data directory's `mcp\planner\`.
+- A one-line Japanese message and Enter started a turn (twice).
+- A `write_plan` of 12,724 characters (37,242 bytes, 45 sections) arrived whole: F5 showed
+  `Draft, version 1 - awaits your approval`, and `read_plan` returned the last line exactly.
+- Approval with `A` in F5 (`approved_via = key`), then the wake, version 2 written, and
+  `release_plan` gave `planner_released`.
+- Deny and the shell search worked, also after a restart; after a clean quit and reopen the
+  command line was `--settings <JSON> --conversation <id>` and the deny still held.
+- After an Esc, `agy_turn_open` was 0; the tile, `brigade_status` and the `send_to_peer`
+  result said a line must be typed, none of them used the word "replace". **The crit path
+  (`update_plan_review_sent`) was not run for real: crit's GUI was not configured, and the
+  sentence has only an engine unit test.**
+- `close_planner` (`abandoned`) archived the conversation and wrote the Plan file (620
+  bytes).
+- The Planner row read `idle` and had no `planner_not_running_note`; its own
+  `brigade_status` for the Director said "waiting for the operator…", not `not running`.
+- `consult_goinkyo(kind: "design")` during a draft: the Goinkyo read the draft through
+  `read_plan` part 2 and quoted its last line exactly.
+- A `write_plan` of 28,702 characters (84,600 bytes, 60 sections, last line a marker) was
+  stored as version 3 (draft) after about 4 min 18 s. The 30,000-character limit itself was
+  not exercised.
+- Seen: an agy Director has no open turn between its replies, so each action it has to take
+  needs one typed line first; the built-in model for the Goinkyo and the Planner does not
+  follow `worker_model`.
+
+Not measured here: macOS and Linux; a Claude Code or a Codex Director with an agy Goinkyo
+or Planner; a slug outside the model list as accepted; a `write_plan` at the 30,000-character
+limit; crit's review for a Planner without an open turn.
+
 ## Not covered
 
 A turn's end that the watch misses, on Windows: one of the two watched runs above
@@ -546,7 +658,7 @@ file, "What banto does with it"). Windows has no such read, because nothing here
 measured a delay there; whether it needs one is open.
 
 Linux (macOS: its own file); paid plans other than Google AI Pro; agy versions other than 1.5.26, 1.5.27 and 1.5.30 (the latter two only
-where a section says so; 1.6.0 only for the workspace trust section above); whether a running agy reads again a server or a plugin
+where a section says so; 1.6.0 only for the workspace trust section and the Goinkyo and Planner section above); whether a running agy reads again a server or a plugin
 that was added after it started; a hook that waits for the full 86400 s; `/exit`
 typed during a hook's wait; a real report's steps being followed after a
 continuation; a conversation's `status`

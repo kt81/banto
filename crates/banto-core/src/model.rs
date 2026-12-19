@@ -30,6 +30,69 @@ pub enum AgentKind {
     Agy,
 }
 
+/// For each role agy can hold, whether this machine runs it there. The shell
+/// reads the operating system once and hands the answer in (`agy_support_here`
+/// in the `banto` crate); the core has no `cfg` and takes it as a value, so
+/// every arm is tested on every OS. Whether agy may hold a role at all is
+/// [`AgentKind::can_be`], a separate fact: a role is run here only if both say yes.
+///
+/// `goinkyo` and `planner` are false everywhere until each role's measurements
+/// have passed on a machine; the routes that start one read them like `worker`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AgySupport {
+    pub worker: bool,
+    pub goinkyo: bool,
+    pub planner: bool,
+}
+
+impl AgySupport {
+    /// No role is run: the state before the shell has said anything.
+    pub const fn none() -> Self {
+        Self {
+            worker: false,
+            goinkyo: false,
+            planner: false,
+        }
+    }
+
+    /// Only the Worker, as `worker` says.
+    pub const fn worker_only(worker: bool) -> Self {
+        Self {
+            worker,
+            ..Self::none()
+        }
+    }
+
+    /// Whether agy runs `role` here. A Director is not in this value: its fact is
+    /// the operating system `banto agy install` reads (`AgyInstall::Unsupported`),
+    /// so this answers `true` for it and the install reading stays the one place
+    /// that says no.
+    pub const fn runs(self, role: BrigadeRole) -> bool {
+        match role {
+            BrigadeRole::Director => true,
+            BrigadeRole::Worker => self.worker,
+            BrigadeRole::Goinkyo => self.goinkyo,
+            BrigadeRole::Planner => self.planner,
+        }
+    }
+
+    /// The sentence every route says when agy cannot run `role` here, or `None`
+    /// when it can (or the role is a Director's, see [`Self::runs`]). The same
+    /// words from `consult_goinkyo`, `open_planner`, the status line and the
+    /// last-moment launch guard.
+    pub const fn refusal(self, role: BrigadeRole) -> Option<&'static str> {
+        if self.runs(role) {
+            return None;
+        }
+        match role {
+            BrigadeRole::Worker => Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE),
+            BrigadeRole::Goinkyo => Some(AgentKind::AGY_GOINKYO_UNSUPPORTED_HERE),
+            BrigadeRole::Planner => Some(AgentKind::AGY_PLANNER_UNSUPPORTED_HERE),
+            BrigadeRole::Director => None,
+        }
+    }
+}
+
 impl AgentKind {
     /// Every agent product banto currently discovers, in display order —
     /// what an absent, empty, or `"all"` `agents` config setting resolves to
@@ -47,10 +110,13 @@ impl AgentKind {
 
     /// Whether this product is a valid word for the role. Actual availability
     /// is a separate fact supplied by the shell ([`Self::can_work_here`]).
-    pub fn can_be(self, role: BrigadeRole) -> bool {
+    ///
+    /// Every product is a valid word for every role today. The parameter stays so
+    /// that a product which cannot hold a role is one arm here and every config
+    /// key, refusal and picker that reads this follows.
+    pub fn can_be(self, _role: BrigadeRole) -> bool {
         match self {
-            AgentKind::ClaudeCode | AgentKind::Codex => true,
-            AgentKind::Agy => matches!(role, BrigadeRole::Director | BrigadeRole::Worker),
+            AgentKind::ClaudeCode | AgentKind::Codex | AgentKind::Agy => true,
         }
     }
 
@@ -59,9 +125,23 @@ impl AgentKind {
     pub const AGY_WORKER_UNSUPPORTED_HERE: &'static str =
         "agy can be a Brigade's Worker on Windows and macOS only for now";
 
+    /// [`Self::AGY_WORKER_UNSUPPORTED_HERE`] for the Goinkyo.
+    pub const AGY_GOINKYO_UNSUPPORTED_HERE: &'static str =
+        "agy can be a Brigade's Goinkyo on Windows only for now";
+
+    /// [`Self::AGY_WORKER_UNSUPPORTED_HERE`] for the Planner.
+    pub const AGY_PLANNER_UNSUPPORTED_HERE: &'static str =
+        "agy can be a Brigade's Planner on Windows only for now";
+
     /// Whether this product can be a Worker given the shell's availability fact.
-    pub fn can_work_here(self, agy_worker_supported: bool) -> bool {
-        self.can_be(BrigadeRole::Worker) && (self != AgentKind::Agy || agy_worker_supported)
+    pub fn can_work_here(self, agy_support: AgySupport) -> bool {
+        self.can_run_here(BrigadeRole::Worker, agy_support)
+    }
+
+    /// [`Self::can_work_here`] for any role: the word ([`Self::can_be`]) and, for
+    /// agy, the machine's fact ([`AgySupport::runs`]).
+    pub fn can_run_here(self, role: BrigadeRole, agy_support: AgySupport) -> bool {
+        self.can_be(role) && (self != AgentKind::Agy || agy_support.runs(role))
     }
 
     /// The sentence that says why this product is not started in `role`, or
@@ -82,6 +162,17 @@ impl AgentKind {
             roles.join(" or "),
             role.label()
         ))
+    }
+
+    /// [`Self::role_refusal`] and, for agy, the machine's fact: the sentence that
+    /// says why this product is not started in `role` here, or `None`.
+    pub fn role_refusal_here(self, role: BrigadeRole, agy_support: AgySupport) -> Option<String> {
+        self.role_refusal(role).or_else(|| {
+            (self == AgentKind::Agy)
+                .then(|| agy_support.refusal(role))
+                .flatten()
+                .map(str::to_string)
+        })
     }
 
     /// Short product name for display (the row list's agent column, the
@@ -147,15 +238,13 @@ mod agent_kind_tests {
     }
 
     #[test]
-    fn claude_and_codex_hold_every_role_and_agy_director_or_worker() {
+    fn every_product_is_a_valid_word_for_every_role() {
+        // The word is not the fact: whether agy runs a role on this machine is
+        // `AgySupport`, which the tests below pin per role.
         for role in BrigadeRole::ALL {
-            assert!(AgentKind::ClaudeCode.can_be(role), "{role:?}");
-            assert!(AgentKind::Codex.can_be(role), "{role:?}");
-            assert_eq!(
-                AgentKind::Agy.can_be(role),
-                matches!(role, BrigadeRole::Director | BrigadeRole::Worker),
-                "{role:?}"
-            );
+            for agent in AgentKind::ALL {
+                assert!(agent.can_be(role), "{agent:?} {role:?}");
+            }
         }
         assert_eq!(
             AgentKind::for_role(BrigadeRole::Worker).collect::<Vec<_>>(),
@@ -195,6 +284,62 @@ mod agent_kind_tests {
             ]),
             Some(Codex)
         );
+    }
+
+    #[test]
+    fn agy_support_runs_each_role_as_its_own_field_says_and_names_the_role_it_refuses() {
+        use super::AgySupport;
+        let all = AgySupport {
+            worker: true,
+            goinkyo: true,
+            planner: true,
+        };
+        for role in BrigadeRole::ALL {
+            assert!(all.runs(role), "{role:?}");
+            assert_eq!(all.refusal(role), None, "{role:?}");
+            assert!(AgentKind::Agy.can_run_here(role, all), "{role:?}");
+            // A Director is no field here: its fact is the install reading.
+            assert!(
+                role == BrigadeRole::Director || !AgySupport::none().runs(role),
+                "{role:?}"
+            );
+        }
+        // One role at a time: the others stay as they were.
+        for role in [
+            BrigadeRole::Worker,
+            BrigadeRole::Goinkyo,
+            BrigadeRole::Planner,
+        ] {
+            let only = AgySupport {
+                worker: role == BrigadeRole::Worker,
+                goinkyo: role == BrigadeRole::Goinkyo,
+                planner: role == BrigadeRole::Planner,
+            };
+            for other in BrigadeRole::ALL {
+                assert_eq!(
+                    AgentKind::Agy.can_run_here(other, only),
+                    other == role || other == BrigadeRole::Director,
+                    "{role:?} only, asked of {other:?}"
+                );
+                // Claude and Codex ignore the fact entirely.
+                assert!(AgentKind::ClaudeCode.can_run_here(other, AgySupport::none()));
+                assert!(AgentKind::Codex.can_run_here(other, AgySupport::none()));
+            }
+        }
+        // The sentences name the role, and the OS list is the one place to edit.
+        assert_eq!(
+            AgySupport::none().refusal(BrigadeRole::Goinkyo),
+            Some("agy can be a Brigade's Goinkyo on Windows only for now")
+        );
+        assert_eq!(
+            AgySupport::none().refusal(BrigadeRole::Planner),
+            Some("agy can be a Brigade's Planner on Windows only for now")
+        );
+        assert_eq!(
+            AgySupport::none().refusal(BrigadeRole::Worker),
+            Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE)
+        );
+        assert_eq!(AgySupport::none().refusal(BrigadeRole::Director), None);
     }
 
     #[test]
@@ -606,6 +751,14 @@ pub const GOINKYO_TOKEN: &str = "goinkyo";
 /// own [`BrigadeRole::as_token`] form by choice and nothing enforces it.
 pub const PLANNER_TOKEN: &str = "planner";
 
+/// `worker-` and a number: a Worker's token, as opposed to the Director's, the
+/// Planner's and the Goinkyo's.
+pub fn is_worker_token(token: &str) -> bool {
+    token
+        .strip_prefix("worker-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The sender word of a message banto itself wrote, such as "the operator
 /// approved Plan 1 version 2". It sits in the `from_session` column where a
 /// member's token would, which is why no member may be named it
@@ -623,12 +776,12 @@ pub enum BrigadeRole {
     /// The retired elder called back in to arbitrate a Director/Worker
     /// disagreement or an impasse — advises, never takes the work over.
     /// Auto-spawned by banto itself once a Director's `consult_goinkyo`
-    /// files a request (as Claude, or as Codex when `goinkyo_agent` says so —
+    /// files a request (as Claude, as Codex or as agy, by `goinkyo_agent` —
     /// never opened by the operator directly), addressable only by name,
     /// never a broadcast recipient.
     Goinkyo,
     /// Works a Plan out with the operator, who talks to it directly. Opened by
-    /// the Director's `open_planner` (on Claude or Codex, by `planner_agent`), addressable only by name and
+    /// the Director's `open_planner` (on Claude, Codex or agy, by `planner_agent`), addressable only by name and
     /// only by the Director, never a broadcast recipient. Its member row
     /// disappears only in the transaction that closes its Plan.
     Planner,
@@ -646,23 +799,48 @@ pub enum BrigadeRole {
 pub fn newest_worker_product(
     members: impl IntoIterator<Item = (BrigadeRole, Option<AgentKind>)>,
 ) -> Option<AgentKind> {
-    newest_worker_product_here(members, false)
+    newest_worker_product_here(members, AgySupport::none())
 }
 
 /// Like `newest_worker_product`, with the shell's agy Worker availability.
 pub fn newest_worker_product_here(
     members: impl IntoIterator<Item = (BrigadeRole, Option<AgentKind>)>,
-    agy_worker_supported: bool,
+    agy_support: AgySupport,
 ) -> Option<AgentKind> {
     members
         .into_iter()
         .filter(|(role, _)| *role == BrigadeRole::Worker)
         .filter_map(|(_, agent)| agent)
-        .filter(|agent| agent.can_work_here(agy_worker_supported))
+        .filter(|agent| agent.can_work_here(agy_support))
         .last()
 }
 
 impl BrigadeRole {
+    /// Whether an agy member of this role is held open for mail by its hook and
+    /// woken from there: a Worker, a Goinkyo and a Planner are, a Director is
+    /// not (its hold is the Director's own, ended by member and not by launch,
+    /// and a quiet Brigade is the operator's to be told about). The one place
+    /// that says so: every site that decides "does this agy pane wait in a
+    /// hook" reads it, so the three roles cannot drift apart.
+    pub fn waits_in_agy_hook(self) -> bool {
+        matches!(
+            self,
+            BrigadeRole::Worker | BrigadeRole::Goinkyo | BrigadeRole::Planner
+        )
+    }
+
+    /// The role a member token names: the Director's, the Goinkyo's, the
+    /// Planner's, or a Worker's (`worker-` and a number). `None` for anything
+    /// else.
+    pub fn of_member_token(token: &str) -> Option<BrigadeRole> {
+        match token {
+            DIRECTOR_TOKEN => Some(BrigadeRole::Director),
+            GOINKYO_TOKEN => Some(BrigadeRole::Goinkyo),
+            PLANNER_TOKEN => Some(BrigadeRole::Planner),
+            _ => is_worker_token(token).then_some(BrigadeRole::Worker),
+        }
+    }
+
     /// Every role, in the order a Brigade fills them.
     pub const ALL: [BrigadeRole; 4] = [
         BrigadeRole::Director,

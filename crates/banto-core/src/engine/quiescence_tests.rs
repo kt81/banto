@@ -14221,3 +14221,309 @@ fn a_hold_read_on_a_pane_that_is_not_agy_is_ignored() {
         assert_eq!(state.agy_no_open_turn(&app, &worker), None, "{agent:?}");
     }
 }
+
+#[test]
+fn an_agy_director_tells_the_store_its_turn_state_without_taking_a_no_turn_mark() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let dir_obs = |waiter_armed| RelayObservation {
+        waiter_armed,
+        ..director_observation(&director, AgentKind::Agy, None)
+    };
+
+    // Resumed and idle at the prompt: turn is closed, tile keeps no Worker mark.
+    report_state(&mut state, &mut app, &director, "idle", at);
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![dir_obs(false)],
+        at + SECOND,
+    );
+    assert_eq!(told_turns(&cmds), [("director".to_string(), Some(false))]);
+    assert_eq!(state.agy_no_open_turn(&app, &director), None);
+
+    // Unchanged on the next tick: nothing written again.
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![dir_obs(false)],
+        at + 2 * SECOND,
+    );
+    assert!(told_turns(&cmds).is_empty(), "{cmds:?}");
+
+    // Operator sends a prompt: turn opens.
+    report_state(&mut state, &mut app, &director, "working", at + 3 * SECOND);
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![dir_obs(false)],
+        at + 3 * SECOND,
+    );
+    assert_eq!(told_turns(&cmds), [("director".to_string(), Some(true))]);
+
+    // Pane exits: stored turn word is taken back.
+    let cmds = send(
+        &mut state,
+        &mut app,
+        Event::PtyExited {
+            key: director.clone(),
+            reason: Some(PtyExitReason::Code(0)),
+        },
+        at + 4 * SECOND,
+    );
+    assert_eq!(told_turns(&cmds), [("director".to_string(), None)]);
+}
+
+// --- an agy Goinkyo and an agy Planner wait in the hook as a Worker does ----------------------
+
+/// The two members besides a Worker whose hook holds for mail
+/// ([`BrigadeRole::waits_in_agy_hook`]), by member token.
+const ADVISORS: [&str; 2] = [GOINKYO_TOKEN, PLANNER_TOKEN];
+
+/// [`quiet_fixture`] with the second pane the member `token` instead of
+/// `worker-1`.
+fn member_fixture(token: &str) -> (EmporiumState, App, SessionKey, SessionKey, Instant) {
+    let mut state = EmporiumState::new(PrefixKey::default());
+    let mut app = App::new(Vec::new());
+    let director = host(&mut state, 1, DIRECTOR_TOKEN, "dir");
+    let member = host(&mut state, 1, token, "member");
+    stage(&mut state, 1, &director, &[&member]);
+    state.focus = Focus::Sidebar;
+    let at = t0();
+    tick(&mut state, &mut app, at);
+    (state, app, director, member, at)
+}
+
+/// [`worker_observation`] for the member `token`.
+fn member_observation(
+    token: &str,
+    pane: &SessionKey,
+    newest: Option<i64>,
+    held: bool,
+) -> RelayObservation {
+    RelayObservation {
+        token: token.to_string(),
+        waiter_armed: held,
+        worker_hold: held.then_some(HOLD),
+        ..worker_observation(pane, newest)
+    }
+}
+
+#[test]
+fn a_held_agy_goinkyo_or_planner_reads_idle_is_woken_for_its_mail_and_is_not_woken_without_any() {
+    for token in ADVISORS {
+        let (mut state, mut app, _director, pane, at) = member_fixture(token);
+        report_state(&mut state, &mut app, &pane, "working", at);
+        // Working with no hold is a turn: not woken for the mail it has.
+        let cmds = agy_steps(
+            &mut state,
+            &mut app,
+            RelayMode::Auto,
+            vec![member_observation(token, &pane, Some(7), false)],
+            at,
+        );
+        assert!(!issues_wake_for(&cmds, token), "{token}: {cmds:?}");
+        assert!(!state.agy_waits(&app, &pane), "{token}");
+
+        // Under its armed hold the pane still reports working, and the member is
+        // idle on every surface that reads it and is woken for its mail.
+        let mut woke = false;
+        for second in 10..14 {
+            woke |= issues_wake_for(
+                &agy_steps(
+                    &mut state,
+                    &mut app,
+                    RelayMode::Auto,
+                    vec![member_observation(token, &pane, Some(7), true)],
+                    at + Duration::from_secs(second),
+                ),
+                token,
+            );
+        }
+        assert!(woke, "{token}: a held member with mail is woken");
+        assert!(state.agy_waits(&app, &pane), "{token}");
+        assert_eq!(state.quiescence_of(&app, &pane), Idle, "{token}");
+        assert_eq!(state.agy_no_open_turn(&app, &pane), Some(false), "{token}");
+
+        // Held and nothing unread: nothing to wake it for.
+        let (mut state, mut app, _director, pane, at) = member_fixture(token);
+        report_state(&mut state, &mut app, &pane, "working", at);
+        for second in 0..4 {
+            let cmds = agy_steps(
+                &mut state,
+                &mut app,
+                RelayMode::Auto,
+                vec![member_observation(token, &pane, None, true)],
+                at + Duration::from_secs(second),
+            );
+            assert!(!issues_wake_for(&cmds, token), "{token}: {cmds:?}");
+        }
+    }
+}
+
+#[test]
+fn the_quiet_rule_never_ends_the_hold_of_a_goinkyo_or_a_planner() {
+    for token in ADVISORS {
+        let (mut state, mut app, director, pane, at) = member_fixture(token);
+        report_state(&mut state, &mut app, &director, "working", at);
+        report_state(&mut state, &mut app, &pane, "working", at);
+        let (mut director_ended, mut member_ended) = (false, false);
+        for second in 0..=(BRIGADE_QUIET_SETTLE.as_secs() + 5) {
+            let cmds = agy_steps(
+                &mut state,
+                &mut app,
+                RelayMode::Auto,
+                vec![
+                    held_observation(&director, None),
+                    member_observation(token, &pane, None, true),
+                ],
+                at + Duration::from_secs(second),
+            );
+            director_ended |= end_holds(&cmds) == [1];
+            member_ended |= !end_worker_holds(&cmds).is_empty();
+        }
+        assert!(director_ended, "{token}: the Director's hold still ends");
+        assert!(
+            !member_ended,
+            "{token}: its hold is its own: only its turn, an Enter, the relay or the pane ends it"
+        );
+        assert_eq!(state.quiescence_of(&app, &pane), Idle, "{token}");
+    }
+}
+
+#[test]
+fn a_plain_enter_into_a_held_goinkyo_or_planner_ends_its_hold_by_generation_and_no_other_key_does()
+{
+    for token in ADVISORS {
+        let (mut state, mut app, _director, pane, at) = member_fixture(token);
+        report_state(&mut state, &mut app, &pane, "working", at);
+        focus_worker(&mut state, &pane);
+        // Not held yet: Enter is only a key.
+        let cmds = press(&mut state, &mut app, KeyCode::Enter, at);
+        assert!(end_worker_holds(&cmds).is_empty(), "{token}: {cmds:?}");
+
+        agy_steps(
+            &mut state,
+            &mut app,
+            RelayMode::Auto,
+            vec![member_observation(token, &pane, None, true)],
+            at + SECOND,
+        );
+        assert!(state.agy_waits(&app, &pane), "{token}");
+        let cmds = press_with(
+            &mut state,
+            &mut app,
+            KeyCode::Char('a'),
+            Modifiers::NONE,
+            at + SECOND,
+        );
+        assert!(end_worker_holds(&cmds).is_empty(), "{token}: {cmds:?}");
+        let sent = press(&mut state, &mut app, KeyCode::Enter, at + SECOND);
+        assert_eq!(
+            end_worker_holds(&sent),
+            [(1, token.to_string(), HOLD)],
+            "{token}: {sent:?}"
+        );
+        assert!(end_holds(&sent).is_empty(), "{token}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_goinkyo_or_a_planner_with_no_turn_is_told_to_the_store_like_a_worker_and_a_claude_one_is_not()
+{
+    for token in ADVISORS.into_iter().chain(["worker-1"]) {
+        let (mut state, mut app, _director, pane, at) = member_fixture(token);
+        // Idle and not held: the turn is over and nothing will start it.
+        report_state(&mut state, &mut app, &pane, "idle", at);
+        let observation = |agent| RelayObservation {
+            agent: Some(agent),
+            ..member_observation(token, &pane, None, false)
+        };
+        let cmds = agy_steps(
+            &mut state,
+            &mut app,
+            RelayMode::Auto,
+            vec![observation(AgentKind::Agy)],
+            at + SECOND,
+        );
+        assert_eq!(
+            told_turns(&cmds),
+            [(token.to_string(), Some(false))],
+            "{token}"
+        );
+        assert_eq!(state.agy_no_open_turn(&app, &pane), Some(true), "{token}");
+
+        // The same pane on Claude says nothing of a turn that is not agy's.
+        let (mut state, mut app, _director, pane, at) = member_fixture(token);
+        report_state(&mut state, &mut app, &pane, "idle", at);
+        assert_eq!(state.agy_no_open_turn(&app, &pane), None, "{token}");
+        let cmds = agy_steps(
+            &mut state,
+            &mut app,
+            RelayMode::Auto,
+            vec![observation(AgentKind::ClaudeCode)],
+            at + SECOND,
+        );
+        assert!(told_turns(&cmds).is_empty(), "{token}: {cmds:?}");
+    }
+}
+
+#[test]
+fn comments_sent_from_crit_say_they_wait_for_input_when_the_agy_planner_has_no_open_turn() {
+    let sent = |state: &mut EmporiumState, app: &mut App, at| {
+        send(
+            state,
+            app,
+            Event::PlanReviewSent {
+                brigade_id: 1,
+                result: Ok(ReviewDelivery::Sent),
+            },
+            at,
+        );
+        state.status.clone().unwrap_or_default()
+    };
+
+    // The Planner's turn is over and nothing will start it: the comments are in
+    // its mail, and it reads them when a line is typed.
+    let (mut state, mut app, _director, pane, at) = member_fixture(PLANNER_TOKEN);
+    state.planner_pane.insert(1, pane.clone());
+    report_state(&mut state, &mut app, &pane, "idle", at);
+    agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![member_observation(PLANNER_TOKEN, &pane, None, false)],
+        at + SECOND,
+    );
+    assert_eq!(state.agy_no_open_turn(&app, &pane), Some(true));
+    assert_eq!(
+        sent(&mut state, &mut app, at + SECOND),
+        PLAN_REVIEW_WAITS_FOR_INPUT
+    );
+
+    // Held, it is woken for them like any held member: told, with no caveat.
+    let (mut state, mut app, _director, pane, at) = member_fixture(PLANNER_TOKEN);
+    state.planner_pane.insert(1, pane.clone());
+    report_state(&mut state, &mut app, &pane, "working", at);
+    agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![member_observation(PLANNER_TOKEN, &pane, None, true)],
+        at + SECOND,
+    );
+    assert_eq!(state.agy_no_open_turn(&app, &pane), Some(false));
+    assert_eq!(
+        sent(&mut state, &mut app, at + SECOND),
+        "The Planner was told about your comments in crit"
+    );
+
+    // No Planner pane at all: the usual line.
+    let (mut state, mut app, ..) = member_fixture(PLANNER_TOKEN);
+    assert_eq!(
+        sent(&mut state, &mut app, t0()),
+        "The Planner was told about your comments in crit"
+    );
+}

@@ -75,7 +75,7 @@ fn launched(state: &mut EmporiumState, app: &mut App, launched_at: i64, at: Inst
 
 fn supported() -> (EmporiumState, App) {
     let mut state = EmporiumState::new(PrefixKey::default());
-    state.set_agy_worker_supported(true);
+    state.set_agy_support(AgySupport::worker_only(true));
     (state, App::new(Vec::new()))
 }
 

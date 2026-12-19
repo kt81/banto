@@ -928,8 +928,8 @@ pub struct BrigadeConfig {
     pub goinkyo_consult: String,    // how readily a Director consults the Goinkyo: "off" | "disputes" | "design" | "decisions"; default "design"; "" = no paragraph — see "Role briefings" below
     pub worker_prompt: String,      // role briefing template for each Worker
     pub goinkyo_prompt: String,     // role briefing template for a Goinkyo; also substitutes {request}
-    pub goinkyo_agent: GoinkyoAgentSetting, // Inherit (default) | Claude | Codex — see "Goinkyo's product" below; a Codex Goinkyo gets none of the Claude settings in `claude`, and its own two in `codex`
-    pub planner_agent: PlannerAgentSetting, // Inherit (default) | Claude | Codex — see **The Planner's settings.** below; fixed per Planner when it opens
+    pub goinkyo_agent: GoinkyoAgentSetting, // Inherit (default) | Claude | Codex | Agy — see "Goinkyo's product" below; a Codex Goinkyo gets none of the Claude settings in `claude`, and its own two in `codex`
+    pub planner_agent: PlannerAgentSetting, // Inherit (default) | Claude | Codex | Agy — see **The Planner's settings.** below; fixed per Planner when it opens
     pub plan_reviewer: PlanReviewerSetting, // None (default, key absent) | Crit — F5's `o` opens a Plan version in crit and its Finish approves or sends comments to the Planner (see the Plan section of the-emporium-hosted-panes.md); any other value is a startup error
     pub message_log: bool,          // append every brigade message to a plain-text file under banto's data dir (see "Message log" below); default false
     // The legacy flat spellings, still read; each holds its legacy value, or the built-in when the file writes none:
@@ -968,17 +968,18 @@ pub struct CodexBrigadeConfig {     // [brigade.codex]; every field Option<Strin
 product, `[brigade.claude]` or `[brigade.codex]`, and a table holds exactly the keys
 its product has. Claude's holds the model, effort and permission mode of the Worker,
 the Goinkyo and the Planner, with `goinkyo_disallowed_tools` and `planner_tools`;
-Codex's holds the model and effort of the Worker, the Goinkyo and the Planner.
-`[brigade]` keeps what is not about one product: `workers`, `worker_agent`,
+Codex's holds the model and effort of the Worker, the Goinkyo and the Planner;
+`[brigade.agy]` holds the Worker's model, effort and mode and the model of an agy Goinkyo
+and Planner ("The `agents` setting"). `[brigade]` keeps what is not about one product: `workers`, `worker_agent`,
 `goinkyo_agent`, `planner`, `planner_agent`, `worker_autocompact`, `relay`,
 `request_attention`, `goinkyo_consult`, `plan_reviewer`, `message_log` and the four prompts
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
 `[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
-**agy can be a Director, and on Windows and macOS a Worker; nothing else.** `AgentKind::can_be` is the
+**agy can be a Director, on Windows and macOS a Worker, and on Windows a Goinkyo or a Planner.** `AgentKind::can_be` is the
 one table of which product holds which role as a *word*: Claude and Codex hold all four, agy
-the Director and the Worker (whether a Worker can be started on this machine is a second
-predicate, below). The next paragraphs say what a Director is; the Worker follows them. Every
+every role (whether a role can be started on this machine is a second predicate,
+`AgySupport`, below). The next paragraphs say what a Director is; the Worker follows them. Every
 route that starts a Director (forming a brigade from an agy row, staging it again, a banto
 restart, re-opening it) ends in the same open, and the shell starts an agy Director there
 and nowhere else: `agy --settings <allow rule for banto's MCP tools> --conversation <id>`,
@@ -1006,12 +1007,16 @@ Worker is started. A reading is taken again for each attempt and never remembere
 `banto agy install` in another terminal is seen by the next attempt without a restart.
 The refusal at launch stays as the last guard, judged by the newest reading, in the
 same words. The reading is `banto agy check`'s: the MCP registration and the plugin's
-files, read at each ask, with no process started. `goinkyo_agent` and `planner_agent` do
-not accept `"agy"`: the file is refused when it is read, with the reason ("agy can only be a
-Brigade's Director or Worker, not its Goinkyo") and the products they do take.
-`worker_agent` and a worker profile's `agent` accept the word `"agy"` on every OS. `inherit`
-under an agy Director gives the Goinkyo and the Planner Claude; if `agents` leaves Claude out
-the call is refused with a sentence naming `goinkyo_agent` or `planner_agent`. A Worker
+files, read at each ask, with no process started. `goinkyo_agent` and `planner_agent` accept
+the word `"agy"`, like `worker_agent` and a worker profile's `agent`, on every OS; the file
+moved to a build older than this change is refused when it is read. Whether a machine runs
+the role is the fact `AgySupport.goinkyo` or `.planner`, true on Windows only. `inherit`
+follows the Director's product only where that product can hold the role here: under an agy
+Director on Windows it gives the Goinkyo and the Planner agy, on macOS and Linux Claude; if
+`agents` leaves Claude out that call is refused with a sentence naming `goinkyo_agent` or
+`planner_agent`. A `"agy"` the machine does not run is refused at the launch ("agy can be a
+Brigade's Goinkyo on Windows only for now"). "agy as a Goinkyo and a Planner" in "The `agents`
+setting" has the launch, the read-only deny and what was run. A Worker
 follows its Director's product where that product can be a Worker on this machine
 (`WorkerAgentSetting::follow_here`): under an agy Director on Windows and macOS `inherit`
 gives an agy Worker on every route where the product comes from the setting (a product
@@ -1604,7 +1609,7 @@ the limit can be pushed over by text the operator did not write.
 
 **The Planner.** A Planner is a fourth role, token `planner`: a session that works a
 Plan out with the operator in its own pane, writes it down for the operator's approval
-and ends with the Plan. It runs on Claude or on Codex (**The Planner's settings.**). A
+and ends with the Plan. It runs on Claude, on Codex or, on Windows, on agy (**The Planner's settings.**). A
 brigade has at most one Planner and at most one open Plan, and the two lifetimes are one:
 a Planner exists exactly while its Plan is open. The flow: the operator gives the Director
 a request; for work that spans several errands and whose scope or completion the
@@ -1670,8 +1675,9 @@ product (store and title tests with a Codex row; not checked on a live Codex Pla
   word.**). Codex has no
   tool-list key: its Planner keeps its shell, web search and apps. The Planner has no flat
   spelling of any key (**Product tables.**).
-- `[brigade] planner_agent = "inherit" | "claude" | "codex"` (default `inherit`: the
-  Director's own product) is a sibling of `goinkyo_agent`; a typo is a startup error.
+- `[brigade] planner_agent = "inherit" | "claude" | "codex" | "agy"` (default `inherit`: the
+  Director's own product where it can hold the role on this machine, else Claude) is a
+  sibling of `goinkyo_agent`; a typo is a startup error.
   `open_planner` resolves it once and records the product on the Planner's row, and the row
   is the authority until the Plan closes: editing the setting moves no open Planner, and a
   resume uses the row's product. A Director whose row names no product counts as Claude.

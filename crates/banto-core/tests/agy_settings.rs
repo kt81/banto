@@ -1,5 +1,5 @@
 use banto_core::config::Config;
-use banto_core::model::AgentKind;
+use banto_core::model::{AgentKind, AgySupport};
 
 #[test]
 fn agy_worker_settings_default_and_pass_values_through() {
@@ -37,16 +37,17 @@ fn agy_word_and_machine_availability_are_separate() {
     assert!(AgentKind::Agy.can_be(BrigadeRole::Worker));
     let enabled = BTreeSet::from([AgentKind::Agy]);
     for supported in [false, true] {
-        assert_eq!(AgentKind::Agy.can_work_here(supported), supported);
+        let support = AgySupport::worker_only(supported);
+        assert_eq!(AgentKind::Agy.can_work_here(support), supported);
         assert_eq!(
-            WorkerAgentSetting::Inherit.follow_here(AgentKind::Agy, None, supported),
+            WorkerAgentSetting::Inherit.follow_here(AgentKind::Agy, None, support),
             supported.then_some(AgentKind::Agy)
         );
         assert_eq!(
             WorkerAgentSetting::Inherit.follow_here(
                 AgentKind::Agy,
                 Some(AgentKind::Codex),
-                supported
+                support
             ),
             Some(if supported {
                 AgentKind::Agy
@@ -60,7 +61,7 @@ fn agy_word_and_machine_availability_are_separate() {
                     (BrigadeRole::Worker, Some(AgentKind::Codex)),
                     (BrigadeRole::Worker, Some(AgentKind::Agy))
                 ],
-                supported
+                support
             ),
             Some(if supported {
                 AgentKind::Agy
@@ -76,7 +77,7 @@ fn agy_word_and_machine_availability_are_separate() {
                 true,
                 CodexHookFacts::NOT_CODEX,
                 AgyInstall::Ready,
-                supported
+                support
             ),
             if supported {
                 None
@@ -101,7 +102,7 @@ fn a_machine_that_starts_no_agy_worker_says_where_one_can_be_started() {
         true,
         CodexHookFacts::NOT_CODEX,
         AgyInstall::Ready,
-        false,
+        AgySupport::none(),
     )
     .unwrap();
     assert_eq!(refusal, MemberRefusal::AgyWorkerUnsupportedHere);

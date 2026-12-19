@@ -27,7 +27,7 @@ use banto_core::engine::Event;
 
 use banto_core::agy_hook::{AgyShell, pane_env};
 use banto_core::config::{AgyInstall, CodexHookFacts, MemberRefusal, member_refusal_here};
-use banto_core::model::{AgentKind, BrigadeRole};
+use banto_core::model::{AgentKind, AgySupport, BrigadeRole};
 
 use crate::launch::AgyDirector;
 
@@ -110,14 +110,21 @@ pub(crate) fn agy_trust_rule_here() -> banto_core::agy_trust::TrustRule {
     }
 }
 
-/// Whether this machine can start agy Workers: the two OSes the Worker's hold
-/// and wake were measured on. Linux has neither an agy Director nor a Worker. Kept
-/// apart from [`agy_shell_here`] although both are true on the same two OSes, so
-/// that a third OS with a shell and no measured Worker is one line here. The one
-/// `cfg!` that decides it; the core takes it as a boolean and tests both arms on
-/// every OS.
-pub(crate) fn agy_worker_supported_here() -> bool {
-    cfg!(any(windows, target_os = "macos"))
+/// Which Brigade roles this machine runs agy in. The Worker is the two OSes its
+/// hold and wake were measured on; Linux has neither an agy Director nor a Worker.
+/// Kept apart from [`agy_shell_here`] although both are true on the same two OSes,
+/// so that a third OS with a shell and no measured Worker is one line here. The
+/// Goinkyo and the Planner are run on Windows only, where the first turn, the hold,
+/// the write deny and a resume were measured live for each; macOS and Linux run
+/// neither until they are measured. The one
+/// place that reads the OS for this: the core takes the answer as a value and tests
+/// every arm on every OS, and `_mcp` and the emporium read it from here too.
+pub(crate) fn agy_support_here() -> AgySupport {
+    AgySupport {
+        worker: cfg!(any(windows, target_os = "macos")),
+        goinkyo: cfg!(windows),
+        planner: cfg!(windows),
+    }
 }
 
 /// [`AgyInstallSource`] over one thread that takes each reading in turn.
@@ -226,7 +233,7 @@ pub(crate) fn director(
         install,
         shell,
         pane,
-        agy_worker_supported_here(),
+        agy_support_here(),
     )
 }
 
@@ -237,13 +244,16 @@ fn director_here(
     install: AgyInstall,
     shell: Option<AgyShell>,
     pane: PaneStart<'_>,
-    agy_worker_supported: bool,
+    agy_support: AgySupport,
 ) -> Result<AgyDirector, String> {
     let PaneStart {
         exe,
         conversation,
         launched_at_ms,
     } = pane;
+    // The word, then the machine: `can_be` holds every role for agy now, so what
+    // refuses an agy Goinkyo or Planner where it is not run is the fact inside
+    // `member_refusal_here` (`AgySupport`), in the role's own sentence.
     if let Some(why) = AgentKind::Agy.role_refusal(role) {
         return Err(why);
     }
@@ -254,7 +264,7 @@ fn director_here(
         home_resolved,
         CodexHookFacts::NOT_CODEX,
         install,
-        agy_worker_supported,
+        agy_support,
     ) {
         return Err(refusal_sentence(refusal));
     }
@@ -265,7 +275,11 @@ fn director_here(
         return Err("an agy Director is started on a conversation, and this one has no id".into());
     }
     match pane_env(shell, exe, conversation.unwrap_or(""), launched_at_ms) {
-        Some(env) => Ok(AgyDirector { env, worker: None }),
+        Some(env) => Ok(AgyDirector {
+            env,
+            start: None,
+            read_only: matches!(role, BrigadeRole::Goinkyo | BrigadeRole::Planner),
+        }),
         None => Err(match shell {
             AgyShell::Cmd => format!(
                 "banto's path ({}) or the conversation id cannot be carried in an agy \
@@ -283,7 +297,7 @@ fn director_here(
     }
 }
 
-/// The words for a refusal of an agy Director.
+/// The words for a refusal of an agy member.
 fn refusal_sentence(refusal: MemberRefusal) -> String {
     if let Some(said) = refusal.agy_sentence() {
         return said.to_string();
@@ -293,16 +307,19 @@ fn refusal_sentence(refusal: MemberRefusal) -> String {
             "agy is not enabled; add it to `agents` in banto's config.toml".to_string()
         }
         MemberRefusal::HomeUnresolved(_) => "banto found no agy home directory".to_string(),
-        // Not asked of an agy Director: the role was answered above, and the
-        // Codex hook is another product's. A sentence anyway, so that a refusal
-        // added later is never shown as an empty one.
+        // Not asked of an agy member: the role was answered above, the agy ones
+        // have their sentences, and the Codex hook is another product's. A
+        // sentence anyway, so that a refusal added later is never shown as an
+        // empty one.
         MemberRefusal::NotForRole(..)
         | MemberRefusal::CodexHookNotLaunchable
         | MemberRefusal::CodexHookNotPrimed
         | MemberRefusal::AgyNotInstalled
         | MemberRefusal::AgyUnsupportedHere
-        | MemberRefusal::AgyWorkerUnsupportedHere => {
-            "agy cannot be started as a Brigade's Director".to_string()
+        | MemberRefusal::AgyWorkerUnsupportedHere
+        | MemberRefusal::AgyGoinkyoUnsupportedHere
+        | MemberRefusal::AgyPlannerUnsupportedHere => {
+            "agy cannot be started in this role".to_string()
         }
     }
 }
@@ -499,16 +516,106 @@ mod tests {
     }
 
     #[test]
-    fn nothing_but_a_director_is_started() {
+    fn a_role_this_machine_does_not_run_is_refused_in_its_own_sentence_at_launch() {
+        let launch = |role, support, conversation| {
+            director_here(
+                role,
+                &all(),
+                true,
+                AgyInstall::Ready,
+                Some(AgyShell::Cmd),
+                PaneStart {
+                    exe: Path::new("banto"),
+                    conversation,
+                    launched_at_ms: 1,
+                },
+                support,
+            )
+        };
         for role in [
             BrigadeRole::Worker,
             BrigadeRole::Goinkyo,
             BrigadeRole::Planner,
         ] {
             // With the fact false, as on Linux: the real one is true on Windows and
-            // macOS, which would let a Worker through here.
-            let said = director_here(
-                role,
+            // macOS for a Worker, which would let it through here. The sentence is
+            // the one `consult_goinkyo`, `open_planner` and the status line say.
+            for conversation in [None, Some("conv-7")] {
+                assert_eq!(
+                    launch(role, AgySupport::none(), conversation).unwrap_err(),
+                    AgySupport::none().refusal(role).unwrap(),
+                    "{role:?}"
+                );
+            }
+            // Another role's fact does not run this one.
+            for other in [
+                BrigadeRole::Worker,
+                BrigadeRole::Goinkyo,
+                BrigadeRole::Planner,
+            ] {
+                let only = AgySupport {
+                    worker: other == BrigadeRole::Worker,
+                    goinkyo: other == BrigadeRole::Goinkyo,
+                    planner: other == BrigadeRole::Planner,
+                };
+                assert_eq!(
+                    launch(role, only, Some("conv-7")).is_ok(),
+                    other == role,
+                    "{role:?} under {other:?}"
+                );
+            }
+        }
+        assert_eq!(
+            launch(BrigadeRole::Goinkyo, AgySupport::none(), None).unwrap_err(),
+            "agy can be a Brigade's Goinkyo on Windows only for now"
+        );
+        assert_eq!(
+            launch(BrigadeRole::Planner, AgySupport::none(), None).unwrap_err(),
+            "agy can be a Brigade's Planner on Windows only for now"
+        );
+    }
+
+    #[test]
+    fn only_a_goinkyo_and_a_planner_are_wired_read_only_and_a_director_never_needs_the_fact() {
+        let all_roles = AgySupport {
+            worker: true,
+            goinkyo: true,
+            planner: true,
+        };
+        for (role, read_only) in [
+            (BrigadeRole::Director, false),
+            (BrigadeRole::Worker, false),
+            (BrigadeRole::Goinkyo, true),
+            (BrigadeRole::Planner, true),
+        ] {
+            // A resume (a conversation) and a creation, the Director's only a resume.
+            for conversation in [Some("conv-7"), None] {
+                let result = director_here(
+                    role,
+                    &all(),
+                    true,
+                    AgyInstall::Ready,
+                    Some(AgyShell::Cmd),
+                    PaneStart {
+                        exe: Path::new("banto"),
+                        conversation,
+                        launched_at_ms: 1,
+                    },
+                    all_roles,
+                );
+                if role == BrigadeRole::Director && conversation.is_none() {
+                    assert!(result.is_err());
+                    continue;
+                }
+                let wiring = result.unwrap();
+                assert_eq!(wiring.read_only, read_only, "{role:?}");
+                assert_eq!(wiring.start, None, "the caller adds a creation's start");
+            }
+        }
+        // A Director is started with the fact false: it is the install's.
+        assert!(
+            director_here(
+                BrigadeRole::Director,
                 &all(),
                 true,
                 AgyInstall::Ready,
@@ -518,15 +625,10 @@ mod tests {
                     conversation: Some("conv-7"),
                     launched_at_ms: 1,
                 },
-                false,
+                AgySupport::none(),
             )
-            .unwrap_err();
-            if role == BrigadeRole::Worker {
-                assert_eq!(said, AgentKind::AGY_WORKER_UNSUPPORTED_HERE);
-            } else {
-                assert!(said.contains("can only be a Brigade's Director"), "{said}");
-            }
-        }
+            .is_ok()
+        );
     }
 
     #[test]
@@ -543,7 +645,7 @@ mod tests {
                     conversation: None,
                     launched_at_ms: 1,
                 },
-                supported,
+                AgySupport::worker_only(supported),
             );
             if supported {
                 let env = result.unwrap().env;
@@ -710,11 +812,14 @@ mod tests {
     #[test]
     fn agy_workers_are_started_on_windows_and_macos_and_only_where_there_is_a_shell() {
         assert_eq!(
-            agy_worker_supported_here(),
+            agy_support_here().worker,
             cfg!(any(windows, target_os = "macos"))
         );
+        // The Goinkyo and the Planner are measured on Windows only.
+        assert_eq!(agy_support_here().goinkyo, cfg!(windows));
+        assert_eq!(agy_support_here().planner, cfg!(windows));
         // A Worker is a pane in agy's shell: no OS may start one without it.
-        assert!(!agy_worker_supported_here() || agy_shell_here().is_some());
+        assert!(!agy_support_here().worker || agy_shell_here().is_some());
         // The sentence a refusal says is the one constant, in its words.
         assert_eq!(
             MemberRefusal::AgyWorkerUnsupportedHere.agy_sentence(),

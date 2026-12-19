@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::model::{Activity, AgentKind, BrigadeRole, SessionRow};
+use crate::model::{Activity, AgentKind, AgySupport, BrigadeRole, SessionRow};
 use crate::path_completion::{self, PathRules};
 use crate::reading::ReadingState;
 
@@ -597,9 +597,9 @@ fn new_session_agents(enabled: &BTreeSet<AgentKind>, agy_listable: bool) -> Vec<
 
 /// The products the Worker picker offers, in cycling order: those that can be a
 /// Worker ([`AgentKind::for_role`]), not every product that can be opened alone.
-fn worker_picker_agents(agy_worker_supported: bool) -> Vec<AgentKind> {
+fn worker_picker_agents(agy_support: AgySupport) -> Vec<AgentKind> {
     AgentKind::for_role(BrigadeRole::Worker)
-        .filter(|agent| *agent != AgentKind::Agy || agy_worker_supported)
+        .filter(|agent| *agent != AgentKind::Agy || agy_support.worker)
         .collect()
 }
 
@@ -1052,7 +1052,7 @@ pub struct WorkerAgentPickerState {
     /// [`Self::toggle_agent`] can refill the fields without needing the
     /// config again.
     defaults: WorkerDefaults,
-    agy_worker_supported: bool,
+    agy_support: AgySupport,
 }
 
 impl WorkerAgentPickerState {
@@ -1060,7 +1060,7 @@ impl WorkerAgentPickerState {
         purpose: WorkerPickerFor,
         agent: AgentKind,
         defaults: WorkerDefaults,
-        agy_worker_supported: bool,
+        agy_support: AgySupport,
     ) -> Self {
         let model_input = defaults.model_for(agent).to_string();
         let effort_input = defaults.effort_for(agent).to_string();
@@ -1073,7 +1073,7 @@ impl WorkerAgentPickerState {
             field: WorkerPickerField::Model,
             cursor,
             defaults,
-            agy_worker_supported,
+            agy_support,
         }
     }
 
@@ -1139,7 +1139,7 @@ impl WorkerAgentPickerState {
     /// string for the newly selected product rather than a clean default to
     /// start editing from again. The field with the cursor stays the same.
     fn toggle_agent(&mut self) {
-        self.agent = next_choice(&worker_picker_agents(self.agy_worker_supported), self.agent);
+        self.agent = next_choice(&worker_picker_agents(self.agy_support), self.agent);
         self.model_input = self.defaults.model_for(self.agent).to_string();
         self.effort_input = self.defaults.effort_for(self.agent).to_string();
         self.cursor = self.active_len();
@@ -1269,7 +1269,9 @@ pub struct App {
     /// dialog needs before it offers agy ([`new_session_agents`]). A startup fact
     /// like `enabled_agents`; `false` until [`Self::with_agy_listable`].
     agy_listable: bool,
-    agy_worker_supported: bool,
+    /// Which Brigade roles this machine can start agy in. A startup fact like
+    /// `agy_listable`; none until [`Self::with_agy_support`].
+    agy_support: AgySupport,
     /// The operator's home directory, for the `~` of the new-session dialog's
     /// path. A startup fact like `enabled_agents`, and like it not part of the
     /// event stream (`crate::replay`): `None` until [`Self::with_home`].
@@ -1399,7 +1401,7 @@ impl App {
             directors: HashSet::new(),
             enabled_agents: AgentKind::ALL.into_iter().collect(),
             agy_listable: false,
-            agy_worker_supported: false,
+            agy_support: AgySupport::none(),
             home: None,
             reveal: Reveal::Ordinary,
             groups: Vec::new(),
@@ -2079,14 +2081,14 @@ impl App {
         self
     }
 
-    /// The shell's fact about whether this machine can start agy Workers.
-    pub fn with_agy_worker_supported(mut self, supported: bool) -> Self {
-        self.agy_worker_supported = supported;
+    /// The shell's fact about which Brigade roles this machine can start agy in.
+    pub fn with_agy_support(mut self, support: AgySupport) -> Self {
+        self.agy_support = support;
         self
     }
 
-    pub fn agy_worker_supported(&self) -> bool {
-        self.agy_worker_supported
+    pub fn agy_support(&self) -> AgySupport {
+        self.agy_support
     }
 
     /// Hand in the home directory a leading `~` stands for in the new-session
@@ -2224,7 +2226,7 @@ impl App {
             purpose,
             agent,
             defaults,
-            self.agy_worker_supported,
+            self.agy_support,
         )));
     }
 
@@ -4344,15 +4346,15 @@ mod tests {
     #[test]
     fn the_worker_picker_offers_only_the_products_a_brigade_can_hold() {
         assert_eq!(
-            worker_picker_agents(false),
+            worker_picker_agents(AgySupport::none()),
             [AgentKind::ClaudeCode, AgentKind::Codex]
         );
     }
 
     #[test]
     fn the_worker_picker_offers_agy_only_with_the_shell_fact() {
-        assert!(!worker_picker_agents(false).contains(&AgentKind::Agy));
-        assert!(worker_picker_agents(true).contains(&AgentKind::Agy));
+        assert!(!worker_picker_agents(AgySupport::none()).contains(&AgentKind::Agy));
+        assert!(worker_picker_agents(AgySupport::worker_only(true)).contains(&AgentKind::Agy));
         let brigade = crate::config::BrigadeConfig {
             agy: crate::config::AgyBrigadeConfig {
                 worker_model: "hydrogen".to_string(),
@@ -4361,7 +4363,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut app = App::new(vec![]).with_agy_worker_supported(true);
+        let mut app = App::new(vec![]).with_agy_support(AgySupport::worker_only(true));
         app.open_worker_agent_modal(
             WorkerPickerFor::AddWorker,
             AgentKind::Codex,

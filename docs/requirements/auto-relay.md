@@ -57,7 +57,7 @@ a crash is cleared when the Director's pane is next spawned.
 
 ## Waking an agy Worker
 
-The fact "this machine can start an agy Worker" (`agy_worker_supported_here`) is true on
+The fact "this machine can start an agy Worker" (`agy_support_here().worker`) is true on
 Windows and macOS, and false on Linux, where no path starts one (and agy is not listed). An
 agy Worker is woken the way a Director is, by a hook that does not return, with two
 differences. agy cuts a `Stop` hook's continuations
@@ -245,6 +245,32 @@ outside by an Esc or an empty Enter, the turn ended abnormally). Mail does not w
 then, and nothing pretends it does: the bound is that the state is shown, never silent, in all four places
 above, and that the Worker is woken by the next mail addressed to it for as long as a hold
 is up. A Worker that is not held is waiting for the operator's line or for a replacement.
+
+## Waking an agy Goinkyo and an agy Planner
+
+On Windows an agy Goinkyo and an agy Planner (`AgySupport.goinkyo` and `.planner`, "agy as a
+Goinkyo and a Planner (Windows)" in "The `agents` setting") are held and woken as a Worker is
+(`BrigadeRole::waits_in_agy_hook`): the same `PostInvocation` hold, the same evidence of
+idleness, the same `Stop` back-stop, and the same binding of the conversation by the first
+root hook of the launch. Only the Director is not held this way. Where they differ from a
+Worker:
+- *Binding.* A Goinkyo or Planner row has a floor, its creation time
+  (`agy_bound_launched_at_ms`): a hook of an earlier launch binds nothing. It has one
+  launch and one 15-second notice from the first-turn watch; the watch never hangs it up and
+  never creates it again.
+- *No open turn.* After a banto restart or an Esc nothing wakes the member until a line is
+  typed into its pane (one line per restart). Each place that says so uses the role's
+  own sentence: a Goinkyo `type a line in its pane, or dismiss and consult again`, a Planner
+  `type a line in its pane` (never "replace"), a Worker `type a line in its pane or replace
+  it`. The tile, `brigade_status` and the note a Director's `send_to_peer` returns carry
+  it; a live member never reads `not running`.
+- *crit's comments.* When the operator finishes a crit review with comments while the
+  Planner has no open turn, the status line says the comments wait for input in the
+  Planner's pane and that a typed line makes it read them. **That sentence is covered by an
+  engine unit test only; no crit review was run for it.**
+
+Measured on Windows 11 with agy 1.6.0 (`agy-data-sources-observed-2026-12-08.md`, "An agy
+Goinkyo and an agy Planner"); macOS and Linux were not.
 
 ## Waking a Claude member
 

@@ -35,9 +35,10 @@ use serde_json::{Value, json};
 use banto_core::agy_hook::{self as pure, Facts, HookEvent, HookMarks, MarkWrite, PaneEnv};
 use banto_core::config::Config;
 use banto_core::model::{AgentKind, BrigadeId, BrigadeRole};
+use banto_io::data_dir::DataDir;
 use banto_io::store::{AgyBindOutcome, AgyWorkerMarkWrite, Store};
 
-use crate::hook::{HookIdentity, load_leniently, read_identity};
+use crate::hook::{HookIdentity, load_leniently, read_identity, request_path};
 
 /// Where what the hook has said is kept between its processes, one process per
 /// call. A seam so the decision is tested without a database file.
@@ -118,13 +119,16 @@ pub fn run_hook() {
     let output = if pure::applies(&pure::parse_stdin(&stdin), identity.role, &pane).is_none() {
         json!({})
     } else {
-        let (config, store, _) = load_leniently();
+        let (config, store, data_dir) = load_leniently();
         match store.as_ref() {
             Some(store) => fire(
                 &stdin,
                 &identity,
                 &pane,
-                &config,
+                &BriefingSource {
+                    config: &config,
+                    data_dir: data_dir.as_ref(),
+                },
                 Some(store),
                 &StoreMarks(store),
                 &Timing {
@@ -138,6 +142,39 @@ pub fn run_hook() {
         }
     };
     let _ = writeln!(std::io::stdout(), "{output}");
+}
+
+/// What a briefing is rendered from besides the member: the operator's config and
+/// the data directory the request files live in (`None` where it is not known, and
+/// a Goinkyo or a Planner then has no file to be pointed at).
+pub(crate) struct BriefingSource<'a> {
+    pub config: &'a Config,
+    pub data_dir: Option<&'a DataDir>,
+}
+
+/// This member's briefing as agy's hook renders it. A Goinkyo's `{request}` and the
+/// request file a Planner's paragraph names are the paths the Codex hook derives
+/// from the same data directory ([`request_path`]), so neither product's briefing
+/// can name a file the consultation or the Plan was not written to.
+fn briefing_for(
+    source: &BriefingSource<'_>,
+    store: &Store,
+    identity: &HookIdentity,
+    brigade_id: BrigadeId,
+    token: &str,
+    role: BrigadeRole,
+) -> Option<String> {
+    let peers = crate::briefing::peers_of(store, brigade_id, role);
+    let request = request_path(identity, source.data_dir);
+    crate::briefing::compose(
+        &source.config.brigade,
+        AgentKind::Agy,
+        role,
+        brigade_id,
+        token,
+        &peers,
+        request.as_deref(),
+    )
 }
 
 fn unix_ms(at: SystemTime) -> i64 {
@@ -154,7 +191,7 @@ pub(crate) fn fire(
     stdin: &Value,
     identity: &HookIdentity,
     pane: &PaneEnv,
-    config: &Config,
+    source: &BriefingSource<'_>,
     store: Option<&Store>,
     marks: &dyn MarkStore,
     timing: &Timing<'_>,
@@ -181,14 +218,17 @@ pub(crate) fn fire(
     else {
         return json!({});
     };
-    if role == BrigadeRole::Worker {
+    // A Worker, a Goinkyo and a Planner are held in the hook and woken from it; the
+    // Director's hold is its own (`hold_open`).
+    let held_in_hook = role.waits_in_agy_hook();
+    if held_in_hook {
         match store.bind_agy_conversation(brigade_id, token, launched_at_ms, conversation) {
             Ok(AgyBindOutcome::Bound(binding) | AgyBindOutcome::Existing(binding))
                 if binding.conversation_id == conversation => {}
             _ => return json!({}),
         }
     }
-    if role == BrigadeRole::Worker {
+    if held_in_hook {
         if event == HookEvent::PreInvocation {
             if !store
                 .begin_agy_worker_invocation(brigade_id, token, launched_at_ms)
@@ -203,6 +243,7 @@ pub(crate) fn fire(
                 store,
                 brigade_id,
                 token,
+                role,
                 launched_at_ms,
                 timing,
             );
@@ -218,18 +259,7 @@ pub(crate) fn fire(
     // judged launch does no rendering and reads nothing but the marks and the mail.
     let briefing = (event == HookEvent::PreInvocation
         && pure::briefing_due(&current, launched_at_ms))
-    .then(|| {
-        let peers = crate::briefing::peers_of(store, brigade_id, role);
-        crate::briefing::compose(
-            &config.brigade,
-            AgentKind::Agy,
-            role,
-            brigade_id,
-            token,
-            &peers,
-            None,
-        )
-    })
+    .then(|| briefing_for(source, store, identity, brigade_id, token, role))
     .flatten();
     let outcome = pure::decide(
         event,
@@ -260,7 +290,7 @@ pub(crate) fn fire(
             brigade_id,
             token,
             &outcome.write,
-            (role == BrigadeRole::Worker).then_some(launched_at_ms),
+            held_in_hook.then_some(launched_at_ms),
         )
     {
         return json!({});
@@ -283,12 +313,20 @@ pub(crate) fn fire(
     outcome.output
 }
 
+/// A `PostInvocation` or `Stop` of a member held in the hook ([`BrigadeRole::
+/// waits_in_agy_hook`]); `role` is the member's own, which is the role its mail is
+/// addressed to.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one launch-fenced answer: the member's key, its role and launch, and the clock"
+)]
 fn fire_worker(
     event: HookEvent,
     input: &pure::HookStdin,
     store: &Store,
     brigade: BrigadeId,
     token: &str,
+    role: BrigadeRole,
     launch: i64,
     timing: &Timing<'_>,
 ) -> Value {
@@ -298,7 +336,7 @@ fn fire_worker(
     let Ok(Some(marks)) = store.hook_marks(brigade, token) else {
         return json!({});
     };
-    let Ok(unseen) = store.unseen_batch(brigade, token, BrigadeRole::Worker) else {
+    let Ok(unseen) = store.unseen_batch(brigade, token, role) else {
         return json!({});
     };
     let idle = if event == HookEvent::PostInvocation {
@@ -349,13 +387,14 @@ fn fire_worker(
             store,
             brigade,
             token,
+            role,
             launch,
             timing,
             input.artifact_directory_path.as_deref(),
             true,
         ),
         pure::WorkerAction::WaitStop => {
-            worker_hold(store, brigade, token, launch, timing, None, false)
+            worker_hold(store, brigade, token, role, launch, timing, None, false)
         }
     }
 }
@@ -390,10 +429,15 @@ fn worker_nudge(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one launch-fenced hold: the member's key, its role and launch, and the clock"
+)]
 fn worker_hold(
     store: &Store,
     brigade: BrigadeId,
     token: &str,
+    role: BrigadeRole,
     launch: i64,
     timing: &Timing<'_>,
     artifact: Option<&str>,
@@ -405,7 +449,7 @@ fn worker_hold(
     loop {
         match store.poll_agy_worker_wake(brigade, token, launch, generation) {
             Ok(Some(true)) => {
-                if let Ok(unseen) = store.unseen_batch(brigade, token, BrigadeRole::Worker)
+                if let Ok(unseen) = store.unseen_batch(brigade, token, role)
                     && unseen.newest > 0
                 {
                     if store
@@ -612,7 +656,10 @@ mod tests {
             &stdin(event, conversation),
             identity,
             &pane_launched_at(launched_ms),
-            &Config::default(),
+            &BriefingSource {
+                config: &Config::default(),
+                data_dir: None,
+            },
             store,
             marks,
             &no_waiting(UNIX_EPOCH + Duration::from_millis(at_ms)),
@@ -951,13 +998,20 @@ mod tests {
     fn what_is_not_a_supported_pane_in_a_database_is_left_alone() {
         let (store, identity) = director_in_a_cell();
         let marks = Memory::default();
-        let worker = HookIdentity {
-            token: Some("worker-1".to_string()),
-            role: Some(BrigadeRole::Goinkyo),
+        // A member row that is not in the database gets nothing, whatever its role.
+        let stranger = HookIdentity {
+            token: Some("worker-9".to_string()),
+            role: Some(BrigadeRole::Worker),
             ..identity
         };
         assert_eq!(
-            fire_with("PreInvocation", CONVERSATION, &worker, Some(&store), &marks),
+            fire_with(
+                "PreInvocation",
+                CONVERSATION,
+                &stranger,
+                Some(&store),
+                &marks
+            ),
             json!({})
         );
         // No variables at all, an event banto has no hook for, no database.
@@ -987,7 +1041,10 @@ mod tests {
                 conversation: Some(CONVERSATION.to_string()),
                 launched_at_ms: None,
             },
-            &Config::default(),
+            &BriefingSource {
+                config: &Config::default(),
+                data_dir: None,
+            },
             Some(&store),
             &marks,
             &no_waiting(UNIX_EPOCH),
@@ -1126,7 +1183,10 @@ mod tests {
                     "executionNum": execution_num}),
             identity,
             &pane_launched_at(1_000),
-            &Config::default(),
+            &BriefingSource {
+                config: &Config::default(),
+                data_dir: None,
+            },
             Some(store),
             marks,
             timing,
@@ -1383,5 +1443,178 @@ mod tests {
         );
         // No generation was advanced: the next waiter is the first.
         assert_eq!(store.arm_hold(br, "director").unwrap(), Some(1));
+    }
+
+    /// A brigade with a Goinkyo and a Planner, as `briefing_for` reads its roster.
+    fn a_cell_with_a_goinkyo_and_a_planner() -> (Store, BrigadeId) {
+        let mut store = Store::open_in_memory().unwrap();
+        let brigade_id = store.create_brigade("cell").unwrap();
+        for (token, role) in [
+            ("director", BrigadeRole::Director),
+            ("goinkyo", BrigadeRole::Goinkyo),
+            ("planner", BrigadeRole::Planner),
+        ] {
+            store
+                .add_brigade_member(brigade_id, token, role, None)
+                .unwrap();
+        }
+        (store, brigade_id)
+    }
+
+    fn identity_of(brigade_id: BrigadeId, token: &str, role: BrigadeRole) -> HookIdentity {
+        HookIdentity {
+            brigade_id: Some(brigade_id),
+            token: Some(token.to_string()),
+            role: Some(role),
+        }
+    }
+
+    #[test]
+    fn an_agy_goinkyo_is_told_the_request_file_the_data_directory_derives() {
+        let (store, brigade_id) = a_cell_with_a_goinkyo_and_a_planner();
+        let dir = DataDir::new(std::env::temp_dir().join("banto data"));
+        let identity = identity_of(brigade_id, "goinkyo", BrigadeRole::Goinkyo);
+        let briefing = briefing_for(
+            &BriefingSource {
+                config: &Config::default(),
+                data_dir: Some(&dir),
+            },
+            &store,
+            &identity,
+            brigade_id,
+            "goinkyo",
+            BrigadeRole::Goinkyo,
+        )
+        .unwrap();
+        let path = dir
+            .goinkyo_request_path(brigade_id)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(briefing.contains(&path), "{briefing}");
+        assert!(!briefing.contains("{request}"), "{briefing}");
+        assert!(briefing.ends_with(banto_io::codex_briefing::BRIEFING_LAST_SENTENCE));
+    }
+
+    #[test]
+    fn an_agy_planners_briefing_names_its_request_file_and_never_the_goinkyos() {
+        let (store, brigade_id) = a_cell_with_a_goinkyo_and_a_planner();
+        let dir = DataDir::new(std::env::temp_dir().join("banto data"));
+        let identity = identity_of(brigade_id, "planner", BrigadeRole::Planner);
+        let briefing = briefing_for(
+            &BriefingSource {
+                config: &Config::default(),
+                data_dir: Some(&dir),
+            },
+            &store,
+            &identity,
+            brigade_id,
+            "planner",
+            BrigadeRole::Planner,
+        )
+        .unwrap();
+        // The paragraph writes the path with forward slashes.
+        let path = dir
+            .planner_request_path(brigade_id)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert!(
+            briefing.contains(&format!("The operator's request is in the file {path}.")),
+            "{briefing}"
+        );
+        let goinkyo = dir.goinkyo_request_path(brigade_id).unwrap();
+        assert!(
+            !briefing.contains(&*goinkyo.to_string_lossy().replace('\\', "/")),
+            "{briefing}"
+        );
+    }
+
+    /// What the hook says on a member's first call, with the data directory the
+    /// request file derives from, in a pane launched after the row was made.
+    fn first_call_with_a_data_directory(
+        store: &Store,
+        identity: &HookIdentity,
+        dir: &DataDir,
+    ) -> Value {
+        fire(
+            &stdin("PreInvocation", CONVERSATION),
+            identity,
+            &pane_launched_at(i64::MAX / 2),
+            &BriefingSource {
+                config: &Config::default(),
+                data_dir: Some(dir),
+            },
+            Some(store),
+            &Memory::default(),
+            &no_waiting(UNIX_EPOCH + Duration::from_millis(5_000)),
+        )
+    }
+
+    #[test]
+    fn the_hook_of_a_goinkyo_or_a_planner_says_the_briefing_with_the_request_file_on_its_first_call()
+     {
+        let (store, brigade_id) = a_cell_with_a_goinkyo_and_a_planner();
+        let dir = DataDir::new(std::env::temp_dir().join("banto data"));
+        for (token, role, path) in [
+            (
+                "goinkyo",
+                BrigadeRole::Goinkyo,
+                dir.goinkyo_request_path(brigade_id).unwrap(),
+            ),
+            (
+                "planner",
+                BrigadeRole::Planner,
+                dir.planner_request_path(brigade_id).unwrap(),
+            ),
+        ] {
+            let identity = identity_of(brigade_id, token, role);
+            let output = first_call_with_a_data_directory(&store, &identity, &dir);
+            let said = said(&output);
+            assert_eq!(said.len(), 1, "{token}: {output}");
+            // Goinkyo's paragraph writes the path as it is, the Planner's with
+            // forward slashes: either way the file this role reads is named.
+            let path = path.to_string_lossy();
+            assert!(
+                said[0].contains(&*path) || said[0].contains(&path.replace('\\', "/")),
+                "{token}: {}",
+                said[0]
+            );
+            assert!(!said[0].contains("{request}"), "{token}: {}", said[0]);
+            // The hook bound the pane's conversation on that call.
+            assert_eq!(
+                store
+                    .agy_bindings(brigade_id)
+                    .unwrap()
+                    .into_iter()
+                    .find(|(member, _)| member == token)
+                    .map(|(_, binding)| binding.conversation_id),
+                Some(CONVERSATION.to_string()),
+                "{token}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_data_directory_an_agy_planner_still_gets_its_rules() {
+        let (store, brigade_id) = a_cell_with_a_goinkyo_and_a_planner();
+        let identity = identity_of(brigade_id, "planner", BrigadeRole::Planner);
+        let briefing = briefing_for(
+            &BriefingSource {
+                config: &Config::default(),
+                data_dir: None,
+            },
+            &store,
+            &identity,
+            brigade_id,
+            "planner",
+            BrigadeRole::Planner,
+        )
+        .expect("a Planner always has instructions");
+        assert!(!briefing.contains("request is in the file"), "{briefing}");
+        assert!(
+            briefing.contains("Write the Plan with write_plan"),
+            "{briefing}"
+        );
     }
 }
