@@ -889,6 +889,59 @@ fn suppressed_line_names_the_count() {
 }
 
 #[test]
+fn an_input_burst_is_written_from_its_minimum_size_and_fits_a_line_whole() {
+    let small = InputBurstCounts {
+        paste_chars: INPUT_BURST_MIN_PASTED - 1,
+        ..InputBurstCounts::default()
+    };
+    assert_eq!(input_burst_line(&small), None);
+    // Typing, or a pointer moving over the window, however long it goes on.
+    let typing = InputBurstCounts {
+        events: 100_000,
+        absorbed: 50_000,
+        lone_keys: 50_000,
+        other: 50_000,
+        ..InputBurstCounts::default()
+    };
+    assert_eq!(input_burst_line(&typing), None);
+    let split = InputBurstCounts {
+        pastes: 2,
+        paste_chars: INPUT_BURST_MIN_PASTED,
+        ..InputBurstCounts::default()
+    };
+    assert!(input_burst_line(&split).is_some());
+
+    // Every field at a large paste's size, so a cut would show.
+    let large = InputBurstCounts {
+        events: 400_000,
+        absorbed: 200_000,
+        releases: 200_000,
+        out_of_scope: 100_000,
+        gaps: 100_000,
+        max_gap_ms: 100_000,
+        pastes: 100_000,
+        paste_chars: 200_000,
+        lone_keys: 100_000,
+        flushing: 100_000,
+        unbound: 100_000,
+        other: 100_000,
+        iterations: 400_000,
+        span_ms: 1_000_000,
+        max_wait_ms: 1_000_000,
+    };
+    let line = input_burst_line(&large).expect("over the minimum");
+    assert_eq!(
+        line.body(),
+        "InputBurst events=400000 absorbed=200000 releases=200000 out_of_scope=100000 \
+         gaps=100000 max_gap_ms=100000 pastes=100000 paste_chars=200000 lone_keys=100000 \
+         flushing=100000 unbound=100000 other=100000 iterations=400000 span_ms=1000000 \
+         max_wait_ms=1000000"
+    );
+    let rendered = line.render(1_766_000_000_000, 86_400_000);
+    assert!(rendered.ends_with("max_wait_ms=1000000"), "{rendered}");
+}
+
+#[test]
 fn reaped_line_names_its_pane_and_the_pid_it_held() {
     let key = SessionKey::from_id("abc");
     assert_eq!(reaped_line(&key, Some(42)).body(), "Reaped key=abc pid=42");

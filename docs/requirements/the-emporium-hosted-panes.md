@@ -113,8 +113,9 @@ outcomes). Every Cmd line carries `by=<the Event that produced it>`: for a `Hang
 because the pane was under a second old (`HANGUP_MIN_PANE_AGE`), that is the event that
 sent it, nearly always a tick, and not the request that asked for the end (an operator's
 keypress, for one, is never logged).
-Input, pane output, the bytes sent to a pane, ticks, quiescence samples and row loads
-are never written, nor is any Event or Cmd not named here. A Goinkyo line,
+Input (beyond the counts of an `InputBurst` line), pane output, the bytes sent to a
+pane, ticks, quiescence samples and row loads are never written, nor is any Event or
+Cmd not named here. A Goinkyo line,
 `goinkyo brigade=<id> row=… director=… roster=… guard=… pane=… opening=…`, is written
 per brigade only when its value changes; it is the same value the spawn decision of
 that tick is made from (`banto_core::engine::decide_goinkyo`). When the brigade's
@@ -127,6 +128,20 @@ read). `input_ago_ms=` is the time since the operator last
 gave that pane a key or a paste, `none` when there is no such record (never typed
 into, or the pane was unstaged first). Both are fixed words and an integer: they
 answer "was it mid-turn when it died, and was someone typing" without any pane text.
+An `InputBurst` line counts one run of terminal input. The run ends once input has
+stopped for a second with no key held for a paste, so the pieces of a split paste
+are one run, and it is written only if its pastes carried at least 256 characters in
+all: typing writes none, and neither does a paste on macOS or Linux, which arrives as
+one event banto does not join. Its fields are counts and milliseconds: `events`,
+`absorbed` (keys taken into a paste), `releases`, `out_of_scope` (keys sent on their
+own), `gaps` (pauses long enough to split a paste between two keys that could join
+one) and `max_gap_ms`, `pastes` and `paste_chars`, `lone_keys`, `flushing` (keys that
+ended a paste before joining the next), `unbound`, `other` (mouse, resize, window
+focus), `iterations` (passes of the UI's loop that took input), `span_ms` and
+`max_wait_ms` (the longest an event waited to be taken). It exists because a paste of
+about 20,000 characters on Windows was once seen split, part arriving as one paste and
+the rest as single keys, and nothing recorded which of a pause or a key out of scope
+caused it.
 
 Nothing in a line is operator or agent text. A line is built from fixed words,
 numbers, flags and identifiers only: no pane bytes, keys, pasted text, message
@@ -575,6 +590,15 @@ shows nothing. On a terminal too narrow for everything, the left-hand text gives
 way first, then the counts, then the badge's tail.
 Multiline paste and file drag&drop into panes are synthesized into bracketed
 pastes host-side, since the Windows console never reports pastes as pastes.
+There each character arrives as a key press and a key release, and the UI takes the
+keys already waiting in one pass of its loop rather than one key and a full redraw
+at a time: for at most 8 ms, and only up to an event that must reach the panes or
+the list first (a key not taken into the paste, a mouse event, a resize, a window
+focus change, or the end of a paste) (`banto::embedded::emporium`). Measured on
+Windows (2026-12-20, release build, a stand-in model): a paste of about 20,000
+characters reached the pane in 3 s, against 22-23 s when every key took a pass.
+With every core of the machine busy, the same paste came apart into dozens of
+pastes and single keys, with this pass as without it.
 
 **The title row of a tile.** Every open tile has a title row: label,
 `Agent · word`, then `[S]` and `[_]`. A bench row also has the list-row age and

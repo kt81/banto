@@ -1029,6 +1029,77 @@ pub fn suppressed_line(count: u64) -> Line {
     Line::new("suppressed").num("count", count)
 }
 
+/// A run of terminal input whose pastes carried fewer characters than this in all
+/// is not written. Typed keys go out one at a time and count nothing here, and an
+/// input method's commit is a paste of a few characters. On macOS and Linux the
+/// terminal's own paste is one event the UI does not join, and never counts.
+pub const INPUT_BURST_MIN_PASTED: u64 = 256;
+
+/// One run of terminal input, counted by the UI from the moment an event arrives
+/// to the moment input has stopped for a while with no key held for a paste. Kept
+/// because a 20,000-character paste on Windows was once seen split: about 3,400
+/// characters arrived as one paste and the rest as single keys, and nothing
+/// recorded why. A gap in the reader's stamps and a key judged out of scope are
+/// the two causes these counts can tell apart.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct InputBurstCounts {
+    /// Every event read from the terminal in the run.
+    pub events: u64,
+    /// Keys the paste buffer took.
+    pub absorbed: u64,
+    /// Key releases, dropped.
+    pub releases: u64,
+    /// Keys that went to `update` on their own because they were out of scope
+    /// for a paste (a focus, prefix or modifier that does not join).
+    pub out_of_scope: u64,
+    /// Gaps of `PASTE_GAP` or more between the stamps of two keys that could
+    /// join one paste, each of which split one.
+    pub gaps: u64,
+    pub max_gap_ms: u64,
+    /// Pastes the buffer made, and their characters in all.
+    pub pastes: u64,
+    pub paste_chars: u64,
+    /// Keys the buffer released alone, as typed keys.
+    pub lone_keys: u64,
+    /// Keys that flushed the buffer before joining it (a gap or the size cap).
+    pub flushing: u64,
+    /// Key presses with no code in banto, dropped.
+    pub unbound: u64,
+    /// Everything else: mouse, resize, window focus, a real paste.
+    pub other: u64,
+    /// Loop iterations that took input, which the drain keeps far below
+    /// `events`.
+    pub iterations: u64,
+    /// From the first stamp to the last.
+    pub span_ms: u64,
+    /// The longest an event waited between its stamp and the loop taking it.
+    pub max_wait_ms: u64,
+}
+
+/// The `InputBurst` line for a finished run, or `None` for a run under
+/// [`INPUT_BURST_MIN_PASTED`]. Fields run from the ones that tell a split apart
+/// to the ones that say how fast it went, so a cut drops the latter.
+pub fn input_burst_line(counts: &InputBurstCounts) -> Option<Line> {
+    (counts.paste_chars >= INPUT_BURST_MIN_PASTED).then(|| {
+        Line::new("InputBurst")
+            .num("events", counts.events)
+            .num("absorbed", counts.absorbed)
+            .num("releases", counts.releases)
+            .num("out_of_scope", counts.out_of_scope)
+            .num("gaps", counts.gaps)
+            .num("max_gap_ms", counts.max_gap_ms)
+            .num("pastes", counts.pastes)
+            .num("paste_chars", counts.paste_chars)
+            .num("lone_keys", counts.lone_keys)
+            .num("flushing", counts.flushing)
+            .num("unbound", counts.unbound)
+            .num("other", counts.other)
+            .num("iterations", counts.iterations)
+            .num("span_ms", counts.span_ms)
+            .num("max_wait_ms", counts.max_wait_ms)
+    })
+}
+
 /// Keeps the body last written per key, so that a state line is written when it
 /// changes and not on every tick that repeats it. A body is remembered only once
 /// it has been written: a line the rate limit dropped is still a change next tick.

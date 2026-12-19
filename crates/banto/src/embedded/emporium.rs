@@ -114,7 +114,7 @@ use super::agy_watch;
 use super::convert;
 use super::crit_worker::{CritCommentsRequest, CritHost, CritOpen, CritStart, CritWorker};
 use super::link_merge::LinkMergeBackend;
-use super::paste_accum::{PasteAccumulator, is_in_scope};
+use super::paste_accum::{PASTE_GAP, PasteAccumulator, is_in_scope};
 use super::queue_worker::{CodexQueue, CodexQueueWorker, QueueRequest};
 use super::session::{PtyHandle, PtyPoll, wait_for_exit_or_deadline};
 
@@ -735,6 +735,7 @@ fn event_loop(
     let mut bell_log = open_bell_log();
     let mut pane_log = open_pane_log(deps);
     let mut paste_acc = PasteAccumulator::new();
+    let mut input_burst = InputBurst::default();
     let run_start = Instant::now();
     let mut event_recorder = open_event_recorder(run_start);
     let mut pane_render_cache: HashMap<SessionKey, PaneRenderCache> = HashMap::new();
@@ -776,76 +777,51 @@ fn event_loop(
         pump_pty_handles(&mut handles, &mut events);
         let pty_pump_dur = pty_pump_start.elapsed();
 
-        // One real input event, waited for on the reader thread's channel
-        // with a short timeout (the pacing knob for the whole loop, matching
-        // the pre-migration cadence) — dropped from 50ms to 10ms while
+        // Input, waited for on the reader thread's channel with a short
+        // timeout (the pacing knob for the whole loop, matching the
+        // pre-migration cadence) — dropped from 50ms to 10ms while
         // `paste_acc` holds buffered keys, so a lone buffered key still
         // flushes within one `PASTE_GAP` of arriving instead of waiting on
-        // the ordinary idle cadence (see `paste_accum`'s module doc).
-        // Converted from crossterm at this boundary (`convert::from_crossterm`)
-        // — `None` for an event kind banto ignores (a key release, ...),
-        // which simply contributes nothing to this tick.
+        // the ordinary idle cadence (see `paste_accum`'s module doc). The
+        // event that ends the wait may bring more already queued behind it
+        // into this iteration: `take_input_run` says which.
         let poll_timeout = if paste_acc.is_pending() {
             Duration::from_millis(10)
         } else {
             Duration::from_millis(50)
         };
+        let mut input_dur = Duration::ZERO;
+        let mut input_drained = 0;
         match read_or_idle_tick(&input_rx, poll_timeout, &mut paste_acc)? {
-            InputStep::Received(StampedEvent {
-                event: raw,
-                at: event_now,
-            }) => {
-                log_input(&mut input_log, &describe_raw_event(&raw));
-                // Intercepted before `convert::from_crossterm`, not routed
-                // through it: banto's own OS focus is not the same thing as
-                // which pane holds focus inside it (`engine::Focus`), but a
-                // child that asked for DECSET 1004 cannot tell those apart —
-                // which is exactly why both have to resolve through one path
-                // (`Event::WindowFocusChanged`'s own doc). Neither is a key, so
-                // neither may reach `is_in_scope`'s paste-accumulation gate.
-                if let crossterm::event::Event::Resize(width, height) = raw {
-                    terminal.backend().set_cached_size(Size::new(width, height));
-                    // The former per-frame size query put resize ahead of
-                    // PTY/input events; retain that ordering now that the
-                    // input thread supplies the prompt notification. Replace
-                    // the loop's older cached observation too: startup can
-                    // otherwise queue 80x24, receive 120x40 before dispatch,
-                    // and incorrectly apply the stale size last.
-                    events.retain(|event| !matches!(event, Event::Resized { .. }));
-                    events.push_front(Event::Resized { width, height });
-                } else if let Some(ev) = window_focus_event(&raw) {
-                    events.push_back(ev);
-                } else if let Some(input) = convert::from_crossterm(raw) {
-                    log_input(&mut input_log, &describe_converted_event(&input));
-                    if is_in_scope(&state, app, &input) {
-                        // A stale buffer (idle past `PASTE_GAP` before this key
-                        // arrived) flushes first, so it never silently merges
-                        // into this key's run.
-                        if let Some(flushed) = paste_acc.tick(event_now) {
-                            emit_flushed(&mut events, &mut input_log, flushed);
-                        }
-                        let InputEvent::Key(key) = input else {
-                            unreachable!("is_in_scope only admits InputEvent::Key")
-                        };
-                        if let Some(flushed) = paste_acc.accept(key, event_now) {
-                            emit_flushed(&mut events, &mut input_log, flushed);
-                        }
-                    } else {
-                        // Out of scope for accumulation: flush whatever is
-                        // buffered first (preserving key order), except a mouse
-                        // event, which passes through with the buffer left
-                        // untouched (see `paste_accum::PasteAccumulator::bypass`).
-                        let is_mouse = matches!(input, InputEvent::Mouse(_));
-                        if let Some(flushed) = paste_acc.bypass(is_mouse) {
-                            emit_flushed(&mut events, &mut input_log, flushed);
-                        }
-                        events.push_back(Event::Input(input));
-                    }
-                }
+            InputStep::Received(first) => {
+                let input_start = Instant::now();
+                let backend = terminal.backend();
+                input_drained = take_input_run(
+                    &state,
+                    app,
+                    &mut InputSink {
+                        paste_acc: &mut paste_acc,
+                        events: &mut events,
+                        input_log: &mut input_log,
+                        burst: &mut input_burst,
+                    },
+                    &input_rx,
+                    first,
+                    &mut Instant::now,
+                    &mut |size| backend.set_cached_size(size),
+                );
+                input_dur = input_start.elapsed();
             }
             InputStep::Idle(flushed) => {
                 if let Some(flushed) = flushed {
-                    emit_flushed(&mut events, &mut input_log, flushed);
+                    emit_flushed(&mut events, &mut input_log, &mut input_burst, flushed);
+                }
+                if !paste_acc.is_pending()
+                    && input_burst.is_over(Instant::now())
+                    && let Some(line) = input_burst.finish()
+                    && let Some(log) = pane_log.as_mut()
+                {
+                    log.emit(&line);
                 }
             }
         }
@@ -1242,6 +1218,8 @@ fn event_loop(
             &mut stage_log,
             &StageTimings {
                 pty_pump: pty_pump_dur,
+                input: input_dur,
+                input_drained,
                 discovery: discovery_dur,
                 reload: reload_dur,
                 tick: tick_dur,
@@ -1306,6 +1284,282 @@ fn read_or_idle_tick(
             anyhow::bail!("input reader thread ended unexpectedly")
         }
     }
+}
+
+/// How long one iteration keeps taking queued input before the rest of the loop
+/// runs: the longest pane output and the screen wait behind a paste. Under
+/// [`SLOW_ITERATION_THRESHOLD`], so a drain alone never makes an iteration slow.
+const INPUT_DRAIN_BUDGET: Duration = Duration::from_millis(8);
+
+/// What taking one input event did. [`take_input_run`] reads nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// An in-scope key joined the paste buffer and nothing was flushed.
+    Absorbed,
+    /// A key release, which `convert::from_crossterm` drops.
+    DroppedRelease,
+    /// A key press `convert::from_crossterm` drops: a code banto has no use for.
+    DroppedUnboundKey,
+    /// An in-scope key that flushed the buffer before joining it: a gap of
+    /// `PASTE_GAP` on the stamps, or `PASTE_SIZE_CAP`.
+    Flushed,
+    /// A key `is_in_scope` turned away, which flushed the buffer and went to
+    /// `update`.
+    OutOfScopeKey,
+    /// Anything else: a mouse event (one `convert` drops included), a resize,
+    /// a window focus change, a real paste.
+    Other,
+}
+
+impl Taken {
+    /// Whether nothing of the event reaches `update`: the class the drain in
+    /// [`take_input_run`] passes.
+    fn reaches_nothing(self) -> bool {
+        matches!(
+            self,
+            Self::Absorbed | Self::DroppedRelease | Self::DroppedUnboundKey
+        )
+    }
+}
+
+/// What taking input writes to, besides the terminal's cached size.
+struct InputSink<'a> {
+    paste_acc: &'a mut PasteAccumulator,
+    events: &'a mut VecDeque<Event>,
+    input_log: &'a mut Option<std::fs::File>,
+    burst: &'a mut InputBurst,
+}
+
+impl InputSink<'_> {
+    fn flushed(&mut self, flushed: InputEvent) {
+        emit_flushed(self.events, self.input_log, self.burst, flushed);
+    }
+}
+
+/// Takes `first`, which ended the iteration's wait, and then whatever is already
+/// queued behind it for as long as what was taken reached nothing in `update`.
+/// Returns how many it took after `first`.
+///
+/// Pulled out of [`event_loop`] for the reason [`read_or_idle_tick`] was: a test
+/// drives it with a real channel, made-up stamps and a made-up clock.
+fn take_input_run(
+    state: &EmporiumState,
+    app: &App,
+    sink: &mut InputSink<'_>,
+    input_rx: &mpsc::Receiver<StampedEvent>,
+    first: StampedEvent,
+    clock: &mut dyn FnMut() -> Instant,
+    set_size: &mut dyn FnMut(Size),
+) -> u32 {
+    let started = clock();
+    let deadline = started + INPUT_DRAIN_BUDGET;
+    sink.burst.counts.iterations += 1;
+    let at = first.at;
+    let mut taken = take_input(state, app, sink, first, set_size);
+    sink.burst.took(at, started, taken);
+    let mut drained = 0;
+    // The drain. On Windows a paste arrives as a key press and a key release per
+    // character, and an iteration used to take one of them and then draw the
+    // whole screen: a paste of about 20,000 characters took 53 s in a debug build
+    // and 22-23 s in release, measured on Windows, and 2-3 s with this drain. With
+    // every core of the machine busy the paste still comes apart, as it did before
+    // the drain: the reader's stamps fall more than `PASTE_GAP` apart.
+    //
+    // It passes one class of event: what reaches nothing in `update`. That is a
+    // key the paste buffer absorbed, and a key `convert::from_crossterm` drops,
+    // above all the release that is half of every keystroke. Narrow it to
+    // absorbed keys and a paste costs an iteration per character again.
+    //
+    // Everything else ends it, so `update` runs before the next event is judged:
+    // `is_in_scope` reads the focus, the armed prefix and whether a text field is
+    // open from the state the last dispatch left, and a prefix key, a mouse
+    // event or a window focus change can change them. A flush ends it too, so
+    // the paste reaches `update` ahead of the keys behind it. A resize ends it
+    // although it leaves `events` as long as it found them (it replaces a queued
+    // `Resized`), which is why this reads `Taken` and not the queue.
+    while taken.reaches_nothing() {
+        let now = clock();
+        if now >= deadline {
+            break;
+        }
+        let Ok(next) = input_rx.try_recv() else {
+            break;
+        };
+        let at = next.at;
+        taken = take_input(state, app, sink, next, set_size);
+        sink.burst.took(at, now, taken);
+        drained += 1;
+    }
+    drained
+}
+
+/// One input event, from the reader's stamped crossterm event to what `update`
+/// will see of it, if anything.
+fn take_input(
+    state: &EmporiumState,
+    app: &App,
+    sink: &mut InputSink<'_>,
+    stamped: StampedEvent,
+    set_size: &mut dyn FnMut(Size),
+) -> Taken {
+    let StampedEvent {
+        event: raw,
+        at: event_now,
+    } = stamped;
+    log_input(sink.input_log, &describe_raw_event(&raw));
+    // Intercepted before `convert::from_crossterm`, not routed through it:
+    // banto's own OS focus is not the same thing as which pane holds focus
+    // inside it (`engine::Focus`), but a child that asked for DECSET 1004
+    // cannot tell those apart — which is exactly why both have to resolve
+    // through one path (`Event::WindowFocusChanged`'s own doc). Neither is a
+    // key, so neither may reach `is_in_scope`'s paste-accumulation gate.
+    if let crossterm::event::Event::Resize(width, height) = raw {
+        set_size(Size::new(width, height));
+        // The former per-frame size query put resize ahead of PTY/input
+        // events; retain that ordering now that the input thread supplies the
+        // prompt notification. Replace the loop's older cached observation
+        // too: startup can otherwise queue 80x24, receive 120x40 before
+        // dispatch, and incorrectly apply the stale size last.
+        sink.events
+            .retain(|event| !matches!(event, Event::Resized { .. }));
+        sink.events.push_front(Event::Resized { width, height });
+        return Taken::Other;
+    }
+    if let Some(ev) = window_focus_event(&raw) {
+        sink.events.push_back(ev);
+        return Taken::Other;
+    }
+    let dropped = match &raw {
+        crossterm::event::Event::Key(key)
+            if key.kind == crossterm::event::KeyEventKind::Release =>
+        {
+            Taken::DroppedRelease
+        }
+        crossterm::event::Event::Key(_) => Taken::DroppedUnboundKey,
+        _ => Taken::Other,
+    };
+    let Some(input) = convert::from_crossterm(raw) else {
+        return dropped;
+    };
+    log_input(sink.input_log, &describe_converted_event(&input));
+    if is_in_scope(state, app, &input) {
+        let InputEvent::Key(key) = input else {
+            unreachable!("is_in_scope only admits InputEvent::Key")
+        };
+        // A stale buffer (idle past `PASTE_GAP` before this key arrived)
+        // flushes first, so it never silently merges into this key's run.
+        let mut taken = Taken::Absorbed;
+        if let Some(flushed) = sink.paste_acc.tick(event_now) {
+            sink.flushed(flushed);
+            taken = Taken::Flushed;
+        }
+        if let Some(flushed) = sink.paste_acc.accept(key, event_now) {
+            sink.flushed(flushed);
+            taken = Taken::Flushed;
+        }
+        taken
+    } else {
+        // Out of scope for accumulation: flush whatever is buffered first
+        // (preserving key order), except a mouse event, which passes through
+        // with the buffer left untouched (see
+        // `paste_accum::PasteAccumulator::bypass`).
+        let is_mouse = matches!(input, InputEvent::Mouse(_));
+        let taken = if matches!(input, InputEvent::Key(_)) {
+            Taken::OutOfScopeKey
+        } else {
+            Taken::Other
+        };
+        if let Some(flushed) = sink.paste_acc.bypass(is_mouse) {
+            sink.flushed(flushed);
+        }
+        sink.events.push_back(Event::Input(input));
+        taken
+    }
+}
+
+/// How long input must stop, with nothing held for a paste, before a run of it
+/// is over. Far longer than the pause that splits a paste (`PASTE_GAP`), so a
+/// split paste is one run with its pieces counted. Measured on Windows on a
+/// loaded machine: a paste of about 20,000 characters came apart into dozens of
+/// pastes and single keys, up to 739 ms between two keys' stamps, and a run that
+/// ended at the first idle wait wrote no line for it, each piece too short.
+const INPUT_BURST_QUIET: Duration = Duration::from_secs(1);
+
+/// Counts over one run of input, for the `InputBurst` line of `panes.log`
+/// (`banto_core::pane_log::InputBurstCounts` says why they are kept).
+#[derive(Debug, Default)]
+struct InputBurst {
+    counts: pane_lines::InputBurstCounts,
+    first_at: Option<Instant>,
+    last_at: Option<Instant>,
+    /// The last key that could join a paste, for the gaps the paste buffer
+    /// judges; a key sent on its own starts that over.
+    last_key_at: Option<Instant>,
+}
+
+impl InputBurst {
+    /// One event taken: `at` is the reader's stamp, `now` when the loop took it.
+    fn took(&mut self, at: Instant, now: Instant, taken: Taken) {
+        let counts = &mut self.counts;
+        counts.events += 1;
+        match taken {
+            Taken::Absorbed => counts.absorbed += 1,
+            Taken::DroppedRelease => counts.releases += 1,
+            Taken::DroppedUnboundKey => counts.unbound += 1,
+            Taken::Flushed => counts.flushing += 1,
+            Taken::OutOfScopeKey => counts.out_of_scope += 1,
+            Taken::Other => counts.other += 1,
+        }
+        match taken {
+            Taken::Absorbed | Taken::Flushed => {
+                if let Some(last) = self.last_key_at {
+                    let gap = at.saturating_duration_since(last);
+                    counts.max_gap_ms = counts.max_gap_ms.max(millis(gap));
+                    if gap >= PASTE_GAP {
+                        counts.gaps += 1;
+                    }
+                }
+                self.last_key_at = Some(at);
+            }
+            Taken::OutOfScopeKey => self.last_key_at = None,
+            Taken::DroppedRelease | Taken::DroppedUnboundKey | Taken::Other => {}
+        }
+        let first = *self.first_at.get_or_insert(at);
+        self.last_at = Some(at);
+        counts.span_ms = millis(at.saturating_duration_since(first));
+        counts.max_wait_ms = counts
+            .max_wait_ms
+            .max(millis(now.saturating_duration_since(at)));
+    }
+
+    /// What the paste buffer released.
+    fn flushed(&mut self, flushed: &InputEvent) {
+        match flushed {
+            InputEvent::Paste(text) => {
+                self.counts.pastes += 1;
+                self.counts.paste_chars += text.chars().count() as u64;
+            }
+            _ => self.counts.lone_keys += 1,
+        }
+    }
+
+    /// Whether the run is over at `now`, its last event [`INPUT_BURST_QUIET`]
+    /// behind. The caller also knows nothing is held for a paste.
+    fn is_over(&self, now: Instant) -> bool {
+        self.last_at
+            .is_some_and(|last| now.saturating_duration_since(last) >= INPUT_BURST_QUIET)
+    }
+
+    /// Ends the run: its line if it was long enough to write, and a fresh run
+    /// either way.
+    fn finish(&mut self) -> Option<pane_lines::Line> {
+        let run = std::mem::take(self);
+        pane_lines::input_burst_line(&run.counts)
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// How long quit waits for the children it hung up before it kills them: the
@@ -6189,6 +6443,11 @@ fn open_bell_log() -> Option<std::fs::File> {
 /// the total exceeding [`SLOW_ITERATION_THRESHOLD`].
 struct StageTimings {
     pty_pump: Duration,
+    /// Taking input once the wait ended, the drain included (`take_input_run`);
+    /// the wait itself is not work and is not here.
+    input: Duration,
+    /// Events the drain took after the first.
+    input_drained: u32,
     discovery: Duration,
     reload: Duration,
     tick: Duration,
@@ -6198,7 +6457,13 @@ struct StageTimings {
 
 impl StageTimings {
     fn total(&self) -> Duration {
-        self.pty_pump + self.discovery + self.reload + self.tick + self.dispatch + self.draw
+        self.pty_pump
+            + self.input
+            + self.discovery
+            + self.reload
+            + self.tick
+            + self.dispatch
+            + self.draw
     }
 }
 
@@ -6381,7 +6646,7 @@ fn should_present(
 /// payload.
 ///
 /// A second line, breaking `tick` down into `TickTimings`' fields, is
-/// emitted only when `tick` is the largest of the six `StageTimings`
+/// emitted only when `tick` is the largest of the `StageTimings`
 /// stages this iteration — not unconditionally alongside the first line.
 /// `tick` only ever fires ~once a second (`TICK_INTERVAL`), so on most
 /// slow iterations it is near zero and a breakdown of it would be pure
@@ -6409,7 +6674,7 @@ fn log_slow_iteration(
         .unwrap_or(0);
     let _ = writeln!(
         file,
-        "{ms} emporium: slow iter total={}us pty_pump={}us discovery={}us reload={}us tick={}us dispatch={}us draw={}us",
+        "{ms} emporium: slow iter total={}us pty_pump={}us discovery={}us reload={}us tick={}us dispatch={}us draw={}us input={}us drained={}",
         total.as_micros(),
         timings.pty_pump.as_micros(),
         timings.discovery.as_micros(),
@@ -6417,9 +6682,12 @@ fn log_slow_iteration(
         timings.tick.as_micros(),
         timings.dispatch.as_micros(),
         timings.draw.as_micros(),
+        timings.input.as_micros(),
+        timings.input_drained,
     );
     let tick_is_dominant = [
         timings.pty_pump,
+        timings.input,
         timings.discovery,
         timings.reload,
         timings.dispatch,
@@ -6448,6 +6716,7 @@ fn log_slow_iteration(
     }
     let draw_is_dominant = [
         timings.pty_pump,
+        timings.input,
         timings.discovery,
         timings.reload,
         timings.tick,
@@ -6587,8 +6856,10 @@ fn open_event_recorder(run_start: Instant) -> Option<EventRecorder> {
 fn emit_flushed(
     events: &mut VecDeque<Event>,
     input_log: &mut Option<std::fs::File>,
+    burst: &mut InputBurst,
     flushed: InputEvent,
 ) {
+    burst.flushed(&flushed);
     if let InputEvent::Paste(text) = &flushed {
         let enters = text.matches('\r').count();
         log_input(
@@ -6781,6 +7052,7 @@ mod tests {
     use ratatui::widgets::Widget as _;
 
     use super::super::crit_worker::NoCrit;
+    use super::super::paste_accum::PASTE_SIZE_CAP;
     use super::*;
 
     /// A Codex that is not there: what every test of the emporium that is not
@@ -12829,6 +13101,8 @@ mod tests {
         );
         let timings = StageTimings {
             pty_pump: Duration::ZERO,
+            input: Duration::ZERO,
+            input_drained: 0,
             discovery: Duration::ZERO,
             reload: Duration::ZERO,
             tick: Duration::ZERO,
@@ -20373,6 +20647,438 @@ mod tests {
         let mut acc = PasteAccumulator::new();
 
         assert!(read_or_idle_tick(&rx, Duration::from_millis(1), &mut acc).is_err());
+    }
+
+    // --- take_input_run: the drain ------------------------------------------
+
+    fn ct_press(c: char) -> crossterm::event::Event {
+        ct_press_with(c, crossterm::event::KeyModifiers::NONE)
+    }
+
+    fn ct_press_with(
+        c: char,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> crossterm::event::Event {
+        crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char(c),
+            modifiers,
+        ))
+    }
+
+    fn ct_release(c: char) -> crossterm::event::Event {
+        crossterm::event::Event::Key(crossterm::event::KeyEvent::new_with_kind(
+            crossterm::event::KeyCode::Char(c),
+            crossterm::event::KeyModifiers::NONE,
+            crossterm::event::KeyEventKind::Release,
+        ))
+    }
+
+    fn ct_click() -> crossterm::event::Event {
+        crossterm::event::Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 3,
+            row: 4,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        })
+    }
+
+    /// A pane in focus, so plain keys join the paste buffer, and everything the
+    /// drain writes to, kept for the asserts.
+    struct DrainBench {
+        state: EmporiumState,
+        app: App,
+        acc: PasteAccumulator,
+        events: VecDeque<Event>,
+        log: Option<std::fs::File>,
+        burst: InputBurst,
+        sizes: Vec<Size>,
+        /// The sending half, held so the channel reads as a reader thread
+        /// still running once the queued events are taken.
+        reader: Option<mpsc::Sender<StampedEvent>>,
+    }
+
+    impl DrainBench {
+        fn pane() -> Self {
+            let mut state = EmporiumState::new(PrefixKey::parse("C-b"));
+            state.focus = Focus::Pane;
+            Self {
+                state,
+                app: App::new(Vec::new()),
+                acc: PasteAccumulator::new(),
+                events: VecDeque::new(),
+                log: None,
+                burst: InputBurst::default(),
+                sizes: Vec::new(),
+                reader: None,
+            }
+        }
+
+        /// Queues `queued` behind `first` on a fresh channel and runs the drain
+        /// with `clock`. Returns the channel's receiver, holding what was left.
+        fn run(
+            &mut self,
+            first: StampedEvent,
+            queued: Vec<StampedEvent>,
+            clock: &mut dyn FnMut() -> Instant,
+        ) -> (u32, mpsc::Receiver<StampedEvent>) {
+            let (tx, rx) = mpsc::channel();
+            for stamped in queued {
+                tx.send(stamped).unwrap();
+            }
+            self.reader = Some(tx);
+            let sizes = &mut self.sizes;
+            let drained = take_input_run(
+                &self.state,
+                &self.app,
+                &mut InputSink {
+                    paste_acc: &mut self.acc,
+                    events: &mut self.events,
+                    input_log: &mut self.log,
+                    burst: &mut self.burst,
+                },
+                &rx,
+                first,
+                clock,
+                &mut |size| sizes.push(size),
+            );
+            (drained, rx)
+        }
+    }
+
+    /// Each event `step` apart from `start`, in order.
+    fn stamped_run(
+        start: Instant,
+        step: Duration,
+        events: Vec<crossterm::event::Event>,
+    ) -> Vec<StampedEvent> {
+        events
+            .into_iter()
+            .enumerate()
+            .map(|(i, event)| StampedEvent {
+                event,
+                at: start + step * i as u32,
+            })
+            .collect()
+    }
+
+    fn split_first(mut run: Vec<StampedEvent>) -> (StampedEvent, Vec<StampedEvent>) {
+        let first = run.remove(0);
+        (first, run)
+    }
+
+    fn left_in(rx: &mpsc::Receiver<StampedEvent>) -> Vec<crossterm::event::Event> {
+        rx.try_iter().map(|stamped| stamped.event).collect()
+    }
+
+    #[test]
+    fn presses_and_releases_inside_the_gap_reach_update_as_one_paste_after_it() {
+        // Stamped long ago, so the idle wait after the drain finds the gap passed.
+        let start = Instant::now() - Duration::from_millis(200);
+        let (first, queued) = split_first(stamped_run(
+            start,
+            Duration::from_micros(500),
+            vec![
+                ct_press('a'),
+                ct_release('a'),
+                ct_press('B'),
+                ct_release('B'),
+                ct_press('c'),
+                ct_release('c'),
+            ],
+        ));
+        let mut bench = DrainBench::pane();
+        let frozen = Instant::now();
+        let (drained, rx) = bench.run(first, queued, &mut || frozen);
+
+        assert_eq!(drained, 5, "every event behind the first, in one iteration");
+        assert!(
+            bench.events.is_empty(),
+            "nothing reaches update during the burst"
+        );
+        assert!(bench.acc.is_pending());
+        match read_or_idle_tick(&rx, Duration::from_millis(1), &mut bench.acc).unwrap() {
+            InputStep::Idle(Some(InputEvent::Paste(text))) => assert_eq!(text, "aBc"),
+            other => panic!("expected one paste after the gap, got {other:?}"),
+        }
+        let counts = &bench.burst.counts;
+        assert_eq!(
+            (
+                counts.events,
+                counts.absorbed,
+                counts.releases,
+                counts.iterations
+            ),
+            (6, 3, 3, 1)
+        );
+    }
+
+    #[test]
+    fn the_drain_stops_at_what_update_must_see_first_and_leaves_the_rest_in_order() {
+        let mut resize_queued = VecDeque::new();
+        resize_queued.push_back(Event::Resized {
+            width: 80,
+            height: 24,
+        });
+        let cases: Vec<(&str, crossterm::event::Event, VecDeque<Event>, Event)> = vec![
+            (
+                "prefix key",
+                ct_press_with('b', crossterm::event::KeyModifiers::CONTROL),
+                VecDeque::new(),
+                Event::Input(InputEvent::Key(banto_core::input::KeyEvent::new(
+                    banto_core::input::KeyCode::Char('b'),
+                    banto_core::input::Modifiers::CONTROL,
+                ))),
+            ),
+            (
+                "mouse",
+                ct_click(),
+                VecDeque::new(),
+                Event::Input(InputEvent::Mouse(banto_core::input::MouseEvent {
+                    kind: banto_core::input::MouseEventKind::Down(
+                        banto_core::input::MouseButton::Left,
+                    ),
+                    column: 3,
+                    row: 4,
+                })),
+            ),
+            (
+                "window focus",
+                crossterm::event::Event::FocusLost,
+                VecDeque::new(),
+                Event::WindowFocusChanged { focused: false },
+            ),
+            (
+                // Replaces the queued `Resized`, so `events` is as long as before.
+                "resize with a Resized already queued",
+                crossterm::event::Event::Resize(100, 30),
+                resize_queued,
+                Event::Resized {
+                    width: 100,
+                    height: 30,
+                },
+            ),
+        ];
+        for (name, stopper, queued_before, expected) in cases {
+            let (first, queued) = split_first(stamped_run(
+                Instant::now(),
+                Duration::from_micros(500),
+                vec![
+                    ct_press('a'),
+                    ct_release('a'),
+                    stopper,
+                    ct_press('z'),
+                    ct_release('z'),
+                ],
+            ));
+            let mut bench = DrainBench::pane();
+            bench.events = queued_before;
+            let frozen = Instant::now();
+            let (drained, rx) = bench.run(first, queued, &mut || frozen);
+
+            assert_eq!(drained, 2, "{name}: stops right after it");
+            assert_eq!(bench.events.back(), Some(&expected), "{name}");
+            assert_eq!(left_in(&rx), vec![ct_press('z'), ct_release('z')], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_resize_during_the_drain_reaches_the_cached_size() {
+        let (first, queued) = split_first(stamped_run(
+            Instant::now(),
+            Duration::from_micros(500),
+            vec![ct_press('a'), crossterm::event::Event::Resize(100, 30)],
+        ));
+        let mut bench = DrainBench::pane();
+        let frozen = Instant::now();
+        bench.run(first, queued, &mut || frozen);
+        assert_eq!(bench.sizes, vec![Size::new(100, 30)]);
+    }
+
+    #[test]
+    fn a_gap_on_the_stamps_flushes_and_stops_the_drain() {
+        let start = Instant::now();
+        let after_gap = start + Duration::from_millis(1) + PASTE_GAP;
+        let first = StampedEvent {
+            event: ct_press('a'),
+            at: start,
+        };
+        let queued = vec![
+            StampedEvent {
+                event: ct_press('b'),
+                at: start + Duration::from_millis(1),
+            },
+            StampedEvent {
+                event: ct_press('c'),
+                at: after_gap,
+            },
+            StampedEvent {
+                event: ct_press('d'),
+                at: after_gap + Duration::from_millis(1),
+            },
+        ];
+        let mut bench = DrainBench::pane();
+        let frozen = Instant::now();
+        let (drained, rx) = bench.run(first, queued, &mut || frozen);
+
+        assert_eq!(drained, 2);
+        assert_eq!(
+            bench.events,
+            VecDeque::from([Event::Input(InputEvent::Paste("ab".to_string()))])
+        );
+        assert!(
+            bench.acc.is_pending(),
+            "the key after the gap starts the next run"
+        );
+        assert_eq!(left_in(&rx), vec![ct_press('d')]);
+        let counts = &bench.burst.counts;
+        assert_eq!((counts.gaps, counts.flushing), (1, 1));
+        assert_eq!((counts.pastes, counts.paste_chars), (1, 2));
+    }
+
+    #[test]
+    fn the_size_cap_flushes_and_stops_the_drain() {
+        let start = Instant::now();
+        let mut bench = DrainBench::pane();
+        for _ in 0..PASTE_SIZE_CAP - 1 {
+            bench.acc.accept(key('x'), start);
+        }
+        let (first, queued) = split_first(stamped_run(
+            start,
+            Duration::from_micros(1),
+            vec![ct_press('y'), ct_press('z'), ct_press('w')],
+        ));
+        let frozen = Instant::now();
+        let (drained, rx) = bench.run(first, queued, &mut || frozen);
+
+        assert_eq!(
+            drained, 1,
+            "the key over the cap flushes, and the drain stops"
+        );
+        match bench.events.iter().collect::<Vec<_>>().as_slice() {
+            [Event::Input(InputEvent::Paste(text))] => {
+                assert_eq!(text.chars().count(), PASTE_SIZE_CAP);
+            }
+            other => panic!("expected one capped paste, got {other:?}"),
+        }
+        assert_eq!(left_in(&rx), vec![ct_press('w')]);
+    }
+
+    #[test]
+    fn the_drain_ends_at_its_budget_with_input_still_queued() {
+        let events = (0..100).map(|_| ct_press('q')).collect();
+        let (first, queued) = split_first(stamped_run(
+            Instant::now(),
+            Duration::from_micros(1),
+            events,
+        ));
+        let mut bench = DrainBench::pane();
+        // A clock a millisecond further on at every reading. It is read once
+        // to start and once before each take, so 8 ms leaves room for 7.
+        let mut reading = Instant::now();
+        let mut clock = || {
+            reading += Duration::from_millis(1);
+            reading
+        };
+        let (drained, rx) = bench.run(first, queued, &mut clock);
+
+        assert_eq!(drained, 7);
+        assert!(bench.events.is_empty());
+        assert_eq!(left_in(&rx).len(), 92);
+    }
+
+    #[test]
+    fn a_lone_key_still_comes_out_on_the_idle_wait_after_the_gap() {
+        // Stamped 20 ms ago: the 10 ms wait that follows takes it past the gap.
+        let first = StampedEvent {
+            event: ct_press('a'),
+            at: Instant::now() - Duration::from_millis(20),
+        };
+        let mut bench = DrainBench::pane();
+        let (drained, rx) = bench.run(first, Vec::new(), &mut Instant::now);
+
+        assert_eq!(drained, 0);
+        assert!(bench.events.is_empty());
+        match read_or_idle_tick(&rx, Duration::from_millis(10), &mut bench.acc).unwrap() {
+            InputStep::Idle(Some(InputEvent::Key(k))) => assert_eq!(k, key('a')),
+            other => panic!("expected the lone key, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_run_counts_splits_between_keys_that_could_join_and_ends_after_a_quiet_second() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let left = crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Left,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let mut bench = DrainBench::pane();
+        let frozen = at(150);
+        // `b` comes 40 ms after `a`: the buffer sends `a` alone, and the drain stops.
+        let (drained, _) = bench.run(
+            StampedEvent {
+                event: ct_press('a'),
+                at: at(0),
+            },
+            vec![
+                StampedEvent {
+                    event: ct_release('a'),
+                    at: at(1),
+                },
+                StampedEvent {
+                    event: ct_press('b'),
+                    at: at(40),
+                },
+            ],
+            &mut || frozen,
+        );
+        assert_eq!(drained, 2);
+        // An arrow is sent on its own, so the pause after it splits nothing.
+        bench.run(
+            StampedEvent {
+                event: left,
+                at: at(41),
+            },
+            Vec::new(),
+            &mut || frozen,
+        );
+        bench.run(
+            StampedEvent {
+                event: ct_press('c'),
+                at: at(100),
+            },
+            Vec::new(),
+            &mut || frozen,
+        );
+
+        let counts = &bench.burst.counts;
+        assert_eq!(
+            (
+                counts.absorbed,
+                counts.releases,
+                counts.flushing,
+                counts.out_of_scope
+            ),
+            (2, 1, 1, 1)
+        );
+        assert_eq!((counts.gaps, counts.max_gap_ms), (1, 40));
+        assert_eq!(counts.lone_keys, 2, "`a` by the pause, `b` by the arrow");
+        assert_eq!(
+            (counts.iterations, counts.span_ms, counts.max_wait_ms),
+            (3, 100, 150)
+        );
+        assert!(
+            !bench
+                .burst
+                .is_over(at(100) + INPUT_BURST_QUIET - Duration::from_millis(1))
+        );
+        assert!(bench.burst.is_over(at(100) + INPUT_BURST_QUIET));
+        assert_eq!(bench.burst.finish(), None, "nothing was pasted");
+        assert_eq!(bench.burst.counts, pane_lines::InputBurstCounts::default());
+        assert!(
+            !bench.burst.is_over(at(10_000)),
+            "a fresh run has nothing to end"
+        );
     }
 
     // --- close_any_open_hyperlink: the per-frame OSC 8 close -------------
