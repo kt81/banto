@@ -1828,6 +1828,13 @@ pub struct EmporiumState {
     /// like one that exited twice, [`update_spawn_failed`]) from a failed open of
     /// anything else.
     relaunching: HashSet<SessionKey>,
+    /// What the pane of a key in [`Self::relaunching`] printed as it ended, which its
+    /// "restarting" line carried. Kept until the spawn is answered because a shell
+    /// that knows of an unidentified Codex pane before the core does refuses the
+    /// open ([`SpawnRefusal::CodexIdentifying`]) and the reopen is held and said
+    /// again later: by then the screen is gone, and the line would lose the words
+    /// it first had. Per key, so each held Worker keeps its own.
+    relaunch_printed: HashMap<SessionKey, String>,
     /// Why a Worker's relaunch could not open, kept until the store has removed the
     /// member ([`update_exited_worker_dismissed`]), whose answer says it instead of
     /// "exited again".
@@ -2459,6 +2466,7 @@ impl EmporiumState {
             identification_saved_brigade: false,
             held_relaunches: Vec::new(),
             relaunching: HashSet::new(),
+            relaunch_printed: HashMap::new(),
             relaunch_failures: HashMap::new(),
             exit_printed: HashMap::new(),
             lost_output_waiting_for_exit: HashSet::new(),
@@ -12944,6 +12952,7 @@ fn update_spawned(
     now: Instant,
 ) -> Vec<Cmd> {
     state.relaunching.remove(&key);
+    state.relaunch_printed.remove(&key);
     state.launch_agents.remove(&key);
     if let Some(agent) = agent {
         state.launch_agents.insert(key.clone(), agent);
@@ -13723,8 +13732,9 @@ fn update_spawn_failed(
     state.unresolved_codex.remove(&key);
     state.pending_opens.remove(&key);
     let was_relaunch = state.relaunching.remove(&key);
+    let printed = state.relaunch_printed.remove(&key);
     if was_relaunch {
-        return relaunch_failed(state, app, key, error, refusal, now);
+        return relaunch_failed(state, app, key, error, refusal, printed, now);
     }
     if let Some(id) = director
         .filter(|id| !state.hosted_panes_of(*id).is_empty() || state.pending_opens_of(*id) > 0)
@@ -13773,6 +13783,7 @@ fn relaunch_failed(
     key: SessionKey,
     error: String,
     refusal: SpawnRefusal,
+    printed: Option<String>,
     now: Instant,
 ) -> Vec<Cmd> {
     let (Some(&brigade_id), Some(token)) = (
@@ -13783,7 +13794,7 @@ fn relaunch_failed(
         return Vec::new();
     };
     if refusal == SpawnRefusal::CodexIdentifying {
-        hold_relaunch(state, &key, brigade_id, token, true, None);
+        hold_relaunch(state, &key, brigade_id, token, true, printed);
         return Vec::new();
     }
     if refusal != SpawnRefusal::PtyOpen {
@@ -14143,6 +14154,14 @@ fn relaunch_open(
 ) -> Cmd {
     state.last_relaunch.insert(key.clone(), now);
     state.relaunching.insert(key.clone());
+    match &printed {
+        Some(words) => {
+            state.relaunch_printed.insert(key.clone(), words.clone());
+        }
+        None => {
+            state.relaunch_printed.remove(key);
+        }
+    }
     let cwd = row.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
     state.pending_opens.insert(
         key.clone(),
@@ -39857,6 +39876,131 @@ mod tests {
                 "worker worker-1 exited \u{2014} restarting \u{2014} it printed: error: could not read the config"
             )
         );
+    }
+
+    #[test]
+    fn a_reopen_the_shell_turned_away_keeps_what_each_workers_pane_printed() {
+        // The shell knows of an unidentified Codex pane before the core does and
+        // refuses the reopen; it is held and said again once that pane is settled.
+        // The panes' screens are gone by then, so the words have to travel.
+        let (mut state, _) = staged_brigade_with_worker();
+        let second = SessionKey::from_id("w2");
+        state.screens.insert(second.clone(), Screen::new(24, 80));
+        state
+            .member_tokens
+            .insert(second.clone(), "worker-2".to_string());
+        state.member_brigades.insert(second.clone(), 1);
+        if let Stage::Brigade { panes, .. } = &mut state.stage {
+            panes.push(second.clone());
+        }
+        let mut app = app_with(vec![row("dir"), row("w1"), row("w2")]);
+        let brigade = brigade_config();
+        let first = SessionKey::from_id("w1");
+        let start = test_instant();
+
+        for key in [&first, &second] {
+            // The stage sizes the tiles to a sliver of this test's empty
+            // terminal; the words need a screen they fit on.
+            state.screens.insert(
+                key.clone(),
+                screen_saying(&format!(
+                    "error: {} worker's words\r\n",
+                    if *key == first { "first" } else { "second" }
+                )),
+            );
+            update(
+                &mut state,
+                &mut app,
+                &brigade,
+                Event::PtyExited {
+                    key: key.clone(),
+                    reason: Some(PtyExitReason::Code(1)),
+                },
+                start,
+            );
+        }
+        for key in [&first, &second] {
+            update(
+                &mut state,
+                &mut app,
+                &brigade,
+                Event::SpawnFailed {
+                    key: key.clone(),
+                    error: "a Codex pane is unidentified".to_string(),
+                    refusal: SpawnRefusal::CodexIdentifying,
+                    os_error: None,
+                },
+                start + Duration::from_secs(1),
+            );
+        }
+
+        let held: Vec<_> = state
+            .held_relaunches
+            .iter()
+            .map(|held| (held.key.clone(), held.printed.clone()))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (
+                    first.clone(),
+                    Some("error: first worker's words".to_string())
+                ),
+                (
+                    second.clone(),
+                    Some("error: second worker's words".to_string())
+                ),
+            ],
+            "each held reopen carries its own pane's words"
+        );
+
+        // Something that can change the shell's trackers: the held reopens go.
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::PtyExited {
+                key: SessionKey::from_id("unrelated"),
+                reason: Some(PtyExitReason::Code(0)),
+            },
+            start + Duration::from_secs(2),
+        );
+        let reopened: Vec<_> = cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::OpenEmbedded { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reopened, [first.clone(), second.clone()], "{cmds:?}");
+        assert_eq!(
+            state.relaunch_printed.get(&first).map(String::as_str),
+            Some("error: first worker's words")
+        );
+        assert_eq!(
+            state.relaunch_printed.get(&second).map(String::as_str),
+            Some("error: second worker's words")
+        );
+        assert_eq!(
+            state.status.as_deref(),
+            Some(
+                "worker worker-2 exited \u{2014} restarting \u{2014} it printed: error: second worker's words"
+            ),
+            "the line said again carries the words, not only the first one"
+        );
+
+        // The spawn answered, nothing is kept.
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: first.clone(),
+                agent: None,
+            },
+            start + Duration::from_secs(3),
+        );
+        assert!(!state.relaunch_printed.contains_key(&first));
     }
 
     #[test]

@@ -1037,7 +1037,7 @@ output (Linux and macOS: 0-1 ms apart, measured in CI), no frame ever shows the
 words; on Windows they get one frame. So the words travel in what banto says about
 the exit. At the start of handling an exit banto takes them once, as a value, from the
 pane's main screen (`Screen::last_words`: the lines the program wrote, a wrapped line
-joined, empty lines dropped, at most 12 lines of 160 characters, the first six and the
+joined, empty lines dropped, at most 12 lines of at most 200 characters, the first six and the
 last six when there are more), before the screen is dropped, and only when all of this
 holds: banto did not ask for the end (a hang-up, a dismissal, a close, a restart it
 decided on), the reason is a non-zero code or a signal, banto is not quitting, and
@@ -1055,8 +1055,9 @@ the brigade — it printed: …`); and the cause a closed brigade carries when i
 exited (`its Director exited (exited with code 1) — it printed: …`). The excerpt
 is the first three lines when everything the pane wrote is still on its screen (a
 usage error leads with the reason and ends with a pointer to `--help`), the last three
-when rows had scrolled off (a crash ends with the reason), joined with ` / ` and cut
-at 200 characters. It is never put in a notification: that text is built from names
+when rows had scrolled off (a crash ends with the reason), joined with ` / ` and at
+most 200 characters long (a longer one is cut to 199 and an ellipsis; the same limit as
+a kept line, so a line that fits is never shortened). It is never put in a notification: that text is built from names
 and ids, never from what a child wrote. The status line lasts five seconds and is
 overwritten by the next one, so the words are for reading at once; what remains
 afterwards is the fixed part's record in `panes.log`. An exit with code 0, an unknown

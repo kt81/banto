@@ -156,13 +156,30 @@ impl vt100::Callbacks for PaneModes {
     }
 }
 
-/// How many non-empty lines of a pane's last screen are kept, how long one may
-/// be, and how many go into the line of a status sentence ([`LastWords::excerpt`])
-/// and how long that line is.
+/// How many non-empty lines of a pane's last screen are kept, and how many of
+/// them go into the line of a status sentence ([`LastWords::excerpt`]).
 const WORDS_LINES: usize = 12;
-const WORDS_LINE_CHARS: usize = 160;
 const EXCERPT_LINES: usize = 3;
-const EXCERPT_CHARS: usize = 200;
+/// The most characters, the ellipsis included, that one kept line or one excerpt
+/// may have. One limit for both: a line that fits the excerpt alone is never
+/// shortened on the way in, and a longer one is cut at the same place wherever it
+/// is read.
+const WORDS_CHARS: usize = 200;
+
+/// `text` as it is when it has at most [`WORDS_CHARS`] characters, else its first
+/// `WORDS_CHARS - 1` and an ellipsis.
+fn cut_to_words_chars(text: &str) -> String {
+    match text.char_indices().nth(WORDS_CHARS) {
+        Some(_) => {
+            let keep = text
+                .char_indices()
+                .nth(WORDS_CHARS - 1)
+                .map_or(text.len(), |(at, _)| at);
+            format!("{}\u{2026}", &text[..keep])
+        }
+        None => text.to_string(),
+    }
+}
 
 /// What a pane's process left on its screen as it ended: the lines of the main
 /// grid with text on them, taken once, at the exit, and held as a value. The
@@ -175,7 +192,7 @@ const EXCERPT_CHARS: usize = 200;
 /// it died has its message in the main grid, which is taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastWords {
-    /// The lines with text, trimmed, each cut at [`WORDS_LINE_CHARS`]. A wrapped
+    /// The lines with text, trimmed, each cut at [`WORDS_CHARS`]. A wrapped
     /// screen row is joined to the one it continues, so a line is the program's
     /// own and not a row of this pane's width. At most [`WORDS_LINES`]: when there
     /// were more, the first and the last half.
@@ -207,8 +224,8 @@ impl LastWords {
     /// nothing scrolled off, since a program names what is wrong first and adds
     /// a pointer to its help after (`codex --no-such-flag` ends on "For more
     /// information, try '--help'"); the last three when the beginning is gone, which
-    /// is the nearest to it that is left. Joined with ` / `, cut at
-    /// [`EXCERPT_CHARS`] characters.
+    /// is the nearest to it that is left. Joined with ` / `, and at most
+    /// [`WORDS_CHARS`] characters long, the ellipsis that marks a cut included.
     pub fn excerpt(&self) -> String {
         let take = self.lines.len().min(EXCERPT_LINES);
         let chosen = if self.scrolled_off {
@@ -216,11 +233,7 @@ impl LastWords {
         } else {
             &self.lines[..take]
         };
-        let joined = chosen.join(" / ");
-        match joined.char_indices().nth(EXCERPT_CHARS) {
-            Some((cut, _)) => format!("{}\u{2026}", &joined[..cut]),
-            None => joined,
-        }
+        cut_to_words_chars(&chosen.join(" / "))
     }
 }
 
@@ -381,10 +394,7 @@ impl Screen {
                 .lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
-                .map(|line| match line.char_indices().nth(WORDS_LINE_CHARS) {
-                    Some((cut, _)) => format!("{}\u{2026}", &line[..cut]),
-                    None => line.to_string(),
-                })
+                .map(cut_to_words_chars)
                 .collect();
             let cut = all.len() > WORDS_LINES;
             let lines = if cut {
@@ -569,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn an_excerpt_and_its_lines_are_cut_at_their_limits() {
+    fn an_excerpt_and_its_lines_are_at_most_the_limit_ellipsis_included() {
         let mut screen = Screen::new(10, 300);
         let long = "x".repeat(250);
         screen.process(format!("{long}\r\n{long}\r\n{long}\r\n").as_bytes());
@@ -578,10 +588,36 @@ mod tests {
             words
                 .lines()
                 .iter()
-                .all(|line| line.chars().count() <= WORDS_LINE_CHARS + 1)
+                .all(|line| line.chars().count() == WORDS_CHARS && line.ends_with('\u{2026}'))
         );
         let excerpt = words.excerpt();
-        assert_eq!(excerpt.chars().count(), EXCERPT_CHARS + 1);
+        assert_eq!(excerpt.chars().count(), WORDS_CHARS);
+        assert!(excerpt.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn a_line_that_fits_is_never_shortened_on_the_way_in() {
+        let mut screen = Screen::new(10, 300);
+        let line = "y".repeat(170);
+        screen.process(format!("{line}\r\n").as_bytes());
+        let words = screen.last_words().expect("there is text");
+        assert_eq!(words.lines(), [line.as_str()]);
+        assert_eq!(words.excerpt(), line);
+        let exactly = "z".repeat(WORDS_CHARS);
+        let mut screen = Screen::new(10, 300);
+        screen.process(format!("{exactly}\r\n").as_bytes());
+        let words = screen.last_words().expect("there is text");
+        assert_eq!(words.excerpt(), exactly, "the limit itself is not a cut");
+    }
+
+    #[test]
+    fn the_cut_counts_characters_not_bytes() {
+        let mut screen = Screen::new(10, 300);
+        let wide = "\u{3042}".repeat(250);
+        screen.process(format!("{wide}\r\n").as_bytes());
+        let words = screen.last_words().expect("there is text");
+        let excerpt = words.excerpt();
+        assert_eq!(excerpt.chars().count(), WORDS_CHARS);
         assert!(excerpt.ends_with('\u{2026}'));
     }
 
