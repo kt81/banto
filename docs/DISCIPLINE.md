@@ -225,7 +225,8 @@ the real agents are the oracle. Three checks, with different jobs:
    check that notices upstream change by itself. Each run downloads the
    newest non-pre-release Claude Code (its `latest` channel) and Codex and
    drives banto's own binary against them in a PTY, on the OSes the workflow
-   lists (an OS that cannot run it is left out there, with the reason). It
+   lists (Linux, macOS and Windows, none left out; an OS that could not run it
+   would be left out there, with the reason). It
    runs on a push to main, every morning, and by hand, and it is a workflow of
    its own so that an agent release can turn it red while the CI of main
    stays green. What a red run means and how to sort it:

@@ -32,10 +32,23 @@ to be on `PATH` (or named in `RUSTC`).
 
 ## Per OS
 
-The scenarios are the same on the three OSes; what differs is the machine. Measured
-on the `e2e.yml` runners (ubuntu-26.04, macos-26-arm64, windows-latest) with Claude Code
-2.1.353 and Codex 0.179.0, and on a Windows 11 machine with Codex 0.178.0; nothing here
-was measured on an Intel Mac.
+The scenarios are the same on the three OSes; what differs is the machine. **Nothing is
+left out:** every scenario runs on Linux, macOS and Windows, with both Claude Code and
+Codex, and `e2e.yml` has no `exclude` and no condition on the OS. Measured on the
+`e2e.yml` runners (ubuntu-26.04, macos-26-arm64, windows-latest) with Claude Code 2.1.353
+and Codex 0.179.0, on a Windows 11 machine with Codex 0.178.0, and on an Apple-silicon Mac
+reached over SSH (below); nothing here was measured on an Intel Mac.
+
+How often they passed where they were run over and over:
+
+- **Windows, this machine, no agent:** the first scenario (`reading`, the F5 screen) 50
+  runs in a row, 50 passed, 0.7 to 1.7 s each once built (mean 0.9 s).
+- **Windows, this machine, with Codex:** the `codex_first_launch` scenario, 20 runs in a
+  row, 20 passed, 17 to 19 s each. It goes through banto's trust modal and the trust
+  pane every time.
+- **A Mac over SSH, both real agents:** the whole target twice, 40 passed, 0 failed,
+  0 skipped each time (`BANTO_E2E_REQUIRE=claude,codex`), 29 to 31 s a run. See "On a
+  Mac from this machine".
 
 - **Installing the agents.** Both are fetched as the plain executable from their
   publishers (`e2e.yml`, "Install Claude Code and Codex"), never through npm: on Windows
@@ -76,6 +89,55 @@ was measured on an Intel Mac.
   ended by banto's keys reported exit code 3221225786 (the Windows hang-up code) on the
   local machine; that is not a failure.
 
+## On a Mac from this machine
+
+`tools/macrun/README.md` has the whole of it: sending the working tree to a Mac over
+SSH, running a command there, what is written on the Mac (one marked directory), and
+how to stop (`macrun.py stop`, `purge`, and ending the Mac's access). For the
+scenarios with the real agents it gives the one command that finds `claude` and
+`codex`, which a login shell on a Mac does not have on its `PATH`. Run that way, the
+scenarios behaved as on the runners: nothing failed because the session was over SSH,
+and a before-and-after listing of the Mac user's `~/.codex`, `~/.local`, `~/.cache` and
+Claude's temporary directories showed no change from a full run (`~/.cargo`'s cache
+record is the one place cargo writes).
+
+## What no scenario looks at
+
+`docs/DISCIPLINE.md` §8, "What it does not see", is the full list. What is left to a
+person, because a scenario cannot judge it:
+
+- how the screen looks in a real terminal, and the keys a real terminal sends (the PTY
+  host sends bytes);
+- the bell;
+- Remote Control;
+- `crit` itself: the scenarios put a stand-in first on `PATH`, so the browser never
+  opens and the operator's `~/.crit` is never written;
+- tool calls under Claude's auto mode;
+- agy. It is outside this end-to-end check: no scenario starts it, and the workflow
+  never installs it.
+
+Before asking anyone to check one of these by hand, say so, and say which scenarios
+passed (`AGENTS.md`, Conventions).
+
+## Scenarios shown to fail without their repair
+
+A scenario that has never been red proves little. Each of these was made to fail once by
+undoing the thing it guards, by hand and never committed:
+
+- `crit::o_again_reopens_the_review_and_starts_no_second_crit`: with
+  `CritReviews::is_waiting_on` (`banto-core/src/crit.rs`) made to answer `false`, the
+  stand-in `crit` saw two `plan` starts for one version and the scenario failed on
+  "crit was started again for the same version" (2 against 1).
+- `crit_without_planner::a_plan_with_no_planner_keeps_the_review_o_started`: with
+  `plan_gone` pinned to true in `update_planner_observed`, it failed on
+  `CritStop by=PlannerObserved brigade=1 plan=1 reason=plan_gone` (the commit that added
+  the scenario says so).
+- `codex_first_launch`: with the hook's `timeout` written back as `timeout_sec`, a run on
+  all three OSes went red with Codex's own error (the run linked under "When a run goes
+  red").
+- `startup::banto_opens_no_agent_pane_by_itself` has no repair to undo: its cause was a
+  mistake in how the world was prepared, and no change fixed it. It stays as a guard.
+
 ## Looking at a world by hand
 
 A scenario's starting state (its seeded brigade, config, stand-in `crit`) can be
@@ -91,7 +153,7 @@ It prints where the world is, a `pwsh -NoProfile -File …\launch.ps1` line (and
 shell's environment down to the scenario's own before it starts banto, so it is safe
 to run from inside a banto pane. Only the PowerShell script has been run by hand;
 `worlds::the_launch_script_opens_the_world_and_quits_with_q` starts the `sh` one on
-Unix, and has passed on Linux (WSL) but not yet run on macOS.
+Unix, and has passed on Linux (WSL and the runner), on the macOS runner and on a Mac.
 
 A world left by hand is the operator's to look at and to remove; nothing removes it.
 The stand-in's `plan` client ends by itself after two minutes.
