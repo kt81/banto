@@ -53,6 +53,11 @@ Four crates. The dependency direction is the discipline, not a preference —
   (`keydrive.py`, which sends keys only to a window carrying a one-off title
   token); see `tools/keyprobe/README.md` before running the driver, since it
   takes the keyboard. Results go to the system temp directory, never the repo
+- `tools/macrun` — not a crate: stdlib-only Python that sends the working tree to
+  the operator's Mac over SSH and runs a command there (`macrun.py run -- cargo test
+  --workspace`), writing on the Mac only inside one marked directory; see
+  `tools/macrun/README.md` before using it, since the Mac is the operator's own
+  account and the key may be their everyday one
 
 ## Invariants (never violate)
 

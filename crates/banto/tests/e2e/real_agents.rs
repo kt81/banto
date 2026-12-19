@@ -75,7 +75,12 @@ pub(crate) struct Outcome {
 
 /// Runs to the end or to `TURN_LIMIT`, then stops the process it started (by
 /// its handle, which is its pid).
-pub(crate) fn run(mut cmd: Command) -> Outcome {
+pub(crate) fn run(cmd: Command) -> Outcome {
+    run_within(cmd, TURN_LIMIT)
+}
+
+/// [`run`] with a limit of the caller's. `code` is `None` when the limit ended it.
+pub(crate) fn run_within(mut cmd: Command, limit: Duration) -> Outcome {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -95,7 +100,7 @@ pub(crate) fn run(mut cmd: Command) -> Outcome {
         if let Some(status) = child.try_wait().unwrap() {
             break status.code();
         }
-        if started.elapsed() > TURN_LIMIT {
+        if started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
             break None;
