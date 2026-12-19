@@ -6,8 +6,9 @@
 //! `cmd.exe` and leaves the process that script started running.
 //!
 //! It answers the four commands banto runs, and records each in `record/calls.log`
-//! beside itself, one line a call: the process id, the subcommand, the working
-//! directory and every argument, tab-separated.
+//! beside itself, one line a call: the process id, the process's start time (for
+//! `plan` only, empty for the others), the subcommand, the working directory and
+//! every argument, tab-separated.
 //!
 //! - `plan --name <slug> <file>`: keeps a copy of the file (`plan-<pid>.md`),
 //!   records the call, then lives until it is killed, as the real client lives while a review is open.
@@ -41,7 +42,8 @@ fn main() {
             record.join(format!("plan-{}.md", std::process::id())),
         );
     }
-    let mut line = format!("{}\t{}\t{}", std::process::id(), sub, cwd.display());
+    let start = if sub == "plan" { start_time() } else { String::new() };
+    let mut line = format!("{}\t{}\t{}\t{}", std::process::id(), start, sub, cwd.display());
     for arg in &args {
         line.push('\t');
         line.push_str(arg);
@@ -69,4 +71,89 @@ fn live(record: &Path) {
     while record.exists() && !record.join("halt").exists() && started.elapsed() < LIFETIME {
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// This process's start time, in the form banto's own liveness check compares
+/// against (`ProcessProbe::is_alive_matching`): the creation FILETIME on Windows,
+/// `/proc/self/stat`'s `starttime` ticks on Linux, `ps -o lstart=` in UTC on
+/// macOS. It is recorded so that the scenario can tell this client from another
+/// program that was handed its process id after it ended: a bare id cannot. Empty
+/// when it cannot be read, and the scenario then goes by the id alone.
+///
+/// Only the standard library is available here, hence the one `extern` block.
+#[cfg(windows)]
+fn start_time() -> String {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+
+    let (mut creation, mut exit, mut kernel, mut user) = (
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+    );
+    // SAFETY: the pseudo-handle of the current process needs no closing, and the
+    // four pointers are to initialised locals that outlive the call.
+    let got = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if got == 0 {
+        return String::new();
+    }
+    ((u64::from(creation.high) << 32) | u64::from(creation.low)).to_string()
+}
+
+#[cfg(target_os = "linux")]
+fn start_time() -> String {
+    // The last `)` ends the executable's name, which may itself hold spaces and
+    // parentheses; `starttime` is the 20th field after it.
+    std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|stat| {
+            let after_name = stat.rsplit_once(')')?.1.to_string();
+            Some(after_name.split_whitespace().nth(19)?.to_string())
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn start_time() -> String {
+    std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &std::process::id().to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn start_time() -> String {
+    String::new()
 }

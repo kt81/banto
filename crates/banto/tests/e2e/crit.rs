@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use banto_io::status::SysinfoProbe;
+use banto_io::status::{ProcessProbe, SysinfoProbe};
 
 use crate::env::Sandbox;
 
@@ -52,11 +52,23 @@ fn built() -> &'static Path {
 #[derive(Debug, Clone)]
 pub struct Call {
     pub pid: u32,
+    /// When the process started, in the form `ProcessProbe::is_alive_matching`
+    /// takes; empty for every call but `plan`, and for a platform that cannot read it.
+    pub start: String,
     /// The first argument: `plan`, `status`, `comments` or `stop`.
     pub sub: String,
     pub cwd: PathBuf,
     /// Every argument, the subcommand first.
     pub args: Vec<String>,
+}
+
+/// The `plan` clients of a world, by what became of each.
+#[derive(Default)]
+struct Clients {
+    /// Still running.
+    left: Vec<Call>,
+    /// Ended, and the id now belongs to a process that started later.
+    recycled: Vec<Call>,
 }
 
 /// The stand-in as installed in one scenario's world.
@@ -97,10 +109,12 @@ impl CritStandIn {
             .map(|line| {
                 let mut fields = line.split('\t');
                 let pid = fields.next().and_then(|pid| pid.parse().ok());
+                let start = fields.next().unwrap_or_default().to_string();
                 let sub = fields.next().unwrap_or_default().to_string();
                 let cwd = PathBuf::from(fields.next().unwrap_or_default());
                 Call {
                     pid: pid.unwrap_or_else(|| panic!("a call line without a pid: {line:?}")),
+                    start,
                     args: fields.map(str::to_string).collect(),
                     sub,
                     cwd,
@@ -123,24 +137,55 @@ impl CritStandIn {
     /// banto and not by the stand-in's own timeout. A client still there is ended
     /// here, so that a failure does not leave it running, and then fails the
     /// scenario.
+    ///
+    /// A client counts as there only if the process holding its id started when
+    /// it did. Ids are handed out again, and a runner busy with other tests may
+    /// give one to a program that has nothing to do with banto within the
+    /// seconds allowed here; going by the id alone would then blame banto for it.
     pub fn assert_none_left(&self) {
-        let pids: Vec<u32> = self
-            .calls()
-            .iter()
-            .filter(|call| call.sub == "plan")
-            .map(|call| call.pid)
-            .collect();
         let deadline = Instant::now() + ENDED_BY_BANTO;
-        let mut alive = SysinfoProbe::alive_pids(pids.iter().copied());
-        while !alive.is_empty() && Instant::now() < deadline {
+        let mut clients = self.clients();
+        while !clients.left.is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
-            alive = SysinfoProbe::alive_pids(pids.iter().copied());
+            clients = self.clients();
         }
         self.halt();
+        for call in &clients.recycled {
+            eprintln!(
+                "crit client {} (started {}) ended; its id is another program's now",
+                call.pid, call.start
+            );
+        }
         assert!(
-            alive.is_empty(),
-            "banto exited and left crit clients running: {alive:?}"
+            clients.left.is_empty(),
+            "banto exited and left crit clients running: {}; the stand-in recorded {} `stop` call(s)",
+            clients
+                .left
+                .iter()
+                .map(|call| match call.start.as_str() {
+                    "" => format!(
+                        "{} (start time not recorded, counted by its id alone)",
+                        call.pid
+                    ),
+                    start => format!("{} (started {start})", call.pid),
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            self.count("stop"),
         );
+    }
+
+    /// Where each `plan` client the stand-in recorded is now.
+    fn clients(&self) -> Clients {
+        let mut clients = Clients::default();
+        for call in self.calls().into_iter().filter(|call| call.sub == "plan") {
+            if SysinfoProbe.is_alive_matching(call.pid, &call.start) {
+                clients.left.push(call);
+            } else if SysinfoProbe.is_alive(call.pid) {
+                clients.recycled.push(call);
+            }
+        }
+        clients
     }
 
     /// Asks every `plan` client to end by itself. The stand-in looks for the file
@@ -154,5 +199,119 @@ impl CritStandIn {
 impl Drop for CritStandIn {
     fn drop(&mut self) {
         self.halt();
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+
+    /// A real `plan` client, started the way banto starts one, in a folder of its own.
+    fn start_client(root: &Path) -> (CritStandIn, std::process::Child) {
+        let bin = root.join("bin");
+        let work = root.join("work");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("plan.md"), "# plan\n").unwrap();
+        std::fs::copy(built(), bin.join(PROGRAM)).unwrap();
+        // Another test's copy of the stand-in, written in parallel, can hold its file
+        // open when this one forks, and Linux then refuses to run a file that is open
+        // for writing: wait it out.
+        let mut tries = 0;
+        let child = loop {
+            let started = Command::new(bin.join(PROGRAM))
+                .args(["plan", "--name", "selftest", "plan.md"])
+                .current_dir(&work)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            match started {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 =>
+                {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                other => break other.expect("start the stand-in"),
+            }
+        };
+        let standin = CritStandIn {
+            record: bin.join("record"),
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while standin.count("plan") == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the client never recorded itself"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (standin, child)
+    }
+
+    /// What banto's exit leaves is a client whose id still names the client. An id
+    /// that names another process is not one: that is the case a recycled id makes,
+    /// built here by recording a start time the process holding the id did not have.
+    #[test]
+    fn a_client_is_left_by_its_start_time_and_a_recycled_id_is_not() {
+        let root = tempfile::tempdir().unwrap();
+        let (standin, mut child) = start_client(root.path());
+        let call = standin.calls().remove(0);
+        assert_eq!(call.pid, child.id());
+        assert!(
+            !call.start.is_empty(),
+            "the stand-in recorded no start time"
+        );
+
+        let now = standin.clients();
+        assert_eq!(now.left.len(), 1, "the live client counts as left");
+        assert!(now.recycled.is_empty());
+
+        // The same id, recorded as started at another time.
+        let other = call.start.parse::<u64>().map_or_else(
+            |_| "Mon Jan  1 00:00:00 2001".to_string(),
+            |ticks| (ticks + 1).to_string(),
+        );
+        let log = standin.record.join("calls.log");
+        let text = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(&log, text.replacen(&call.start, &other, 1)).unwrap();
+
+        let now = standin.clients();
+        assert!(now.left.is_empty(), "another program is not a client left");
+        assert_eq!(now.recycled.len(), 1);
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let now = standin.clients();
+        assert!(
+            now.left.is_empty() && now.recycled.is_empty(),
+            "a client that ended is neither"
+        );
+    }
+
+    /// The failure says which client was left and when it started, and whether the
+    /// stand-in saw banto stop its daemon: what tells a client banto failed to end
+    /// from one the check misjudged.
+    #[test]
+    fn a_left_client_is_named_with_its_start_time_and_the_stops_seen() {
+        let root = tempfile::tempdir().unwrap();
+        let (standin, mut child) = start_client(root.path());
+        let call = standin.calls().remove(0);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            standin.assert_none_left();
+        }));
+        let message = *caught
+            .expect_err("a client that is still running fails the check")
+            .downcast::<String>()
+            .expect("an assertion message");
+        assert!(
+            message.contains(&format!("{} (started {})", call.pid, call.start))
+                && message.contains("recorded 0 `stop` call(s)"),
+            "{message}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
