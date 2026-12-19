@@ -151,7 +151,7 @@ fn a_message_to_a_codex_worker_is_answered_and_the_answer_wakes_the_codex_direct
     ui.wait_for("the seeded Codex session in the list", |screen| {
         Place::List.shown(screen) && screen.contains(SEED_PROMPT)
     });
-    codex::trust_hook_in_trust_pane(&mut ui, &sb, &codex, &home);
+    codex::trust_hook_in_trust_pane(&mut ui, &home);
     let brigade = Brigade::form(&mut ui, &sb, &seed);
     assert_eq!(brigade.tokens(), [DIRECTOR_TOKEN, WORKER]);
 

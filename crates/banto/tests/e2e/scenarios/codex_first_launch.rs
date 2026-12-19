@@ -67,7 +67,7 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
         Place::List.shown(screen) && screen.contains(SEED_PROMPT)
     });
 
-    codex::trust_hook_in_trust_pane(&mut ui, &sb, &codex, &home);
+    codex::trust_hook_in_trust_pane(&mut ui, &home);
 
     // Second `B`: the Brigade forms. A Director and a Worker open, and the
     // Worker's first turn runs on the prompt in its launch, carrying the

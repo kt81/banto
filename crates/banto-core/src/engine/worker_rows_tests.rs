@@ -385,6 +385,7 @@ fn nothing_but_an_unclaimed_row_under_a_hosted_director_is_created() {
                     brigade_id: 1,
                     token: THIRD.to_string(),
                     shell_refused: false,
+                    printed: None,
                 });
             },
             true,

@@ -1030,6 +1030,39 @@ Codex brigade member adds none (the relay already tails its rollout every tick);
 a hosted Codex pane outside any brigade adds one sqlite lookup and one rollout
 tail per tick (`docs/DISCIPLINE.md`, Appendix A).
 
+**What a pane printed as it ended.** A process that fails at once (a refused flag, a
+missing login, an unreadable config) writes the reason to its terminal and ends, and
+banto drops its pane with it. Where the exit reaches banto in the same pass as the
+output (Linux and macOS: 0-1 ms apart, measured in CI), no frame ever shows the
+words; on Windows they get one frame. So the words travel in what banto says about
+the exit. At the start of handling an exit banto takes them once, as a value, from the
+pane's main screen (`Screen::last_words`: the lines the program wrote, a wrapped line
+joined, empty lines dropped, at most 12 lines of 160 characters, the first six and the
+last six when there are more), before the screen is dropped, and only when all of this
+holds: banto did not ask for the end (a hang-up, a dismissal, a close, a restart it
+decided on), the reason is a non-zero code or a signal, banto is not quitting, and
+the pane was not on the alternate screen (a full-screen program's last frame is not
+a message). The value lives in memory only: not in `panes.log` (which holds no text a
+process wrote, above), not in the store, not in any file.
+
+Every sentence that tells of such an exit ends with an excerpt of it, after its fixed
+part, as ` — it printed: <excerpt>`: `session ended: <title> — exited with code 2
+— it printed: error: unexpected argument '--no-such-flag' found / Usage: codex
+[OPTIONS] / For more information, try '--help'.`; the restart line
+(`worker "impl" exited — restarting — it printed: …`, the Planner's the same); the
+store's answer when a Worker leaves instead (`worker-2 exited again — removed from
+the brigade — it printed: …`); and the cause a closed brigade carries when its Director
+exited (`its Director exited (exited with code 1) — it printed: …`). The excerpt
+is the first three lines when everything the pane wrote is still on its screen (a
+usage error leads with the reason and ends with a pointer to `--help`), the last three
+when rows had scrolled off (a crash ends with the reason), joined with ` / ` and cut
+at 200 characters. It is never put in a notification: that text is built from names
+and ids, never from what a child wrote. The status line lasts five seconds and is
+overwritten by the next one, so the words are for reading at once; what remains
+afterwards is the fixed part's record in `panes.log`. An exit with code 0, an unknown
+reason, one banto asked for and an agy pane's reading of its own binding (which
+carries no excerpt) say what they said before.
+
 **The closing line.** The shutdown sweep that runs once quitting is decided
 hangs each hosted pane up (off the event loop, so one slow console close does not hold
 back the rest) and then waits for the children, up to 5 seconds in all

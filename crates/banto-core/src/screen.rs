@@ -156,6 +156,74 @@ impl vt100::Callbacks for PaneModes {
     }
 }
 
+/// How many non-empty lines of a pane's last screen are kept, how long one may
+/// be, and how many go into the line of a status sentence ([`LastWords::excerpt`])
+/// and how long that line is.
+const WORDS_LINES: usize = 12;
+const WORDS_LINE_CHARS: usize = 160;
+const EXCERPT_LINES: usize = 3;
+const EXCERPT_CHARS: usize = 200;
+
+/// What a pane's process left on its screen as it ended: the lines of the main
+/// grid with text on them, taken once, at the exit, and held as a value. The
+/// screen itself goes with the pane, and an agent that fails at once (a flag it
+/// refuses, a login it wants, a config it cannot read) writes its reason there and
+/// nowhere else.
+///
+/// Not taken from the alternate screen: the last frame of a full-screen UI is a
+/// footer and a box, not a message. A program that left its full-screen UI before
+/// it died has its message in the main grid, which is taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastWords {
+    /// The lines with text, trimmed, each cut at [`WORDS_LINE_CHARS`]. A wrapped
+    /// screen row is joined to the one it continues, so a line is the program's
+    /// own and not a row of this pane's width. At most [`WORDS_LINES`]: when there
+    /// were more, the first and the last half.
+    lines: Vec<String>,
+    /// Some of what the program wrote is no longer on the screen: rows scrolled
+    /// off its top, so that the lines kept begin part-way through the output.
+    scrolled_off: bool,
+    /// Lines with text were left out of the middle of `lines`.
+    cut: bool,
+}
+
+impl LastWords {
+    /// The lines, in order.
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    /// Whether the output began above what the screen holds.
+    pub fn scrolled_off(&self) -> bool {
+        self.scrolled_off
+    }
+
+    /// Whether lines were left out between the first and the last of [`Self::lines`].
+    pub fn cut(&self) -> bool {
+        self.cut
+    }
+
+    /// Three lines on one, for the end of a status sentence: the first three when
+    /// nothing scrolled off, since a program names what is wrong first and adds
+    /// a pointer to its help after (`codex --no-such-flag` ends on "For more
+    /// information, try '--help'"); the last three when the beginning is gone, which
+    /// is the nearest to it that is left. Joined with ` / `, cut at
+    /// [`EXCERPT_CHARS`] characters.
+    pub fn excerpt(&self) -> String {
+        let take = self.lines.len().min(EXCERPT_LINES);
+        let chosen = if self.scrolled_off {
+            &self.lines[self.lines.len() - take..]
+        } else {
+            &self.lines[..take]
+        };
+        let joined = chosen.join(" / ");
+        match joined.char_indices().nth(EXCERPT_CHARS) {
+            Some((cut, _)) => format!("{}\u{2026}", &joined[..cut]),
+            None => joined,
+        }
+    }
+}
+
 impl Screen {
     pub fn new(rows: u16, cols: u16) -> Self {
         let (rows, cols) = floored(rows, cols);
@@ -292,6 +360,51 @@ impl Screen {
         self.parser.screen_mut().set_scrollback(target);
     }
 
+    /// What this pane's process has written on the main grid, for the moment it
+    /// ends ([`LastWords`]); `None` while the alternate screen is up, or when
+    /// there is no text. The view is put back to where the operator left it, so
+    /// that a pane read in history is read as the live screen is (`contents`
+    /// follows the offset).
+    ///
+    /// `scrolled_off` is `scrollback_len() > 0`: a row has left the top of the
+    /// grid. It cannot see text a program erased (`CSI 2J`) or painted over, so
+    /// "nothing scrolled off" is not "this is all it wrote".
+    pub fn last_words(&mut self) -> Option<LastWords> {
+        let reading = self.parser.screen().scrollback();
+        self.parser.screen_mut().set_scrollback(0);
+        let screen = self.parser.screen();
+        let words = if screen.alternate_screen() {
+            None
+        } else {
+            let all: Vec<String> = screen
+                .contents()
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| match line.char_indices().nth(WORDS_LINE_CHARS) {
+                    Some((cut, _)) => format!("{}\u{2026}", &line[..cut]),
+                    None => line.to_string(),
+                })
+                .collect();
+            let cut = all.len() > WORDS_LINES;
+            let lines = if cut {
+                let half = WORDS_LINES / 2;
+                let mut kept = all[..half].to_vec();
+                kept.extend_from_slice(&all[all.len() - half..]);
+                kept
+            } else {
+                all
+            };
+            (!lines.is_empty()).then(|| LastWords {
+                lines,
+                scrolled_off: screen.scrollback_len() > 0,
+                cut,
+            })
+        };
+        self.parser.screen_mut().set_scrollback(reading);
+        words
+    }
+
     /// Whether this pane's child currently wants mouse events forwarded to
     /// it, in the one encoding banto speaks (SGR) — see `engine::update_mouse`'s
     /// doc for how this drives what gets forwarded vs. consumed: a child
@@ -397,6 +510,111 @@ mod tests {
         assert!(
             screen.take_clipboard().is_none(),
             "a drained copy must not be forwarded to the host again"
+        );
+    }
+
+    #[test]
+    fn the_words_of_a_short_output_are_its_lines_and_nothing_scrolled_off() {
+        let mut screen = Screen::new(24, 80);
+        screen.process(b"error: bad flag\r\n\r\n   usage: x   \r\nhelp\r\n");
+        let words = screen.last_words().expect("there is text");
+        assert_eq!(words.lines(), ["error: bad flag", "usage: x", "help"]);
+        assert!(!words.scrolled_off());
+        assert!(!words.cut());
+        assert_eq!(words.excerpt(), "error: bad flag / usage: x / help");
+    }
+
+    #[test]
+    fn a_line_wrapped_by_the_pane_is_one_line_of_the_programs() {
+        // Twenty columns: the program's one line takes three rows. `rows()` would
+        // hand back three; the excerpt must say it as the program did.
+        let mut screen = Screen::new(10, 20);
+        screen.process(b"Error: could not read the config file\r\nsecond\r\n");
+        let words = screen.last_words().expect("there is text");
+        assert_eq!(
+            words.lines(),
+            ["Error: could not read the config file", "second"]
+        );
+    }
+
+    #[test]
+    fn once_rows_scrolled_off_the_excerpt_is_the_last_three_lines() {
+        let mut screen = Screen::new(5, 40);
+        for n in 1..=9 {
+            screen.process(format!("line {n}\r\n").as_bytes());
+        }
+        let words = screen.last_words().expect("there is text");
+        assert!(words.scrolled_off());
+        assert_eq!(words.excerpt(), "line 7 / line 8 / line 9");
+    }
+
+    #[test]
+    fn a_long_output_keeps_the_first_and_the_last_halves_of_its_lines() {
+        let mut screen = Screen::new(40, 40);
+        for n in 1..=20 {
+            screen.process(format!("line {n}\r\n").as_bytes());
+        }
+        let words = screen.last_words().expect("there is text");
+        assert!(words.cut());
+        assert!(
+            !words.scrolled_off(),
+            "all twenty are still on a 40-row screen"
+        );
+        assert_eq!(words.lines().len(), WORDS_LINES);
+        assert_eq!(words.lines()[0], "line 1");
+        assert_eq!(words.lines()[5], "line 6");
+        assert_eq!(words.lines()[6], "line 15");
+        assert_eq!(words.lines()[11], "line 20");
+        assert_eq!(words.excerpt(), "line 1 / line 2 / line 3");
+    }
+
+    #[test]
+    fn an_excerpt_and_its_lines_are_cut_at_their_limits() {
+        let mut screen = Screen::new(10, 300);
+        let long = "x".repeat(250);
+        screen.process(format!("{long}\r\n{long}\r\n{long}\r\n").as_bytes());
+        let words = screen.last_words().expect("there is text");
+        assert!(
+            words
+                .lines()
+                .iter()
+                .all(|line| line.chars().count() <= WORDS_LINE_CHARS + 1)
+        );
+        let excerpt = words.excerpt();
+        assert_eq!(excerpt.chars().count(), EXCERPT_CHARS + 1);
+        assert!(excerpt.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn the_alternate_screen_has_no_words_and_the_main_grid_after_it_does() {
+        let mut screen = Screen::new(10, 40);
+        screen.process(b"\x1b[?1049hfooter of a full-screen UI");
+        assert_eq!(screen.last_words(), None);
+        screen.process(b"\x1b[?1049l");
+        screen.process(b"died after leaving it\r\n");
+        let words = screen.last_words().expect("the main grid has text");
+        assert_eq!(words.lines(), ["died after leaving it"]);
+    }
+
+    #[test]
+    fn a_blank_screen_has_no_words() {
+        assert_eq!(Screen::new(10, 40).last_words(), None);
+    }
+
+    #[test]
+    fn taking_the_words_leaves_the_view_where_the_operator_put_it() {
+        let mut screen = Screen::new(5, 40);
+        for n in 1..=30 {
+            screen.process(format!("line {n}\r\n").as_bytes());
+        }
+        screen.scroll(4);
+        assert_eq!(screen.scrollback(), 4);
+        let words = screen.last_words().expect("there is text");
+        assert_eq!(screen.scrollback(), 4);
+        assert!(
+            words.excerpt().ends_with("line 30"),
+            "read from the live screen, not from where the view was: {}",
+            words.excerpt()
         );
     }
 

@@ -55,6 +55,7 @@ use crate::plan::{Approval, PlanApprovalReport, PlanCloseCause, PlanCloseReport,
 use crate::program_state::{BlockedKind, ReportedState};
 use crate::progress::{BrigadeReading, ProgressGlance};
 use crate::reading::{ReadingState, ReadingTrigger, reading_max_scroll, reading_text_size};
+use crate::screen::LastWords;
 
 pub use crate::layout::{
     Areas, Axis, BENCH_MIN_HEIGHT, Bench, BenchEdge, Boundary, BrigadeLayout, ButtonKind,
@@ -1607,6 +1608,9 @@ struct HeldRelaunch {
     /// change the shell's trackers ([`changes_shell_trackers`]), never on a tick,
     /// which would be refused and held again every tick.
     shell_refused: bool,
+    /// What the pane printed as it ended ([`printed`]), for the "restarting" line
+    /// said when the wait is over.
+    printed: Option<String>,
 }
 
 /// A set of keys that remembers the order they were added in. The core's one
@@ -1828,6 +1832,10 @@ pub struct EmporiumState {
     /// member ([`update_exited_worker_dismissed`]), whose answer says it instead of
     /// "exited again".
     relaunch_failures: HashMap<(BrigadeId, MemberToken), String>,
+    /// What a Worker that left on its own printed as it ended, kept until the
+    /// store has removed the member ([`update_exited_worker_dismissed`]), whose
+    /// answer replaces the "session ended" line and says it instead.
+    exit_printed: HashMap<(BrigadeId, MemberToken), String>,
     lost_output_waiting_for_exit: HashSet<SessionKey>,
     /// The one membership question in flight: what it was asked for, and the
     /// session id it was asked about, which the answer has to carry back
@@ -2452,6 +2460,7 @@ impl EmporiumState {
             held_relaunches: Vec::new(),
             relaunching: HashSet::new(),
             relaunch_failures: HashMap::new(),
+            exit_printed: HashMap::new(),
             lost_output_waiting_for_exit: HashSet::new(),
             pending_membership: None,
             pending_brigade_formation: None,
@@ -13774,7 +13783,7 @@ fn relaunch_failed(
         return Vec::new();
     };
     if refusal == SpawnRefusal::CodexIdentifying {
-        hold_relaunch(state, &key, brigade_id, token, true);
+        hold_relaunch(state, &key, brigade_id, token, true, None);
         return Vec::new();
     }
     if refusal != SpawnRefusal::PtyOpen {
@@ -14058,6 +14067,7 @@ fn relaunch_member(
     brigade: &BrigadeConfig,
     key: &SessionKey,
     banto_asked: bool,
+    printed: Option<&LastWords>,
     now: Instant,
 ) -> Option<ExitHandling> {
     if banto_asked {
@@ -14098,11 +14108,24 @@ fn relaunch_member(
     state.launch_agents.remove(key);
     state.quiescence.remove(key);
     if held {
-        hold_relaunch(state, key, brigade_id, token, false);
+        hold_relaunch(
+            state,
+            key,
+            brigade_id,
+            token,
+            false,
+            printed.map(LastWords::excerpt),
+        );
         return Some(ExitHandling::Held);
     }
     Some(ExitHandling::Relaunch(Box::new(relaunch_open(
-        state, row, brigade, key, brigade_id, &token, now,
+        state,
+        row,
+        brigade,
+        key,
+        (brigade_id, &token),
+        printed.map(LastWords::excerpt),
+        now,
     ))))
 }
 
@@ -14114,8 +14137,8 @@ fn relaunch_open(
     row: &SessionRow,
     brigade: &BrigadeConfig,
     key: &SessionKey,
-    brigade_id: BrigadeId,
-    token: &MemberToken,
+    (brigade_id, token): (BrigadeId, &MemberToken),
+    printed: Option<String>,
     now: Instant,
 ) -> Cmd {
     state.last_relaunch.insert(key.clone(), now);
@@ -14140,15 +14163,13 @@ fn relaunch_open(
     };
     let launch = RoleLaunch::of(role, row.agent, brigade);
     let call = state.member_call(Some(brigade_id), token);
-    state.set_status(
-        match role {
-            BrigadeRole::Planner => "the Planner exited \u{2014} restarting".to_string(),
-            BrigadeRole::Director | BrigadeRole::Worker | BrigadeRole::Goinkyo => {
-                format!("worker {call} exited \u{2014} restarting")
-            }
-        },
-        now,
-    );
+    let said = match role {
+        BrigadeRole::Planner => "the Planner exited \u{2014} restarting".to_string(),
+        BrigadeRole::Director | BrigadeRole::Worker | BrigadeRole::Goinkyo => {
+            format!("worker {call} exited \u{2014} restarting")
+        }
+    };
+    state.set_status(format!("{said}{}", printed_after(printed.as_deref())), now);
     Cmd::OpenEmbedded {
         key: key.clone(),
         target: SessionToOpen {
@@ -14179,12 +14200,14 @@ fn hold_relaunch(
     brigade_id: BrigadeId,
     token: MemberToken,
     shell_refused: bool,
+    printed: Option<String>,
 ) {
     state.held_relaunches.push(HeldRelaunch {
         key: key.clone(),
         brigade_id,
         token,
         shell_refused,
+        printed,
     });
     state.identification_refused = true;
     state.identification_held = Some(key.clone());
@@ -14232,6 +14255,7 @@ fn release_held_relaunches(
             key,
             brigade_id,
             token,
+            printed,
             ..
         } = held;
         let same_member = state.member_brigades.get(&key) == Some(&brigade_id)
@@ -14256,7 +14280,13 @@ fn release_held_relaunches(
             continue;
         };
         opens.push(relaunch_open(
-            state, row, brigade, &key, brigade_id, &token, now,
+            state,
+            row,
+            brigade,
+            &key,
+            (brigade_id, &token),
+            printed,
+            now,
         ));
     }
     opens
@@ -14326,6 +14356,44 @@ fn update_pty_exited(
     cmds
 }
 
+/// What the pane's process left on its screen, when it died of its own accord with
+/// a reason that is a failure ([`PtyExitReason::Code`] other than 0, or a signal):
+/// the one thing [`update_pty_exited_inner`] takes before it drops the screen. The
+/// value is held, not stored: a sentence that tells of the exit carries its
+/// [`LastWords::excerpt`], and nothing here is written to a file.
+///
+/// Not taken for an exit banto asked for (a dismissal, a close: the process
+/// ended because it was told to, and what is on its screen is the agent's own
+/// UI), for a pane whose output was lost (no confirmed exit, `reason` is `None`),
+/// or once banto is ending (the screens are going with it). A screen in the
+/// alternate grid has no words ([`crate::screen::Screen::last_words`]).
+fn ended_pane_words(
+    state: &mut EmporiumState,
+    app: &App,
+    key: &SessionKey,
+    banto_asked: bool,
+    reason: Option<&PtyExitReason>,
+) -> Option<LastWords> {
+    let failed = matches!(
+        reason,
+        Some(PtyExitReason::Code(1..) | PtyExitReason::Signal(_))
+    );
+    if banto_asked || !failed || app.should_quit() {
+        return None;
+    }
+    state.screens.get_mut(key)?.last_words()
+}
+
+/// ` — it printed: <excerpt>` for the end of a status sentence about a pane that
+/// ended, and nothing when it printed nothing. After the part of the sentence a
+/// scenario or a reader looks for, so that the part stays where it was.
+fn printed_after(excerpt: Option<&str>) -> String {
+    match excerpt {
+        Some(excerpt) => format!(" \u{2014} it printed: {excerpt}"),
+        None => String::new(),
+    }
+}
+
 fn update_pty_exited_inner(
     state: &mut EmporiumState,
     app: &mut App,
@@ -14336,6 +14404,10 @@ fn update_pty_exited_inner(
     now: Instant,
 ) -> Vec<Cmd> {
     let banto_asked = state.expected_exits.remove(&key).is_some();
+    // Before the first of the places below that drops the pane's screen
+    // (`agy_exit_check`, `relaunch_member`, the unstage after them): the screen is
+    // the one place a process that fails at once writes why.
+    let printed = ended_pane_words(state, app, &key, banto_asked, reason.as_ref());
     let director = unexpected_director(state, app, &key, banto_asked);
     state.hangups.remove(&key);
     // Read before the unstage below takes the maps: an exit in a brigade that is
@@ -14351,7 +14423,15 @@ fn update_pty_exited_inner(
     if let Some(cmds) = agy_exit_check(state, app, &key, banto_asked, output_was_lost) {
         return cmds;
     }
-    let gave_up = match relaunch_member(state, app, brigade, &key, banto_asked, now) {
+    let gave_up = match relaunch_member(
+        state,
+        app,
+        brigade,
+        &key,
+        banto_asked,
+        printed.as_ref(),
+        now,
+    ) {
         Some(ExitHandling::Relaunch(cmd)) => return vec![*cmd],
         Some(ExitHandling::Held) => return Vec::new(),
         Some(ExitHandling::GaveUp) => true,
@@ -14412,6 +14492,10 @@ fn update_pty_exited_inner(
             Some(reason) => format!("its Director exited ({})", reason.describe()),
             None => "its Director exited".to_string(),
         };
+        let cause = format!(
+            "{cause}{}",
+            printed_after(printed.as_ref().map(LastWords::excerpt).as_deref())
+        );
         return close_brigade(state, app, id, now, Some(cause));
     }
     let title = app
@@ -14428,12 +14512,25 @@ fn update_pty_exited_inner(
         // ago and is declining to try again.
         status.push_str(" (restarted once already — left closed)");
     }
+    status.push_str(&printed_after(
+        printed.as_ref().map(LastWords::excerpt).as_deref(),
+    ));
     state.set_status(status, now);
     // Not relaunched (the relaunch returned above), so the Worker is not coming
     // back: it leaves the brigade. Its answer replaces the status above.
     match leaving {
         Some((brigade_id, token)) => {
             state.removing_exited.insert((brigade_id, token.clone()));
+            match &printed {
+                Some(words) => {
+                    state
+                        .exit_printed
+                        .insert((brigade_id, token.clone()), words.excerpt());
+                }
+                None => {
+                    state.exit_printed.remove(&(brigade_id, token.clone()));
+                }
+            }
             vec![Cmd::Store(StoreIntent::DismissExitedWorker {
                 brigade_id,
                 token,
@@ -15640,6 +15737,12 @@ fn update_exited_worker_dismissed(
             forget_dismissed_member(state, brigade_id, &token);
             reload = released || removed;
             let failure = state.relaunch_failures.remove(&(brigade_id, token.clone()));
+            let printed = printed_after(
+                state
+                    .exit_printed
+                    .remove(&(brigade_id, token.clone()))
+                    .as_deref(),
+            );
             if removed {
                 if let Some(error) = failure {
                     state.set_status(
@@ -15651,16 +15754,26 @@ fn update_exited_worker_dismissed(
                 } else {
                     let again = if repeated { " again" } else { "" };
                     state.set_status(
-                        format!("{call} exited{again} \u{2014} removed from the brigade"),
+                        format!("{call} exited{again} \u{2014} removed from the brigade{printed}"),
                         now,
                     );
                 }
             }
         }
-        Err(err) => state.set_status(
-            format!("{call} exited \u{2014} could not be removed from the brigade: {err}"),
-            now,
-        ),
+        Err(err) => {
+            let printed = printed_after(
+                state
+                    .exit_printed
+                    .remove(&(brigade_id, token.clone()))
+                    .as_deref(),
+            );
+            state.set_status(
+                format!(
+                    "{call} exited \u{2014} could not be removed from the brigade: {err}{printed}"
+                ),
+                now,
+            )
+        }
     }
     reload_if(reload)
 }
@@ -22666,6 +22779,126 @@ mod tests {
         }
     }
 
+    /// A pane's screen as an agent that failed at once leaves it.
+    fn screen_saying(text: &str) -> Screen {
+        let mut screen = Screen::new(24, 80);
+        screen.process(text.as_bytes());
+        screen
+    }
+
+    #[test]
+    fn a_pane_that_fails_says_what_it_printed_after_the_fixed_part() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let key = SessionKey::from_id("sess-1");
+        state.screens.insert(
+            key.clone(),
+            screen_saying(
+                "error: unexpected argument '--no-such-flag' found\r\n\r\nUsage: codex [OPTIONS]\r\n\r\nFor more information, try '--help'.\r\n",
+            ),
+        );
+        state.stage = Stage::Solo(key.clone());
+        let mut app = app_with(vec![row("sess-1")]);
+        let brigade = brigade_config();
+
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::PtyExited {
+                key,
+                reason: Some(PtyExitReason::Code(2)),
+            },
+            test_instant(),
+        );
+
+        assert_eq!(
+            state.status.as_deref(),
+            Some(
+                "session ended: sess-1 \u{2014} exited with code 2 \u{2014} it printed: error: unexpected argument '--no-such-flag' found / Usage: codex [OPTIONS] / For more information, try '--help'."
+            ),
+            "the first three lines, after the part a reader looks for"
+        );
+    }
+
+    #[test]
+    fn a_pane_that_scrolled_says_the_last_lines_it_printed() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let key = SessionKey::from_id("sess-1");
+        let mut text = String::new();
+        for n in 1..=40 {
+            text.push_str(&format!("line {n}\r\n"));
+        }
+        state.screens.insert(key.clone(), screen_saying(&text));
+        state.stage = Stage::Solo(key.clone());
+        let mut app = app_with(vec![row("sess-1")]);
+        let brigade = brigade_config();
+
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::PtyExited {
+                key,
+                reason: Some(PtyExitReason::Signal("SIGSEGV".to_string())),
+            },
+            test_instant(),
+        );
+
+        assert_eq!(
+            state.status.as_deref(),
+            Some(
+                "session ended: sess-1 \u{2014} terminated by SIGSEGV \u{2014} it printed: line 38 / line 39 / line 40"
+            ),
+            "the beginning is off the screen, so the nearest to it is not the first lines"
+        );
+    }
+
+    #[test]
+    fn an_exit_that_is_not_a_failure_or_not_the_pane_s_own_carries_nothing() {
+        let brigade = brigade_config();
+        let said = "something it said\r\n";
+        // (reason, asked by banto, alternate screen up)
+        let cases = [
+            (Some(PtyExitReason::Code(0)), false, false),
+            (Some(PtyExitReason::Unknown), false, false),
+            (None, false, false),
+            (Some(PtyExitReason::Code(1)), true, false),
+            (Some(PtyExitReason::Code(1)), false, true),
+        ];
+        for (reason, asked, alternate) in cases {
+            let mut state = EmporiumState::new(PrefixKey::default());
+            let key = SessionKey::from_id("sess-1");
+            let text = if alternate {
+                format!("\x1b[?1049h{said}")
+            } else {
+                said.to_string()
+            };
+            state.screens.insert(key.clone(), screen_saying(&text));
+            if asked {
+                state.expected_exits.insert(key.clone(), None);
+            }
+            state.stage = Stage::Solo(key.clone());
+            let mut app = app_with(vec![row("sess-1")]);
+
+            update(
+                &mut state,
+                &mut app,
+                &brigade,
+                Event::PtyExited {
+                    key,
+                    reason: reason.clone(),
+                },
+                test_instant(),
+            );
+
+            let status = state.status.unwrap_or_default();
+            assert!(
+                !status.contains("it printed"),
+                "{reason:?} asked={asked} alternate={alternate}: {status:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_pty_write_dropped_for_lack_of_a_live_handle_is_reported_not_silent() {
         let mut state = EmporiumState::new(PrefixKey::default());
@@ -25725,7 +25958,7 @@ mod tests {
 
         // The pane's process died on its own and was reopened over the same
         // thread: the queued message is in the thread, not in the pane.
-        relaunch_member(&mut state, &app, &brigade, &key, false, now);
+        relaunch_member(&mut state, &app, &brigade, &key, false, None, now);
         assert!(
             matches!(
                 state.member_wakes.get(&member).map(|wake| &wake.phase),
@@ -39604,6 +39837,119 @@ mod tests {
             "{cmds:?}"
         );
         assert!(state.closing.contains_key(&1));
+    }
+
+    #[test]
+    fn a_restarted_worker_s_line_says_what_its_pane_printed() {
+        let (mut state, mut app) = staged_brigade_with_worker();
+        let brigade = brigade_config();
+        let worker = SessionKey::from_id("w1");
+        state.screens.insert(
+            worker,
+            screen_saying("error: could not read the config\r\n"),
+        );
+
+        worker_exits(&mut state, &mut app, &brigade, test_instant());
+
+        assert_eq!(
+            state.status.as_deref(),
+            Some(
+                "worker worker-1 exited \u{2014} restarting \u{2014} it printed: error: could not read the config"
+            )
+        );
+    }
+
+    #[test]
+    fn a_worker_that_leaves_has_what_it_printed_in_the_stores_answer() {
+        let (mut state, mut app) = staged_brigade_with_worker();
+        let brigade = brigade_config();
+        let worker = SessionKey::from_id("w1");
+        let start = test_instant();
+
+        worker_exits(&mut state, &mut app, &brigade, start);
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Spawned {
+                key: worker.clone(),
+                agent: None,
+            },
+            start + Duration::from_secs(1),
+        );
+        // The stage has sized the new pane to a sliver of the test's empty
+        // terminal; the words need a screen they fit on.
+        let screen = state
+            .screens
+            .get_mut(&worker)
+            .expect("the respawned pane has a screen");
+        screen.resize(24, 80);
+        screen.process(b"login required\r\n");
+        worker_exits(
+            &mut state,
+            &mut app,
+            &brigade,
+            start + Duration::from_secs(2),
+        );
+        assert!(
+            state
+                .status
+                .as_deref()
+                .is_some_and(|status| status.ends_with("it printed: login required")),
+            "the line of the exit itself: {:?}",
+            state.status
+        );
+
+        // The store removes the member: its answer replaces that line.
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::ExitedWorkerDismissed {
+                brigade_id: 1,
+                token: "worker-1".to_string(),
+                repeated: true,
+                result: Ok((true, HashSet::new(), HashSet::new())),
+            },
+            start + Duration::from_secs(3),
+        );
+
+        assert_eq!(
+            state.status.as_deref(),
+            Some(
+                "worker-1 exited again \u{2014} removed from the brigade \u{2014} it printed: login required"
+            )
+        );
+        assert!(state.exit_printed.is_empty(), "kept only until the answer");
+    }
+
+    #[test]
+    fn a_closed_brigade_names_what_its_director_printed() {
+        let (mut state, mut app) = staged_brigade_with_worker();
+        let brigade = brigade_config();
+        let director = SessionKey::from_id("dir");
+        state
+            .screens
+            .insert(director.clone(), screen_saying("Error: not logged in\r\n"));
+
+        update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::PtyExited {
+                key: director,
+                reason: Some(PtyExitReason::Code(1)),
+            },
+            test_instant(),
+        );
+
+        let closing = state.closing.get(&1).expect("the brigade is closing");
+        assert_eq!(
+            closing.cause.as_deref(),
+            Some(
+                "its Director exited (exited with code 1) \u{2014} it printed: Error: not logged in"
+            )
+        );
     }
 
     #[test]
