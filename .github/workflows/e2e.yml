@@ -24,9 +24,10 @@ on:
 permissions:
   contents: read
 
-# One run per branch while this is being developed, so a second push does not wait behind
-# a run that is already out of date. Runs on main are never cancelled: the morning run and
-# a push can overlap, and each of them is a datum.
+# On a branch under e2e/, where the harness is worked on, a run is one started by hand
+# (`gh workflow run e2e.yml --ref <branch>`), and a second one cancels the first, which is
+# already out of date. Runs on main are never cancelled: the morning run and a push can
+# overlap, and each of them is a datum.
 concurrency:
   group: e2e-${{ github.ref }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/e2e/') }}
@@ -146,10 +147,11 @@ jobs:
       # internet, and a build directory it left behind must not be one a CI run of main
       # compiles into. `shared-key` is used and not the job id so that renaming the job
       # cannot merge the two by accident.
-      # save-if: a cache saved from a branch is visible to that branch alone, so only main
-      # (and its schedule and manual runs) saves; a run on e2e/** restores and builds the
-      # rest. The quota is shared with ci.yml (10 GB a repository), which is the other
-      # reason to write as little as possible.
+      # save-if: a cache saved from a branch is visible to that branch alone, so only a run
+      # on main (a push, the morning run or one started by hand there) saves; a run started
+      # by hand on another branch restores and builds the rest. The quota is shared with
+      # ci.yml (10 GB a repository), which is the other reason to write as little as
+      # possible.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: e2e
