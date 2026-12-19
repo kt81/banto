@@ -1,16 +1,18 @@
-//! Esc in a Codex pane after a Shift+Enter. On Windows banto writes Shift+Enter
-//! and Ctrl+J into a Codex pane in win32-input-mode, and after the first of them
-//! the pane's ConPTY held a lone ESC until the next key arrived
-//! (`close_for_win32_input` in banto-core's `key_encode.rs`): Esc did nothing
-//! there until the next key, which then arrived with Alt.
+//! Esc and Alt+Backspace in a Codex pane after a Shift+Enter. On Windows banto
+//! writes Shift+Enter and Ctrl+J into a Codex pane in win32-input-mode, and after
+//! the first of them the pane's ConPTY held a lone ESC, and Alt+Backspace's ESC
+//! DEL, until the next key arrived (`close_for_win32_input` in banto-core's
+//! `key_encode.rs`): Esc did nothing there until the next key, which then arrived
+//! with Alt, and Alt+Backspace deleted nothing.
 //!
 //! In a resumed Codex pane, `/` opens Codex's command popup and Esc closes it,
-//! once before any Shift+Enter and once after one. The Shift+Enter is seen to add
-//! a line to Codex's input and is taken out again, so that `/` opens the popup.
-//! Linux and macOS have no win32-input-mode, so there the second Esc is checked
-//! the same way as the first. What is judged is how Codex answers a key, so this
-//! reads Codex's own screen: its `›` prompt and a command in its popup. A change
-//! to either turns it red as drift.
+//! and Alt+Backspace takes a typed word out of Codex's input, once before any
+//! Shift+Enter and once after one. The Shift+Enter is seen to add a line to
+//! Codex's input and is taken out again, so that `/` opens the popup. Linux and
+//! macOS have no win32-input-mode, so there the second round is checked the same
+//! way as the first. What is judged is how Codex answers a key, so this reads
+//! Codex's own screen: its `›` prompt and a command in its popup. A change to
+//! either turns it red as drift.
 
 use std::time::Instant;
 
@@ -70,8 +72,30 @@ fn popup_opens_and_esc_closes_it(ui: &mut Ui, when: &str) {
     );
 }
 
+/// `ab` typed and taken out by one Alt+Backspace: a Backspace would leave `a`.
+fn alt_backspace_deletes_a_word(ui: &mut Ui, when: &str) {
+    ui.press(
+        Place::Pane,
+        Key::Char('a'),
+        &format!("`a` in Codex's input, {when}"),
+        |screen| input_row(screen, "a").is_some(),
+    );
+    ui.press(
+        Place::Pane,
+        Key::Char('b'),
+        &format!("`ab` in Codex's input, {when}"),
+        |screen| input_row(screen, "ab").is_some(),
+    );
+    ui.press(
+        Place::Pane,
+        Key::AltBackspace,
+        &format!("`ab` taken out of Codex's input by Alt+Backspace, {when}"),
+        |screen| input_row(screen, "ab").is_none() && input_row(screen, "a").is_none(),
+    );
+}
+
 #[test]
-fn esc_closes_codex_popup_after_a_shift_enter() {
+fn esc_and_alt_backspace_work_in_codex_after_a_shift_enter() {
     let Some(codex) = codex::find() else {
         return;
     };
@@ -107,6 +131,7 @@ fn esc_closes_codex_popup_after_a_shift_enter() {
     );
 
     popup_opens_and_esc_closes_it(&mut ui, "before any Shift+Enter");
+    alt_backspace_deletes_a_word(&mut ui, "before any Shift+Enter");
 
     ui.press(
         Place::Pane,
@@ -135,6 +160,7 @@ fn esc_closes_codex_popup_after_a_shift_enter() {
     );
 
     popup_opens_and_esc_closes_it(&mut ui, "after a Shift+Enter");
+    alt_backspace_deletes_a_word(&mut ui, "after a Shift+Enter");
 
     ui.let_agents_age(opened_at);
     ui.press(Place::Pane, Key::F(2), "the list with the keys", |screen| {

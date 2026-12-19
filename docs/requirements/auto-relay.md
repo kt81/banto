@@ -299,9 +299,10 @@ turn of its own and hide whether the first prompt started one. The hold lasts as
 long as the first-turn watch, including after its notice.
 
 When a known Codex pane has enabled Win32 input mode (`CSI ? 9001 h`), banto
-forwards Shift+Enter and Ctrl+J as Win32 key press and release records, and a key
-whose bytes are a lone ESC (Esc, Ctrl+[) as Esc's press and release records. The
-pane's own mode is tracked
+forwards Shift+Enter and Ctrl+J as Win32 key press and release records. A key
+whose bytes would end inside an escape sequence goes the same way: a lone ESC
+(Esc, Ctrl+[) as Esc's records, and Alt with Backspace, `[`, `]`, `O`, `P`, `X`,
+`^` or `_` as that key's records. The pane's own mode is tracked
 until `CSI ? 9001 l`; this is not inferred from another pane. The spawn event
 records the launched agent even before a new session is indexed. Its agent field
 is optional for older replays; an unconflicted session row or member fact can
@@ -310,17 +311,19 @@ Without that
 mode, for non-Codex panes, and for every other key, the existing key encoding
 applies. In particular, the legacy Shift+Enter encoding is a line feed.
 
-Esc is in the list because of ConPTY. Once a pane's ConPTY has read one Win32
-record, it holds any write that ends inside an escape sequence until the next
-write completes it. The first Shift+Enter or Ctrl+J is such a record. After it, a
-bare ESC waited in the pane until the next key, and that key then arrived with
-Alt. With Codex 0.178.0 on Windows (2026-12-19), Esc closed Codex's command popup
-in 250 ms before a Shift+Enter, and had not closed it 1.5 s after one. Alt with
-Backspace, `[`, `]`, `O`, `P`, `X`, `^` or `_` also ends inside a sequence, so it
-is still held after the first Shift+Enter or Ctrl+J. After `]`, `P`, `X`, `^` or
-`_`, the two keys written next did not arrive. These keys are still sent as bytes,
-because their Win32 records could not be written without the keyboard layout's
-virtual-key codes.
+The lone ESC and the Alt keys are in the list because of ConPTY. Once a pane's
+ConPTY has read one Win32 record, it holds any write that ends inside an escape
+sequence until the next write completes it. Shift+Enter and Ctrl+J were the
+first such records a Codex pane saw. After the first of them, a bare ESC waited
+in the pane until the next key, and that key then arrived with Alt. With Codex
+0.178.0 on Windows (2026-12-19), Esc closed Codex's command popup in 250 ms
+before a Shift+Enter, and had not closed it 1.5 s after one. Alt+Backspace was
+lost the same way, and after Alt with `]`, `P`, `X`, `^` or `_`, the two keys
+written next did not arrive either. The Alt keys' records carry no records for
+Alt itself, and no virtual-key code except Backspace's, since banto has no
+keyboard layout to take one from. crossterm and ultraviolet read the same key
+from them as from the bytes, and Codex deleted a word on Alt+Backspace the same
+way before and after a Shift+Enter.
 
 Every status that names a brigade member — the wake and first-turn notices — names the brigade the way the
 operator knows it, by its Director's *current* session title in quotes:

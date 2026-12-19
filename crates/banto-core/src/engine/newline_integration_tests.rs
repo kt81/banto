@@ -235,7 +235,7 @@ fn exit_and_lost_output_forget_launched_agent() {
 }
 
 #[test]
-fn negotiated_codex_esc_is_a_win32_record() {
+fn negotiated_codex_esc_and_alt_backspace_are_win32_records() {
     let (mut state, mut app, _pane, now) = fresh(Some(AgentKind::Codex), true);
     for key in [
         KeyEvent::new(KeyCode::Esc, Modifiers::NONE),
@@ -247,11 +247,21 @@ fn negotiated_codex_esc_is_a_win32_record() {
             "{key:?}"
         );
     }
+    assert_eq!(
+        send_key(
+            &mut state,
+            &mut app,
+            KeyEvent::new(KeyCode::Backspace, Modifiers::ALT),
+            now
+        ),
+        b"\x1b[8;14;8;1;2;1_\x1b[8;14;8;0;2;1_"
+    );
 }
 
 #[test]
-fn esc_stays_a_bare_byte_outside_a_negotiated_codex_pane() {
+fn esc_and_alt_backspace_stay_bytes_outside_a_negotiated_codex_pane() {
     let esc = KeyEvent::new(KeyCode::Esc, Modifiers::NONE);
+    let alt_backspace = KeyEvent::new(KeyCode::Backspace, Modifiers::ALT);
     for (agent, mode) in [
         (None, true),
         (Some(AgentKind::ClaudeCode), true),
@@ -261,6 +271,11 @@ fn esc_stays_a_bare_byte_outside_a_negotiated_codex_pane() {
         assert_eq!(
             send_key(&mut state, &mut app, esc, now),
             [0x1b],
+            "{agent:?} {mode}"
+        );
+        assert_eq!(
+            send_key(&mut state, &mut app, alt_backspace, now),
+            b"\x1b\x7f",
             "{agent:?} {mode}"
         );
     }
@@ -276,4 +291,8 @@ fn esc_stays_a_bare_byte_outside_a_negotiated_codex_pane() {
         now,
     );
     assert_eq!(send_key(&mut state, &mut app, esc, now), [0x1b]);
+    assert_eq!(
+        send_key(&mut state, &mut app, alt_backspace, now),
+        b"\x1b\x7f"
+    );
 }

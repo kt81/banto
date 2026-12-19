@@ -86,11 +86,12 @@ How often they passed where they were run over and over:
 - **Time.** A full run took 24 s on Linux, 33 s on macOS and 42 s on Windows for the tests
   themselves; a macOS runner has waited 15 minutes for a machine and been cancelled
   (re-run it, it is not a result).
-- **Windows: Esc and Shift+Enter.** The driver writes both as win32-input-mode
-  records, the form Windows Terminal sends every key in. Once banto's ConPTY has read
-  one such record, it holds a bare ESC until the next write (measured with console
-  input records on Windows 11, 2026-12-19). Written as one byte, Esc reached banto
-  only together with the next key, and that key carried Alt.
+- **Windows: Esc, Alt+Backspace and Shift+Enter.** The driver writes them as
+  win32-input-mode records, the form Windows Terminal sends every key in. Once banto's
+  ConPTY has read one such record, it holds a bare ESC, and ESC DEL, until the next
+  write (measured with console input records on Windows 11, 2026-12-19). Written as
+  one byte, Esc reached banto only together with the next key, and that key carried
+  Alt.
 - **Windows: the end.** The driver hangs banto up at the end of a test; a Codex trust pane
   ended by banto's keys reported exit code 3221225786 (the Windows hang-up code) on the
   local machine; that is not a failure.
@@ -143,8 +144,11 @@ undoing the thing it guards, by hand and never committed:
   red").
 - `codex_esc`: with `close_for_win32_input` (`banto-core/src/key_encode.rs`) made to
   return its bytes unchanged, a Windows run with Codex 0.178.0 failed on "not on screen
-  after 30s: Codex's command popup closed by Esc, after a Shift+Enter". On Linux and
-  macOS there is nothing to undo, since banto writes no win32-input-mode there.
+  after 30s: Codex's command popup closed by Esc, after a Shift+Enter". With only its
+  Alt keys left as bytes, it failed on "`ab` taken out of Codex's input by
+  Alt+Backspace, before any Shift+Enter": the Esc before it is already a
+  win32-input-mode record. On Linux and macOS there is nothing to undo, since banto
+  writes no win32-input-mode there.
 - `startup::banto_opens_no_agent_pane_by_itself` has no repair to undo: its cause was a
   mistake in how the world was prepared, and no change fixed it. It stays as a guard.
 
