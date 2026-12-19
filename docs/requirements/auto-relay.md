@@ -248,8 +248,8 @@ is up. A Worker that is not held is waiting for the operator's line or for a rep
 
 ## Waking an agy Goinkyo and an agy Planner
 
-On Windows an agy Goinkyo and an agy Planner (`AgySupport.goinkyo` and `.planner`, "agy as a
-Goinkyo and a Planner (Windows)" in "The `agents` setting") are held and woken as a Worker is
+On Windows and macOS an agy Goinkyo and an agy Planner (`AgySupport.goinkyo` and `.planner`,
+"agy as a Goinkyo and a Planner (Windows, macOS)" in "The `agents` setting") are held and woken as a Worker is
 (`BrigadeRole::waits_in_agy_hook`): the same `PostInvocation` hold, the same evidence of
 idleness, the same `Stop` back-stop, and the same binding of the conversation by the first
 root hook of the launch. Only the Director is not held this way. Where they differ from a
@@ -270,7 +270,9 @@ Worker:
   engine unit test only; no crit review was run for it.**
 
 Measured on Windows 11 with agy 1.6.0 (`agy-data-sources-observed-2026-12-08.md`, "An agy
-Goinkyo and an agy Planner"); macOS and Linux were not.
+Goinkyo and an agy Planner"); on macOS with agy 1.6.1 against a stand-in for the model only
+(`agy-data-sources-observed-macos-2026-12-10.md`, "An agy Goinkyo and an agy Planner"); Linux
+was not.
 
 ## Waking a Claude member
 

@@ -156,7 +156,7 @@ fn a_store_that_cannot_be_read_fails_instead_of_listing_without_it() {
     assert!(!output.stderr.is_empty());
 }
 
-/// Where agy is listed at all (Windows): a conversation of its index is a row
+/// Where agy is listed at all (Windows and macOS): a conversation of its index is a row
 /// with the agent `agy`. Elsewhere the same index is not read.
 #[test]
 fn an_agy_conversation_is_listed_where_agy_is_listed_and_nowhere_else() {

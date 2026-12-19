@@ -114,16 +114,17 @@ pub(crate) fn agy_trust_rule_here() -> banto_core::agy_trust::TrustRule {
 /// hold and wake were measured on; Linux has neither an agy Director nor a Worker.
 /// Kept apart from [`agy_shell_here`] although both are true on the same two OSes,
 /// so that a third OS with a shell and no measured Worker is one line here. The
-/// Goinkyo and the Planner are run on Windows only, where the first turn, the hold,
-/// the write deny and a resume were measured live for each; macOS and Linux run
-/// neither until they are measured. The one
+/// Goinkyo and the Planner run on the same two OSes. Their first turn, hold, write
+/// deny and resume were measured live with a real model on Windows, and on macOS
+/// against a stand-in model only
+/// (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`). The one
 /// place that reads the OS for this: the core takes the answer as a value and tests
 /// every arm on every OS, and `_mcp` and the emporium read it from here too.
 pub(crate) fn agy_support_here() -> AgySupport {
     AgySupport {
         worker: cfg!(any(windows, target_os = "macos")),
-        goinkyo: cfg!(windows),
-        planner: cfg!(windows),
+        goinkyo: cfg!(any(windows, target_os = "macos")),
+        planner: cfg!(any(windows, target_os = "macos")),
     }
 }
 
@@ -567,11 +568,11 @@ mod tests {
         }
         assert_eq!(
             launch(BrigadeRole::Goinkyo, AgySupport::none(), None).unwrap_err(),
-            "agy can be a Brigade's Goinkyo on Windows only for now"
+            "agy can be a Brigade's Goinkyo on Windows and macOS only for now"
         );
         assert_eq!(
             launch(BrigadeRole::Planner, AgySupport::none(), None).unwrap_err(),
-            "agy can be a Brigade's Planner on Windows only for now"
+            "agy can be a Brigade's Planner on Windows and macOS only for now"
         );
     }
 
@@ -815,9 +816,15 @@ mod tests {
             agy_support_here().worker,
             cfg!(any(windows, target_os = "macos"))
         );
-        // The Goinkyo and the Planner are measured on Windows only.
-        assert_eq!(agy_support_here().goinkyo, cfg!(windows));
-        assert_eq!(agy_support_here().planner, cfg!(windows));
+        // The Goinkyo and the Planner run on the same two OSes.
+        assert_eq!(
+            agy_support_here().goinkyo,
+            cfg!(any(windows, target_os = "macos"))
+        );
+        assert_eq!(
+            agy_support_here().planner,
+            cfg!(any(windows, target_os = "macos"))
+        );
         // A Worker is a pane in agy's shell: no OS may start one without it.
         assert!(!agy_support_here().worker || agy_shell_here().is_some());
         // The sentence a refusal says is the one constant, in its words.

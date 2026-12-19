@@ -976,7 +976,7 @@ and Planner ("The `agents` setting"). `[brigade]` keeps what is not about one pr
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
 `[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
-**agy can be a Director, on Windows and macOS a Worker, and on Windows a Goinkyo or a Planner.** `AgentKind::can_be` is the
+**agy can be a Director, and on Windows and macOS a Worker, a Goinkyo or a Planner.** `AgentKind::can_be` is the
 one table of which product holds which role as a *word*: Claude and Codex hold all four, agy
 every role (whether a role can be started on this machine is a second predicate,
 `AgySupport`, below). The next paragraphs say what a Director is; the Worker follows them. Every
@@ -1010,12 +1010,12 @@ same words. The reading is `banto agy check`'s: the MCP registration and the plu
 files, read at each ask, with no process started. `goinkyo_agent` and `planner_agent` accept
 the word `"agy"`, like `worker_agent` and a worker profile's `agent`, on every OS; the file
 moved to a build older than this change is refused when it is read. Whether a machine runs
-the role is the fact `AgySupport.goinkyo` or `.planner`, true on Windows only. `inherit`
+the role is the fact `AgySupport.goinkyo` or `.planner`, true on Windows and macOS. `inherit`
 follows the Director's product only where that product can hold the role here: under an agy
-Director on Windows it gives the Goinkyo and the Planner agy, on macOS and Linux Claude; if
+Director on Windows and macOS it gives the Goinkyo and the Planner agy, on Linux Claude; if
 `agents` leaves Claude out that call is refused with a sentence naming `goinkyo_agent` or
 `planner_agent`. A `"agy"` the machine does not run is refused at the launch ("agy can be a
-Brigade's Goinkyo on Windows only for now"). "agy as a Goinkyo and a Planner" in "The `agents`
+Brigade's Goinkyo on Windows and macOS only for now"). "agy as a Goinkyo and a Planner" in "The `agents`
 setting" has the launch, the read-only deny and what was run. A Worker
 follows its Director's product where that product can be a Worker on this machine
 (`WorkerAgentSetting::follow_here`): under an agy Director on Windows and macOS `inherit`
@@ -1609,7 +1609,7 @@ the limit can be pushed over by text the operator did not write.
 
 **The Planner.** A Planner is a fourth role, token `planner`: a session that works a
 Plan out with the operator in its own pane, writes it down for the operator's approval
-and ends with the Plan. It runs on Claude, on Codex or, on Windows, on agy (**The Planner's settings.**). A
+and ends with the Plan. It runs on Claude, on Codex or, on Windows and macOS, on agy (**The Planner's settings.**). A
 brigade has at most one Planner and at most one open Plan, and the two lifetimes are one:
 a Planner exists exactly while its Plan is open. The flow: the operator gives the Director
 a request; for work that spans several errands and whose scope or completion the
