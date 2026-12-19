@@ -209,20 +209,64 @@ sees: it is seen at the UI's next reload, which reads the store.
 
 ## 8. Fixtures and replay (the oracle)
 
-banto has no spec for upstream behavior; recorded inputs are the oracle.
-Two fixture kinds, with different jobs:
+banto has no spec for upstream behavior; recorded inputs and a daily run of
+the real agents are the oracle. Three checks, with different jobs:
 
 1. **Raw-boundary fixtures** — synthetic jsonl files, scripted PTY byte
-   captures, hand-written key sequences. These exercise the *parsers* and
-   are the only layer that can detect upstream format drift. (This is
-   today's provider-test practice, continued.)
+   captures, hand-written key sequences. These exercise the *parsers*. A
+   fixture pins the format as it was understood on the day it was written; a
+   file that never changes cannot notice that upstream did. (This is today's
+   provider-test practice, continued.)
 2. **Event-stream fixtures** — sequences of `Event`s (with timestamps) fed
    to `update`, asserting the resulting `State`/`Cmd` history. These
    exercise the *core*, including ordering-sensitive brigade scenarios.
+3. **The end-to-end scenarios against the real agents**
+   (`crates/banto/tests/e2e/`, run by `.github/workflows/e2e.yml`) — the only
+   check that notices upstream change by itself. Each run downloads the
+   newest non-pre-release Claude Code (its `latest` channel) and Codex and
+   drives banto's own binary against them in a PTY, on the OSes the workflow
+   lists (an OS that cannot run it is left out there, with the reason). It
+   runs on a push to main, every morning, and by hand, and it is a workflow of
+   its own so that an agent release can turn it red while the CI of main
+   stays green. What a red run means and how to sort it:
+   `crates/banto/tests/e2e/README.md`, "When a run goes red".
 
-Both kinds are **authored for test, or captured from purpose-made scripted
-throwaway sessions — never taken from working sessions.** Repo invariant 2
-("never bring real session data into the repository") stands unmodified.
+   Only the model's API is replaced, by a stand-in on 127.0.0.1 (Claude's
+   Messages API, Codex's Responses API), with no login and no secrets. What
+   it sees is what banto depends on, as far as the scenarios reach: an agent
+   that starts with the arguments, hook entries and MCP configuration banto
+   hands it (Codex 0.175.0 refused a hook key banto passed and the Worker
+   died at start; no fixture could have shown that), Codex's first-launch
+   trust dialog, a session id reaching the database, the state changing, the
+   hook recording a briefing, and a message crossing between members.
+
+   What it does not see:
+   - **The model.** What a real model says, how it calls tools, and an API
+     change the agents absorb are invisible. A request the scenarios did not
+     script gets a minimal text answer and is reported, not failed, so an
+     agent that adds a side request does not turn the run red by itself.
+   - **Anything behind a login:** accounts, plans, features that depend on
+     them.
+   - **agy.** No scenario starts it; a change in agy's files, hook or MCP
+     behavior shows only to someone who runs it.
+   - **Long or varied sessions.** A scenario takes a few scripted turns, so
+     what appears only after compaction, in a long history, with many tools,
+     or on resuming an old session is not exercised.
+   - **What a person sees or hears:** the look of the screen in a real
+     terminal, the bell, Remote Control, `crit` itself (a stand-in
+     executable takes its place, so the browser never opens), the keys a
+     real terminal sends (the PTY host sends bytes), and the tool calls of
+     Claude's auto mode.
+   - **The operator's own versions and machines.** It runs the newest
+     release on the runners' OS images; an older install or another OS
+     build is not the one tested. A release published after the morning run
+     is seen the next morning at the earliest.
+
+Fixtures of the first two kinds are **authored for test, or captured from
+purpose-made scripted throwaway sessions — never taken from working
+sessions.** Repo invariant 2 ("never bring real session data into the
+repository") stands unmodified, and the scenarios keep it: synthetic data
+only, and no screen dump or stand-in log is checked in.
 Fixture files carry a format-version marker so a replay format change is an
 explicit migration, not silent breakage.
 
