@@ -102,6 +102,13 @@ fn o_again_reopens_the_review_and_starts_no_second_crit() {
         "crit was started again for the same version: {:?}",
         crit.calls()
     );
+    // `panes.log` is a second witness: a `CritReopen` line is written by the loop's
+    // thread and `crit status` runs on the "crit-open" thread, so the stand-in having
+    // been asked twice does not mean the second line is written yet.
+    ui.wait_for("the pane log's CritStart and two CritReopen lines", |_| {
+        !panes::lines_of(&sandbox, "CritStart").is_empty()
+            && panes::lines_of(&sandbox, "CritReopen").len() >= 2
+    });
     assert_eq!(panes::lines_of(&sandbox, "CritStart").len(), 1);
     assert_eq!(panes::lines_of(&sandbox, "CritReopen").len(), 2);
 

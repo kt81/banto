@@ -71,8 +71,11 @@ pub fn same_world() -> Sandbox {
     })
 }
 
-/// Starts banto, opens the reading screen and waits for `until` on it.
-fn read(sandbox: &Sandbox, until: &str) -> Ui {
+/// Starts banto, opens the reading screen and waits until every string of `until`
+/// is on it. A scenario judges the whole screen afterwards, so one line that is
+/// drawn early is not a sign the rest is: a runner that hands banto's frame over
+/// in pieces (macOS did, once) shows the first line and not the lines below it.
+fn read(sandbox: &Sandbox, until: &[&str]) -> Ui {
     let mut ui = Ui::start(sandbox);
     ui.wait_for("the seeded Director in the list", |screen| {
         Place::List.shown(screen) && screen.contains(DIRECTOR_TITLE)
@@ -81,7 +84,7 @@ fn read(sandbox: &Sandbox, until: &str) -> Ui {
         Place::List,
         Key::F(5),
         "the Plan on the reading screen",
-        |screen| Place::Reading.shown(screen) && screen.contains(until),
+        |screen| Place::Reading.shown(screen) && until.iter().all(|line| screen.contains(line)),
     );
     ui
 }
@@ -103,9 +106,7 @@ fn leave(mut ui: Ui) {
 #[test]
 fn f5_lists_what_the_planner_released_since_the_operator_approved() {
     let sandbox = released_world();
-    let ui = read(&sandbox, "Released by the Planner since you approved");
-    let screen = ui.text();
-    for expected in [
+    let expected = [
         PLAN_TITLE,
         "In force, version 3",
         "released by the Planner",
@@ -113,7 +114,10 @@ fn f5_lists_what_the_planner_released_since_the_operator_approved() {
         "v2 \u{2014} e2e released summary two",
         "v3 \u{2014} e2e released summary three",
         "e2e released body three",
-    ] {
+    ];
+    let ui = read(&sandbox, &expected);
+    let screen = ui.text();
+    for expected in expected {
         assert!(
             screen.contains(expected),
             "the screen lacks {expected:?}:\n{screen}"
@@ -138,9 +142,8 @@ fn f5_lists_what_the_planner_released_since_the_operator_approved() {
 #[test]
 fn f5_shows_what_the_draft_changes_in_the_version_in_force() {
     let sandbox = diff_world();
-    let ui = read(&sandbox, "Changes from version 1 in force:");
-    let screen = ui.text();
-    for expected in [
+    let expected = [
+        "Changes from version 1 in force:",
         "In force, version 1",
         "Body not shown while a draft awaits approval.",
         "Draft, version 2 \u{2014} awaits your approval",
@@ -148,7 +151,10 @@ fn f5_shows_what_the_draft_changes_in_the_version_in_force() {
         "- e2e diff old line",
         "+ e2e diff new line",
         "Version 2 in full:",
-    ] {
+    ];
+    let ui = read(&sandbox, &expected);
+    let screen = ui.text();
+    for expected in expected {
         assert!(
             screen.contains(expected),
             "the screen lacks {expected:?}:\n{screen}"
@@ -162,7 +168,17 @@ fn f5_shows_what_the_draft_changes_in_the_version_in_force() {
 #[test]
 fn f5_says_when_the_draft_has_the_body_in_force() {
     let sandbox = same_world();
-    let ui = read(&sandbox, "Body is the same as version 1 in force.");
+    // What is judged is an absence, so the wait is for the draft's whole block: a
+    // frame that has not drawn it yet cannot pass for one that left the diff out.
+    let ui = read(
+        &sandbox,
+        &[
+            "In force, version 1",
+            "Draft, version 2 \u{2014} awaits your approval",
+            "e2e same summary two",
+            "Body is the same as version 1 in force.",
+        ],
+    );
     let screen = ui.text();
     assert!(!screen.contains("Changes from version"), "{screen}");
     leave(ui);
