@@ -1,0 +1,161 @@
+name: E2E
+
+# Runs the real Claude Code and the real Codex, with only the model's API answered by a
+# stand-in on 127.0.0.1 (crates/banto/tests/e2e), on all three OSes. It is a separate
+# workflow from ci.yml on purpose: the newest stable agent is installed on every run, so a
+# change upstream turns THIS red (the 0.175.0 Codex refusing `timeout_sec` would have) while
+# the CI of main stays green.
+#
+# No login, no secrets, no token: the agents are given a dummy credential and a base URL
+# that points at the stand-in, and both are downloaded from their publishers' own hosts
+# without authentication. A red run reaches the maintainer as GitHub's "workflow run failed"
+# email.
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    # Once a morning, 07:23 JST. GitHub runs a schedule only from the default branch, in
+    # UTC, and not on the hour (the hour is when its queue is longest).
+    - cron: "23 22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# On a branch under e2e/, where the harness is worked on, a run is one started by hand
+# (`gh workflow run e2e.yml --ref <branch>`), and a second one cancels the first, which is
+# already out of date. Runs on main are never cancelled: the morning run and a push can
+# overlap, and each of them is a datum.
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/e2e/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The agent products the run must find. Without it a missing agent only prints
+  # `skipped: ...` and passes; with it a missing agent fails the test.
+  BANTO_E2E_REQUIRE: claude,codex
+  # Claude Code publishes two channels: `latest` is the newest build and `stable` trails it
+  # by about a week. `latest` is used: the plan's "newest stable" is read as the newest
+  # release that is not a pre-release, because the aim is to see upstream drift before the
+  # operator does, and the operator's own Claude Code is on `latest`. Change this one word
+  # to watch the slower channel.
+  CLAUDE_CHANNEL: latest
+
+# actions.lock pins the actions, as in ci.yml and release.yml (release.yml's header says
+# why). After changing a `uses:` version, run `gh actions-lock` and commit the lock with it.
+jobs:
+  e2e:
+    name: e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        # Git Bash on Windows, so one script serves the three OSes.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # First, so the versions are at the top of the log, before any compiling.
+      #
+      # Both agents are fetched as the plain executable and not through npm: on Windows the
+      # npm package is a `.cmd` wrapper, and a wrapper is not the process the PTY host
+      # spawns (the pid of the child would be the wrapper's).
+      #   Claude Code: downloads.claude.ai, the host its own installer reads. The binary is
+      #     checked against the SHA-256 in the release manifest. The installer script itself
+      #     is not run: it ends in `claude install`, which writes launchers and shell
+      #     integration into the home directory.
+      #   Codex: the newest GitHub release that is not a pre-release
+      #     (`releases/latest`), one archive holding one executable. Nothing besides TLS
+      #     vouches for it; the release has no checksum file to compare against.
+      - name: Install Claude Code and Codex
+        run: |
+          set -euo pipefail
+          retry="--retry 4 --retry-all-errors --retry-delay 5"
+
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)    claude_platform=linux-x64;    codex_target=x86_64-unknown-linux-musl ;;
+            macOS-ARM64)  claude_platform=darwin-arm64; codex_target=aarch64-apple-darwin ;;
+            macOS-X64)    claude_platform=darwin-x64;   codex_target=x86_64-apple-darwin ;;
+            Windows-X64)  claude_platform=win32-x64;    codex_target=x86_64-pc-windows-msvc ;;
+            *) echo "::error::no agent build for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+          esac
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+
+          bin="$RUNNER_TEMP/agents/bin"
+          mkdir -p "$bin" "$RUNNER_TEMP/agents/dl"
+          # Read from stdin: given a path with backslashes (Windows), sha256sum prefixes the
+          # digest with a backslash.
+          sha() { if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
+
+          # Claude Code
+          base=https://downloads.claude.ai/claude-code-releases
+          version=$(curl -fsS $retry "$base/$CLAUDE_CHANNEL")
+          case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::no Claude Code version from channel $CLAUDE_CHANNEL"; exit 1 ;; esac
+          want=$(curl -fsS $retry "$base/$version/manifest.json" | jq -r --arg p "$claude_platform" '.platforms[$p].checksum // empty')
+          case "$want" in
+            *[!0-9a-f]*|"") echo "::error::no checksum for $claude_platform in the manifest of $version"; exit 1 ;;
+          esac
+          curl -fsSL $retry -o "$bin/claude$exe" "$base/$version/$claude_platform/claude$exe"
+          got=$(sha "$bin/claude$exe")
+          if [ "$got" != "$want" ]; then echo "::error::claude $version: checksum $got, manifest says $want"; exit 1; fi
+          chmod +x "$bin/claude$exe"
+
+          # Codex
+          tag=$(curl -fsSL $retry -o /dev/null -w '%{url_effective}' https://github.com/openai/codex/releases/latest)
+          tag=${tag##*/}
+          case "$tag" in rust-v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::unexpected Codex release tag: $tag"; exit 1 ;; esac
+          asset="codex-$codex_target$exe.tar.gz"
+          # Relative paths from inside the directory: GNU tar reads `D:\a\_temp\...` as a
+          # file on a host called `D`.
+          cd "$RUNNER_TEMP/agents/dl"
+          curl -fsSL $retry -o codex.tar.gz "https://github.com/openai/codex/releases/download/$tag/$asset"
+          mkdir unpacked
+          tar -xzf codex.tar.gz -C unpacked
+          if [ "$(ls unpacked | wc -l)" -ne 1 ]; then echo "::error::$asset holds not exactly one file:"; ls unpacked; exit 1; fi
+          mv unpacked/* "$bin/codex$exe"
+          chmod +x "$bin/codex$exe"
+          cd "$GITHUB_WORKSPACE"
+          rm -rf "$RUNNER_TEMP/agents/dl"
+
+          # `cygpath` is only there on Windows, where GITHUB_PATH wants the Windows form.
+          if command -v cygpath >/dev/null; then cygpath -w "$bin" >> "$GITHUB_PATH"; else echo "$bin" >> "$GITHUB_PATH"; fi
+          echo "== agents installed in $bin =="
+          "$bin/claude$exe" --version
+          "$bin/codex$exe" --version
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      # Why this job cannot write the cache ci.yml reads, from the pinned rust-cache's own
+      # source (src/config.ts, the commit in actions.lock): the key is
+      #   v0-rust-<shared-key, or `key` and then the job id>-<OS>-<arch>-<env hash>-<lock hash>
+      # so ci.yml, whose job is `test` and which sets neither input, reads and writes
+      # `v0-rust-test-...`. `shared-key: e2e` makes this job's keys `v0-rust-e2e-...`. A
+      # restore falls back only to keys that start with its own prefix, so neither job can
+      # restore the other's cache, and neither can overwrite it (a cache is written once
+      # per key). The reason to keep them apart: this job runs executables fetched from the
+      # internet, and a build directory it left behind must not be one a CI run of main
+      # compiles into. `shared-key` is used and not the job id so that renaming the job
+      # cannot merge the two by accident.
+      # save-if: a cache saved from a branch is visible to that branch alone, so only a run
+      # on main (a push, the morning run or one started by hand there) saves; a run started
+      # by hand on another branch restores and builds the rest. The quota is shared with
+      # ci.yml (10 GB a repository), which is the other reason to write as little as
+      # possible.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: e2e
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: E2E
+        run: cargo test -p banto --test e2e

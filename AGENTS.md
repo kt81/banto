@@ -22,7 +22,7 @@ agent works in this repo and they look for different names. Edit this one.
 - Test: `cargo test --workspace`
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings`
 - Format: `cargo fmt --all`
-- Scenarios (the real banto in a PTY, judged by its screen; not in `--workspace`): `cargo test -p banto --test e2e`, lint `cargo clippy -p banto --test e2e -- -D warnings`; see `crates/banto/tests/e2e/README.md`
+- Scenarios (the real banto in a PTY, judged by its screen; not in `--workspace`): `cargo test -p banto --test e2e`, lint `cargo clippy -p banto --test e2e -- -D warnings`; see `crates/banto/tests/e2e/README.md`. The workflow `.github/workflows/e2e.yml` runs them daily against the newest real Claude Code and Codex (the only check that sees upstream change; `docs/DISCIPLINE.md` §8), and the README says how to sort a red run
 
 ## Layout
 
@@ -43,7 +43,7 @@ Four crates. The dependency direction is the discipline, not a preference —
   tests under `cargo test` through `test = true`)
 - `crates/banto/tests/e2e/` — the scenario harness: a throwaway world (`env.rs`), a PTY
   driver (`driver.rs`), a stand-in model (`stub/`) and a stand-in `crit`; its README
-  holds the rules a scenario follows
+  holds the rules a scenario follows and how to sort a red run of the E2E workflow
 - `tools/measure` — not a crate: stdlib-only Python scripts that measure token use
   and review quality from transcripts and git, with synthetic-fixture tests; see
   `tools/measure/README.md` before running them, since they read real transcripts

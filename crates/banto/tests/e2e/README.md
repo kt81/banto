@@ -13,7 +13,11 @@ cargo clippy -p banto --test e2e -- -D warnings # lint (not part of --all-target
 ```
 
 The target has `test = false`, so `cargo test --workspace` neither builds nor runs
-it; naming it is what runs it. CI lints it (`ci.yml`) and does not run it yet.
+it; naming it is what runs it. `ci.yml` lints it. `.github/workflows/e2e.yml` runs
+it on Linux, macOS and Windows (see "Per OS" below) on a push to main, every morning
+and by hand. It is apart from `ci.yml` because it installs the newest Claude Code and
+Codex on every run: a change upstream turns that workflow red and leaves the CI of
+`main` green. "When a run goes red" below says what to do with a failure.
 
 `real_agents.rs` runs the real `claude` and `codex` against the stand-in model
 (`stub/`), `scenarios::forming`, `scenarios::crit_without_planner` and
@@ -25,6 +29,52 @@ one on a real Codex. They print
 
 The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
 to be on `PATH` (or named in `RUSTC`).
+
+## Per OS
+
+The scenarios are the same on the three OSes; what differs is the machine. Measured
+on the `e2e.yml` runners (ubuntu-26.04, macos-26-arm64, windows-latest) with Claude Code
+2.1.353 and Codex 0.179.0, and on a Windows 11 machine with Codex 0.178.0; nothing here
+was measured on an Intel Mac.
+
+- **Installing the agents.** Both are fetched as the plain executable from their
+  publishers (`e2e.yml`, "Install Claude Code and Codex"), never through npm: on Windows
+  the npm package is a `.cmd` wrapper, and the PTY host would then spawn the wrapper.
+  Locally, put `claude` and `codex` on `PATH` the same way; `find_executable` takes only
+  `claude.exe` and `codex.exe` on Windows. `rustc` has to be on `PATH` everywhere (the
+  `crit` stand-in).
+- **Windows: the temporary directory.** The runner's `TEMP` is `C:\Users\RUNNER~1\...`,
+  an 8.3 short name, and Claude 2.1.353 refuses to read a file under it ("suspicious
+  Windows path pattern"). `env::full_temp_dir` names a world by its full path.
+- **Windows: Codex's sandbox.** `codex::prepare` writes `[windows] sandbox = "unelevated"`
+  into the world's `config.toml`; without it a dialog ("Set up the Codex agent
+  sandbox") followed the first turn on one local run. With the key, none appeared on
+  the runner or locally. On Linux and macOS the key is not written, and five seconds
+  after the Worker's first turn the Director's and the Worker's panes showed no sandbox
+  dialog and no update notice (one run per OS, the pane screens dumped for the
+  look). On all three OSes the Director's footer says "⚠ 1 warning" and the Worker's
+  "⚠ 3 warnings"; what they say was not read.
+- **Codex's first launch is the same on all three.** In a `CODEX_HOME` with no trust
+  record the first `B` stops at banto's trust modal, the trust pane shows "Hooks need
+  review", and Codex draws its input box 65 to 125 ms before it draws that dialog (Windows,
+  local, 0.178.0), so a scenario waits for the dialog itself, never for "the dialog or the input".
+  In `scenarios::codex_first_launch` it passed on Linux, macOS and Windows runners in each of
+  the runs made. The directory trust question ("Trust this folder?") did not appear for the world's
+  work folder, which is not a git repository; a Windows run with the work folder
+  `git init`-ed showed it, in the trust pane, before the hook review.
+- **macOS: the child's environment.** A child process had `__CF_USER_TEXT_ENCODING`
+  without being given it; `env_tests.rs` allows that one name on macOS and no other.
+  `SHELL` is the same kind of exception on Unix.
+- **macOS: slower frames.** One run read banto's reading screen with its first line drawn and
+  the lines below it not (the cause is a guess: a frame handed over in pieces); a
+  scenario that waited for the first line judged that half; each scenario now waits for every string
+  it judges. A new one does the same.
+- **Time.** A full run took 24 s on Linux, 33 s on macOS and 42 s on Windows for the tests
+  themselves; a macOS runner has waited 15 minutes for a machine and been cancelled
+  (re-run it, it is not a result).
+- **Windows: the end.** The driver hangs banto up at the end of a test; a Codex trust pane
+  ended by banto's keys reported exit code 3221225786 (the Windows hang-up code) on the
+  local machine; that is not a failure.
 
 ## Looking at a world by hand
 
@@ -116,3 +166,76 @@ The stand-in's `plan` client ends by itself after two minutes.
 - **A review that touches a browser uses the stand-in `crit`**, whose `status` never
   says a daemon is running: with a real one banto would open the operator's browser
   and the real `crit` would write to the operator's `~/.crit`.
+
+## When a run goes red
+
+`e2e.yml` is a workflow of its own, so a red run does not touch the CI of main. GitHub
+sends a "workflow run failed" email; its link opens the run, which has one job per OS.
+Sorting a red is one errand. Its answer is one of three causes, and the count at the
+end of this section rests on it:
+
+- **upstream drift**: a new Claude Code or Codex release changed something banto
+  depends on. The check did its job; the fix is in banto.
+- **scenario fragility**: the scenario judges something that varies, or waits too
+  tightly. The fix is in the scenario (or the scenario goes); never a retry.
+- **runner**: GitHub's machine or the network, not the scenario and not an agent.
+
+1. **Find where it failed.** In each red job, the failing step is marked. If it is
+   "Install Claude Code and Codex" or the build, no scenario ran. If it is "E2E", the
+   end of that step's log lists `failures:` with the scenario names. A scenario's name
+   gives its product: `real_claude_*`, `forming`, `crit_without_planner` and
+   `relay_round_trip` run a real Claude; `real_codex_*`, `codex_first_launch` and
+   `codex_relay_round_trip` a real Codex; the others (`reading`, `startup`, `crit`, …)
+   start no agent and cannot be agent drift.
+2. **Read the versions.** The install step ends with `claude --version` and
+   `codex --version`, before any compiling. Open the last green run of the workflow
+   and compare. Every version unchanged and a red scenario means it is not drift (the
+   agent did not change), so it is fragility or the runner. A product whose version
+   changed and whose scenarios went red is a drift suspect.
+3. **Read the failure.** A failing `wait_for` prints what it waited for, then banto's
+   screen between `--- screen ---` and `--- end of screen ---`. A scenario with a real
+   agent also prints the stand-in's side: `requests no rule covered:` lists, per
+   request, the API, the kind, the size, the tool count and whether it streamed, and
+   `proxy hits` lists what went through the refusing proxy. No request body is ever
+   printed.
+   - **Drift** reads like this: a pane in the dump shows the agent's own error, a
+     dialog the scenarios do not answer, or no agent at all; a request kind or a tool
+     count appears in `requests no rule covered` that the scenario's rules do not
+     name; banto is stuck at a step that an agent step comes before (the pane opened,
+     the session id never reached the database). The agent's own words are in the
+     dump: a refusal of a configuration key is the case this check exists for.
+   - **Fragility** reads like this: the versions are the same as the last green run,
+     the screen is a banto that is fine but one step early (the agent still starting,
+     the key sent before the screen showed its place), the same scenario is green on
+     another OS of the same run, or the failed job passes when run again.
+   - **Runner** reads like this: the failure is before banto starts or is not about
+     banto: a download from the agents' hosts that timed out or answered with an
+     error, "no space left", a job that hit its time limit or was cancelled, a PTY
+     that would not open for every scenario of one OS (`cannot start banto in a PTY`),
+     or a known incident on GitHub's status page. A download that arrives but is
+     wrong (the manifest has no checksum for the platform, the release has no asset of
+     the name the workflow looks for, the checksum differs) is not the runner: the
+     publisher changed how it ships. Count it as drift of the distribution, and fix
+     the install step.
+4. **Settle it when the log does not.** Run the scenario on this machine as in
+   "Running", first with the agent version of the red run, then with the one of the
+   last green run (the install step names the hosts: Claude Code's release directory
+   on `downloads.claude.ai`, and Codex's GitHub releases). It fails with the new
+   version only: drift. It fails with both, or with neither, run a few times: fragility
+   or the runner. Run the failed job again if that is cheaper: it is a measurement,
+   not a fix, so a pass is recorded as fragility or the runner (whichever the step
+   says) and the scenario is still repaired or removed.
+5. **Write one line** for the Director, who keeps the tally: the run's URL, the OS, the
+   product, the cause, and one clause for why. One line per red job; a red that hit
+   several OSes for the same reason is one line for each OS.
+
+### The count after two weeks
+
+Two weeks after the scenarios with a real agent landed on main, the Director counts the
+lines by cause. Reds that were never sorted are sorted from their logs first. Drift
+reds are not counted against a scenario: they are what the workflow is for. For each
+pair of an OS and a product (for example Codex on macOS), count the reds that were
+fragility or the runner, the ones the harness caused. A pair with three or more is
+reported to the operator with a proposal to take it out of the workflow, the reason
+written there where the pair was. The count says nothing about drift: a quiet fortnight
+is not a result either.
