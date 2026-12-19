@@ -52,3 +52,6 @@ jobs:
       - name: Key probe tests
         if: matrix.os != 'windows-latest'
         run: python3 -m unittest discover -s tools/keyprobe/tests
+      - name: Mac runner tool tests
+        if: matrix.os != 'windows-latest'
+        run: python3 -m unittest discover -s tools/macrun/tests
