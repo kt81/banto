@@ -203,7 +203,15 @@ end of this section rests on it:
      count appears in `requests no rule covered` that the scenario's rules do not
      name; banto is stuck at a step that an agent step comes before (the pane opened,
      the session id never reached the database). The agent's own words are in the
-     dump: a refusal of a configuration key is the case this check exists for.
+     dump: a refusal of a configuration key is the case this check exists for. It
+     was staged once (2026-12-19, codex-cli 0.179.0): with the hook field of banto's
+     `-c` argument written back as `timeout_sec`, `codex_first_launch` and
+     `codex_relay_round_trip` went red on all three OSes, each failure carrying
+     `stderr: Error: unknown configuration field hooks.SessionStart.hooks.timeout_sec
+     for -c/--config.` and nothing else red ([the
+     run](https://github.com/kt81/banto/actions/runs/50426959160)). The pane's last
+     output is gone from banto's screen on Linux and macOS, so that line is Codex
+     started again by itself with the same argument, which the message says.
    - **Fragility** reads like this: the versions are the same as the last green run,
      the screen is a banto that is fine but one step early (the agent still starting,
      the key sent before the screen showed its place), the same scenario is green on
