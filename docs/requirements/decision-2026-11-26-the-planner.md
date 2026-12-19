@@ -134,10 +134,10 @@ of truth.
     measured and written down. *Unverified:* a real Codex Planner end to end, and the
     archived session's title live. Behaviour: **The Planner's settings.**; **A
     Planner's launch.**, *Codex* and *What read-only does not stop on Codex*; **The
-    Planner.**, *Opening*, *Ending*. *Addendum (2026-12-19):* `planner_agent` also takes
-    `"agy"`, run on Windows only (`AgySupport.planner`); `inherit` follows an agy Director
-    there and stays Claude elsewhere. Behaviour and what was run: "The `agents` setting",
-    "agy as a Goinkyo and a Planner (Windows)".
+    Planner.**, *Opening*, *Ending*. *Addendum (2026-12-19, macOS 2026-12-20):* `planner_agent`
+    also takes `"agy"`, run on Windows and macOS (`AgySupport.planner`); `inherit` follows an
+    agy Director there and stays Claude elsewhere. Behaviour and what was run: "The `agents`
+    setting", "agy as a Goinkyo and a Planner (Windows, macOS)".
 
 *Not built.* Plan metrics (and any count of a Codex Planner's turns), a tile for the
 Plan, a mark on Progress that has gone stale, and replacing the Director's own system

@@ -60,8 +60,8 @@ it and what it does not:
 - A conversation is a row; it reads *alive* while agy holds its presence lock and is
   shown by age otherwise. It is never *busy* or *waiting* from the list's side; an
   agy pane's own report (OSC 7501) gives the tile's word.
-- It can be a Brigade's Director, on Windows and macOS a Worker ("agy as a Worker", below),
-  and on Windows a Goinkyo or a Planner ("agy as a Goinkyo and a Planner", below). A Director
+- It can be a Brigade's Director, and on Windows and macOS a Worker ("agy as a Worker",
+  below), a Goinkyo or a Planner ("agy as a Goinkyo and a Planner", below). A Director
   is started only where agy's side of a Brigade is installed (`banto agy install`) and only on
   Windows and macOS, and is refused with a sentence otherwise ("Brigade, Director and Worker
   cells").
@@ -99,8 +99,8 @@ fact are two predicates, on purpose:
 - *The fact.* Which roles this machine can start agy in is a value (`AgySupport`, one
   boolean per role) the shell hands the core, from one function beside `agy_shell_here()`
   (`agy_support_here`); `_mcp` and `_agy_mcp` are other processes and read the same
-  function themselves. Its `worker` field is true on **Windows and macOS**, and `goinkyo`
-  and `planner` on Windows alone ("agy as a Goinkyo and a Planner", below). `worker` is
+  function themselves. Its `worker`, `goinkyo` and `planner` fields are true on
+  **Windows and macOS** ("agy as a Goinkyo and a Planner", below). `worker` is
   true on the two OSes the Worker's hold and wake were measured on
   (`agy-data-sources-observed-macos-2026-12-10.md`, "An agy Worker's hooks on macOS"), and
   false on Linux, which has no agy Director either. It is a function of its own, apart from
@@ -173,25 +173,27 @@ the check as `.`, and a path that is not absolute (judged by `is_absolute` on th
 each rule's own spelling, never by the host's `Path::is_absolute`) names no place to compare.
 A resume is not checked.
 
-**agy as a Goinkyo and a Planner (Windows).** Added after the Worker, on the same two
-predicates. Where the Worker rests on measurements on two OSes, these two rest on one: the
-runs are Windows 11, agy 1.6.0 (2026-12-18 and 2026-12-19, records `agy-goinkyo-planner-2026-12-19`
-in the private notes, summarized in "agy data sources", "An agy Goinkyo and an agy Planner").
+**agy as a Goinkyo and a Planner (Windows, macOS).** Added after the Worker, on the same two
+predicates. The runs with a real model are Windows 11, agy 1.6.0 (2026-12-18 and 2026-12-19,
+records `agy-goinkyo-planner-2026-12-19` in the private notes, summarized in "agy data
+sources", "An agy Goinkyo and an agy Planner"). macOS rests on the same checks run against a
+stand-in for the model only, agy 1.6.1 (2026-12-20, "agy data sources on macOS", "An agy
+Goinkyo and an agy Planner").
 - *The word.* `goinkyo_agent` and `planner_agent` take four words: `inherit`, `claude`,
   `codex`, `agy`. `"agy"` is accepted on every OS, like `worker_agent = "agy"`. A config that
   names it is read only by builds that contain this change: **an older build (0.8.x and
   similar) refuses the file at startup**, so sharing such a file between machines works only
   between builds that know the word.
-- *The fact.* `AgySupport.goinkyo` and `.planner` are true on **Windows only** (`agy_support_here`),
-  and false on macOS and Linux, where neither was measured. A Goinkyo or a Planner set to
+- *The fact.* `AgySupport.goinkyo` and `.planner` are true on **Windows and macOS**
+  (`agy_support_here`), as `.worker` is, and false on Linux. A Goinkyo or a Planner set to
   `"agy"` on a machine where the fact is false is refused at the launch with `agy can be a
-  Brigade's Goinkyo on Windows only for now` (`... Planner ...`); nothing starts.
+  Brigade's Goinkyo on Windows and macOS only for now` (`... Planner ...`); nothing starts.
 - *`inherit`.* It follows the Director's product only where that product can hold the role
-  on this machine (`AgentKind::can_run_here`). **On Windows, `inherit` under an agy Director
-  makes the Goinkyo and the Planner agy too; on macOS and Linux it stays Claude** (if `agents`
+  on this machine (`AgentKind::can_run_here`). **On Windows and macOS, `inherit` under an agy
+  Director makes the Goinkyo and the Planner agy too; on Linux it stays Claude** (if `agents`
   leaves Claude out the call is refused with a sentence naming the setting, as before).
-  A Claude Code or a Codex Director whose setting says `"agy"`, on Windows, goes through the
-  same code; **it was not run**. The runs used an agy Director with `inherit`.
+  A Claude Code or a Codex Director whose setting says `"agy"`, on Windows or macOS, goes
+  through the same code; **it was not run**. The runs used an agy Director with `inherit`.
 - *The keys.* `[brigade.agy]` `goinkyo_model` and `planner_model` (table above). The built-in
   `gemini-4-neon-high` is a request, not a guarantee: **a slug agy does not know shows nothing
   on the screen, agy writes an error and a warning line to its own log and starts on the model
@@ -250,9 +252,15 @@ in the private notes, summarized in "agy data sources", "An agy Goinkyo and an a
   quoted whole at 10,002 bytes (the step in the transcript held the payload byte for byte) and,
   on `hydrogen-high` with a fresh start and one run, at 39,978 bytes (all three markers). A
   `send_to_peer` of 24,200 bytes arrived byte for byte (against the limit of 25,000).
+  Run on macOS (agy 1.6.1, agy's API-key mode against a stand-in for the model, on GitHub's
+  `macos-latest` runner and on a Mac): the same checks, all passed, and a `write_plan` of
+  29,433 characters. There agy showed an approval screen before each shell command and before
+  reading the request file, which lies outside the workspace; the same stand-in on GitHub's
+  Windows runner showed the first kind and not the second.
   **Not run:** `update_plan_review_sent` with crit itself (the engine's unit test covers
   the sentence, no crit was configured); a Claude Code or a Codex Director with an agy
-  Goinkyo or Planner; macOS; Linux; a `write_plan` at the full 30,000-character limit; the
+  Goinkyo or Planner; on macOS, a signed-in agy (and whether it shows those approval screens
+  there) and a real model; Linux; a `write_plan` at the full 30,000-character limit; the
   briefing after agy's compaction or on a resume; a slug outside the model list.
 
 **Setting agy up for a Director (`banto agy install`).** agy reads MCP servers and hooks

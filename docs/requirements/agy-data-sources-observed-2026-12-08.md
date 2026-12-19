@@ -543,7 +543,7 @@ Measurements for an agy Goinkyo and an agy Planner in a Brigade, and for the pie
 on. One machine, Google AI Pro, a debug build of banto for the live runs, synthetic folders,
 no real conversation kept here. Counts describe the runs: most are one run (n=1) and say so.
 The behaviour built on them is in "The `agents` setting", "agy as a Goinkyo and a Planner
-(Windows)", and "Waking an agy Goinkyo and an agy Planner" (`auto-relay.md`).
+(Windows, macOS)", and "Waking an agy Goinkyo and an agy Planner" (`auto-relay.md`).
 
 **The write deny (M1, one run).** `--settings` carried `{"permissions":{"allow":["mcp(banto/*)"],"deny":["write_file(*)"]}}`
 with banto's real `_agy_mcp` and the hold.
@@ -645,7 +645,8 @@ the Worker on `hydrogen-high`, the Director on `neon-high`.
   needs one typed line first; the built-in model for the Goinkyo and the Planner does not
   follow `worker_model`.
 
-Not measured here: macOS and Linux; a Claude Code or a Codex Director with an agy Goinkyo
+Not measured here: macOS (run against a stand-in for the model only: "agy data sources on
+macOS", "An agy Goinkyo and an agy Planner") and Linux; a Claude Code or a Codex Director with an agy Goinkyo
 or Planner; a slug outside the model list as accepted; a `write_plan` at the 30,000-character
 limit; crit's review for a Planner without an open turn.
 

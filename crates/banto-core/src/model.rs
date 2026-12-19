@@ -36,8 +36,8 @@ pub enum AgentKind {
 /// every arm is tested on every OS. Whether agy may hold a role at all is
 /// [`AgentKind::can_be`], a separate fact: a role is run here only if both say yes.
 ///
-/// `goinkyo` and `planner` are false everywhere until each role's measurements
-/// have passed on a machine; the routes that start one read them like `worker`.
+/// A role is true only on an OS where its measurements passed; the routes that
+/// start a Goinkyo or a Planner read their fields like `worker`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AgySupport {
     pub worker: bool,
@@ -127,11 +127,11 @@ impl AgentKind {
 
     /// [`Self::AGY_WORKER_UNSUPPORTED_HERE`] for the Goinkyo.
     pub const AGY_GOINKYO_UNSUPPORTED_HERE: &'static str =
-        "agy can be a Brigade's Goinkyo on Windows only for now";
+        "agy can be a Brigade's Goinkyo on Windows and macOS only for now";
 
     /// [`Self::AGY_WORKER_UNSUPPORTED_HERE`] for the Planner.
     pub const AGY_PLANNER_UNSUPPORTED_HERE: &'static str =
-        "agy can be a Brigade's Planner on Windows only for now";
+        "agy can be a Brigade's Planner on Windows and macOS only for now";
 
     /// Whether this product can be a Worker given the shell's availability fact.
     pub fn can_work_here(self, agy_support: AgySupport) -> bool {
@@ -329,11 +329,11 @@ mod agent_kind_tests {
         // The sentences name the role, and the OS list is the one place to edit.
         assert_eq!(
             AgySupport::none().refusal(BrigadeRole::Goinkyo),
-            Some("agy can be a Brigade's Goinkyo on Windows only for now")
+            Some("agy can be a Brigade's Goinkyo on Windows and macOS only for now")
         );
         assert_eq!(
             AgySupport::none().refusal(BrigadeRole::Planner),
-            Some("agy can be a Brigade's Planner on Windows only for now")
+            Some("agy can be a Brigade's Planner on Windows and macOS only for now")
         );
         assert_eq!(
             AgySupport::none().refusal(BrigadeRole::Worker),
