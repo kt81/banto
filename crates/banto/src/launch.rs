@@ -249,24 +249,63 @@ pub(crate) enum AgentLaunch {
     },
 }
 
-/// What an agy Director is started with beyond a solo agy: the pane variables
-/// of [`banto_core::agy_hook::pane_env`]. Whether they can be made at all (an
-/// executable path that cannot be carried, a conversation with no usable id) is
-/// decided where they are built, so a value of this type is always whole.
+/// What an agy Brigade member is started with beyond a solo agy: the pane
+/// variables of [`banto_core::agy_hook::pane_env`]. Whether they can be made at
+/// all (an executable path that cannot be carried, a conversation with no usable
+/// id) is decided where they are built, so a value of this type is always whole.
+/// Every member of a Brigade is one of these, whatever its role (the name is the
+/// first role that had it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgyDirector {
     pub(crate) env: Vec<(String, String)>,
-    pub(crate) worker: Option<AgyWorkerStart>,
+    /// `Some` only for a creation of a member that is not a Director.
+    pub(crate) start: Option<AgyMemberStart>,
+    /// Whether `--settings` carries the write deny of
+    /// [`banto_core::agy_hook::read_only_settings`]: the Goinkyo and the Planner,
+    /// on a creation and on every resume, since agy keeps `--settings` for the
+    /// run only and a resume that left it out would be a Goinkyo that can write.
+    pub(crate) read_only: bool,
 }
 
+/// What a freshly created agy Worker, Goinkyo or Planner is started with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AgyWorkerStart {
+pub(crate) struct AgyMemberStart {
+    /// Its role's one line, [`agy_first_prompt`].
+    pub(crate) first_prompt: &'static str,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     pub(crate) mode: Option<String>,
 }
 
 pub(crate) const AGY_WORKER_FIRST_PROMPT: &str = "Check your banto briefing and wait for work.";
+
+/// An agy Goinkyo's first line. agy runs no turn without a prompt, and the
+/// briefing arrives with that turn (`PreInvocation`), so the line only has to
+/// start it and point at the file the request is in. ASCII and quote-free like
+/// every first prompt here: it is one argument on a command line, and a cmd shell
+/// treats a quote in it as its own.
+pub(crate) const AGY_GOINKYO_FIRST_PROMPT: &str =
+    "Read the request file named in your banto briefing, then answer it.";
+
+/// [`AGY_GOINKYO_FIRST_PROMPT`] for the Planner.
+pub(crate) const AGY_PLANNER_FIRST_PROMPT: &str =
+    "Read the request file named in your banto briefing, then start planning.";
+
+/// The `--mode` an agy Goinkyo and Planner are created with. A constant and not a
+/// key: the write deny, not the mode, is what holds them read-only, and `--mode
+/// plan` was measured to stop at an approval screen instead of refusing.
+pub(crate) const AGY_ADVISER_MODE: &str = "auto";
+
+/// The first line an agy member of `role` is created with, or `None` for a
+/// Director, which is always resumed on a conversation and given no prompt.
+pub(crate) fn agy_first_prompt(role: BrigadeRole) -> Option<&'static str> {
+    match role {
+        BrigadeRole::Director => None,
+        BrigadeRole::Worker => Some(AGY_WORKER_FIRST_PROMPT),
+        BrigadeRole::Goinkyo => Some(AGY_GOINKYO_FIRST_PROMPT),
+        BrigadeRole::Planner => Some(AGY_PLANNER_FIRST_PROMPT),
+    }
+}
 
 /// The two variables that make agy report its state in the output stream
 /// (`docs/requirements/agy-data-sources-observed-2026-12-08.md`, "What a pane
@@ -815,23 +854,26 @@ impl AgentLaunch {
                 director,
             } => {
                 if conversation.is_none()
-                    && let Some(worker) =
-                        director.as_ref().and_then(|member| member.worker.as_ref())
+                    && let Some(start) = director.as_ref().and_then(|member| member.start.as_ref())
                 {
-                    argv.extend(["-i".to_string(), AGY_WORKER_FIRST_PROMPT.to_string()]);
+                    argv.extend(["-i".to_string(), start.first_prompt.to_string()]);
                     for (flag, value) in [
-                        ("--mode", &worker.mode),
-                        ("--model", &worker.model),
-                        ("--effort", &worker.effort),
+                        ("--mode", &start.mode),
+                        ("--model", &start.model),
+                        ("--effort", &start.effort),
                     ] {
                         if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
                             argv.extend([flag.to_string(), value.clone()]);
                         }
                     }
                 }
-                if director.is_some() {
+                if let Some(member) = director {
                     argv.push("--settings".to_string());
-                    argv.push(banto_core::agy_hook::allow_settings());
+                    argv.push(if member.read_only {
+                        banto_core::agy_hook::read_only_settings()
+                    } else {
+                        banto_core::agy_hook::allow_settings()
+                    });
                 }
                 if let Some(conversation) = conversation {
                     argv.push("--conversation".to_string());
@@ -2394,7 +2436,8 @@ mod tests {
     #[test]
     fn an_agy_director_adds_the_allow_rule_and_its_variables_and_still_no_prompt() {
         let director = AgyDirector {
-            worker: None,
+            start: None,
+            read_only: false,
             env: vec![(
                 "BANTO_AGY_MCP".to_string(),
                 "\"C:\\b.exe\" _agy_mcp".to_string(),
@@ -2427,11 +2470,11 @@ mod tests {
 
     #[test]
     fn an_agy_worker_gets_a_prompt_and_choices_only_on_creation() {
-        assert!(AGY_WORKER_FIRST_PROMPT.is_ascii());
-        assert!(!AGY_WORKER_FIRST_PROMPT.contains(['\"', '\'']));
         let member = AgyDirector {
             env: vec![],
-            worker: Some(AgyWorkerStart {
+            read_only: false,
+            start: Some(AgyMemberStart {
+                first_prompt: AGY_WORKER_FIRST_PROMPT,
                 model: Some("model-x".to_string()),
                 effort: Some("high".to_string()),
                 mode: Some("auto".to_string()),
@@ -2471,6 +2514,71 @@ mod tests {
                 "conversation"
             ]
         );
+    }
+
+    #[test]
+    fn every_agy_first_prompt_is_one_ascii_argument_without_a_quote_and_only_a_director_has_none() {
+        assert_eq!(agy_first_prompt(BrigadeRole::Director), None);
+        let prompts: Vec<&str> = [
+            BrigadeRole::Worker,
+            BrigadeRole::Goinkyo,
+            BrigadeRole::Planner,
+        ]
+        .into_iter()
+        .map(|role| agy_first_prompt(role).unwrap())
+        .collect();
+        for prompt in &prompts {
+            assert!(prompt.is_ascii(), "{prompt}");
+            assert!(!prompt.contains(['"', '\'']), "{prompt}");
+            assert!(!prompt.contains(['\n', '\r']), "{prompt}");
+        }
+        // One line per role: the two advisers name their request file, and no
+        // two roles share one.
+        let unique: std::collections::BTreeSet<_> = prompts.iter().collect();
+        assert_eq!(unique.len(), 3);
+        assert!(AGY_GOINKYO_FIRST_PROMPT.contains("request file"));
+        assert!(AGY_PLANNER_FIRST_PROMPT.contains("request file"));
+    }
+
+    #[test]
+    fn an_agy_goinkyo_and_planner_are_created_read_only_and_resumed_with_the_deny_and_nothing_else()
+    {
+        let deny = r#"{"permissions":{"allow":["mcp(banto/*)"],"deny":["write_file(*)"]}}"#;
+        for (prompt, model) in [
+            (AGY_GOINKYO_FIRST_PROMPT, Some("gemini-4-neon-high")),
+            (AGY_PLANNER_FIRST_PROMPT, None),
+        ] {
+            let member = AgyDirector {
+                env: vec![],
+                read_only: true,
+                start: Some(AgyMemberStart {
+                    first_prompt: prompt,
+                    model: model.map(str::to_string),
+                    effort: None,
+                    mode: Some(AGY_ADVISER_MODE.to_string()),
+                }),
+            };
+            let create = AgentLaunch::Agy {
+                conversation: None,
+                director: Some(member.clone()),
+            };
+            let mut expected = vec!["agy", "-i", prompt, "--mode", "auto"];
+            if let Some(model) = model {
+                expected.extend(["--model", model]);
+            }
+            expected.extend(["--settings", deny]);
+            assert_eq!(create.argv("agy"), expected);
+            // A resume: the deny again, which agy does not keep, and no first
+            // line, no mode and no model.
+            let resume = AgentLaunch::Agy {
+                conversation: Some("conv-9".to_string()),
+                director: Some(member),
+            };
+            assert_eq!(
+                resume.argv("agy"),
+                ["agy", "--settings", deny, "--conversation", "conv-9"]
+            );
+        }
     }
 
     #[test]

@@ -261,9 +261,9 @@ fn a_hook_with_nothing_it_can_use_still_prints_one_line_and_exits_zero() {
     );
     // An agy banto did not start: neither the member nor the pane's variables.
     assert_eq!(answer(&run(isolated_hook(), &pre)), nothing);
-    // A role not yet supported for agy hooks.
+    // A role banto has no name for.
     let mut advisor = world.hook();
-    advisor.env("BANTO_ROLE", "goinkyo");
+    advisor.env("BANTO_ROLE", "advisor");
     assert_eq!(answer(&run(advisor, &pre)), nothing);
     // A database that is not there, and one that is not a database.
     let mut missing = world.hook();
@@ -731,4 +731,145 @@ fn worker_post_holds_wakes_and_falls_back_safely() {
     let immediate = answer(&run(worker(), &input("PostInvocation")));
     assert_eq!(immediate["terminationBehavior"], "force_continue");
     assert_eq!(said(&immediate), Some(RELAY_NUDGE_LINE));
+}
+
+/// The member's hook as agy runs it in a Goinkyo's or a Planner's pane, launched at
+/// `launched_at_ms`, with the pane's conversation not yet known.
+fn advisory_hook(world: &World, token: &str, role: &str, launched_at_ms: i64) -> Command {
+    let mut cmd = world.hook();
+    cmd.env("BANTO_MEMBER", token)
+        .env("BANTO_ROLE", role)
+        .env("BANTO_AGY_LAUNCHED_AT_MS", launched_at_ms.to_string())
+        .env_remove("BANTO_AGY_CONVERSATION");
+    cmd
+}
+
+/// The Goinkyo's and the Planner's row, added to the world's brigade as banto adds
+/// them: with no product recorded (`inherit` is not resolved on the row).
+fn add_advisors(world: &World) {
+    let mut store = banto_io::store::Store::open_current(&world.db).unwrap();
+    for (token, role) in [
+        ("goinkyo", BrigadeRole::Goinkyo),
+        ("planner", BrigadeRole::Planner),
+    ] {
+        store
+            .add_brigade_member(world.brigade, token, role, None)
+            .unwrap();
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+#[test]
+fn a_goinkyo_and_a_planner_bind_hold_and_wake_on_mail_like_a_worker() {
+    use std::time::{Duration, Instant};
+    for (token, role, role_name) in [
+        ("goinkyo", BrigadeRole::Goinkyo, "goinkyo"),
+        ("planner", BrigadeRole::Planner, "planner"),
+    ] {
+        let world = World::new();
+        add_advisors(&world);
+        let store = banto_io::store::Store::open_current(&world.db).unwrap();
+        let artifact = world._dir.path().join(CONVERSATION);
+        std::fs::create_dir_all(&artifact).unwrap();
+        let transcript = world._dir.path().join("transcript.jsonl");
+        let launched = now_ms() + 60_000;
+        let hook = || advisory_hook(&world, token, role_name, launched);
+        let input = |event: &str| {
+            json!({"hookEventName": event, "conversationId": CONVERSATION,
+            "rootConversationId": CONVERSATION, "transcriptPath": transcript,
+            "artifactDirectoryPath": artifact, "fullyIdle": true, "executionNum": 0})
+            .to_string()
+        };
+
+        // The first model call binds the pane's conversation and says the briefing.
+        let first = answer(&run(hook(), &input("PreInvocation")));
+        assert!(said(&first).is_some(), "{token}: {first}");
+        let binding = store
+            .agy_worker_marks(world.brigade, token)
+            .unwrap()
+            .unwrap()
+            .binding
+            .unwrap();
+        assert_eq!(binding.conversation_id, CONVERSATION, "{token}");
+        assert_eq!(binding.launched_at_ms, launched, "{token}");
+
+        // A turn that ended with an answer holds the hook open.
+        std::fs::write(
+            &transcript,
+            r#"{"type":"PLANNER_RESPONSE","content":"done"}"#,
+        )
+        .unwrap();
+        let mut child = hook()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input("PostInvocation").as_bytes())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !store.hold_armed(world.brigade, token).unwrap() {
+            assert!(child.try_wait().unwrap().is_none(), "{token}: exited early");
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                panic!("{token}: the hook did not hold");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Mail for this member's own role wakes it.
+        store
+            .enqueue_brigade_message(world.brigade, "director", role, Some(token), "synthetic")
+            .unwrap();
+        store.issue_wake(world.brigade, token).unwrap();
+        let output = answer(&child.wait_with_output().unwrap());
+        assert_eq!(output["terminationBehavior"], "force_continue", "{token}");
+        assert_eq!(said(&output), Some(RELAY_NUDGE_LINE), "{token}");
+    }
+}
+
+#[test]
+fn a_hook_older_than_the_row_of_a_goinkyo_or_planner_binds_nothing_and_writes_nothing() {
+    for (token, role_name) in [("goinkyo", "goinkyo"), ("planner", "planner")] {
+        let world = World::new();
+        add_advisors(&world);
+        let store = banto_io::store::Store::open_current(&world.db).unwrap();
+        let before = store.hook_marks(world.brigade, token).unwrap();
+        // The row has no conversation yet, and this hook was launched long before the
+        // row was made: the pane of an earlier consultation or Plan, ending.
+        let output = answer(&run(
+            advisory_hook(&world, token, role_name, 1_000),
+            &stdin_of("PreInvocation", CONVERSATION),
+        ));
+        assert_eq!(output, json!({}), "{token}");
+        assert!(
+            store
+                .agy_worker_marks(world.brigade, token)
+                .unwrap()
+                .unwrap()
+                .binding
+                .is_none(),
+            "{token}"
+        );
+        assert_eq!(
+            store.hook_marks(world.brigade, token).unwrap(),
+            before,
+            "{token}"
+        );
+        // The pane launched after the row binds.
+        let fresh = answer(&run(
+            advisory_hook(&world, token, role_name, now_ms() + 60_000),
+            &stdin_of("PreInvocation", CONVERSATION),
+        ));
+        assert!(said(&fresh).is_some(), "{token}: {fresh}");
+    }
 }

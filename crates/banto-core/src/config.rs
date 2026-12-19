@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AgentKind, BrigadeRole};
+use crate::model::{AgentKind, AgySupport, BrigadeRole};
 
 /// Thresholds for the activity age buckets (plain numbers here; converted to
 /// `banto_core::status::AgeThresholds` by `banto::session::thresholds_from`,
@@ -171,7 +171,7 @@ impl WorkerAgentSetting {
     /// Resolve the Worker product with agy unavailable, the current default.
     /// Routes supplied the shell's fact use [`Self::follow_here`].
     pub fn follow(self, director: AgentKind, workers: Option<AgentKind>) -> Option<AgentKind> {
-        self.follow_here(director, workers, false)
+        self.follow_here(director, workers, AgySupport::none())
     }
 
     /// Resolve with the shell's agy Worker availability fact.
@@ -179,14 +179,12 @@ impl WorkerAgentSetting {
         self,
         director: AgentKind,
         workers: Option<AgentKind>,
-        agy_worker_supported: bool,
+        agy_support: AgySupport,
     ) -> Option<AgentKind> {
         match self {
-            Self::Inherit | Self::Select if director.can_work_here(agy_worker_supported) => {
-                Some(director)
-            }
+            Self::Inherit | Self::Select if director.can_work_here(agy_support) => Some(director),
             Self::Inherit | Self::Select => {
-                workers.filter(|agent| agent.can_work_here(agy_worker_supported))
+                workers.filter(|agent| agent.can_work_here(agy_support))
             }
             Self::Claude => Some(AgentKind::ClaudeCode),
             Self::Codex => Some(AgentKind::Codex),
@@ -302,13 +300,17 @@ pub enum GoinkyoAgentSetting {
     Claude,
     /// Codex.
     Codex,
+    /// agy, whatever the Director runs. A word, not a promise: a machine that
+    /// does not run an agy Goinkyo refuses the consultation
+    /// ([`AgySupport::refusal`]).
+    Agy,
 }
 
 impl GoinkyoAgentSetting {
     /// Parses `[brigade] goinkyo_agent`'s raw string like
     /// [`WorkerAgentSetting::parse`]: case-insensitive and whitespace-trimmed.
     /// `None` for anything else, an empty string included: it is not one of the
-    /// three words, and the way to take the built-in is to omit the key.
+    /// four words, and the way to take the built-in is to omit the key.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inherit" => Some(Self::Inherit),
@@ -321,25 +323,36 @@ impl GoinkyoAgentSetting {
         match product {
             AgentKind::ClaudeCode => Some(Self::Claude),
             AgentKind::Codex => Some(Self::Codex),
-            AgentKind::Agy => None,
+            AgentKind::Agy => Some(Self::Agy),
         }
     }
 }
 
 /// The product a Goinkyo runs as, given the operator's setting and the product
 /// of the Director that summons it. `inherit` follows the Director, and reads as
-/// Claude under a Director whose product cannot be a Goinkyo (agy). The one
-/// place `inherit` is resolved:
+/// Claude under a Director whose product this machine does not run as a Goinkyo
+/// (an agy Director where `agy_support.goinkyo` is false: otherwise a macOS agy
+/// Director's consultations would all be refused). The one place `inherit` is
+/// resolved:
 /// `consult_goinkyo` calls it to decide whether the consultation can start at
 /// all and records the answer on the Goinkyo's member row, and the engine
 /// calls it only for a row that has none (a row written before the product was
 /// recorded), so the two cannot disagree after the config is edited.
-pub fn resolve_goinkyo_agent(setting: GoinkyoAgentSetting, director: AgentKind) -> AgentKind {
+pub fn resolve_goinkyo_agent(
+    setting: GoinkyoAgentSetting,
+    director: AgentKind,
+    agy_support: AgySupport,
+) -> AgentKind {
     match setting {
-        GoinkyoAgentSetting::Inherit if director.can_be(BrigadeRole::Goinkyo) => director,
+        GoinkyoAgentSetting::Inherit
+            if director.can_run_here(BrigadeRole::Goinkyo, agy_support) =>
+        {
+            director
+        }
         GoinkyoAgentSetting::Inherit => AgentKind::ClaudeCode,
         GoinkyoAgentSetting::Claude => AgentKind::ClaudeCode,
         GoinkyoAgentSetting::Codex => AgentKind::Codex,
+        GoinkyoAgentSetting::Agy => AgentKind::Agy,
     }
 }
 
@@ -371,11 +384,15 @@ pub enum MemberRefusal {
     AgyUnsupportedHere,
     /// This build does not start agy Workers on this machine.
     AgyWorkerUnsupportedHere,
+    /// This build does not start an agy Goinkyo on this machine.
+    AgyGoinkyoUnsupportedHere,
+    /// This build does not start an agy Planner on this machine.
+    AgyPlannerUnsupportedHere,
 }
 
 impl MemberRefusal {
-    /// The sentence for the two agy conditions, which every route that starts an
-    /// agy Director says in the same words; `None` for the others, whose words
+    /// The sentence for the agy conditions, which every route that starts an
+    /// agy member says in the same words; `None` for the others, whose words
     /// depend on the member's role and on the tool that is refusing.
     pub fn agy_sentence(self) -> Option<&'static str> {
         match self {
@@ -387,6 +404,8 @@ impl MemberRefusal {
                 Some("agy can be a Brigade's Director on Windows and macOS only for now")
             }
             Self::AgyWorkerUnsupportedHere => Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE),
+            Self::AgyGoinkyoUnsupportedHere => Some(AgentKind::AGY_GOINKYO_UNSUPPORTED_HERE),
+            Self::AgyPlannerUnsupportedHere => Some(AgentKind::AGY_PLANNER_UNSUPPORTED_HERE),
             Self::NotForRole(..)
             | Self::NotEnabled(_)
             | Self::HomeUnresolved(_)
@@ -470,11 +489,11 @@ pub fn member_refusal(
         home_resolved,
         codex_hook,
         agy_install,
-        false,
+        AgySupport::none(),
     )
 }
 
-/// A member refusal using the shell's agy Worker availability fact.
+/// A member refusal using the shell's agy availability fact for each role.
 pub fn member_refusal_here(
     product: AgentKind,
     role: BrigadeRole,
@@ -482,13 +501,19 @@ pub fn member_refusal_here(
     home_resolved: bool,
     codex_hook: CodexHookFacts,
     agy_install: AgyInstall,
-    agy_worker_supported: bool,
+    agy_support: AgySupport,
 ) -> Option<MemberRefusal> {
     if !product.can_be(role) {
         return Some(MemberRefusal::NotForRole(product, role));
     }
-    if product == AgentKind::Agy && role == BrigadeRole::Worker && !agy_worker_supported {
-        return Some(MemberRefusal::AgyWorkerUnsupportedHere);
+    if product == AgentKind::Agy && !agy_support.runs(role) {
+        return match role {
+            BrigadeRole::Worker => Some(MemberRefusal::AgyWorkerUnsupportedHere),
+            BrigadeRole::Goinkyo => Some(MemberRefusal::AgyGoinkyoUnsupportedHere),
+            BrigadeRole::Planner => Some(MemberRefusal::AgyPlannerUnsupportedHere),
+            // Nothing in `AgySupport` says no to a Director.
+            BrigadeRole::Director => None,
+        };
     }
     if product == AgentKind::Agy && agy_install == AgyInstall::Unsupported {
         return Some(MemberRefusal::AgyUnsupportedHere);
@@ -525,14 +550,14 @@ impl<'de> Deserialize<'de> for GoinkyoAgentSetting {
                 "goinkyo_agent",
                 BrigadeRole::Goinkyo,
                 &raw,
-                "\"inherit\", \"claude\" or \"codex\"",
+                "\"inherit\", \"claude\", \"codex\" or \"agy\"",
             )
         })
     }
 }
 
 /// Which product a Planner runs as — `[brigade] planner_agent` in config.toml, the
-/// Goinkyo's `goinkyo_agent` with the same three words. The built-in is
+/// Goinkyo's `goinkyo_agent` with the same four words. The built-in is
 /// [`Self::Inherit`], the Director's own product, and a Director row with no
 /// product is Claude, which is what every Planner was before the key existed.
 ///
@@ -548,6 +573,9 @@ pub enum PlannerAgentSetting {
     Claude,
     /// Codex, whatever the Director runs.
     Codex,
+    /// agy, whatever the Director runs; refused where the machine does not run
+    /// an agy Planner ([`AgySupport::refusal`]), as the Goinkyo's is.
+    Agy,
 }
 
 impl PlannerAgentSetting {
@@ -566,7 +594,7 @@ impl PlannerAgentSetting {
         match product {
             AgentKind::ClaudeCode => Some(Self::Claude),
             AgentKind::Codex => Some(Self::Codex),
-            AgentKind::Agy => None,
+            AgentKind::Agy => Some(Self::Agy),
         }
     }
 }
@@ -582,7 +610,7 @@ impl<'de> Deserialize<'de> for PlannerAgentSetting {
                 "planner_agent",
                 BrigadeRole::Planner,
                 &raw,
-                "\"inherit\", \"claude\" or \"codex\"",
+                "\"inherit\", \"claude\", \"codex\" or \"agy\"",
             )
         })
     }
@@ -593,18 +621,20 @@ impl<'de> Deserialize<'de> for PlannerAgentSetting {
 /// answer on the Planner's row, and the engine reads the row, so a config edited
 /// afterwards cannot send a launch somewhere the refusal never looked. A Director
 /// whose row names no product is Claude, as it was before rows recorded one, and
-/// `inherit` reads as Claude under a Director whose product cannot be a Planner
-/// (agy).
+/// `inherit` reads as Claude under a Director whose product this machine does not
+/// run as a Planner (an agy Director where `agy_support.planner` is false).
 pub fn resolve_planner_agent(
     setting: PlannerAgentSetting,
     director: Option<AgentKind>,
+    agy_support: AgySupport,
 ) -> AgentKind {
     match setting {
         PlannerAgentSetting::Inherit => director
-            .filter(|director| director.can_be(BrigadeRole::Planner))
+            .filter(|director| director.can_run_here(BrigadeRole::Planner, agy_support))
             .unwrap_or(AgentKind::ClaudeCode),
         PlannerAgentSetting::Claude => AgentKind::ClaudeCode,
         PlannerAgentSetting::Codex => AgentKind::Codex,
+        PlannerAgentSetting::Agy => AgentKind::Agy,
     }
 }
 
@@ -791,14 +821,26 @@ pub struct CodexBrigadeConfig {
     pub planner_effort: Option<String>,
 }
 
-/// Settings passed to a newly created agy Worker.
+/// Settings passed to a newly created agy Worker, Goinkyo or Planner.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct AgyBrigadeConfig {
     pub worker_model: String,
     pub worker_effort: String,
     pub worker_mode: String,
+    /// `--model` an agy Goinkyo is created with; passed as written, an empty
+    /// string passes no flag. Creation only: a resume passes none. Not validated:
+    /// agy takes a slug it cannot resolve without stopping and answers with the
+    /// model in its own settings, so the built-in is a request, not a guarantee
+    /// (`docs/requirements/the-agents-setting.md`). There is no effort key: agy
+    /// takes none beside the slug.
+    pub goinkyo_model: String,
+    /// [`Self::goinkyo_model`] for the Planner.
+    pub planner_model: String,
 }
+
+/// The slug an agy Goinkyo and Planner ask for when the operator wrote none.
+pub const AGY_BUILT_IN_ADVISER_MODEL: &str = "gemini-4-neon-high";
 
 impl Default for AgyBrigadeConfig {
     fn default() -> Self {
@@ -806,6 +848,8 @@ impl Default for AgyBrigadeConfig {
             worker_model: String::new(),
             worker_effort: String::new(),
             worker_mode: "auto".to_string(),
+            goinkyo_model: AGY_BUILT_IN_ADVISER_MODEL.to_string(),
+            planner_model: AGY_BUILT_IN_ADVISER_MODEL.to_string(),
         }
     }
 }
@@ -1076,7 +1120,7 @@ pub struct BrigadeConfig {
     /// `[brigade.codex]`: where the Codex-only settings live now.
     #[serde(deserialize_with = "codex_table")]
     pub codex: CodexBrigadeConfig,
-    /// `[brigade.agy]` settings for new Workers.
+    /// `[brigade.agy]` settings for new agy members.
     pub agy: AgyBrigadeConfig,
     /// The legacy keys the file wrote, in [`LEGACY_BRIGADE_KEYS`]' order. Not
     /// read by serde: a value only says it was set when it differs from the
@@ -1649,7 +1693,7 @@ impl BrigadeConfig {
         workers: Option<AgentKind>,
         enabled: &BTreeSet<AgentKind>,
     ) -> Result<ResolvedWorker, WorkerProfileError> {
-        self.resolve_worker_here(profile, director, workers, enabled, false)
+        self.resolve_worker_here(profile, director, workers, enabled, AgySupport::none())
     }
 
     /// Resolve a Worker using the shell's availability fact.
@@ -1659,7 +1703,7 @@ impl BrigadeConfig {
         director: AgentKind,
         workers: Option<AgentKind>,
         enabled: &BTreeSet<AgentKind>,
-        agy_worker_supported: bool,
+        agy_support: AgySupport,
     ) -> Result<ResolvedWorker, WorkerProfileError> {
         let named = match profile {
             Some(name) if !valid_worker_profile_name(name) => {
@@ -1677,7 +1721,7 @@ impl BrigadeConfig {
             Some(profile) => profile.agent,
             None => self
                 .worker_agent
-                .follow_here(director, workers, agy_worker_supported)
+                .follow_here(director, workers, agy_support)
                 .ok_or(WorkerProfileError::NoWorkerProduct(director))?,
         };
         if !enabled.contains(&agent) {
@@ -1820,8 +1864,9 @@ impl BrigadeConfig {
     /// The model a Goinkyo running `agent` is created with, or `None` for "pass
     /// no model flag". Claude's is `[brigade.claude] goinkyo_model`, else its
     /// legacy flat key, else `opus`; Codex's is `[brigade.codex] goinkyo_model`,
-    /// else [`CODEX_BUILT_IN_MODEL`] (a Codex Goinkyo has no legacy key). Never
-    /// the other product's: a model word means nothing to the other binary.
+    /// else [`CODEX_BUILT_IN_MODEL`] (a Codex Goinkyo has no legacy key); agy's is
+    /// `[brigade.agy] goinkyo_model`, built in as [`AGY_BUILT_IN_ADVISER_MODEL`].
+    /// Never the other product's: a model word means nothing to the other binary.
     pub fn goinkyo_model_for(&self, agent: AgentKind) -> Option<&str> {
         let raw = match agent {
             AgentKind::ClaudeCode => {
@@ -1832,7 +1877,7 @@ impl BrigadeConfig {
                 .goinkyo_model
                 .as_deref()
                 .unwrap_or(CODEX_BUILT_IN_MODEL),
-            AgentKind::Agy => return None,
+            AgentKind::Agy => &self.agy.goinkyo_model,
         };
         flag_value(raw)
     }
@@ -1878,8 +1923,9 @@ impl BrigadeConfig {
     /// `[brigade.claude] planner_model`, else `opus`; Codex's is `[brigade.codex]
     /// planner_model`, else [`CODEX_BUILT_IN_MODEL`], as a Codex Goinkyo's is.
     /// `None` for the empty-string escape hatch. A new key has no legacy spelling
-    /// to fall back on, so the built-in lives here. Never the other product's: a
-    /// model word means nothing to the other binary.
+    /// to fall back on, so the built-in lives here; agy's is `[brigade.agy]
+    /// planner_model`, built in as [`AGY_BUILT_IN_ADVISER_MODEL`]. Never the other
+    /// product's: a model word means nothing to the other binary.
     pub fn planner_model_for(&self, agent: AgentKind) -> Option<&str> {
         flag_value(match agent {
             AgentKind::ClaudeCode => self.claude.planner_model.as_deref().unwrap_or("opus"),
@@ -1888,7 +1934,7 @@ impl BrigadeConfig {
                 .planner_model
                 .as_deref()
                 .unwrap_or(CODEX_BUILT_IN_MODEL),
-            AgentKind::Agy => return None,
+            AgentKind::Agy => &self.agy.planner_model,
         })
     }
 
@@ -2915,6 +2961,7 @@ workers = 2
             ("inherit", GoinkyoAgentSetting::Inherit),
             ("claude", GoinkyoAgentSetting::Claude),
             ("codex", GoinkyoAgentSetting::Codex),
+            ("agy", GoinkyoAgentSetting::Agy),
         ] {
             assert_eq!(GoinkyoAgentSetting::parse(text), Some(expected));
             let config = parse(&format!(
@@ -2943,7 +2990,7 @@ goinkyo_agent = \"{text}\"
     }
 
     #[test]
-    fn goinkyo_agent_refuses_a_value_that_is_not_one_of_its_three() {
+    fn goinkyo_agent_refuses_a_value_that_is_not_one_of_its_four() {
         for bad in [
             "\"made-up-product\"",
             "\"\"",
@@ -2959,7 +3006,7 @@ goinkyo_agent = {bad}
                 ),
                 "goinkyo_agent",
                 bad.trim_matches('"'),
-                &["inherit", "claude", "codex"],
+                &["inherit", "claude", "codex", "agy"],
             );
         }
         assert_wrong_type(
@@ -2973,8 +3020,8 @@ goinkyo_agent = 5
 
     #[test]
     fn the_resolver_covers_every_setting_for_every_directors_product() {
-        use AgentKind::{ClaudeCode, Codex};
-        use GoinkyoAgentSetting::{Claude, Codex as CodexSetting, Inherit};
+        use AgentKind::{Agy, ClaudeCode, Codex};
+        use GoinkyoAgentSetting::{Agy as AgySetting, Claude, Codex as CodexSetting, Inherit};
         for (setting, director, expected) in [
             (Inherit, ClaudeCode, ClaudeCode),
             (Inherit, Codex, Codex),
@@ -2982,11 +3029,69 @@ goinkyo_agent = 5
             (Claude, Codex, ClaudeCode),
             (CodexSetting, ClaudeCode, Codex),
             (CodexSetting, Codex, Codex),
+            (AgySetting, ClaudeCode, Agy),
+            (AgySetting, Codex, Agy),
+            (AgySetting, Agy, Agy),
+        ] {
+            // The fact only moves `inherit` under an agy Director, which the
+            // test after this one pins; here no product reads it.
+            for support in [AgySupport::none(), ALL_AGY] {
+                assert_eq!(
+                    resolve_goinkyo_agent(setting, director, support),
+                    expected,
+                    "{setting:?} under a {director:?} Director, {support:?}"
+                );
+            }
+        }
+    }
+
+    const ALL_AGY: AgySupport = AgySupport {
+        worker: true,
+        goinkyo: true,
+        planner: true,
+    };
+
+    #[test]
+    fn inherit_under_an_agy_director_is_agy_exactly_where_the_role_runs_and_claude_elsewhere() {
+        use AgentKind::{Agy, ClaudeCode};
+        // Goinkyo and Planner are told apart: one role's fact is not the other's.
+        let goinkyo_only = AgySupport {
+            goinkyo: true,
+            ..AgySupport::none()
+        };
+        let planner_only = AgySupport {
+            planner: true,
+            ..AgySupport::none()
+        };
+        for (support, goinkyo, planner) in [
+            (AgySupport::none(), ClaudeCode, ClaudeCode),
+            (goinkyo_only, Agy, ClaudeCode),
+            (planner_only, ClaudeCode, Agy),
+            (ALL_AGY, Agy, Agy),
         ] {
             assert_eq!(
-                resolve_goinkyo_agent(setting, director),
-                expected,
-                "{setting:?} under a {director:?} Director"
+                resolve_goinkyo_agent(GoinkyoAgentSetting::Inherit, Agy, support),
+                goinkyo,
+                "{support:?}"
+            );
+            assert_eq!(
+                resolve_planner_agent(PlannerAgentSetting::Inherit, Some(Agy), support),
+                planner,
+                "{support:?}"
+            );
+            // An explicit setting never moves with the fact: refusing it is the
+            // caller's, in the role's own sentence.
+            assert_eq!(
+                resolve_goinkyo_agent(GoinkyoAgentSetting::Agy, ClaudeCode, support),
+                Agy
+            );
+            assert_eq!(
+                resolve_planner_agent(PlannerAgentSetting::Agy, None, support),
+                Agy
+            );
+            assert_eq!(
+                resolve_goinkyo_agent(GoinkyoAgentSetting::Claude, Agy, support),
+                ClaudeCode
             );
         }
     }
@@ -3116,18 +3221,50 @@ goinkyo_agent = 5
                 Some(MemberRefusal::CodexHookNotLaunchable)
             );
         }
-        // Goinkyo and Planner are refused before `agents` or the home is asked.
-        for role in [BrigadeRole::Goinkyo, BrigadeRole::Planner] {
-            assert_eq!(
-                member_refusal(
+        // An agy Goinkyo and Planner are refused for the machine, in the role's own
+        // words, before `agents` or the home is asked; a machine that runs the
+        // role asks the rest.
+        for (role, refused) in [
+            (
+                BrigadeRole::Goinkyo,
+                MemberRefusal::AgyGoinkyoUnsupportedHere,
+            ),
+            (
+                BrigadeRole::Planner,
+                MemberRefusal::AgyPlannerUnsupportedHere,
+            ),
+        ] {
+            let ask = |support, enabled: &BTreeSet<AgentKind>, install| {
+                member_refusal_here(
                     AgentKind::Agy,
                     role,
-                    &both,
+                    enabled,
                     true,
                     hook(true, true),
-                    AgyInstall::Ready
-                ),
-                Some(MemberRefusal::NotForRole(AgentKind::Agy, role))
+                    install,
+                    support,
+                )
+            };
+            assert_eq!(
+                ask(AgySupport::none(), &only(Codex), AgyInstall::NotInstalled),
+                Some(refused),
+                "{role:?}"
+            );
+            assert_eq!(
+                refused.agy_sentence(),
+                AgySupport::none().refusal(role),
+                "{role:?}"
+            );
+            assert_eq!(ask(ALL_AGY, &both, AgyInstall::Ready), None, "{role:?}");
+            assert_eq!(
+                ask(ALL_AGY, &both, AgyInstall::NotInstalled),
+                Some(MemberRefusal::AgyNotInstalled),
+                "{role:?}"
+            );
+            assert_eq!(
+                ask(ALL_AGY, &only(Codex), AgyInstall::Ready),
+                Some(MemberRefusal::NotEnabled(AgentKind::Agy)),
+                "{role:?}"
             );
         }
         // Left out of `agents`.
@@ -3957,7 +4094,7 @@ data_dir = \"C:/synthetic/banto-data\"
     }
 
     #[test]
-    fn agy_can_be_named_for_workers_but_not_goinkyo_or_planner() {
+    fn agy_can_be_named_for_workers_goinkyo_and_planner_on_every_os() {
         assert_eq!(AgentKind::from_token("agy"), Some(AgentKind::Agy));
         assert_eq!(
             parse("[brigade]\nworker_agent = \"agy\"\n")
@@ -3965,16 +4102,12 @@ data_dir = \"C:/synthetic/banto-data\"
                 .worker_agent,
             WorkerAgentSetting::Agy
         );
-        for (role, text) in [
-            (BrigadeRole::Goinkyo, "[brigade]\ngoinkyo_agent = \"agy\"\n"),
-            (BrigadeRole::Planner, "[brigade]\nplanner_agent = \"agy\"\n"),
-        ] {
-            let message = refusal(text).unwrap();
-            assert!(
-                message.contains(&format!("not its {}", role.label())),
-                "{message}"
-            );
-        }
+        // A word and not a fact: nothing here reads the machine, so a config file
+        // shared across machines is not refused where the role is not run.
+        let brigade =
+            parse("[brigade]\ngoinkyo_agent = \"agy\"\nplanner_agent = \" AGY \"\n").brigade;
+        assert_eq!(brigade.goinkyo_agent, GoinkyoAgentSetting::Agy);
+        assert_eq!(brigade.planner_agent, PlannerAgentSetting::Agy);
     }
 
     #[test]
@@ -4031,30 +4164,31 @@ agent = \"{token}\"
             Some(ClaudeCode)
         );
         assert_eq!(WorkerAgentSetting::Codex.follow(Agy, None), Some(Codex));
-        // Goinkyo and Planner: Claude under an agy Director, an explicit
-        // setting unchanged.
+        // Goinkyo and Planner: Claude under an agy Director where the machine
+        // does not run the role (the fact false), an explicit setting unchanged.
+        let none = AgySupport::none();
         assert_eq!(
-            resolve_goinkyo_agent(GoinkyoAgentSetting::Inherit, Codex),
+            resolve_goinkyo_agent(GoinkyoAgentSetting::Inherit, Codex, none),
             Codex
         );
         assert_eq!(
-            resolve_goinkyo_agent(GoinkyoAgentSetting::Inherit, Agy),
+            resolve_goinkyo_agent(GoinkyoAgentSetting::Inherit, Agy, none),
             ClaudeCode
         );
         assert_eq!(
-            resolve_goinkyo_agent(GoinkyoAgentSetting::Codex, Agy),
+            resolve_goinkyo_agent(GoinkyoAgentSetting::Codex, Agy, none),
             Codex
         );
         assert_eq!(
-            resolve_planner_agent(PlannerAgentSetting::Inherit, Some(Codex)),
+            resolve_planner_agent(PlannerAgentSetting::Inherit, Some(Codex), none),
             Codex
         );
         assert_eq!(
-            resolve_planner_agent(PlannerAgentSetting::Inherit, Some(Agy)),
+            resolve_planner_agent(PlannerAgentSetting::Inherit, Some(Agy), none),
             ClaudeCode
         );
         assert_eq!(
-            resolve_planner_agent(PlannerAgentSetting::Codex, Some(Agy)),
+            resolve_planner_agent(PlannerAgentSetting::Codex, Some(Agy), none),
             Codex
         );
     }
@@ -4349,6 +4483,7 @@ agent = \"{token}\"
             ("inherit", PlannerAgentSetting::Inherit),
             ("claude", PlannerAgentSetting::Claude),
             ("codex", PlannerAgentSetting::Codex),
+            ("agy", PlannerAgentSetting::Agy),
             (" CODEX ", PlannerAgentSetting::Codex),
             ("Claude", PlannerAgentSetting::Claude),
         ] {
@@ -4363,13 +4498,13 @@ agent = \"{token}\"
     }
 
     #[test]
-    fn planner_agent_refuses_a_value_that_is_not_one_of_its_three() {
+    fn planner_agent_refuses_a_value_that_is_not_one_of_its_four() {
         for bad in ["\"\"", "\"  \"", "\"codx\"", "\"gemini\"", "\"auto\""] {
             assert_refused_naming(
                 &format!("[brigade]\nplanner_agent = {bad}\n"),
                 "planner_agent",
                 bad.trim_matches('"'),
-                &["inherit", "claude", "codex"],
+                &["inherit", "claude", "codex", "agy"],
             );
         }
         assert_wrong_type("[brigade]\nplanner_agent = 5\n", "a string");
@@ -4378,7 +4513,7 @@ agent = \"{token}\"
 
     #[test]
     fn planner_agent_inherit_follows_the_director_and_a_row_with_no_product_is_claude() {
-        use AgentKind::{ClaudeCode as Claude, Codex};
+        use AgentKind::{Agy, ClaudeCode as Claude, Codex};
         for (setting, director, expected) in [
             (PlannerAgentSetting::Inherit, Some(Claude), Claude),
             (PlannerAgentSetting::Inherit, Some(Codex), Codex),
@@ -4386,13 +4521,53 @@ agent = \"{token}\"
             (PlannerAgentSetting::Claude, Some(Codex), Claude),
             (PlannerAgentSetting::Codex, Some(Claude), Codex),
             (PlannerAgentSetting::Codex, None, Codex),
+            (PlannerAgentSetting::Agy, Some(Claude), Agy),
+            (PlannerAgentSetting::Agy, None, Agy),
         ] {
-            assert_eq!(
-                resolve_planner_agent(setting, director),
-                expected,
-                "{setting:?} under {director:?}"
-            );
+            for support in [AgySupport::none(), ALL_AGY] {
+                assert_eq!(
+                    resolve_planner_agent(setting, director, support),
+                    expected,
+                    "{setting:?} under {director:?}, {support:?}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn the_agy_goinkyo_and_planner_models_are_built_in_empty_for_no_flag_and_never_checked() {
+        let brigade = BrigadeConfig::default();
+        for (role, model) in [
+            (
+                BrigadeRole::Goinkyo,
+                brigade.goinkyo_model_for(AgentKind::Agy),
+            ),
+            (
+                BrigadeRole::Planner,
+                brigade.planner_model_for(AgentKind::Agy),
+            ),
+        ] {
+            assert_eq!(model, Some("gemini-4-neon-high"), "{role:?}");
+        }
+        // The operator's word passes as written, a slug agy does not know included,
+        // and an empty string is no `--model` at all.
+        let set =
+            parse("[brigade.agy]\ngoinkyo_model = \"not-a-slug\"\nplanner_model = \"\"\n").brigade;
+        assert_eq!(set.goinkyo_model_for(AgentKind::Agy), Some("not-a-slug"));
+        assert_eq!(set.planner_model_for(AgentKind::Agy), None);
+        // Neither key reaches another product, and agy takes no effort for either.
+        assert_eq!(
+            set.goinkyo_model_for(AgentKind::ClaudeCode),
+            brigade.goinkyo_model_for(AgentKind::ClaudeCode)
+        );
+        assert_eq!(
+            set.planner_model_for(AgentKind::Codex),
+            brigade.planner_model_for(AgentKind::Codex)
+        );
+        assert_eq!(set.goinkyo_effort_for(AgentKind::Agy), None);
+        assert_eq!(set.planner_effort_for(AgentKind::Agy), None);
+        // The Worker's keys are separate and keep their own built-ins.
+        assert_eq!(set.worker_model_for(AgentKind::Agy), None);
     }
 
     // -- product tables: [brigade.claude] and [brigade.codex] ----------------

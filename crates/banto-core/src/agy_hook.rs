@@ -24,8 +24,9 @@
 //! hooks also run inside sub-agents and after the pane has moved to another
 //! conversation. A Director pane carries the id of the conversation it opened
 //! ([`ENV_AGY_CONVERSATION`]), and its hook answers only for that conversation.
-//! A Worker hook instead requires the root conversation and binds its id to the
-//! pane launch; a resumed Worker must also match the id carried by its pane.
+//! A Worker, Goinkyo or Planner hook ([`BrigadeRole::waits_in_agy_hook`]) instead
+//! requires the root conversation and binds its id to the pane launch; a resumed
+//! one must also match the id carried by its pane.
 //! These checks keep sub-agents from being treated as the brigade member.
 //!
 //! The briefing and the "mail is waiting" line go in as `systemMessage` steps,
@@ -85,6 +86,21 @@ pub const MCP_SERVER_NAME: &str = "banto";
 /// JSON, so that the one argument holds no space for a launcher to split on.
 pub fn allow_settings() -> String {
     json!({"permissions": {"allow": [format!("mcp({MCP_SERVER_NAME}/*)")]}}).to_string()
+}
+
+/// The `--settings` value of an agy Goinkyo and an agy Planner: [`allow_settings`]
+/// and a deny of `write_file`, which measured as refusing `edit_file` too, and a
+/// write by a `self` subagent the pane started. One value for both roles, passed on a creation and on every
+/// resume, because agy keeps `--settings` for the run only. The shell stays
+/// allowed, for searching the code, so this is a deterrent and not a guarantee: a
+/// redirect in a shell command writes, and a write tool agy adds or renames
+/// later is not named here.
+pub fn read_only_settings() -> String {
+    json!({"permissions": {
+        "allow": [format!("mcp({MCP_SERVER_NAME}/*)")],
+        "deny": ["write_file(*)"],
+    }})
+    .to_string()
 }
 
 /// The hidden subcommand [`ENV_AGY_HOOK`] runs. Not `_hook`: that one takes no
@@ -422,30 +438,29 @@ pub fn parse_stdin(stdin: &Value) -> HookStdin {
 }
 
 /// The event to answer for, after checking the pane and conversation identity.
-/// A Worker must be a root call; the shell binds its launch before answering.
+/// A member held in the hook ([`BrigadeRole::waits_in_agy_hook`]: a Worker, a
+/// Goinkyo or a Planner) must be a root call; the shell binds its launch before
+/// answering.
 pub fn applies(stdin: &HookStdin, role: Option<BrigadeRole>, pane: &PaneEnv) -> Option<HookEvent> {
     pane.launched_at_ms?;
     let conversation = stdin.conversation_id.as_deref()?;
-    match role? {
-        BrigadeRole::Director => {
-            if stdin.event == Some(HookEvent::PostInvocation) {
-                return None;
-            }
-            if pane.conversation.as_deref() != Some(conversation) {
-                return None;
-            }
+    let role = role?;
+    if role.waits_in_agy_hook() {
+        if stdin.root_conversation_id.as_deref() != Some(conversation)
+            || pane
+                .conversation
+                .as_deref()
+                .is_some_and(|id| id != conversation)
+        {
+            return None;
         }
-        BrigadeRole::Worker => {
-            if stdin.root_conversation_id.as_deref() != Some(conversation)
-                || pane
-                    .conversation
-                    .as_deref()
-                    .is_some_and(|id| id != conversation)
-            {
-                return None;
-            }
+    } else {
+        if stdin.event == Some(HookEvent::PostInvocation) {
+            return None;
         }
-        BrigadeRole::Goinkyo | BrigadeRole::Planner => return None,
+        if pane.conversation.as_deref() != Some(conversation) {
+            return None;
+        }
     }
     stdin.event
 }
@@ -1080,6 +1095,21 @@ mod tests {
     }
 
     #[test]
+    fn the_read_only_settings_add_the_one_deny_to_the_allow_rule_and_leave_the_others_alone() {
+        let settings = read_only_settings();
+        assert_eq!(
+            settings,
+            r#"{"permissions":{"allow":["mcp(banto/*)"],"deny":["write_file(*)"]}}"#
+        );
+        assert!(!settings.contains(char::is_whitespace));
+        // The Director's and the Worker's value does not move.
+        assert_eq!(
+            allow_settings(),
+            r#"{"permissions":{"allow":["mcp(banto/*)"]}}"#
+        );
+    }
+
+    #[test]
     fn the_variable_names_are_what_the_registration_reads() {
         // `banto agy install` writes these two names into agy's own files, so a
         // rename here strands every installed registration.
@@ -1574,9 +1604,6 @@ mod tests {
         assert_eq!(applies(&stdin, director, &no_conversation), None);
         // Not a Director.
         assert_eq!(applies(&stdin, None, &pane()), None);
-        for role in [BrigadeRole::Goinkyo, BrigadeRole::Planner] {
-            assert_eq!(applies(&stdin, Some(role), &pane()), None, "{role:?}");
-        }
         // Stdin that did not say which conversation, or which event.
         let no_id = HookStdin {
             event: Some(HookEvent::Stop),
@@ -1603,8 +1630,50 @@ mod tests {
     }
 
     #[test]
-    fn worker_hooks_require_the_root_and_match_a_resumed_pane() {
-        let worker = Some(BrigadeRole::Worker);
+    fn hooks_of_every_member_that_waits_require_the_root_and_match_a_resumed_pane() {
+        for role in BrigadeRole::ALL
+            .into_iter()
+            .filter(|role| role.waits_in_agy_hook())
+        {
+            hook_requires_the_root_and_matches_a_resumed_pane(Some(role));
+        }
+    }
+
+    #[test]
+    fn the_roles_that_wait_in_the_hook_are_the_worker_the_goinkyo_and_the_planner() {
+        let waiting: Vec<_> = BrigadeRole::ALL
+            .into_iter()
+            .filter(|role| role.waits_in_agy_hook())
+            .collect();
+        assert_eq!(
+            waiting,
+            [
+                BrigadeRole::Worker,
+                BrigadeRole::Goinkyo,
+                BrigadeRole::Planner
+            ]
+        );
+        assert_eq!(
+            BrigadeRole::of_member_token("director"),
+            Some(BrigadeRole::Director)
+        );
+        assert_eq!(
+            BrigadeRole::of_member_token("goinkyo"),
+            Some(BrigadeRole::Goinkyo)
+        );
+        assert_eq!(
+            BrigadeRole::of_member_token("planner"),
+            Some(BrigadeRole::Planner)
+        );
+        assert_eq!(
+            BrigadeRole::of_member_token("worker-12"),
+            Some(BrigadeRole::Worker)
+        );
+        assert_eq!(BrigadeRole::of_member_token("worker-"), None);
+        assert_eq!(BrigadeRole::of_member_token("someone"), None);
+    }
+
+    fn hook_requires_the_root_and_matches_a_resumed_pane(worker: Option<BrigadeRole>) {
         let root = stdin_of(HookEvent::PreInvocation, CONVERSATION);
         let fresh = PaneEnv {
             conversation: None,
@@ -1630,9 +1699,6 @@ mod tests {
         };
         assert_eq!(applies(&root, worker, &wrong_pane), None);
         assert_eq!(applies(&root, worker, &PaneEnv::default()), None);
-        for role in [BrigadeRole::Goinkyo, BrigadeRole::Planner] {
-            assert_eq!(applies(&root, Some(role), &fresh), None);
-        }
     }
 
     #[test]

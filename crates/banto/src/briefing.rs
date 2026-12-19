@@ -110,6 +110,11 @@ fn tools_for(role: BrigadeRole) -> Vec<&'static str> {
 /// steps and tool approval"). The last sentence is the same one the
 /// Codex briefing ends with: a briefing is said again when its wording changes, and
 /// the history then holds both.
+///
+/// A Goinkyo and a Planner are also told [`AGY_READ_ONLY_RULES`], before that last
+/// sentence: neither has a reason to change anything but through banto's tools, and
+/// an agy artifact write is denied to them, so a model that tried to keep its answer
+/// or its Plan in one would lose it.
 fn agy_addendum(role: BrigadeRole) -> String {
     let named: Vec<String> = tools_for(role)
         .iter()
@@ -125,10 +130,22 @@ fn agy_addendum(role: BrigadeRole) -> String {
          The brigade is not agy's own sub-agent feature, and you are not its primary agent. \
          Do not spawn sub-agents for brigade work: work through your brigade peers, via \
          banto.\n\n\
-         {BRIEFING_LAST_SENTENCE}",
-        named.join(", ")
+         {read_only}{BRIEFING_LAST_SENTENCE}",
+        named.join(", "),
+        read_only = match role {
+            BrigadeRole::Goinkyo | BrigadeRole::Planner => AGY_READ_ONLY_RULES,
+            BrigadeRole::Director | BrigadeRole::Worker => "",
+        },
     )
 }
+
+/// What an agy Goinkyo and an agy Planner are told about what they may change and
+/// how a long answer reaches them, one paragraph for both and ending in a blank
+/// line so that it can sit before [`BRIEFING_LAST_SENTENCE`] or be left out.
+const AGY_READ_ONLY_RULES: &str = "Use the shell only to read and to search: do not create, \
+    change or delete a file, and run no git command that changes the repository. Do not write \
+    an agy artifact: writing one is denied to you. A long tool result, one of check_messages or \
+    read_plan included, reaches you as a saved file: read that file.\n\n";
 
 /// The member's briefing with the agy-only facts appended; an empty template still
 /// yields them, for the reason [`with_codex_addendum`] gives.
@@ -323,7 +340,7 @@ pub(crate) fn director_planner_paragraph(setting: PlannerSetting) -> &'static st
 /// gets no flag at all, Codex and agy only the addendum. Workers and the Goinkyo
 /// never get a paragraph.
 ///
-/// A Planner is composed differently, and the same on both products: its template
+/// A Planner is composed differently, and the same on all three products: its template
 /// is rendered with no roster and no request (a Planner has no peer but the
 /// Director, and its request is a file, not a placeholder), and banto's own
 /// paragraph ([`planner_paragraph`]) follows it *always*, an empty template
@@ -372,7 +389,7 @@ pub(crate) fn compose(
 /// `request_path` is the request file, written with forward slashes whatever the
 /// platform: the path travels through a model that reads a backslash as an escape.
 ///
-/// The two products differ in the first-turn paragraph only. A Claude Planner's
+/// The products differ in the first-turn paragraph only. A Claude Planner's
 /// banto tools are not connected on its first turn, so it must read the file
 /// first. A Codex Planner's may or may not be: its MCP server starts with the
 /// session in a race with the first turn (measured on Codex 0.172.0: ready after
@@ -380,16 +397,24 @@ pub(crate) fn compose(
 /// told they may be absent and to go on from the file. And Codex cuts what a tool
 /// returns at about 40,000 bytes without saying so, while the request file holds
 /// up to 20,000 characters each of the request and of what the Director knew, so
-/// the Codex paragraph says a file may not come back whole in one read.
+/// the Codex paragraph says a file may not come back whole in one read. An agy
+/// Planner reads the file with `read_file` and its banto tools are never in its own
+/// tool list, only behind `call_mcp_tool` (the addendum says how), so its paragraph
+/// names that and says the Plan is never kept in an agy artifact, which is denied
+/// to it.
 ///
 /// The two sentences `tools/measure/transcripts.py` recognises a Planner by (the
 /// opening one, and the one that starts "Write the Plan with write_plan") are the
-/// same on both products, byte for byte.
+/// same on every product, byte for byte.
 ///
 /// Without a path (`None`) only what points at the file is left out: the rules for
 /// `write_plan`, approval and `send_to_peer` hold whether or not banto knows where
 /// the request is, so they stay.
 fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
+    /// The sentence an agy Planner's first-turn paragraph ends its opening with.
+    const AGY_PLANNER_TOOLS: &str = "You call write_plan, release_plan and read_plan \
+        through call_mcp_tool, and you never write the Plan into an agy artifact: it goes in \
+        with write_plan.";
     let path = request_path.map(|path| path.replace('\\', "/"));
     let opening = match (agent, path) {
         (AgentKind::ClaudeCode, Some(path)) => format!(
@@ -407,8 +432,12 @@ fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
         (AgentKind::Codex, None) => {
             "Your banto tools may not be connected yet during your first turn. ".to_string()
         }
-        // No Planner is agy ([`AgentKind::can_be`]); no first-turn advice to give.
-        (AgentKind::Agy, _) => String::new(),
+        (AgentKind::Agy, Some(path)) => format!(
+            "The operator's request is in the file {path}. Read it with read_file before \
+             anything else. A file may not come back whole in one read: read it to the end, in \
+             ranges. {AGY_PLANNER_TOOLS} "
+        ),
+        (AgentKind::Agy, None) => format!("{AGY_PLANNER_TOOLS} "),
     };
     let first_turn = format!(
         "{opening}From your second turn on, read_plan shows you the Plan as banto holds it, \
@@ -460,7 +489,7 @@ fn planner_paragraph(agent: AgentKind, request_path: Option<&str>) -> String {
 
 /// A Planner's instructions, as [`compose`] says: the operator's text rendered with
 /// no roster, then [`planner_paragraph`] (with its file sentences only when the
-/// request file's path is known), then on Codex, last, the addendum. Never `None`
+/// request file's path is known), then on Codex or agy, last, the addendum. Never `None`
 /// for a Planner: the paragraph is always there.
 fn compose_planner(
     brigade: &BrigadeConfig,
@@ -480,7 +509,7 @@ fn compose_planner(
     match agent {
         AgentKind::Codex => Some(with_codex_addendum(&text, BrigadeRole::Planner)),
         AgentKind::ClaudeCode => (!text.is_empty()).then_some(text),
-        AgentKind::Agy => None,
+        AgentKind::Agy => Some(with_agy_addendum(&text, BrigadeRole::Planner)),
     }
 }
 
@@ -1260,9 +1289,9 @@ mod tests {
     }
 
     #[test]
-    fn work_under_way_is_a_task_of_the_plan_on_both_products_even_without_the_operators_text() {
+    fn work_under_way_is_a_task_of_the_plan_on_every_product_even_without_the_operators_text() {
         // The paragraph is banto's and survives a rewritten or emptied planner_prompt.
-        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy] {
             let brigade = BrigadeConfig {
                 planner_prompt: String::new(),
                 ..Default::default()
@@ -1323,10 +1352,10 @@ mod tests {
 
     /// `tools/measure/transcripts.py` tells a Planner session from any other by
     /// these two sentences in the first prompt snapshot, so they are the same on
-    /// both products: a change to either is a change there too.
+    /// every product: a change to either is a change there too.
     #[test]
-    fn the_sentences_the_measurement_scripts_recognise_a_planner_by_are_on_both_products() {
-        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+    fn the_sentences_the_measurement_scripts_recognise_a_planner_by_are_on_every_product() {
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy] {
             let text = planner_paragraph(agent, Some("/r.md"));
             assert!(
                 text.contains("banto runs this pane and adds the following to the text above."),
@@ -1379,11 +1408,11 @@ mod tests {
     }
 
     /// An unknown request path takes away the sentences that name the file and
-    /// nothing else: the write_plan, approval and send_to_peer rules stay, on both
-    /// products, so a Planner is never left without them.
+    /// nothing else: the write_plan, approval and send_to_peer rules stay, on every
+    /// product, so a Planner is never left without them.
     #[test]
     fn without_a_request_path_the_paragraph_keeps_its_rules_and_drops_only_the_file() {
-        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy] {
             let text = planner_paragraph(agent, None);
             assert!(!text.contains("request is in the file"), "{agent:?} {text}");
             assert!(!text.contains("with Read"), "{agent:?} {text}");
@@ -1478,5 +1507,134 @@ mod tests {
         .unwrap();
         eprintln!("codex planner briefing: {} bytes", out.len());
         assert!(out.len() < 9_900, "{} bytes", out.len());
+    }
+
+    /// The most a model on agy is measured to receive of one text whole, in bytes;
+    /// above it a briefing would reach the model cut. The measurement is not in a
+    /// checked-in document.
+    const AGY_BRIEFING_BUDGET: usize = 39_978;
+
+    /// The longest `request` path the data directory can make: a long user name,
+    /// and a brigade id of nine digits.
+    fn long_request_path() -> String {
+        format!(
+            "C:/Users/{}/AppData/Local/banto/mcp/planner/123456789.txt",
+            "x".repeat(40)
+        )
+    }
+
+    fn agy_member(role: BrigadeRole, request: Option<&str>) -> String {
+        compose(
+            &BrigadeConfig::default(),
+            AgentKind::Agy,
+            role,
+            123_456_789,
+            "token",
+            &["director".to_string()],
+            request,
+        )
+        .expect("an agy Goinkyo and an agy Planner always have instructions")
+    }
+
+    #[test]
+    fn an_agy_goinkyo_is_told_the_request_file_and_no_placeholder_is_left() {
+        let out = agy_member(BrigadeRole::Goinkyo, Some("/data/goinkyo/7.txt"));
+        assert!(out.contains("/data/goinkyo/7.txt"), "{out}");
+        assert!(!out.contains("{request}"), "{out}");
+        assert!(out.ends_with(BRIEFING_LAST_SENTENCE), "{out}");
+    }
+
+    #[test]
+    fn an_agy_goinkyo_and_planner_are_told_what_they_may_not_change_and_where_long_results_are() {
+        for role in [BrigadeRole::Goinkyo, BrigadeRole::Planner] {
+            let out = agy_member(role, Some("/data/r.txt"));
+            for sentence in [
+                "Use the shell only to read and to search: do not create, change or delete a file, and run no git command that changes the repository.",
+                "Do not write an agy artifact: writing one is denied to you.",
+                "A long tool result, one of check_messages or read_plan included, reaches you as a saved file: read that file.",
+            ] {
+                assert!(out.contains(sentence), "{role:?}: {sentence} not in {out}");
+            }
+            // Before the sentence that must stay last, after the way to reach banto.
+            let rules_at = out.find("Use the shell only to read").unwrap();
+            assert!(out.find("call_mcp_tool").unwrap() < rules_at, "{role:?}");
+            assert!(out.ends_with(BRIEFING_LAST_SENTENCE), "{role:?}");
+            assert!(
+                out.len() - BRIEFING_LAST_SENTENCE.len() > rules_at,
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agy_director_and_worker_are_not_given_the_read_only_rules() {
+        for role in [BrigadeRole::Director, BrigadeRole::Worker] {
+            let out = with_agy_addendum("x", role);
+            assert!(!out.contains("Use the shell only"), "{role:?}: {out}");
+            assert!(!out.contains("agy artifact"), "{role:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn an_agy_planner_is_given_a_briefing_that_reads_the_file_with_read_file() {
+        let out = agy_member(BrigadeRole::Planner, Some(r"C:\data\planner\7.txt"));
+        assert!(
+            out.contains("The operator's request is in the file C:/data/planner/7.txt."),
+            "{out}"
+        );
+        assert!(out.contains("with read_file before anything else"), "{out}");
+        assert!(out.contains("to the end, in ranges"), "{out}");
+        assert!(!out.contains("with Read "), "{out}");
+        assert!(
+            out.contains(
+                "You call write_plan, release_plan and read_plan through call_mcp_tool, and you \
+                 never write the Plan into an agy artifact: it goes in with write_plan."
+            ),
+            "{out}"
+        );
+        // The agy Planner is named its own tools, through the bare names.
+        for tool in CODEX_PLANNER_TOOLS {
+            assert!(
+                out.contains(&named_for_agy(tool)),
+                "{tool} not named in {out}"
+            );
+        }
+        assert!(!out.contains("mcp__banto__"), "{out}");
+        assert!(
+            out.contains("banto runs this pane and adds the following"),
+            "{out}"
+        );
+    }
+
+    /// The opening is the only place the products differ, so the two sentences the
+    /// measurement scripts recognise a Planner by are byte for byte the Claude ones.
+    #[test]
+    fn an_agy_planners_paragraph_differs_from_claudes_in_its_opening_only() {
+        let rest = |agent| {
+            let text = planner_paragraph(agent, Some("/r.md"));
+            let at = text.find("From your second turn on").unwrap();
+            text[at..].to_string()
+        };
+        assert_eq!(rest(AgentKind::Agy), rest(AgentKind::ClaudeCode));
+        assert_eq!(rest(AgentKind::Agy), rest(AgentKind::Codex));
+        let head = |agent| {
+            let text = planner_paragraph(agent, Some("/r.md"));
+            text[..text.find("The operator's request").unwrap()].to_string()
+        };
+        assert_eq!(head(AgentKind::Agy), head(AgentKind::ClaudeCode));
+    }
+
+    #[test]
+    fn an_agy_goinkyo_and_planner_briefing_stay_within_what_an_agy_model_receives_whole() {
+        let path = long_request_path();
+        for role in [BrigadeRole::Goinkyo, BrigadeRole::Planner] {
+            let out = agy_member(role, Some(&path));
+            eprintln!("agy {role:?} briefing: {} bytes", out.len());
+            assert!(
+                out.len() <= AGY_BRIEFING_BUDGET,
+                "{role:?}: {} bytes",
+                out.len()
+            );
+        }
     }
 }

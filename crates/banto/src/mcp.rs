@@ -68,20 +68,22 @@ use serde_json::{Value, json};
 
 use banto_core::config::{
     AgyInstall, BrigadeConfig, CodexHookFacts, GoinkyoAgentSetting, GoinkyoConsult, MemberRefusal,
-    PlannerAgentSetting, WorkerAgentSetting, member_refusal, member_refusal_here, resolve_agents,
+    PlannerAgentSetting, WorkerAgentSetting, member_refusal_here, resolve_agents,
     resolve_goinkyo_agent, resolve_planner_agent,
 };
 use banto_core::consultation::check_title;
 use banto_core::display_text::display_name;
 use banto_core::model::{
-    AgentKind, BANTO_SENDER, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole, GOINKYO_TOKEN,
-    InterruptOutcome, MemberToken, SessionId, newest_worker_product_here,
+    AgentKind, AgySupport, BANTO_SENDER, BrigadeId, BrigadeMember, BrigadeMessage, BrigadeRole,
+    GOINKYO_TOKEN, InterruptOutcome, MemberToken, SessionId, newest_worker_product_here,
 };
 use banto_core::plan::{
     Approval, PlanResult, check_approval_words, check_known, check_request, check_write,
     read_pending_parts, read_plan_parts, render_export, render_request_file,
 };
 use banto_core::progress::{Progress, RawTask, check_progress, check_question};
+use banto_io::agy_home::AgyHome;
+use banto_io::agy_presence::{FileLockPresence, PresenceProbe, read_presence};
 use banto_io::brigade_log::{BrigadeLog, Entry, EntryKind, Party, Recipient};
 use banto_io::claude_home::ClaudeHome;
 use banto_io::claude_model::{OwnAnswer, TranscriptRead, last_own_answer};
@@ -135,9 +137,9 @@ const OWN_TOOL_PREFIX: &str = "mcp__banto__";
 const CHECK_MESSAGES_HOOK_NAME: &str = "mcp__banto__check_messages";
 
 /// Per-connection state: the caller's identity, the shared store, and
-/// `claude_home` and (when available) `codex_home` — [`tool_brigade_status`]
-/// checks each product's separate source: Claude's live-state files, and for
-/// Codex its process log and rollout. `goinkyo_dir` is where
+/// `claude_home`, `codex_home` and `agy_home` (when available) — [`tool_brigade_status`]
+/// checks each product's separate source: Claude's live-state files, Codex's
+/// process log and rollout, and agy's store hold/turn state and presence lock. `goinkyo_dir` is where
 /// [`tool_consult_goinkyo`] writes a consultation request, under the resolved
 /// data directory; `None` when none was resolved (the parent had none to hand
 /// down because the platform's data-local directory could not be determined: see
@@ -153,9 +155,57 @@ struct ServerContext {
     planner_dir: Option<PathBuf>,
     plans_dir: Option<PathBuf>,
     goinkyo_policy: GoinkyoPolicy,
+    /// What this machine says of agy, read when an agy member is about to be filed.
+    agy: AgyFacts,
     config_file: Option<PathBuf>,
     message_log: Option<MessageLog>,
     gate: GateState,
+}
+
+/// The reading of an agy install, taken at the call: the operator may run
+/// `banto agy install` while this process lives.
+type ReadAgyInstall = Box<dyn Fn(&ServerContext) -> AgyInstall>;
+
+/// Whether agy trusts the folder the Director runs in (`None` when its settings
+/// or the folder cannot be read).
+type ReadAgyTrust = Box<dyn Fn(&ServerContext) -> Option<bool>>;
+
+/// What `consult_goinkyo` and `open_planner` need to know of agy before they file
+/// anything for an agy member: whether this machine runs the role, whether agy is
+/// set up, and whether it trusts the folder it would start in. Behind functions so
+/// a test states each answer, as `tool_add_workers_here` takes them as arguments.
+struct AgyFacts {
+    support: AgySupport,
+    read_install: ReadAgyInstall,
+    read_trust: ReadAgyTrust,
+}
+
+impl AgyFacts {
+    /// The real machine's.
+    fn here() -> Self {
+        Self {
+            support: crate::agy_launch::agy_support_here(),
+            read_install: Box::new(|ctx| {
+                let layout = ctx
+                    .agy_home
+                    .as_ref()
+                    .and_then(|home| home.root().parent())
+                    .map(banto_io::agy_install::Layout::new);
+                let probe =
+                    crate::agy_cli::FilesProbe::new(layout, crate::agy_launch::agy_shell_here());
+                crate::agy_launch::AgyInstallProbe::read(&probe)
+            }),
+            read_trust: Box::new(|ctx| {
+                let home = ctx.agy_home.as_ref()?;
+                let cwd = director_workspace(ctx)?;
+                banto_io::agy_trust::trusted_workspace(
+                    home,
+                    cwd.to_str()?,
+                    crate::agy_launch::agy_trust_rule_here(),
+                )
+            }),
+        }
+    }
 }
 
 /// What the interrupt gate remembers between calls. It lives here, in this
@@ -286,6 +336,7 @@ pub fn run_stdio_server(
         planner_dir: dirs.planner,
         plans_dir: dirs.plans,
         goinkyo_policy,
+        agy: AgyFacts::here(),
         config_file: dirs.config_file,
         message_log: message_log.map(|log| MessageLog { log, warned: false }),
         gate: GateState::default(),
@@ -1093,15 +1144,15 @@ fn director_brigade(ctx: &ServerContext, tool: &str) -> Result<BrigadeId, Value>
 }
 
 fn tool_add_workers(ctx: &mut ServerContext, msg: &Value) -> Value {
-    let supported = crate::agy_launch::agy_worker_supported_here();
-    let cwd = supported.then(|| director_workspace(ctx)).flatten();
+    let support = crate::agy_launch::agy_support_here();
+    let cwd = support.worker.then(|| director_workspace(ctx)).flatten();
     let layout = ctx
         .agy_home
         .as_ref()
         .and_then(|home| home.root().parent())
         .map(banto_io::agy_install::Layout::new);
     let probe = crate::agy_cli::FilesProbe::new(layout, crate::agy_launch::agy_shell_here());
-    tool_add_workers_here(ctx, msg, supported, cwd.as_deref(), || {
+    tool_add_workers_here(ctx, msg, support, cwd.as_deref(), || {
         crate::agy_launch::AgyInstallProbe::read(&probe)
     })
 }
@@ -1130,7 +1181,7 @@ fn director_workspace(ctx: &ServerContext) -> Option<PathBuf> {
 fn tool_add_workers_here(
     ctx: &mut ServerContext,
     msg: &Value,
-    agy_worker_supported: bool,
+    agy_support: AgySupport,
     cwd: Option<&Path>,
     read_install: impl FnOnce() -> AgyInstall,
 ) -> Value {
@@ -1209,12 +1260,11 @@ fn tool_add_workers_here(
     // machine starts no agy Worker) takes its new
     // Worker's product from the Workers it has now, so only then is the roster
     // read in the order the members joined.
-    let workers_now = if profile.is_none() && !director.can_work_here(agy_worker_supported) {
+    let workers_now = if profile.is_none() && !director.can_work_here(agy_support) {
         match ctx.store.brigade_members_in_join_order(brigade) {
-            Ok(rows) => newest_worker_product_here(
-                rows.iter().map(|m| (m.role, m.agent)),
-                agy_worker_supported,
-            ),
+            Ok(rows) => {
+                newest_worker_product_here(rows.iter().map(|m| (m.role, m.agent)), agy_support)
+            }
             Err(err) => return tool_error(&format!("failed to read brigade roster: {err}")),
         }
     } else {
@@ -1225,7 +1275,7 @@ fn tool_add_workers_here(
         director,
         workers_now,
         &enabled,
-        agy_worker_supported,
+        agy_support,
     ) {
         Ok(worker) => worker,
         Err(banto_core::config::WorkerProfileError::UnknownProfile { name, available }) => {
@@ -1254,7 +1304,7 @@ fn tool_add_workers_here(
         } else {
             AgyInstall::Ready
         },
-        agy_worker_supported,
+        agy_support,
     ) {
         let why = match reason {
             MemberRefusal::NotForRole(product, role) => format!(
@@ -1276,7 +1326,11 @@ fn tool_add_workers_here(
             MemberRefusal::CodexHookNotPrimed => {
                 "the Codex SessionStart hook is not trusted; approve it in banto's Codex trust pane".to_string()
             }
-            agy @ (MemberRefusal::AgyNotInstalled | MemberRefusal::AgyUnsupportedHere | MemberRefusal::AgyWorkerUnsupportedHere) => {
+            agy @ (MemberRefusal::AgyNotInstalled
+            | MemberRefusal::AgyUnsupportedHere
+            | MemberRefusal::AgyWorkerUnsupportedHere
+            | MemberRefusal::AgyGoinkyoUnsupportedHere
+            | MemberRefusal::AgyPlannerUnsupportedHere) => {
                 agy.agy_sentence().unwrap_or_default().to_string()
             }
         };
@@ -1445,9 +1499,23 @@ fn tool_brigade_status(ctx: &mut ServerContext) -> Value {
         }
         out.push_str(&format!("\nYour {}s:\n", role_label(*peer_role)));
         for peer in group {
-            let activity = agy_worker_activity(&ctx.store, brigade, peer).unwrap_or_else(|| {
-                peer_activity(peer, &live, &SysinfoProbe, ctx.codex_home.as_ref())
-            });
+            let activity = agy_held_member_activity(
+                &ctx.store,
+                brigade,
+                peer,
+                ctx.agy_home.as_ref(),
+                &FileLockPresence,
+            )
+            .or_else(|| {
+                agy_director_activity(
+                    &ctx.store,
+                    brigade,
+                    peer,
+                    ctx.agy_home.as_ref(),
+                    &FileLockPresence,
+                )
+            })
+            .unwrap_or_else(|| peer_activity(peer, &live, &SysinfoProbe, ctx.codex_home.as_ref()));
             // A Director is told what its team runs with; nobody is told what the
             // Director runs with, since only the Director acts on it.
             let model = if peer.role == BrigadeRole::Director {
@@ -1504,19 +1572,32 @@ fn tool_brigade_status(ctx: &mut ServerContext) -> Value {
     tool_text(out, false)
 }
 
-/// What `brigade_status` says of an agy Worker, from what its pane told the store
-/// ([`Store::set_agy_turn_open`]): the live files and the Codex thread this
-/// process otherwise reads know nothing of it. `None` when the UI has said nothing
-/// and no hold is armed (the pane is not hosted, or has reported nothing yet), which
-/// leaves the caller to its other readings.
+/// What `brigade_status` says of an agy member that waits in the hook (a Worker, a
+/// Goinkyo or a Planner: [`BrigadeRole::waits_in_agy_hook`]), from what its pane
+/// told the store ([`Store::set_agy_turn_open`]): the live files and the Codex
+/// thread this process otherwise reads know nothing of it. `None` when the UI has
+/// said nothing and no hold is armed (the pane is not hosted, or has reported
+/// nothing yet), which leaves the caller to its other readings.
 ///
-/// A Worker with no turn open is the one a Director could mistake for idle and
+/// A member with no turn open is the one a Director could mistake for idle and
 /// wait on: nothing from outside starts it, so mail sent to it waits, whatever the
 /// relay is set to, until a line is typed in its pane. One whose hook is held for
 /// mail reads plain `idle`, the same word a Claude Worker has, because it is woken
 /// the same way.
-fn agy_worker_activity(store: &Store, brigade: BrigadeId, peer: &BrigadeMember) -> Option<String> {
-    if peer.role != BrigadeRole::Worker || peer.agent != Some(AgentKind::Agy) {
+///
+/// A Goinkyo or a Planner the pane has said nothing of reads from agy's presence
+/// lock instead of falling to `not running`: its row has a session id once the
+/// pane is found, and `planner_not_running_note` tells the Director not to call
+/// `open_planner`, which is wrong for a Planner whose pane is alive. A Worker
+/// keeps the reading it had.
+fn agy_held_member_activity(
+    store: &Store,
+    brigade: BrigadeId,
+    peer: &BrigadeMember,
+    agy_home: Option<&AgyHome>,
+    presence: &dyn PresenceProbe,
+) -> Option<String> {
+    if !peer.role.waits_in_agy_hook() || peer.agent != Some(AgentKind::Agy) {
         return None;
     }
     let view = store.agy_worker_view(brigade, &peer.token).ok()??;
@@ -1525,16 +1606,81 @@ fn agy_worker_activity(store: &Store, brigade: BrigadeId, peer: &BrigadeMember) 
     if view.hold.is_some() {
         return Some("idle".to_string());
     }
-    Some(match view.turn_open? {
-        false => match view.stop_reason.as_deref().and_then(stop_word) {
+    match view.turn_open {
+        Some(false) => Some(match view.stop_reason.as_deref().and_then(stop_word) {
             Some(reason) => format!(
-                "no open turn — its last turn ended abnormally ({reason}); type a line in its \
-                 pane or replace it"
+                "no open turn — its last turn ended abnormally ({reason}); {}",
+                no_open_turn_advice(peer.role)
             ),
-            None => "no open turn — type a line in its pane or replace it".to_string(),
-        },
-        true => "busy".to_string(),
-    })
+            None => format!("no open turn — {}", no_open_turn_advice(peer.role)),
+        }),
+        Some(true) => Some("busy".to_string()),
+        None if peer.role == BrigadeRole::Worker => None,
+        None => {
+            let session_id = peer.session_id.as_ref()?;
+            let open =
+                agy_home.is_some_and(|home| read_presence(home, &session_id.0, presence).is_open());
+            Some(if open { "running" } else { "not running" }.to_string())
+        }
+    }
+}
+
+/// What a Director may do about an agy member with no open turn, by role. Nothing
+/// from outside starts the turn, so every role is told to type a line in its pane.
+/// A Worker can also be replaced and a Goinkyo dismissed and consulted again, but a
+/// Planner cannot: closing it closes its Plan, so it is never told to be replaced.
+fn no_open_turn_advice(role: BrigadeRole) -> &'static str {
+    match role {
+        BrigadeRole::Goinkyo => "type a line in its pane, or dismiss and consult again",
+        BrigadeRole::Planner => "type a line in its pane",
+        _ => "type a line in its pane or replace it",
+    }
+}
+
+/// What `brigade_status` prints for an agy Director whose pane is alive with
+/// no hold armed and no turn open: mail waits until the operator types a line.
+const AGY_DIRECTOR_WAITING: &str =
+    "waiting for the operator \u{2014} mail will not be read until a line is typed in its pane";
+
+/// What `brigade_status` says of an agy Director, from the store's hold mark
+/// and turn word ([`Store::agy_director_view`]) and, when neither is recorded,
+/// agy's presence lock ([`read_presence`]). `None` for any other member or for
+/// a Director with no session id yet (which leaves the caller to its ordinary
+/// reading).
+///
+/// The store comes first because the UI owns the pane and clears both the hold
+/// and `agy_turn_open` on launch and on pane exit, whereas a presence lock can
+/// read `NotOpen` for a live second agy on the same conversation (`AGENTS.md`,
+/// invariant 4(a)). When the pane has reported nothing yet (or runs outside
+/// this UI), an open presence lock reads `running` instead of `not running`;
+/// any other presence reading answers `not running` directly without opening
+/// Codex's logs.
+fn agy_director_activity(
+    store: &Store,
+    brigade: BrigadeId,
+    peer: &BrigadeMember,
+    agy_home: Option<&AgyHome>,
+    presence: &dyn PresenceProbe,
+) -> Option<String> {
+    if peer.role != BrigadeRole::Director || peer.agent != Some(AgentKind::Agy) {
+        return None;
+    }
+    let view = store.agy_director_view(brigade, &peer.token).ok()??;
+    // An armed hold is a `Stop` hook waiting for mail, so the Director wakes on
+    // the next message just like an idle Claude or Codex Director.
+    if view.hold_armed {
+        return Some("idle".to_string());
+    }
+    match view.turn_open {
+        Some(true) => Some("busy".to_string()),
+        Some(false) => Some(AGY_DIRECTOR_WAITING.to_string()),
+        None => {
+            let session_id = peer.session_id.as_ref()?;
+            let open =
+                agy_home.is_some_and(|home| read_presence(home, &session_id.0, presence).is_open());
+            Some(if open { "running" } else { "not running" }.to_string())
+        }
+    }
 }
 
 /// The agent's word for why a turn ended, as far as it is safe to print to a model:
@@ -1549,18 +1695,20 @@ fn stop_word(reason: &str) -> Option<String> {
     (!word.is_empty()).then_some(word)
 }
 
-/// The note a Director's `send_to_peer` reply carries when the Workers it wrote to
-/// include agy ones with no open turn: delivery is the same as for any Worker, but
-/// nothing will make them read it. One line naming each. Empty when there is
-/// nothing to say, which is every message to a Claude or Codex Worker, to a held or
-/// working agy one, and to a Director.
+/// The note a Director's `send_to_peer` reply carries when the agy members it wrote
+/// to (Workers, the Goinkyo or the Planner: [`BrigadeRole::waits_in_agy_hook`]) have
+/// no open turn: delivery is the same as for any member, but nothing will make
+/// them read it. One line naming each, and what to do by role
+/// ([`no_open_turn_advice`]). Empty when there is nothing to say, which is every
+/// message to a Claude or Codex member, to a held or working agy one, and to a
+/// Director.
 fn no_open_turn_note(
     store: &Store,
     brigade: BrigadeId,
     to_role: BrigadeRole,
     target: Option<&str>,
 ) -> String {
-    if to_role != BrigadeRole::Worker {
+    if !to_role.waits_in_agy_hook() {
         return String::new();
     }
     let Ok(members) = store.brigade_members(brigade) else {
@@ -1568,7 +1716,7 @@ fn no_open_turn_note(
     };
     let tokens: Vec<&str> = members
         .iter()
-        .filter(|m| m.role == BrigadeRole::Worker && m.agent == Some(AgentKind::Agy))
+        .filter(|m| m.role == to_role && m.agent == Some(AgentKind::Agy))
         .filter(|m| target.is_none_or(|token| token == m.token))
         .filter(|m| {
             store
@@ -1579,15 +1727,20 @@ fn no_open_turn_note(
         })
         .map(|m| m.token.as_str())
         .collect();
+    let advice = match to_role {
+        BrigadeRole::Goinkyo => "a line is typed in its pane, or dismiss and consult again",
+        BrigadeRole::Planner => "a line is typed in its pane",
+        _ => "a line is typed in its pane, or replace it",
+    };
     match tokens.as_slice() {
         [] => String::new(),
         [one] => format!(
             " Note: {one} (agy) has no open turn and will not wake automatically; it reads \
-             the message when a line is typed in its pane, or replace it."
+             the message when {advice}."
         ),
         many => format!(
             " Note: {} (agy) have no open turn and will not wake automatically; each reads \
-             the message when a line is typed in its pane, or replace it.",
+             the message when {advice}.",
             many.join(", ")
         ),
     }
@@ -2421,7 +2574,7 @@ fn tool_consult_goinkyo(ctx: &mut ServerContext, msg: &Value) -> Value {
         .iter()
         .find(|m| m.role == BrigadeRole::Director)
         .and_then(|m| m.agent);
-    let product = goinkyo_product(ctx.goinkyo_policy.setting, director_agent);
+    let product = goinkyo_product(ctx.goinkyo_policy.setting, director_agent, ctx.agy.support);
     if let Some(product) = product
         && let Some(refusal) = goinkyo_launch_refusal(ctx, product, BrigadeRole::Goinkyo)
     {
@@ -2610,12 +2763,17 @@ fn tool_consult_goinkyo(ctx: &mut ServerContext, msg: &Value) -> Value {
 /// writes the opened product onto the row (`set_member_agent`). The write comes
 /// after the process is spawned and its error is ignored, so a live Director with
 /// no product is a failed write, or a call that beats it.
-fn goinkyo_product(setting: GoinkyoAgentSetting, director: Option<AgentKind>) -> Option<AgentKind> {
+fn goinkyo_product(
+    setting: GoinkyoAgentSetting,
+    director: Option<AgentKind>,
+    agy_support: AgySupport,
+) -> Option<AgentKind> {
     match (setting, director) {
         (GoinkyoAgentSetting::Inherit, None) => None,
         (setting, director) => Some(resolve_goinkyo_agent(
             setting,
             director.unwrap_or(AgentKind::ClaudeCode),
+            agy_support,
         )),
     }
 }
@@ -2643,16 +2801,37 @@ fn hook_primed(ctx: &ServerContext, product: AgentKind) -> bool {
     }
 }
 
+/// Why a Goinkyo or a Planner cannot be filed: one of the core's conditions, or
+/// the one only this process can read, the folder an agy member would start in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchRefusal {
+    Member(MemberRefusal),
+    /// agy asks to trust a folder before it runs in it, and the Director's is one
+    /// it has not been told to trust: the member would stop at that question,
+    /// where the Goinkyo's and Planner's panes show it to nobody who is looking.
+    AgyFolderNotTrusted,
+}
+
+/// What failed, for [`LaunchRefusal::AgyFolderNotTrusted`].
+const AGY_FOLDER_NOT_TRUSTED: &str = "agy has not trusted this Brigade's workspace";
+
 /// The condition, if any, that keeps a Goinkyo or Planner (`role`) of `product`
-/// from working. Reads the one fact that can change under a running process,
-/// Codex's hook trust, fresh and only for a Codex member, since the operator may
-/// have approved it since this process started.
+/// from working. Reads the facts that can change under a running process fresh,
+/// and only for the product they concern: Codex's hook trust for a Codex member,
+/// and for an agy one its install and whether agy trusts the Director's folder,
+/// since the operator may have changed either since this process started. Before
+/// any row or file is made, so a refused call leaves nothing.
 fn goinkyo_launch_refusal(
     ctx: &ServerContext,
     product: AgentKind,
     role: BrigadeRole,
-) -> Option<MemberRefusal> {
-    member_refusal(
+) -> Option<LaunchRefusal> {
+    let install = if product == AgentKind::Agy {
+        (ctx.agy.read_install)(ctx)
+    } else {
+        AgyInstall::Ready
+    };
+    if let Some(refusal) = member_refusal_here(
         product,
         role,
         &ctx.goinkyo_policy.enabled,
@@ -2661,16 +2840,26 @@ fn goinkyo_launch_refusal(
             launchable: ctx.goinkyo_policy.hook_launchable,
             primed: hook_primed(ctx, product),
         },
-        // As in `add_workers`: a Goinkyo or a Planner is never agy.
-        AgyInstall::Ready,
-    )
+        install,
+        ctx.agy.support,
+    ) {
+        return Some(LaunchRefusal::Member(refusal));
+    }
+    if product == AgentKind::Agy {
+        // As `add_workers` reads it: only a folder agy says it does not trust
+        // refuses, and one it cannot read the answer for is let through.
+        if (ctx.agy.read_trust)(ctx) == Some(false) {
+            return Some(LaunchRefusal::AgyFolderNotTrusted);
+        }
+    }
+    None
 }
 
 /// The tool error for a refused consultation: which condition failed, why this
 /// product was the one, and what the operator can change. Written for a Director
 /// agent that can do none of it itself and must pass it on.
 fn goinkyo_refusal_message(
-    refusal: MemberRefusal,
+    refusal: LaunchRefusal,
     setting: GoinkyoAgentSetting,
     product: AgentKind,
 ) -> String {
@@ -2681,13 +2870,25 @@ fn goinkyo_refusal_message(
         ),
         GoinkyoAgentSetting::Claude => "`[brigade] goinkyo_agent` is \"claude\"".to_string(),
         GoinkyoAgentSetting::Codex => "`[brigade] goinkyo_agent` is \"codex\"".to_string(),
+        GoinkyoAgentSetting::Agy => "`[brigade] goinkyo_agent` is \"agy\"".to_string(),
+    };
+    let refusal = match refusal {
+        LaunchRefusal::Member(refusal) => refusal,
+        LaunchRefusal::AgyFolderNotTrusted => {
+            return format!(
+                "consult_goinkyo refused: this Goinkyo would run as {name} ({why}), but \
+                 {AGY_FOLDER_NOT_TRUSTED}. The operator can trust the folder in agy. Nothing \
+                 was filed. Tell the operator, then call consult_goinkyo again."
+            );
+        }
     };
     let (failed, remedy) = match refusal {
         MemberRefusal::NotForRole(_, role) => (
             product
                 .role_refusal(role)
                 .unwrap_or_else(|| format!("{name} cannot be started as a {}", role.label())),
-            "The operator can set `[brigade] goinkyo_agent` to \"claude\" or \"codex\"."
+            "The operator can set `[brigade] goinkyo_agent` to \"claude\", \"codex\" or \
+             \"agy\"."
                 .to_string(),
         ),
         MemberRefusal::NotEnabled(_) => (
@@ -2724,10 +2925,22 @@ fn goinkyo_refusal_message(
              goinkyo_agent = \"claude\"`."
                 .to_string(),
         ),
-        // Only an agy Director is asked about these, and a Goinkyo is never agy.
+        MemberRefusal::AgyGoinkyoUnsupportedHere => (
+            MemberRefusal::AgyGoinkyoUnsupportedHere
+                .agy_sentence()
+                .unwrap_or_default()
+                .to_string(),
+            "The operator can set `[brigade] goinkyo_agent` to \"claude\" or \"codex\", or \
+             to \"inherit\", which gives a Goinkyo Claude under an agy Director on a machine \
+             that does not run one."
+                .to_string(),
+        ),
+        // The Director's and the Worker's conditions: nothing a Goinkyo is asked,
+        // and a sentence anyway rather than an empty one.
         agy @ (MemberRefusal::AgyNotInstalled
         | MemberRefusal::AgyUnsupportedHere
-        | MemberRefusal::AgyWorkerUnsupportedHere) => (
+        | MemberRefusal::AgyWorkerUnsupportedHere
+        | MemberRefusal::AgyPlannerUnsupportedHere) => (
             agy.agy_sentence().unwrap_or_default().to_string(),
             String::new(),
         ),
@@ -3810,7 +4023,7 @@ fn parse_progress_args(msg: &Value) -> Result<Progress, String> {
 /// [`goinkyo_refusal_message`], with `planner_agent` where that says
 /// `goinkyo_agent`.
 fn planner_refusal_message(
-    refusal: MemberRefusal,
+    refusal: LaunchRefusal,
     setting: PlannerAgentSetting,
     product: AgentKind,
 ) -> String {
@@ -3821,13 +4034,25 @@ fn planner_refusal_message(
         ),
         PlannerAgentSetting::Claude => "`[brigade] planner_agent` is \"claude\"".to_string(),
         PlannerAgentSetting::Codex => "`[brigade] planner_agent` is \"codex\"".to_string(),
+        PlannerAgentSetting::Agy => "`[brigade] planner_agent` is \"agy\"".to_string(),
+    };
+    let refusal = match refusal {
+        LaunchRefusal::Member(refusal) => refusal,
+        LaunchRefusal::AgyFolderNotTrusted => {
+            return format!(
+                "open_planner refused: this Planner would run as {name} ({why}), but \
+                 {AGY_FOLDER_NOT_TRUSTED}. The operator can trust the folder in agy. Nothing \
+                 was filed. Tell the operator, then call open_planner again."
+            );
+        }
     };
     let (failed, remedy) = match refusal {
         MemberRefusal::NotForRole(_, role) => (
             product
                 .role_refusal(role)
                 .unwrap_or_else(|| format!("{name} cannot be started as a {}", role.label())),
-            "The operator can set `[brigade] planner_agent` to \"claude\" or \"codex\"."
+            "The operator can set `[brigade] planner_agent` to \"claude\", \"codex\" or \
+             \"agy\"."
                 .to_string(),
         ),
         MemberRefusal::NotEnabled(_) => (
@@ -3864,10 +4089,22 @@ fn planner_refusal_message(
              planner_agent = \"claude\"`."
                 .to_string(),
         ),
-        // Only an agy Director is asked about these, and a Planner is never agy.
+        MemberRefusal::AgyPlannerUnsupportedHere => (
+            MemberRefusal::AgyPlannerUnsupportedHere
+                .agy_sentence()
+                .unwrap_or_default()
+                .to_string(),
+            "The operator can set `[brigade] planner_agent` to \"claude\" or \"codex\", or \
+             to \"inherit\", which gives a Planner Claude under an agy Director on a machine \
+             that does not run one."
+                .to_string(),
+        ),
+        // The Director's and the Worker's conditions: nothing a Planner is asked,
+        // and a sentence anyway rather than an empty one.
         agy @ (MemberRefusal::AgyNotInstalled
         | MemberRefusal::AgyUnsupportedHere
-        | MemberRefusal::AgyWorkerUnsupportedHere) => (
+        | MemberRefusal::AgyWorkerUnsupportedHere
+        | MemberRefusal::AgyGoinkyoUnsupportedHere) => (
             agy.agy_sentence().unwrap_or_default().to_string(),
             String::new(),
         ),
@@ -3945,7 +4182,7 @@ fn tool_open_planner(ctx: &mut ServerContext, msg: &Value) -> Value {
     // Director that is running and has been written on, and the engine has no
     // Director session to resolve it from afterwards.
     let setting = ctx.goinkyo_policy.planner_setting;
-    let product = resolve_planner_agent(setting, director_agent);
+    let product = resolve_planner_agent(setting, director_agent, ctx.agy.support);
     if let Some(refusal) = goinkyo_launch_refusal(ctx, product, BrigadeRole::Planner) {
         return tool_error(&planner_refusal_message(refusal, setting, product));
     }
@@ -4721,6 +4958,7 @@ mod tests {
             planner_dir: None,
             plans_dir: None,
             goinkyo_policy: GoinkyoPolicy::default(),
+            agy: AgyFacts::here(),
             config_file: None,
             message_log: None,
             gate: GateState::default(),
@@ -6379,6 +6617,348 @@ mod tests {
         );
     }
 
+    // --- an agy Goinkyo's or Planner's turn, said as a Worker's is ----------------------
+
+    /// A Director with one agy member of `role` under `token`, bound to a launch
+    /// at or after the floor its row was created with.
+    fn agy_advisor_ctx(token: &str, role: BrigadeRole) -> ServerContext {
+        let mut ctx = ctx(
+            "dir-session",
+            Some(1),
+            Some("director"),
+            Some(BrigadeRole::Director),
+        );
+        ctx.store.create_brigade("cell").unwrap();
+        ctx.store
+            .add_brigade_member_with_agent(1, token, role, None, Some(AgentKind::Agy))
+            .unwrap();
+        let launch = unix_ms(SystemTime::now()) + 60_000;
+        ctx.store
+            .bind_agy_conversation(1, token, launch, "conversation")
+            .unwrap();
+        ctx
+    }
+
+    fn member_line(ctx: &mut ServerContext, token: &str) -> String {
+        let text = result_text(&call(ctx, &status_call()));
+        text.lines()
+            .find(|line| line.trim_start().starts_with(token))
+            .unwrap_or_else(|| panic!("no {token} line in:\n{text}"))
+            .to_string()
+    }
+
+    const ADVISORS: [(&str, BrigadeRole, &str); 2] = [
+        (
+            "goinkyo",
+            BrigadeRole::Goinkyo,
+            "no open turn \u{2014} type a line in its pane, or dismiss and consult again",
+        ),
+        (
+            "planner",
+            BrigadeRole::Planner,
+            "no open turn \u{2014} type a line in its pane",
+        ),
+    ];
+
+    #[test]
+    fn brigade_status_reads_an_agy_goinkyo_or_planner_as_a_worker_is_read() {
+        for (token, role, sentence) in ADVISORS {
+            let mut ctx = agy_advisor_ctx(token, role);
+            // The pane has said nothing: no claim.
+            assert!(!member_line(&mut ctx, token).contains("no open turn"));
+
+            ctx.store.set_agy_turn_open(1, token, Some(true)).unwrap();
+            let busy = member_line(&mut ctx, token);
+            assert!(busy.contains("busy"), "{token}: {busy}");
+
+            ctx.store.arm_hold(1, token).unwrap().unwrap();
+            let held = member_line(&mut ctx, token);
+            assert!(held.contains("idle"), "{token}: {held}");
+            assert!(!held.contains("no open turn"), "{token}: {held}");
+
+            // A hold still armed is a turn open, whatever the stored word says.
+            ctx.store.set_agy_turn_open(1, token, Some(false)).unwrap();
+            assert!(member_line(&mut ctx, token).contains("idle"), "{token}");
+            let hold = ctx
+                .store
+                .agy_worker_view(1, token)
+                .unwrap()
+                .unwrap()
+                .hold
+                .unwrap();
+            ctx.store
+                .end_agy_worker_hold(1, token, hold.launched_at_ms, hold.generation)
+                .unwrap();
+            let none = member_line(&mut ctx, token);
+            assert!(none.contains(sentence), "{token}: {none}");
+            // Said in the member's own words: the Planner is never told to
+            // replace itself, and neither is told a Worker's sentence.
+            assert!(!none.contains("or replace it"), "{token}: {none}");
+            assert!(
+                !none.contains("not running"),
+                "a live agy member is not reported as not running: {none}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_reason_is_said_of_an_agy_goinkyo_or_planner_as_of_a_worker() {
+        for (token, role, sentence) in ADVISORS {
+            let mut ctx = agy_advisor_ctx(token, role);
+            ctx.store.set_agy_turn_open(1, token, Some(false)).unwrap();
+            let launch = ctx.store.agy_bindings(1).unwrap()[0].1.launched_at_ms;
+            ctx.store
+                .set_agy_stop_reason(1, token, launch, "ERROR")
+                .unwrap();
+            let line = member_line(&mut ctx, token);
+            assert!(line.contains("ended abnormally (ERROR)"), "{token}: {line}");
+            let advice = sentence.split_once(" \u{2014} ").unwrap().1;
+            assert!(line.contains(advice), "{token}: {line}");
+        }
+    }
+
+    #[test]
+    fn send_to_peer_tells_a_director_in_the_members_words_when_an_agy_goinkyo_or_planner_has_no_open_turn()
+     {
+        for (token, role, _) in ADVISORS {
+            let mut ctx = agy_advisor_ctx(token, role);
+            let delivered = |ctx: &mut ServerContext| {
+                result_text(&call(ctx, &send_call("do the thing", Some(token))))
+            };
+            // Nothing said of its turn: nothing claimed.
+            let text = delivered(&mut ctx);
+            assert!(!text.contains("no open turn"), "{token}: {text}");
+
+            ctx.store.set_agy_turn_open(1, token, Some(false)).unwrap();
+            let text = delivered(&mut ctx);
+            assert!(
+                text.contains(&format!("{token} (agy) has no open turn")),
+                "{token}: {text}"
+            );
+            assert!(
+                text.contains("will not wake automatically"),
+                "{token}: {text}"
+            );
+            match role {
+                BrigadeRole::Goinkyo => assert!(
+                    text.contains("or dismiss and consult again") && !text.contains("replace"),
+                    "{text}"
+                ),
+                _ => assert!(
+                    text.contains("a line is typed in its pane") && !text.contains("replace"),
+                    "{text}"
+                ),
+            }
+
+            // Held for mail: it will hear it.
+            ctx.store.arm_hold(1, token).unwrap().unwrap();
+            assert!(!delivered(&mut ctx).contains("no open turn"), "{token}");
+        }
+    }
+
+    #[test]
+    fn a_workers_no_open_turn_sentence_is_the_one_it_always_was() {
+        let mut ctx = agy_worker_ctx();
+        ctx.store
+            .set_agy_turn_open(1, "worker-1", Some(false))
+            .unwrap();
+        let text = result_text(&call(
+            &mut ctx,
+            &send_call("do the thing", Some("worker-1")),
+        ));
+        assert!(
+            text.contains("a line is typed in its pane, or replace it"),
+            "{text}"
+        );
+    }
+
+    // --- an agy Director's status, as seen by its brigade members --------------------
+
+    fn agy_director_caller_ctx(caller_token: &str, caller_role: BrigadeRole) -> ServerContext {
+        let mut ctx = ctx(
+            "caller-session",
+            Some(1),
+            Some(caller_token),
+            Some(caller_role),
+        );
+        ctx.store.create_brigade("cell").unwrap();
+        ctx.store
+            .add_brigade_member_with_agent(
+                1,
+                "director",
+                BrigadeRole::Director,
+                Some(&SessionId("agy-dir-session".into())),
+                Some(AgentKind::Agy),
+            )
+            .unwrap();
+        ctx
+    }
+
+    fn director_line(ctx: &mut ServerContext) -> String {
+        let text = result_text(&call(ctx, &status_call()));
+        text.lines()
+            .find(|line| line.trim_start().starts_with("director"))
+            .unwrap_or_else(|| panic!("no director line in:\n{text}"))
+            .to_string()
+    }
+
+    #[test]
+    fn brigade_status_reports_agy_director_hold_busy_waiting_and_not_running() {
+        for (token, role) in [
+            ("worker-1", BrigadeRole::Worker),
+            ("planner", BrigadeRole::Planner),
+            ("goinkyo", BrigadeRole::Goinkyo),
+        ] {
+            let mut ctx = agy_director_caller_ctx(token, role);
+
+            // Not hosted / exited and no presence lock: falls to `not running`.
+            let initial = director_line(&mut ctx);
+            assert!(initial.contains("not running"), "{token}: {initial}");
+
+            // (1) Hold armed -> `idle`, even if the last stored turn word was false.
+            ctx.store
+                .set_agy_turn_open(1, "director", Some(false))
+                .unwrap();
+            ctx.store.arm_hold(1, "director").unwrap().unwrap();
+            let held = director_line(&mut ctx);
+            assert!(held.contains(" \u{2014} idle"), "{token}: {held}");
+            assert!(!held.contains("not running"), "{token}: {held}");
+
+            // (2) Working (hold ended, turn open) -> `busy`.
+            ctx.store.end_hold(1, "director").unwrap();
+            ctx.store
+                .set_agy_turn_open(1, "director", Some(true))
+                .unwrap();
+            let working = director_line(&mut ctx);
+            assert!(working.contains(" \u{2014} busy"), "{token}: {working}");
+            assert!(!working.contains("not running"), "{token}: {working}");
+
+            // (3) Hold ended and turn closed -> operator-waiting message, never `not running`.
+            ctx.store
+                .set_agy_turn_open(1, "director", Some(false))
+                .unwrap();
+            let waiting = director_line(&mut ctx);
+            assert!(waiting.contains(AGY_DIRECTOR_WAITING), "{token}: {waiting}");
+            assert!(!waiting.contains("not running"), "{token}: {waiting}");
+
+            // Pane exited -> UI takes the turn word back -> `not running`.
+            ctx.store.set_agy_turn_open(1, "director", None).unwrap();
+            let gone = director_line(&mut ctx);
+            assert!(gone.contains("not running"), "{token}: {gone}");
+        }
+    }
+
+    #[test]
+    fn agy_director_activity_falls_back_to_presence_and_ignores_other_members() {
+        use banto_io::agy_presence::PresenceReading;
+
+        struct ScriptedPresence(PresenceReading);
+        impl PresenceProbe for ScriptedPresence {
+            fn read(&self, _lock_path: &Path) -> PresenceReading {
+                self.0
+            }
+        }
+
+        let ctx = agy_director_caller_ctx("worker-1", BrigadeRole::Worker);
+        let director = ctx
+            .store
+            .brigade_members(1)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.token == "director")
+            .unwrap();
+        let home = AgyHome::new(PathBuf::from("/synthetic/agy"));
+
+        // With no hold and no UI turn word yet, an open presence lock reads `running`
+        // rather than `not running`; anything else reads `not running`.
+        assert_eq!(
+            agy_director_activity(
+                &ctx.store,
+                1,
+                &director,
+                Some(&home),
+                &ScriptedPresence(PresenceReading::Open),
+            ),
+            Some("running".to_string())
+        );
+        for closed in [PresenceReading::NotOpen, PresenceReading::Undeterminable] {
+            assert_eq!(
+                agy_director_activity(
+                    &ctx.store,
+                    1,
+                    &director,
+                    Some(&home),
+                    &ScriptedPresence(closed),
+                ),
+                Some("not running".to_string()),
+                "{closed:?}"
+            );
+        }
+
+        // Store hold and turn state win over a `NotOpen` presence reading (the
+        // second-agy lock gap in AGENTS.md invariant 4(a)).
+        let not_open = ScriptedPresence(PresenceReading::NotOpen);
+        ctx.store
+            .set_agy_turn_open(1, "director", Some(true))
+            .unwrap();
+        assert_eq!(
+            agy_director_activity(&ctx.store, 1, &director, Some(&home), &not_open),
+            Some("busy".to_string())
+        );
+        ctx.store
+            .set_agy_turn_open(1, "director", Some(false))
+            .unwrap();
+        assert_eq!(
+            agy_director_activity(&ctx.store, 1, &director, Some(&home), &not_open),
+            Some(AGY_DIRECTOR_WAITING.to_string())
+        );
+        ctx.store.arm_hold(1, "director").unwrap().unwrap();
+        assert_eq!(
+            agy_director_activity(&ctx.store, 1, &director, Some(&home), &not_open),
+            Some("idle".to_string())
+        );
+        ctx.store.end_hold(1, "director").unwrap();
+        ctx.store.set_agy_turn_open(1, "director", None).unwrap();
+
+        // No session id yet: leave to `peer_activity`'s starting-up wording.
+        let mut no_session = director.clone();
+        no_session.session_id = None;
+        assert_eq!(
+            agy_director_activity(
+                &ctx.store,
+                1,
+                &no_session,
+                Some(&home),
+                &ScriptedPresence(PresenceReading::Open),
+            ),
+            None
+        );
+
+        // Non-agy Directors and non-Director agy members are untouched.
+        for agent in [Some(AgentKind::ClaudeCode), Some(AgentKind::Codex), None] {
+            let mut other = director.clone();
+            other.agent = agent;
+            assert_eq!(
+                agy_director_activity(&ctx.store, 1, &other, Some(&home), &not_open),
+                None,
+                "{agent:?}"
+            );
+        }
+        for role in [
+            BrigadeRole::Worker,
+            BrigadeRole::Goinkyo,
+            BrigadeRole::Planner,
+        ] {
+            let mut other = director.clone();
+            other.role = role;
+            assert_eq!(
+                agy_director_activity(&ctx.store, 1, &other, Some(&home), &not_open),
+                None,
+                "{role:?}"
+            );
+        }
+    }
+
     // --- the gate --------------------------------------------------------------------
 
     /// A Worker's own context with one unread interrupt for it, and that
@@ -7365,6 +7945,7 @@ mod tests {
             planner_dir: None,
             plans_dir: None,
             goinkyo_policy: GoinkyoPolicy::default(),
+            agy: AgyFacts::here(),
             config_file: None,
             message_log: None,
             gate: GateState::default(),
@@ -10996,7 +11577,8 @@ enabled = true
         arguments: Value,
     ) -> (bool, String) {
         let msg = json!({"params": {"arguments": arguments}});
-        let response = tool_add_workers_here(ctx, &msg, false, None, || AgyInstall::Ready);
+        let response =
+            tool_add_workers_here(ctx, &msg, AgySupport::none(), None, || AgyInstall::Ready);
         (
             response["isError"].as_bool().unwrap_or(false),
             response["content"][0]["text"]
@@ -11033,19 +11615,31 @@ enabled = true
         context.agy_home = Some(banto_io::agy_home::AgyHome::new(dir.path().to_path_buf()));
         std::fs::write(&settings, r#"{"trustedWorkspaces":[]}"#).unwrap();
         let before = context.store.brigade_members(1).unwrap().len();
-        let missing = tool_add_workers_here(&mut context, &msg, true, Some(dir.path()), || {
-            AgyInstall::NotInstalled
-        });
+        let missing = tool_add_workers_here(
+            &mut context,
+            &msg,
+            AgySupport::worker_only(true),
+            Some(dir.path()),
+            || AgyInstall::NotInstalled,
+        );
         assert_eq!(missing["isError"], true);
         assert_eq!(context.store.brigade_members(1).unwrap().len(), before);
-        let disabled = tool_add_workers_here(&mut context, &msg, false, Some(dir.path()), || {
-            AgyInstall::Ready
-        });
+        let disabled = tool_add_workers_here(
+            &mut context,
+            &msg,
+            AgySupport::none(),
+            Some(dir.path()),
+            || AgyInstall::Ready,
+        );
         assert_eq!(disabled["isError"], true);
         assert_eq!(context.store.brigade_members(1).unwrap().len(), before);
-        let result = tool_add_workers_here(&mut context, &msg, true, Some(dir.path()), || {
-            AgyInstall::Ready
-        });
+        let result = tool_add_workers_here(
+            &mut context,
+            &msg,
+            AgySupport::worker_only(true),
+            Some(dir.path()),
+            || AgyInstall::Ready,
+        );
         assert_eq!(result["isError"], true);
         assert!(
             result["content"][0]["text"]
@@ -11055,9 +11649,13 @@ enabled = true
         );
         assert_eq!(context.store.brigade_members(1).unwrap().len(), before);
         std::fs::write(&settings, "not json").unwrap();
-        let result = tool_add_workers_here(&mut context, &msg, true, Some(dir.path()), || {
-            AgyInstall::Ready
-        });
+        let result = tool_add_workers_here(
+            &mut context,
+            &msg,
+            AgySupport::worker_only(true),
+            Some(dir.path()),
+            || AgyInstall::Ready,
+        );
         assert_eq!(result["isError"], false, "{result}");
         assert_eq!(context.store.brigade_members(1).unwrap().len(), before + 1);
     }
@@ -11465,6 +12063,8 @@ enabled = true
             Some(AgentKind::Agy),
             primed.path(),
         );
+        // Stated, not read from this OS, as for the Goinkyo below.
+        ctx.agy = agy_facts(AGY_WORKER_ONLY, AgyInstall::Ready, Some(true));
         let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
         assert!(!failed, "{text}");
         assert_eq!(
@@ -11479,6 +12079,9 @@ enabled = true
             Some(AgentKind::Agy),
             Some(primed.path()),
         );
+        // Stated, not read from this OS: an OS that runs the agy Goinkyo hands
+        // `inherit` to agy, and this is the arm for the one that does not.
+        ctx.agy = agy_facts(AGY_WORKER_ONLY, AgyInstall::Ready, Some(true));
         let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
         assert_eq!(response["result"]["isError"], false, "got {response:?}");
         assert_eq!(
@@ -11497,6 +12100,7 @@ enabled = true
             primed.path(),
         );
         ctx.goinkyo_policy.enabled = [AgentKind::Codex].into_iter().collect();
+        ctx.agy = agy_facts(AGY_WORKER_ONLY, AgyInstall::Ready, Some(true));
         let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
         assert!(failed, "{text}");
         for expected in [
@@ -11516,6 +12120,7 @@ enabled = true
             Some(AgentKind::Agy),
             Some(primed.path()),
         );
+        ctx.agy = agy_facts(AGY_WORKER_ONLY, AgyInstall::Ready, Some(true));
         let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
         assert!(is_error(&response), "got {response:?}");
         let text = result_text(&response);
@@ -11528,6 +12133,250 @@ enabled = true
             assert!(text.contains(expected), "{expected:?} missing from: {text}");
         }
         assert_no_goinkyo_side_effects(&ctx, 1, &tmp.path().join("goinkyo"));
+    }
+
+    /// What this machine says of agy, stated by the test: whether it runs
+    /// `support`'s roles, how the install reads, and what agy says of the
+    /// Director's folder.
+    fn agy_facts(support: AgySupport, install: AgyInstall, trusted: Option<bool>) -> AgyFacts {
+        AgyFacts {
+            support,
+            read_install: Box::new(move |_| install),
+            read_trust: Box::new(move |_| trusted),
+        }
+    }
+
+    const AGY_WORKER_ONLY: AgySupport = AgySupport {
+        worker: true,
+        goinkyo: false,
+        planner: false,
+    };
+
+    const AGY_EVERYWHERE: AgySupport = AgySupport {
+        worker: true,
+        goinkyo: true,
+        planner: true,
+    };
+
+    /// A Goinkyo world under an agy Director with `setting`, agy enabled.
+    fn agy_goinkyo_world(
+        setting: GoinkyoAgentSetting,
+        facts: AgyFacts,
+    ) -> (ServerContext, tempfile::TempDir) {
+        let (mut ctx, tmp) = policy_ctx(
+            setting,
+            &[AgentKind::ClaudeCode, AgentKind::Agy],
+            Some(AgentKind::Agy),
+            None,
+        );
+        ctx.agy_home = Some(banto_io::agy_home::AgyHome::new(
+            tmp.path().join(".gemini").join("antigravity-cli"),
+        ));
+        ctx.agy = facts;
+        (ctx, tmp)
+    }
+
+    /// A Planner world under an agy Director with `setting`, agy enabled.
+    fn agy_planner_world(
+        setting: PlannerAgentSetting,
+        facts: AgyFacts,
+    ) -> (ServerContext, tempfile::TempDir) {
+        let (mut ctx, tmp) = planner_world();
+        ctx.store
+            .set_member_agent(1, "director", AgentKind::Agy)
+            .unwrap();
+        ctx.agy_home = Some(banto_io::agy_home::AgyHome::new(
+            tmp.path().join(".gemini").join("antigravity-cli"),
+        ));
+        ctx.goinkyo_policy.planner_setting = setting;
+        ctx.goinkyo_policy.enabled = [AgentKind::ClaudeCode, AgentKind::Agy]
+            .into_iter()
+            .collect();
+        ctx.agy = facts;
+        (ctx, tmp)
+    }
+
+    /// Nothing a refused `open_planner` could have left: no Planner row, no open
+    /// Plan, no request file.
+    fn assert_no_planner_side_effects(ctx: &ServerContext, tmp: &tempfile::TempDir) {
+        assert!(!has_planner_row(ctx));
+        assert!(ctx.store.open_plan_view(1).unwrap().is_none());
+        assert!(!tmp.path().join("mcp").exists());
+    }
+
+    #[test]
+    fn agy_is_a_goinkyo_and_a_planner_where_the_machine_runs_the_role_and_agy_is_ready() {
+        for setting in [GoinkyoAgentSetting::Agy, GoinkyoAgentSetting::Inherit] {
+            let (mut ctx, _tmp) = agy_goinkyo_world(
+                setting,
+                agy_facts(AGY_EVERYWHERE, AgyInstall::Ready, Some(true)),
+            );
+            let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+            assert_eq!(
+                response["result"]["isError"], false,
+                "{setting:?}: {response:?}"
+            );
+            assert_eq!(
+                goinkyo_row_agent(&ctx),
+                Some(Some(AgentKind::Agy)),
+                "{setting:?}"
+            );
+        }
+        for setting in [PlannerAgentSetting::Agy, PlannerAgentSetting::Inherit] {
+            let (mut ctx, _tmp) = agy_planner_world(
+                setting,
+                agy_facts(AGY_EVERYWHERE, AgyInstall::Ready, Some(true)),
+            );
+            let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+            assert!(!failed, "{setting:?}: {text}");
+            assert_eq!(
+                planner_row_agent(&ctx),
+                Some(Some(AgentKind::Agy)),
+                "{setting:?}"
+            );
+        }
+        // A folder agy cannot answer for is let through, as `add_workers` does.
+        let (mut ctx, _tmp) = agy_goinkyo_world(
+            GoinkyoAgentSetting::Agy,
+            agy_facts(AGY_EVERYWHERE, AgyInstall::Ready, None),
+        );
+        let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+        assert_eq!(response["result"]["isError"], false, "{response:?}");
+    }
+
+    #[test]
+    fn inherit_under_an_agy_director_is_claude_where_the_role_is_not_run_here() {
+        // Each role by its own fact: a machine that runs the Goinkyo and not the
+        // Planner gives the one agy and the other Claude.
+        let goinkyo_only = AgySupport {
+            goinkyo: true,
+            ..AgySupport::none()
+        };
+        let (mut ctx, _tmp) = agy_goinkyo_world(
+            GoinkyoAgentSetting::Inherit,
+            agy_facts(goinkyo_only, AgyInstall::Ready, Some(true)),
+        );
+        let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+        assert_eq!(response["result"]["isError"], false, "{response:?}");
+        assert_eq!(goinkyo_row_agent(&ctx), Some(Some(AgentKind::Agy)));
+
+        let (mut ctx, _tmp) = agy_planner_world(
+            PlannerAgentSetting::Inherit,
+            agy_facts(goinkyo_only, AgyInstall::Ready, Some(true)),
+        );
+        let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+        assert!(!failed, "{text}");
+        assert_eq!(planner_row_agent(&ctx), Some(Some(AgentKind::ClaudeCode)));
+
+        let (mut ctx, _tmp) = agy_goinkyo_world(
+            GoinkyoAgentSetting::Inherit,
+            agy_facts(AgySupport::none(), AgyInstall::Ready, Some(true)),
+        );
+        let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+        assert_eq!(response["result"]["isError"], false, "{response:?}");
+        assert_eq!(goinkyo_row_agent(&ctx), Some(Some(AgentKind::ClaudeCode)));
+    }
+
+    #[test]
+    fn an_explicit_agy_setting_is_refused_in_the_roles_sentence_before_anything_is_filed() {
+        let (mut ctx, tmp) = agy_goinkyo_world(
+            GoinkyoAgentSetting::Agy,
+            agy_facts(AgySupport::none(), AgyInstall::Ready, Some(true)),
+        );
+        let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+        assert!(is_error(&response), "{response:?}");
+        let text = result_text(&response);
+        for expected in [
+            "consult_goinkyo refused",
+            "this Goinkyo would run as agy",
+            "`[brigade] goinkyo_agent` is \"agy\"",
+            AgentKind::AGY_GOINKYO_UNSUPPORTED_HERE,
+            "Nothing was filed",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing from: {text}");
+        }
+        assert_no_goinkyo_side_effects(&ctx, 1, &tmp.path().join("goinkyo"));
+
+        let (mut ctx, tmp) = agy_planner_world(
+            PlannerAgentSetting::Agy,
+            agy_facts(AgySupport::none(), AgyInstall::Ready, Some(true)),
+        );
+        let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+        assert!(failed, "{text}");
+        for expected in [
+            "open_planner refused",
+            "this Planner would run as agy",
+            "`[brigade] planner_agent` is \"agy\"",
+            AgentKind::AGY_PLANNER_UNSUPPORTED_HERE,
+            "Nothing was filed",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing from: {text}");
+        }
+        assert_no_planner_side_effects(&ctx, &tmp);
+
+        // Another role's fact does not run this one.
+        let planner_only = AgySupport {
+            planner: true,
+            ..AgySupport::none()
+        };
+        let (mut ctx, tmp) = agy_goinkyo_world(
+            GoinkyoAgentSetting::Agy,
+            agy_facts(planner_only, AgyInstall::Ready, Some(true)),
+        );
+        let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+        assert!(is_error(&response), "{response:?}");
+        assert_no_goinkyo_side_effects(&ctx, 1, &tmp.path().join("goinkyo"));
+    }
+
+    #[test]
+    fn an_agy_goinkyo_or_planner_needs_the_install_and_a_trusted_folder_and_files_nothing_without()
+    {
+        for (install, trusted, said) in [
+            (AgyInstall::NotInstalled, Some(true), "banto agy install"),
+            (
+                AgyInstall::Ready,
+                Some(false),
+                "has not trusted this Brigade's workspace",
+            ),
+        ] {
+            let (mut ctx, tmp) = agy_goinkyo_world(
+                GoinkyoAgentSetting::Agy,
+                agy_facts(AGY_EVERYWHERE, install, trusted),
+            );
+            let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+            assert!(is_error(&response), "{install:?}/{trusted:?}: {response:?}");
+            let text = result_text(&response);
+            for expected in ["consult_goinkyo refused", said, "Nothing was filed"] {
+                assert!(text.contains(expected), "{expected:?} missing from: {text}");
+            }
+            assert_no_goinkyo_side_effects(&ctx, 1, &tmp.path().join("goinkyo"));
+
+            let (mut ctx, tmp) = agy_planner_world(
+                PlannerAgentSetting::Agy,
+                agy_facts(AGY_EVERYWHERE, install, trusted),
+            );
+            let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+            assert!(failed, "{install:?}/{trusted:?}: {text}");
+            for expected in ["open_planner refused", said, "Nothing was filed"] {
+                assert!(text.contains(expected), "{expected:?} missing from: {text}");
+            }
+            assert_no_planner_side_effects(&ctx, &tmp);
+        }
+    }
+
+    #[test]
+    fn a_claude_goinkyo_and_planner_never_read_agy_s_install_or_trust() {
+        let unreachable = || AgyFacts {
+            support: AGY_EVERYWHERE,
+            read_install: Box::new(|_| panic!("read agy's install for a Claude member")),
+            read_trust: Box::new(|_| panic!("read agy's trust for a Claude member")),
+        };
+        let (mut ctx, _tmp) = agy_goinkyo_world(GoinkyoAgentSetting::Claude, unreachable());
+        let response = call(&mut ctx, &goinkyo_call(full_goinkyo_args()));
+        assert_eq!(response["result"]["isError"], false, "{response:?}");
+        let (mut ctx, _tmp) = agy_planner_world(PlannerAgentSetting::Claude, unreachable());
+        let (failed, text) = run_tool(&mut ctx, "open_planner", open_args());
+        assert!(!failed, "{text}");
     }
 
     #[test]

@@ -464,7 +464,7 @@ pub fn run(
         // `agy_home` is `Some` only where agy is listed at all (`startup::agy_home_in`),
         // and a pane the list could never show again is not worth offering.
         .with_agy_listable(agy_home.is_some())
-        .with_agy_worker_supported(crate::agy_launch::agy_worker_supported_here())
+        .with_agy_support(crate::agy_launch::agy_support_here())
         .with_home(settings.home.map(Path::to_path_buf));
     // Both are shown when both apply, the trust notice first: an untrusted hook
     // is a cell about to form with members nothing will ever brief, while an
@@ -684,7 +684,7 @@ fn event_loop(
     let brigade = deps.brigade;
     let mut state = EmporiumState::new(PrefixKey::parse(&keys.prefix));
     state.set_host_notify(host_notify);
-    state.set_agy_worker_supported(crate::agy_launch::agy_worker_supported_here());
+    state.set_agy_support(crate::agy_launch::agy_support_here());
     let mut handles: HashMap<SessionKey, PtyHandle> = HashMap::new();
     let mut discovery: Vec<DiscoveryTracker> = Vec::new();
     let mut agy_index = agy_watch::AgyIndexWatch::default();
@@ -2139,11 +2139,22 @@ fn execute_open_embedded(
                 });
             match wiring {
                 Ok(mut wiring) => {
-                    if *role == BrigadeRole::Worker && known_id.is_none() {
-                        wiring.worker = Some(launch::AgyWorkerStart {
+                    // Only a creation takes a first line and the creation-only
+                    // flags; a resume carries `--settings` and the conversation
+                    // alone, whatever the role.
+                    if let (Some(first_prompt), true) =
+                        (launch::agy_first_prompt(*role), known_id.is_none())
+                    {
+                        wiring.start = Some(launch::AgyMemberStart {
+                            first_prompt,
                             model: model.clone(),
                             effort: effort.clone(),
-                            mode: deps.brigade.agy_worker_mode().map(str::to_string),
+                            mode: match role {
+                                BrigadeRole::Worker => {
+                                    deps.brigade.agy_worker_mode().map(str::to_string)
+                                }
+                                _ => Some(launch::AGY_ADVISER_MODE.to_string()),
+                            },
                         });
                     }
                     *director = Some(wiring);
@@ -3906,13 +3917,11 @@ fn gather_role_looks(
         let director_session = director_member.and_then(|m| m.session_id.as_ref());
         let director_hosted = director_session
             .is_some_and(|session| state.screens.contains_key(&SessionKey::from_id(&session.0)));
-        let row = match members.iter().find(|m| m.role == BrigadeRole::Goinkyo) {
-            None => GoinkyoRow::Absent,
-            Some(goinkyo) => match &goinkyo.session_id {
-                Some(session) => GoinkyoRow::Session(session.0.clone()),
-                None => GoinkyoRow::NoSession,
-            },
-        };
+        let row = member_row(
+            &store.borrow(),
+            brigade_id,
+            members.iter().find(|m| m.role == BrigadeRole::Goinkyo),
+        );
         // Only the awaiting case reads the cwd and the roster; the decision
         // uses them there and nowhere else, so the rest skip the work.
         let awaiting = matches!(row, GoinkyoRow::NoSession) && director_hosted;
@@ -3957,13 +3966,11 @@ fn gather_role_looks(
             agent,
             director_agent,
         });
-        let planner_row = match members.iter().find(|m| m.role == BrigadeRole::Planner) {
-            None => GoinkyoRow::Absent,
-            Some(planner) => match &planner.session_id {
-                Some(session) => GoinkyoRow::Session(session.0.clone()),
-                None => GoinkyoRow::NoSession,
-            },
-        };
+        let planner_row = member_row(
+            &store.borrow(),
+            brigade_id,
+            members.iter().find(|m| m.role == BrigadeRole::Planner),
+        );
         let planner_awaiting = matches!(planner_row, GoinkyoRow::NoSession) && director_hosted;
         let (planner_cwd, planner_roster, planner_agent) = if planner_awaiting {
             // The Director's own cwd, as the Goinkyo's and `stage_brigade` read it.
@@ -4039,6 +4046,35 @@ fn gather_role_looks(
         planner: planner_looks,
         workers: worker_observations,
     }
+}
+
+/// A Goinkyo's or a Planner's row as the core reads it: absent, with a session, or
+/// awaiting one. An agy member whose hook has bound its conversation
+/// ([`Store::bind_agy_conversation`]) has a conversation before discovery has
+/// written its session id into the row, and is read as having it. Read as
+/// awaiting, a pane the core has just identified (a real key, a row not yet
+/// written) is what [`engine::decide_goinkyo`]'s observation takes for the pane of a
+/// consultation that ended, and the core ends it. A row that only has the floor
+/// ([`Store::bind_agy_conversation`]'s launch time of its creation) has no
+/// conversation, and stays awaiting.
+fn member_row(store: &Store, brigade_id: BrigadeId, member: Option<&BrigadeMember>) -> GoinkyoRow {
+    let Some(member) = member else {
+        return GoinkyoRow::Absent;
+    };
+    if let Some(session) = &member.session_id {
+        return GoinkyoRow::Session(session.0.clone());
+    }
+    let bound = (member.agent == Some(AgentKind::Agy))
+        .then(|| {
+            store
+                .agy_bindings(brigade_id)
+                .ok()?
+                .into_iter()
+                .find(|(token, _)| *token == member.token)
+                .map(|(_, binding)| binding.conversation_id)
+        })
+        .flatten();
+    bound.map_or(GoinkyoRow::NoSession, GoinkyoRow::Session)
 }
 
 /// The observations the looks call for, one per brigade that has something to
@@ -5467,9 +5503,10 @@ struct AgyHoldRead {
 }
 
 /// One row read for an agy Director (its hold is ended by member, so the mark is
-/// all there is to say), one for an agy Worker (its hold is named by launch and
-/// generation, and it carries the stop reason of its last turn), none for any
-/// other member: nothing else holds a hook.
+/// all there is to say) and one for every other agy member that waits in the hook
+/// ([`BrigadeRole::waits_in_agy_hook`]: its hold is named by launch and
+/// generation, and it carries the stop reason of its last turn). A member whose
+/// role is neither holds no hook.
 fn read_agy_hold(
     store: &Store,
     brigade_id: BrigadeId,
@@ -5489,14 +5526,16 @@ fn read_agy_hold(
             armed: store.hold_armed(brigade_id, &member.token).unwrap_or(false),
             ..none
         },
-        BrigadeRole::Worker => match store.agy_worker_view(brigade_id, &member.token) {
-            Ok(Some(view)) => AgyHoldRead {
-                armed: view.hold.is_some(),
-                worker: view.hold,
-                stop_reason: view.stop_reason,
-            },
-            _ => none,
-        },
+        role if role.waits_in_agy_hook() => {
+            match store.agy_worker_view(brigade_id, &member.token) {
+                Ok(Some(view)) => AgyHoldRead {
+                    armed: view.hold.is_some(),
+                    worker: view.hold,
+                    stop_reason: view.stop_reason,
+                },
+                _ => none,
+            }
+        }
         _ => none,
     }
 }
@@ -19476,6 +19515,128 @@ mod tests {
         );
     }
 
+    /// A launch time at or after the floor a Goinkyo's or Planner's row is
+    /// created with (its creation time), so a hook of "this launch" binds.
+    fn after_the_floor() -> i64 {
+        unix_ms(SystemTime::now()) + 60_000
+    }
+
+    /// The row of the member `token` as [`member_row`] reads it.
+    fn row_of(store: &Store, brigade: BrigadeId, token: &str) -> GoinkyoRow {
+        let members = store.brigade_members(brigade).unwrap();
+        member_row(
+            store,
+            brigade,
+            members.iter().find(|member| member.token == token),
+        )
+    }
+
+    #[test]
+    fn an_agy_advisor_whose_hook_bound_a_conversation_is_read_as_having_a_session_before_discovery()
+    {
+        // The hook binds the conversation at the member's first call; discovery
+        // writes the session id some ticks later. Read as awaiting a spawn in
+        // between, the pane the core has just opened would be taken for one left
+        // from a consultation that ended, and ended.
+        for (token, role) in [
+            ("goinkyo", BrigadeRole::Goinkyo),
+            ("planner", BrigadeRole::Planner),
+        ] {
+            let mut store = Store::open_in_memory().unwrap();
+            let brigade = store.create_brigade("cell").unwrap();
+            store
+                .add_brigade_member_with_agent(brigade, token, role, None, Some(AgentKind::Agy))
+                .unwrap();
+            // Created and not yet bound: only the floor, no conversation.
+            assert_eq!(
+                row_of(&store, brigade, token),
+                GoinkyoRow::NoSession,
+                "{token}"
+            );
+
+            let floor = after_the_floor();
+            store
+                .bind_agy_conversation(brigade, token, floor, "conversation-1")
+                .unwrap();
+            assert_eq!(
+                row_of(&store, brigade, token),
+                GoinkyoRow::Session("conversation-1".to_string()),
+                "{token}"
+            );
+
+            // Discovery's own word, once written, is the one that stands.
+            store
+                .set_member_session(brigade, token, &SessionId("discovered".to_string()))
+                .unwrap();
+            assert_eq!(
+                row_of(&store, brigade, token),
+                GoinkyoRow::Session("discovered".to_string()),
+                "{token}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_that_is_not_an_agy_advisor_is_read_by_its_session_id_alone() {
+        let mut store = Store::open_in_memory().unwrap();
+        let brigade = store.create_brigade("cell").unwrap();
+        // A Claude row, and a row of no product (an old one), are not read
+        // for a binding at all: they have no session until discovery writes it.
+        store
+            .add_brigade_member_with_agent(
+                brigade,
+                "goinkyo",
+                BrigadeRole::Goinkyo,
+                None,
+                Some(AgentKind::ClaudeCode),
+            )
+            .unwrap();
+        store
+            .add_brigade_member(brigade, "planner", BrigadeRole::Planner, None)
+            .unwrap();
+        for token in ["goinkyo", "planner"] {
+            assert_eq!(
+                row_of(&store, brigade, token),
+                GoinkyoRow::NoSession,
+                "{token}"
+            );
+        }
+        assert_eq!(member_row(&store, brigade, None), GoinkyoRow::Absent);
+    }
+
+    #[test]
+    fn an_agy_goinkyo_bound_by_its_hook_is_not_a_spawn_candidate() {
+        let (store, state, app) = staged_goinkyo(None);
+        {
+            let mut store = store.borrow_mut();
+            store.remove_brigade_member(1, "goinkyo").unwrap();
+            store
+                .add_brigade_member_with_agent(
+                    1,
+                    "goinkyo",
+                    BrigadeRole::Goinkyo,
+                    None,
+                    Some(AgentKind::Agy),
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            only_observation(&state, &store, &app),
+            GoinkyoObservation::AwaitingSpawn(_)
+        ));
+        {
+            let store = store.borrow();
+            let floor = after_the_floor();
+            store
+                .bind_agy_conversation(1, "goinkyo", floor, "conversation-1")
+                .unwrap();
+        }
+        assert_eq!(
+            only_observation(&state, &store, &app),
+            GoinkyoObservation::Unchanged
+        );
+    }
+
     #[test]
     fn no_goinkyo_member_at_all_reports_the_row_as_gone() {
         // Distinct from every other "nothing to report" case: this is what
@@ -21212,7 +21373,7 @@ mod tests {
         // Where the fact is true (Windows, macOS) a Worker is started, not refused:
         // the refusal is what Linux answers, and the core tests both arms.
         .filter(|(role, ..)| {
-            *role != BrigadeRole::Worker || !crate::agy_launch::agy_worker_supported_here()
+            *role != BrigadeRole::Worker || !crate::agy_launch::agy_support_here().worker
         }) {
             let (events, launches) = open_agy_member(role, id, install);
             assert!(launches.is_empty(), "{role:?} {install:?}: {launches:?}");

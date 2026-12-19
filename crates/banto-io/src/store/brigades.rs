@@ -51,7 +51,12 @@ pub struct AgyBinding {
 pub enum AgyBindOutcome {
     Bound(AgyBinding),
     Existing(AgyBinding),
-    Stale(AgyBinding),
+    /// The launch is older than the one the row already records: the launch time
+    /// recorded, which is a bound conversation's, or a Goinkyo's or a Planner's
+    /// floor (the row's creation time) with no conversation yet.
+    Stale {
+        recorded_launched_at_ms: i64,
+    },
     Missing,
 }
 
@@ -75,6 +80,19 @@ pub struct AgyWorkerView {
     pub stop_reason: Option<String>,
     /// `None` is "not said": nothing hosts the member, or its pane has reported
     /// nothing yet.
+    pub turn_open: Option<bool>,
+}
+
+/// What `brigade_status` reads of an agy Director from its member row: whether
+/// its `Stop` hook hold is armed now, and what the UI last said about whether
+/// its pane has a turn open ([`Store::set_agy_turn_open`]). Unlike an agy
+/// Worker's [`AgyWorkerView`], a Director does not bind a launch timestamp, so
+/// its hold is read from `hold_generation` alone (as [`Store::hold_armed`] does).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgyDirectorView {
+    pub hold_armed: bool,
+    /// `None` is "not said": nothing hosts the Director, or its pane has
+    /// reported nothing yet.
     pub turn_open: Option<bool>,
 }
 
@@ -1175,16 +1193,21 @@ impl Store {
         let Some((bound_at, bound_conversation)) = existing else {
             return Ok(AgyBindOutcome::Missing);
         };
-        if let (Some(at), Some(conversation)) = (bound_at, bound_conversation) {
-            let binding = AgyBinding {
-                launched_at_ms: at,
-                conversation_id: conversation,
-            };
+        if let Some(at) = bound_at {
+            // Refused on the launch time alone: a row with no conversation yet
+            // still has a floor, and a hook older than it is not this row's.
             if launched_at_ms < at {
-                return Ok(AgyBindOutcome::Stale(binding));
+                return Ok(AgyBindOutcome::Stale {
+                    recorded_launched_at_ms: at,
+                });
             }
-            if launched_at_ms == at {
-                return Ok(AgyBindOutcome::Existing(binding));
+            if launched_at_ms == at
+                && let Some(conversation) = bound_conversation
+            {
+                return Ok(AgyBindOutcome::Existing(AgyBinding {
+                    launched_at_ms: at,
+                    conversation_id: conversation,
+                }));
             }
         }
         tx.execute(
@@ -1314,7 +1337,8 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// Poll a Worker waiter without consuming a newer launch's wake.
+    /// Poll the waiter of a Worker, a Goinkyo or a Planner without consuming a
+    /// newer launch's wake. Mail counts as addressed to the member's own role.
     pub fn poll_agy_worker_wake(
         &self,
         brigade_id: BrigadeId,
@@ -1335,7 +1359,7 @@ impl Store {
         }
         let unread = if issued > received {
             tx.execute("UPDATE brigade_members SET wake_received = wake_issued WHERE brigade_id = ?1 AND member_token = ?2", params![brigade_id, token])?;
-            tx.query_row("SELECT EXISTS(SELECT 1 FROM brigade_messages WHERE brigade_id = ?1 AND to_role = 'worker' AND id > COALESCE((SELECT last_seen_id FROM brigade_cursors WHERE brigade_id = ?1 AND member_token = ?2), 0) AND (to_member IS NULL OR to_member = ?2))", params![brigade_id, token], |row| row.get(0))?
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM brigade_messages WHERE brigade_id = ?1 AND to_role = (SELECT role FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2) AND id > COALESCE((SELECT last_seen_id FROM brigade_cursors WHERE brigade_id = ?1 AND member_token = ?2), 0) AND (to_member IS NULL OR to_member = ?2))", params![brigade_id, token], |row| row.get(0))?
         } else {
             false
         };
@@ -1450,11 +1474,39 @@ impl Store {
             .optional()?)
     }
 
-    /// Say whether an agy Worker's pane has a turn open: the one fact its hooks
-    /// cannot know, because a turn that ended without a hold (an Esc, a resume, a
-    /// limit) leaves them nothing to write. `None` takes the word back (the pane
-    /// ended, or was replaced). Written by the UI process only, from what the
-    /// pane itself reports, and read by `brigade_status` and `send_to_peer`.
+    /// What `brigade_status` needs of an agy Director from its member row:
+    /// whether its `Stop` hook hold is armed and what the UI last said of its
+    /// turn, read in one query so the two cannot come from different commits.
+    /// `None` for no member row.
+    pub fn agy_director_view(
+        &self,
+        brigade_id: BrigadeId,
+        token: &str,
+    ) -> Result<Option<AgyDirectorView>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT hold_generation > 0 AND hold_generation = wake_waiter, agy_turn_open
+                 FROM brigade_members WHERE brigade_id = ?1 AND member_token = ?2",
+                params![brigade_id, token],
+                |row| {
+                    let hold_armed: bool = row.get(0)?;
+                    let open: Option<i64> = row.get(1)?;
+                    Ok(AgyDirectorView {
+                        hold_armed,
+                        turn_open: open.map(|value| value != 0),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Say whether an agy Director's or Worker's pane has a turn open: the one
+    /// fact its hooks cannot know, because a turn that ended without a hold (an
+    /// Esc, a resume, a limit, a quiet brigade) leaves them nothing to write.
+    /// `None` takes the word back (the pane ended, or was replaced). Written by
+    /// the UI process only, from what the pane itself reports, and read by
+    /// `brigade_status` and `send_to_peer`.
     pub fn set_agy_turn_open(
         &self,
         brigade_id: BrigadeId,
@@ -2428,15 +2480,26 @@ pub(super) fn insert_member(
     session_id: Option<&SessionId>,
     agent: Option<AgentKind>,
 ) -> Result<(), StoreError> {
+    // A Goinkyo's or a Planner's row is born with the time it was made as the floor
+    // of its launch time (`agy_bound_launched_at_ms`), and no conversation: the
+    // hook of an agy pane from an earlier row of the same token (a Goinkyo
+    // dismissed and consulted again, a Planner of a Plan since closed) carries
+    // an older launch time and so binds to nothing of the new row
+    // ([`Store::bind_agy_conversation`] refuses it). Written for every product,
+    // since the row's product can still be unset here, and nothing but the agy
+    // hook reads it.
+    let floor = matches!(role, BrigadeRole::Goinkyo | BrigadeRole::Planner)
+        .then(|| system_time_to_unix_ms(SystemTime::now()));
     tx.execute(
-        "INSERT INTO brigade_members (brigade_id, member_token, role, session_id, agent, joined_after_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, COALESCE((SELECT MAX(id) FROM brigade_messages), 0))",
+        "INSERT INTO brigade_members (brigade_id, member_token, role, session_id, agent, joined_after_id, agy_bound_launched_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, COALESCE((SELECT MAX(id) FROM brigade_messages), 0), ?6)",
         params![
             brigade_id,
             token,
             role.as_token(),
             session_id.map(|s| s.0.as_str()),
             agent.map(AgentKind::as_token),
+            floor,
         ],
     )?;
     tx.execute(
@@ -3706,6 +3769,130 @@ mod tests {
         );
     }
 
+    /// The two roles whose rows are born with a launch floor, each with the product
+    /// the row may carry at creation: none (`inherit`, not yet resolved) or agy.
+    fn floored_members() -> Vec<(BrigadeRole, &'static str, Option<AgentKind>)> {
+        let mut all = Vec::new();
+        for (role, token) in [
+            (BrigadeRole::Goinkyo, "goinkyo"),
+            (BrigadeRole::Planner, "planner"),
+        ] {
+            for agent in [None, Some(AgentKind::Agy)] {
+                all.push((role, token, agent));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn a_goinkyo_or_planner_row_is_born_with_a_launch_floor_that_a_hook_older_than_it_cannot_bind_under()
+     {
+        for (role, token, agent) in floored_members() {
+            let mut store = Store::open_in_memory().unwrap();
+            let brigade = store.create_brigade("synthetic").unwrap();
+            store
+                .add_brigade_member_with_agent(brigade, token, role, None, agent)
+                .unwrap();
+            // The floor is there before any conversation is: nothing is bound.
+            assert_eq!(store.agy_bindings(brigade).unwrap(), Vec::new());
+            // A hook of an earlier row of this token launched long before the row.
+            assert!(
+                matches!(
+                    store.bind_agy_conversation(brigade, token, 1_000, "old").unwrap(),
+                    AgyBindOutcome::Stale { recorded_launched_at_ms } if recorded_launched_at_ms > 1_000
+                ),
+                "{role:?} {agent:?}"
+            );
+            assert_eq!(store.agy_bindings(brigade).unwrap(), Vec::new());
+            // A pane launched after the row was made binds, and once only.
+            let launched = i64::MAX / 2;
+            assert!(
+                matches!(
+                    store
+                        .bind_agy_conversation(brigade, token, launched, "new")
+                        .unwrap(),
+                    AgyBindOutcome::Bound(_)
+                ),
+                "{role:?} {agent:?}"
+            );
+            assert!(matches!(
+                store
+                    .bind_agy_conversation(brigade, token, launched, "again")
+                    .unwrap(),
+                AgyBindOutcome::Existing(AgyBinding { ref conversation_id, .. }) if conversation_id == "new"
+            ));
+        }
+    }
+
+    #[test]
+    fn a_workers_row_has_no_floor_so_its_first_hook_binds_at_any_launch_time() {
+        let mut store = Store::open_in_memory().unwrap();
+        let brigade = store.create_brigade("synthetic").unwrap();
+        store
+            .add_brigade_member(brigade, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        assert!(matches!(
+            store
+                .bind_agy_conversation(brigade, "worker-1", 1, "first")
+                .unwrap(),
+            AgyBindOutcome::Bound(_)
+        ));
+    }
+
+    #[test]
+    fn a_goinkyo_and_a_planner_are_woken_by_mail_for_their_own_role() {
+        for (role, token, _) in floored_members().into_iter().step_by(2) {
+            let mut store = Store::open_in_memory().unwrap();
+            let brigade = store.create_brigade("synthetic").unwrap();
+            for (member, member_role) in [
+                ("director", BrigadeRole::Director),
+                (token, role),
+                ("worker-1", BrigadeRole::Worker),
+            ] {
+                store
+                    .add_brigade_member_with_agent(
+                        brigade,
+                        member,
+                        member_role,
+                        None,
+                        Some(AgentKind::Agy),
+                    )
+                    .unwrap();
+            }
+            let launched = i64::MAX / 2;
+            store
+                .bind_agy_conversation(brigade, token, launched, "conversation")
+                .unwrap();
+            let generation = store
+                .arm_agy_worker_hold(brigade, token, launched)
+                .unwrap()
+                .unwrap();
+            // Mail for the Workers is not this member's mail.
+            store
+                .enqueue_brigade_message(brigade, "director", BrigadeRole::Worker, None, "work")
+                .unwrap();
+            store.issue_wake(brigade, token).unwrap();
+            assert_eq!(
+                store
+                    .poll_agy_worker_wake(brigade, token, launched, generation)
+                    .unwrap(),
+                Some(false),
+                "{role:?}"
+            );
+            store
+                .enqueue_brigade_message(brigade, "director", role, Some(token), "yours")
+                .unwrap();
+            store.issue_wake(brigade, token).unwrap();
+            assert_eq!(
+                store
+                    .poll_agy_worker_wake(brigade, token, launched, generation)
+                    .unwrap(),
+                Some(true),
+                "{role:?}"
+            );
+        }
+    }
+
     #[test]
     fn stale_agy_waiter_cannot_consume_or_end_the_new_launch() {
         let mut store = Store::open_in_memory().unwrap();
@@ -4241,7 +4428,9 @@ mod tests {
             store
                 .bind_agy_conversation(br, "worker-1", 99, "old")
                 .unwrap(),
-            AgyBindOutcome::Stale(binding(100, "a"))
+            AgyBindOutcome::Stale {
+                recorded_launched_at_ms: 100
+            }
         );
         assert_eq!(
             store.agy_bindings(br).unwrap(),
@@ -4449,6 +4638,51 @@ mod tests {
             );
         }
         assert!(!store.set_agy_turn_open(br, "missing", Some(true)).unwrap());
+    }
+
+    #[test]
+    fn agy_director_view_reads_armed_hold_and_turn_word_without_a_launch_binding() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member_with_agent(
+                br,
+                "director",
+                BrigadeRole::Director,
+                Some(&SessionId("conv-dir".into())),
+                Some(AgentKind::Agy),
+            )
+            .unwrap();
+        assert_eq!(store.agy_director_view(br, "missing").unwrap(), None);
+        assert_eq!(
+            store.agy_director_view(br, "director").unwrap(),
+            Some(AgyDirectorView {
+                hold_armed: false,
+                turn_open: None,
+            })
+        );
+
+        // Directors never call `bind_agy_conversation`, so an armed hold must
+        // show here even with `agy_bound_launched_at_ms` NULL.
+        store.arm_hold(br, "director").unwrap().unwrap();
+        assert_eq!(
+            store.agy_director_view(br, "director").unwrap(),
+            Some(AgyDirectorView {
+                hold_armed: true,
+                turn_open: None,
+            })
+        );
+        store.end_hold(br, "director").unwrap();
+        for open in [Some(true), Some(false), None] {
+            assert!(store.set_agy_turn_open(br, "director", open).unwrap());
+            assert_eq!(
+                store.agy_director_view(br, "director").unwrap(),
+                Some(AgyDirectorView {
+                    hold_armed: false,
+                    turn_open: open,
+                })
+            );
+        }
     }
 
     #[test]
