@@ -5282,13 +5282,7 @@ fn draw(
             .border_style(border_style(false, false));
         let content = block.inner(areas.pane);
         frame.render_widget(block, areas.pane);
-        frame.render_widget(
-            Paragraph::new(
-                "Select a session and press Enter.\n\
-                 B brigade/disband · q/Esc quit.",
-            ),
-            content,
-        );
+        banto_tui::empty_stage::render_empty_stage(frame, state.ended_panel(), content);
     } else {
         let focused_key = state.stage.focused_key().cloned();
         // The bench's frame goes down first: its rows are drawn inside it.
@@ -6778,7 +6772,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use banto_core::engine::Stage;
-    use banto_core::model::{Activity, AgentKind, SessionRow};
+    use banto_core::model::{Activity, AgentKind, PtyExitReason, SessionRow};
     use banto_core::plan::Approval;
     use banto_io::input::mock::MockInputReader;
     use banto_io::pty::mock::MockPtyHost;
@@ -7898,6 +7892,118 @@ mod tests {
             "{screen}"
         );
         assert!(!screen.contains("F2 toggles"), "{screen}");
+    }
+
+    /// The state after a pane that printed `said` failed with `reason` while it was
+    /// the only thing on the stage.
+    fn solo_pane_that_failed(said: &str, reason: PtyExitReason) -> (EmporiumState, App) {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = App::new(vec![test_row("dir", AgentKind::ClaudeCode)]);
+        let key = SessionKey::from_id("dir");
+        let mut screen = Screen::new(24, 80);
+        screen.process(said.as_bytes());
+        state.screens.insert(key.clone(), screen);
+        state.stage = Stage::Solo(key.clone());
+        engine::update(
+            &mut state,
+            &mut app,
+            &BrigadeConfig::default(),
+            Event::PtyExited {
+                key,
+                reason: Some(reason),
+            },
+            Instant::now(),
+        );
+        (state, app)
+    }
+
+    fn screen_text(buffer: &Buffer) -> String {
+        (0..buffer.area.height)
+            .map(|y| text_at(buffer, 0, y, buffer.area.width))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_empty_pane_says_what_the_pane_that_just_ended_printed_above_its_hints() {
+        let (state, app) = solo_pane_that_failed(
+            "error: login required\r\nrun `agent login` first\r\n",
+            PtyExitReason::Code(1),
+        );
+        let screen = screen_text(&render(&state, &app));
+
+        let at = |needle: &str| {
+            screen
+                .lines()
+                .position(|row| row.contains(needle))
+                .unwrap_or_else(|| panic!("{needle:?} is not on the screen:\n{screen}"))
+        };
+        let heading = at("exited with code 1. It printed:");
+        assert!(heading < at("error: login required"), "{screen}");
+        assert!(at("error: login required") < at("run `agent login` first"));
+        assert!(at("run `agent login` first") < at("Select a session and press Enter."));
+        assert!(at("Select a session and press Enter.") < at("B brigade/disband"));
+    }
+
+    #[test]
+    fn the_empty_pane_gives_a_signal_exit_its_own_wording() {
+        let (state, app) =
+            solo_pane_that_failed("boom\r\n", PtyExitReason::Signal("SIGSEGV".to_string()));
+        let screen = screen_text(&render(&state, &app));
+        assert!(
+            screen.contains("was terminated by SIGSEGV. It printed:"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn the_empty_pane_stays_as_it_was_for_an_exit_that_printed_nothing_to_say() {
+        let (state, app) = solo_pane_that_failed("bye\r\n", PtyExitReason::Code(0));
+        let screen = screen_text(&render(&state, &app));
+        assert!(!screen.contains("It printed"), "{screen}");
+        assert!(
+            screen.contains("Select a session and press Enter."),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn the_words_keep_the_hints_on_the_screen_at_every_size() {
+        let (state, app) = solo_pane_that_failed(
+            &"a long line of what the program said before it died. ".repeat(30),
+            PtyExitReason::Code(1),
+        );
+        for (width, height) in [
+            (120, 40),
+            (60, 20),
+            (40, 12),
+            (30, 8),
+            (20, 6),
+            (12, 4),
+            (5, 3),
+        ] {
+            let mut terminal =
+                Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            let mut cache = HashMap::new();
+            terminal
+                .draw(|frame| {
+                    let _ = draw(
+                        frame,
+                        &app,
+                        &state,
+                        test_clock(),
+                        Instant::now(),
+                        &mut cache,
+                    );
+                })
+                .unwrap();
+        }
+        // Where there is room for the hints they are drawn.
+        let screen = screen_text(&render(&state, &app));
+        assert!(
+            screen.contains("Select a session and press Enter."),
+            "{screen}"
+        );
     }
 
     #[test]

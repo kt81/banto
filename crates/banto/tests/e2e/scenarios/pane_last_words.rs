@@ -5,12 +5,17 @@
 //! pass as the output (0-1 ms apart in CI), so no frame ever shows the line:
 //! it has to be in what banto says about the exit.
 //!
+//! The words are also left where the pane was, as long as the stage is empty: the
+//! status line lets go of them after a few seconds, and the reason must not go with
+//! it.
+//!
 //! The stand-in is a program of its own (a script would not run on Windows) that
 //! writes [`WORDS`] to stderr and ends with code 1, started as the session's agent
 //! by `Enter` on a list row.
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use crate::driver::{Key, Place, Ui};
 use crate::env::{Agents, Sandbox};
@@ -55,7 +60,7 @@ fn standin(sandbox: &Sandbox) -> PathBuf {
 }
 
 #[test]
-fn what_an_agent_prints_as_it_dies_is_in_the_status_line() {
+fn what_an_agent_prints_as_it_dies_is_said_in_the_status_line_and_left_in_the_panel() {
     let sandbox = Sandbox::new();
     seed::claude_session(&sandbox, SESSION_ID, TITLE);
     let exe = standin(&sandbox);
@@ -76,13 +81,41 @@ fn what_an_agent_prints_as_it_dies_is_in_the_status_line() {
         |screen| screen.contains(&said),
     );
 
-    // The stage is empty again, and what the process wrote was kept nowhere else:
-    // not in the pane log, which holds no text a process wrote.
+    // The stage is empty again, and the panel that stands there says what the
+    // process wrote, above its hints.
     assert!(
         ui.text().contains("Select a session and press Enter."),
         "the stage after the pane ended:\n{}",
         ui.text()
     );
+    let panel = |screen: &str| {
+        let heading = format!("{TITLE} exited with code 1. It printed:");
+        let rows: Vec<&str> = screen.lines().map(str::trim_end).collect();
+        let at = |needle: &str| rows.iter().position(|row| row.contains(needle));
+        matches!(
+            (at(&heading), at(WORDS), at("Select a session and press Enter.")),
+            (Some(heading), Some(words), Some(hints)) if heading < words && words < hints
+        )
+    };
+    assert!(
+        panel(&ui.text()),
+        "the panel after the pane ended:\n{}",
+        ui.text()
+    );
+
+    // It stays when the status line has let go: the clock does not end it. The
+    // status line lasts 5 s, so 8 s more of the panel on a calm screen is past it.
+    ui.wait_for("the status line to let go of the sentence", |screen| {
+        !screen.contains(&said)
+    });
+    ui.wait_calm(
+        "the panel to stay once the status line is gone",
+        Duration::from_secs(8),
+        |screen| panel(screen) && !screen.contains(&said),
+    );
+
+    // What the process wrote was kept nowhere else: not in the pane log, which
+    // holds no text a process wrote.
     let log = std::fs::read_to_string(sandbox.data().join("logs").join("panes.log"))
         .expect("the pane log");
     assert!(

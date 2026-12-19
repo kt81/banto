@@ -1647,6 +1647,20 @@ impl PendingKeys {
     }
 }
 
+/// What the right-hand panel says after a pane ended and left the stage empty: who
+/// it was, how it ended, and what it printed. Held in memory only, until a pane
+/// next lands on the stage ([`EmporiumState::ended_panel`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedPanel {
+    /// The session's name as the status line gives it.
+    pub name: String,
+    /// How it ended, to follow the name: `exited with code 1`, `was terminated by
+    /// SIGSEGV`.
+    pub said: String,
+    /// The lines it printed ([`LastWords::lines`]).
+    pub lines: Vec<String>,
+}
+
 pub struct EmporiumState {
     agy_support: AgySupport,
     pub screens: HashMap<SessionKey, crate::screen::Screen>,
@@ -1657,6 +1671,13 @@ pub struct EmporiumState {
     /// still have a screen at the end of every update.
     agy_binders: HashMap<SessionKey, crate::agy_bind::AgyBinder>,
     pub stage: Stage,
+    /// What the pane that left the stage empty printed as it ended. Replaces the
+    /// panel's "Select a session" text above its hints, and goes only when a pane
+    /// is next on the stage: not with the clock, and not with a key on the list,
+    /// since the status line already lets go of its words after a few seconds and
+    /// this is where they stay. Never a tile, a screen or a layout; never written
+    /// anywhere.
+    ended_panel: Option<EndedPanel>,
     pub focus: Focus,
     pub status: Option<String>,
     status_set_at: Option<Instant>,
@@ -2426,6 +2447,7 @@ impl EmporiumState {
             launch_agents: HashMap::new(),
             agy_binders: HashMap::new(),
             stage: Stage::Empty,
+            ended_panel: None,
             focus: Focus::Sidebar,
             status: None,
             status_set_at: None,
@@ -3747,6 +3769,12 @@ impl EmporiumState {
         sort_stack(panes, focused, ranked, joined, |key| {
             tokens.get(key).map(String::as_str)
         });
+    }
+
+    /// What the pane that left the stage empty printed, for the panel that stands
+    /// where a pane would be ([`EndedPanel`]); `None` once a pane is on the stage.
+    pub fn ended_panel(&self) -> Option<&EndedPanel> {
+        self.ended_panel.as_ref()
     }
 
     /// The status line's text: the drag hint for as long as a drag is in
@@ -6413,6 +6441,12 @@ pub fn update(
 ) -> Vec<Cmd> {
     state.plan_reviewer_crit = brigade.plan_reviewer.is_crit();
     let cmds = update_event(state, app, brigade, ev, now);
+    // After every event, so that the words of an ended pane stay for exactly as
+    // long as the stage stays empty: the exit that records them leaves it empty,
+    // and the next pane to land on it ends them.
+    if state.stage.is_active() {
+        state.ended_panel = None;
+    }
     sync_reading_crit(state, app);
     cmds
 }
@@ -14427,6 +14461,22 @@ fn update_pty_exited_inner(
     // (`agy_exit_check`, `relaunch_member`, the unstage after them): the screen is
     // the one place a process that fails at once writes why.
     let printed = ended_pane_words(state, app, &key, banto_asked, reason.as_ref());
+    // Held for the empty panel, and let go of by `update` unless this exit leaves
+    // the stage empty: a Worker beside other panes, or a relaunch, keeps its tile
+    // and says what it printed in the status line only.
+    if let (Some(words), Some(reason)) = (&printed, &reason) {
+        state.ended_panel = Some(EndedPanel {
+            name: app
+                .row_for_id(key.as_str())
+                .map(SessionRow::sentence_name)
+                .unwrap_or_else(|| key.as_str().to_string()),
+            said: match reason {
+                PtyExitReason::Signal(signal) => format!("was terminated by {signal}"),
+                other => other.describe(),
+            },
+            lines: words.lines().to_vec(),
+        });
+    }
     let director = unexpected_director(state, app, &key, banto_asked);
     state.hangups.remove(&key);
     // Read before the unstage below takes the maps: an exit in a brigade that is
@@ -22872,6 +22922,202 @@ mod tests {
         );
     }
 
+    /// A solo pane that fails with `text` on its screen and `reason`: the state
+    /// after the exit, with the stage empty again.
+    fn solo_pane_failed(text: &str, reason: PtyExitReason) -> (EmporiumState, App) {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let key = SessionKey::from_id("sess-1");
+        state.screens.insert(key.clone(), screen_saying(text));
+        state.stage = Stage::Solo(key.clone());
+        let mut app = app_with(vec![row("sess-1")]);
+        update(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            Event::PtyExited {
+                key,
+                reason: Some(reason),
+            },
+            test_instant(),
+        );
+        (state, app)
+    }
+
+    fn a_tick_at(state: &mut EmporiumState, app: &mut App, at: Instant) {
+        update(
+            state,
+            app,
+            &brigade_config(),
+            Event::Tick {
+                relay: Vec::new(),
+                brigades: Vec::new(),
+            },
+            at,
+        );
+    }
+
+    #[test]
+    fn a_pane_that_fails_and_leaves_the_stage_empty_keeps_what_it_printed_for_the_panel() {
+        let (state, _) = solo_pane_failed(
+            "error: unexpected argument '--no-such-flag' found\r\n\r\nUsage: codex [OPTIONS]\r\n",
+            PtyExitReason::Code(2),
+        );
+
+        assert!(!state.stage.is_active());
+        assert_eq!(
+            state.ended_panel(),
+            Some(&EndedPanel {
+                name: "sess-1".to_string(),
+                said: "exited with code 2".to_string(),
+                lines: vec![
+                    "error: unexpected argument '--no-such-flag' found".to_string(),
+                    "Usage: codex [OPTIONS]".to_string(),
+                ],
+            })
+        );
+        assert!(state.screens.is_empty(), "no screen is kept for it");
+    }
+
+    #[test]
+    fn a_signal_is_said_the_way_the_status_line_says_it() {
+        let (state, _) = solo_pane_failed("boom\r\n", PtyExitReason::Signal("SIGSEGV".to_string()));
+
+        assert_eq!(
+            state.ended_panel().map(|panel| panel.said.as_str()),
+            Some("was terminated by SIGSEGV")
+        );
+    }
+
+    #[test]
+    fn the_whole_chunk_is_kept_not_the_excerpt() {
+        let mut text = String::new();
+        for n in 1..=20 {
+            text.push_str(&format!("line {n}\r\n"));
+        }
+        let (state, _) = solo_pane_failed(&text, PtyExitReason::Code(1));
+
+        let panel = state.ended_panel().expect("the panel is kept");
+        assert_eq!(panel.lines.len(), 12, "the first six and the last six");
+        assert_eq!(panel.lines[0], "line 1");
+        assert_eq!(panel.lines[11], "line 20");
+    }
+
+    #[test]
+    fn the_words_stay_through_the_clock_and_the_lists_keys_and_go_when_a_pane_lands() {
+        let (mut state, mut app) = solo_pane_failed("login required\r\n", PtyExitReason::Code(1));
+        let at = test_instant();
+
+        // Past the status line's own timeout and a minute more.
+        a_tick_at(
+            &mut state,
+            &mut app,
+            at + STATUS_TIMEOUT + Duration::from_secs(60),
+        );
+        assert_eq!(state.status, None, "the status line let go");
+        assert!(state.ended_panel().is_some(), "the clock does not end them");
+
+        // Keys on the list: moving, searching, and a key that does nothing here.
+        for code in [KeyCode::Down, KeyCode::Up, KeyCode::Char('j')] {
+            update(
+                &mut state,
+                &mut app,
+                &brigade_config(),
+                Event::Input(InputEvent::Key(KeyEvent::new(code, Modifiers::NONE))),
+                at + Duration::from_secs(100),
+            );
+            assert!(
+                state.ended_panel().is_some(),
+                "{code:?} on the list does not end them"
+            );
+        }
+
+        // A pane lands on the stage.
+        let next = SessionKey::from_id("sess-2");
+        state.stage = Stage::Solo(next);
+        a_tick_at(&mut state, &mut app, at + Duration::from_secs(101));
+        assert_eq!(state.ended_panel(), None);
+
+        // And it does not come back when that pane ends without a word.
+        state.stage = Stage::Empty;
+        a_tick_at(&mut state, &mut app, at + Duration::from_secs(102));
+        assert_eq!(state.ended_panel(), None);
+    }
+
+    #[test]
+    fn a_newer_ended_pane_replaces_the_words_of_an_older_one() {
+        let (mut state, _) = solo_pane_failed("first\r\n", PtyExitReason::Code(1));
+        let key = SessionKey::from_id("sess-2");
+        state
+            .screens
+            .insert(key.clone(), screen_saying("second\r\n"));
+        state.stage = Stage::Solo(key.clone());
+        let mut app = app_with(vec![row("sess-1"), row("sess-2")]);
+
+        update(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            Event::PtyExited {
+                key,
+                reason: Some(PtyExitReason::Code(3)),
+            },
+            test_instant() + Duration::from_secs(1),
+        );
+
+        let panel = state.ended_panel().expect("the second one's words");
+        assert_eq!(panel.name, "sess-2");
+        assert_eq!(panel.said, "exited with code 3");
+        assert_eq!(panel.lines, ["second"]);
+    }
+
+    #[test]
+    fn a_pane_beside_other_panes_leaves_its_words_to_the_status_line() {
+        let (mut state, mut app) = staged_brigade_with_worker();
+        let worker = SessionKey::from_id("w1");
+        state.screens.insert(
+            worker,
+            screen_saying("error: could not read the config\r\n"),
+        );
+
+        worker_exits(&mut state, &mut app, &brigade_config(), test_instant());
+
+        assert!(state.stage.is_active(), "the Director is still there");
+        assert_eq!(state.ended_panel(), None);
+        assert!(
+            state
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("it printed: error: could not read")),
+            "{:?}",
+            state.status
+        );
+    }
+
+    #[test]
+    fn a_closed_brigade_whose_director_failed_leaves_the_directors_words_on_the_empty_stage() {
+        let (mut state, mut app) = staged_brigade_with_worker();
+        let director = SessionKey::from_id("dir");
+        state
+            .screens
+            .insert(director.clone(), screen_saying("Error: not logged in\r\n"));
+
+        update(
+            &mut state,
+            &mut app,
+            &brigade_config(),
+            Event::PtyExited {
+                key: director,
+                reason: Some(PtyExitReason::Code(1)),
+            },
+            test_instant(),
+        );
+
+        assert!(!state.stage.is_active(), "closing the brigade empties it");
+        let panel = state.ended_panel().expect("the Director's words");
+        assert_eq!(panel.name, "dir");
+        assert_eq!(panel.lines, ["Error: not logged in"]);
+    }
+
     #[test]
     fn an_exit_that_is_not_a_failure_or_not_the_pane_s_own_carries_nothing() {
         let brigade = brigade_config();
@@ -22910,6 +23156,11 @@ mod tests {
                 test_instant(),
             );
 
+            assert_eq!(
+                state.ended_panel(),
+                None,
+                "{reason:?} asked={asked} alternate={alternate}"
+            );
             let status = state.status.unwrap_or_default();
             assert!(
                 !status.contains("it printed"),

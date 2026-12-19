@@ -8,9 +8,11 @@
 //! - [`paint`] `vt100` screen -> ratatui buffer cells (the emporium's panes)
 //! - [`view`] the shared session-list / summary panel widgets
 //! - [`strip`] the status a tile's title row and a bench row carry, from a plain data struct
+//! - [`empty_stage`] the panel standing where a pane would be, with what an ended pane printed
 //! - [`hints`] the emporium's status-bar key hints, as text
 //! - [`text`] column-aware text truncation, shared by `render_modal`/`view`
 
+pub mod empty_stage;
 pub mod hints;
 pub mod paint;
 pub mod render_modal;
