@@ -12,6 +12,7 @@
 //! recorded under the resumed session.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use banto_core::engine::RELAY_NUDGE_LINE;
 use banto_core::model::{BrigadeRole, DIRECTOR_TOKEN, PtyExitReason};
@@ -31,6 +32,11 @@ const WORKER_FIRST_REPLY: &str = "e2e-codex-worker-first-4410";
 const MESSAGE: &str = "e2e message to the codex worker 5172";
 const ANSWER: &str = "e2e answer to the codex director 8635";
 const WORKER: &str = "worker-1";
+/// How long both tiles must read idle, with no look at them that does not,
+/// before the scenario goes on to quit: the end of a woken turn (see the wait
+/// that uses it).
+const SETTLED: Duration = Duration::from_secs(1);
+
 /// Codex offers an MCP server's tools inside a namespace named for the server,
 /// and a call names it. Measured with Codex 0.178.0: a call under another
 /// namespace never reaches banto's server, and the Worker's read stays empty.
@@ -184,9 +190,21 @@ fn a_message_to_a_codex_worker_is_answered_and_the_answer_wakes_the_codex_direct
         "the Director woken by the queue, calling check_messages",
         |_| answered(DIRECTOR_WOKEN),
     );
-    ui.wait_for(
-        "the Director's read holding the answer, both members idle",
-        |screen| answered(DIRECTOR_READ) && both_idle(screen),
+    ui.wait_for("the Director's read holding the answer", |_| {
+        answered(DIRECTOR_READ)
+    });
+    // Idle on the screen right after the stand-in's last answer proves nothing.
+    // The Director's woken turn is two requests the stand-in answers at once;
+    // measured on Linux, the tile read busy only after the second answer was
+    // recorded and was idle again 100 to 160 ms later, so the idle still on the
+    // screen from before the turn passed the wait above while the turn was
+    // ending. A quit there is asked about the Director as busy once banto has
+    // seen it work, which is right. A second with no look that is not idle is
+    // several times that tail.
+    ui.wait_calm(
+        "both members idle and staying so after the Director's read",
+        SETTLED,
+        both_idle,
     );
 
     // The wake was the Director's first turn: the hook ran for it, handed over
@@ -217,8 +235,9 @@ fn a_message_to_a_codex_worker_is_answered_and_the_answer_wakes_the_codex_direct
     // engine). Measured once: `q` right after the Director's read was asked
     // about the Director, and the question was gone within a quarter of a
     // second. Any pane it names must be for that reason.
-    let (asked, exit) = ui.quit_answering(Place::List, Key::Char('q'));
-    if let Some(question) = &asked {
+    let (seen, exit) = ui.quit_answering_seen(Place::List, Key::Char('q'));
+    let asked = seen.as_ref().map(|(line, _)| line);
+    if let Some((question, screen)) = &seen {
         let reasons: Vec<&str> = question
             .split('(')
             .skip(1)
@@ -226,7 +245,10 @@ fn a_message_to_a_codex_worker_is_answered_and_the_answer_wakes_the_codex_direct
             .collect();
         assert!(
             !reasons.is_empty() && reasons.iter().all(|word| *word == "nudged"),
-            "banto asked about a pane for another reason: {question}"
+            "banto asked about a pane for another reason: {question}\n\
+             tiles when it asked: {DIRECTOR_TOKEN} {:?}, {WORKER} {:?}",
+            tile_word(screen, DIRECTOR_TOKEN),
+            tile_word(screen, WORKER),
         );
     }
     println!("banto's quit question: {asked:?}");

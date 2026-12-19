@@ -287,6 +287,32 @@ impl Ui {
         }
     }
 
+    /// Wait until `calm` has held for the screen on every look for `quiet`
+    /// running, starting the count again at each look where it does not. For a
+    /// state that is read from the screen a moment after what caused it: a turn
+    /// of an agent can be over in less time than banto takes to show it began,
+    /// so a screen that reads idle straight after the agent's last request says
+    /// nothing yet. Fails at the limit with the screen, like [`Ui::wait_for`].
+    pub fn wait_calm(&mut self, what: &str, quiet: Duration, calm: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + LIMIT;
+        let mut since = Instant::now();
+        loop {
+            if !calm(&self.text()) {
+                since = Instant::now();
+            } else if since.elapsed() >= quiet {
+                return;
+            }
+            if self.exit.is_some() {
+                self.fail(&format!("banto exited while waiting for {what}"));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                self.fail(&format!("not calm for {quiet:?} within {LIMIT:?}: {what}"));
+            }
+            self.pump((deadline - now).min(Duration::from_millis(50)));
+        }
+    }
+
     /// Send `key` once the screen shows banto at `at`, and wait for banto to exit.
     pub fn press_to_exit(&mut self, at: Place, key: Key) -> PtyExitReason {
         self.press_to_exit_asked(at, key, |_| false).1
@@ -298,6 +324,18 @@ impl Ui {
     /// key again inside them quits. Returns the question's line when banto asked,
     /// for the scenario to judge what it named.
     pub fn quit_answering(&mut self, at: Place, key: Key) -> (Option<String>, PtyExitReason) {
+        let (asked, exit) = self.quit_answering_seen(at, key);
+        (asked.map(|(line, _)| line), exit)
+    }
+
+    /// [`Ui::quit_answering`] that also returns the whole screen as it was when
+    /// the question was first seen, for a scenario that has to say what else was
+    /// on it.
+    pub fn quit_answering_seen(
+        &mut self,
+        at: Place,
+        key: Key,
+    ) -> (Option<(String, String)>, PtyExitReason) {
         self.press_to_exit_asked(at, key, |line| line.contains(QUIT_QUESTION))
     }
 
@@ -308,7 +346,7 @@ impl Ui {
         at: Place,
         key: Key,
         asked: impl Fn(&str) -> bool,
-    ) -> (Option<String>, PtyExitReason) {
+    ) -> (Option<(String, String)>, PtyExitReason) {
         self.wait_for(&format!("{at:?}, before sending {key:?}"), |screen| {
             at.shown(screen)
         });
@@ -319,10 +357,11 @@ impl Ui {
             if let Some(reason) = &self.exit {
                 return (question, reason.clone());
             }
+            let screen = self.text();
             if question.is_none()
-                && let Some(line) = self.text().lines().find(|line| asked(line))
+                && let Some(line) = screen.lines().find(|line| asked(line))
             {
-                question = Some(line.trim().to_string());
+                question = Some((line.trim().to_string(), screen.clone()));
                 self.send(key);
             }
             let now = Instant::now();
