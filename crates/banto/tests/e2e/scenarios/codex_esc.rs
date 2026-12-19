@@ -25,9 +25,11 @@ use crate::stub::{Api, Reply, Rule, Stub, When};
 
 const SEED_PROMPT: &str = "e2e esc seed prompt 6631";
 const SEED_REPLY: &str = "e2e-esc-seed-reply-2207";
-/// A command in the popup `/` opens. It is Codex's own word, and the popup
-/// cannot be seen without one.
-const POPUP: &str = "/model";
+/// The first command in the popup `/` opens, as the popup draws it with its
+/// selection mark: `› /model  <what it does>`. Codex 0.175.0 also names the
+/// command in the welcome text above (`/model - choose …`), so the word alone on
+/// the screen is not a popup open: only the row with the mark is.
+const POPUP_ROW: &str = "\u{203a} /model";
 /// What is typed into Codex's input before the Shift+Enter.
 const MARK: char = 'w';
 
@@ -50,18 +52,29 @@ fn input_height(screen: &str) -> Option<usize> {
         .position(|row| row.contains(codex::MODEL))
 }
 
+/// Whether the command popup is open, with the `/` in Codex's input: a row of
+/// the pane begins with [`POPUP_ROW`].
+fn popup_shown(screen: &str) -> bool {
+    input_row(screen, "/").is_some()
+        && screen.lines().any(|row| {
+            row.split('\u{2502}')
+                .any(|cell| cell.trim_start().starts_with(POPUP_ROW))
+        })
+}
+
 fn popup_opens_and_esc_closes_it(ui: &mut Ui, when: &str) {
     ui.press(
         Place::Pane,
         Key::Char('/'),
         &format!("Codex's command popup, {when}"),
-        |screen| screen.contains(POPUP),
+        popup_shown,
     );
     ui.press(
         Place::Pane,
         Key::Esc,
         &format!("Codex's command popup closed by Esc, {when}"),
-        |screen| !screen.contains(POPUP),
+        // The `/` is still in the input: the popup went, not the whole line.
+        |screen| input_row(screen, "/").is_some() && !popup_shown(screen),
     );
     // Esc leaves the `/` in the input.
     ui.press(
