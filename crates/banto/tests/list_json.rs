@@ -2,6 +2,12 @@
 //! synthetic database only.
 
 mod common;
+// The end-to-end scenarios' world, tested here because `cargo test --workspace`
+// runs this target and does not build theirs (`e2e/env_tests.rs`).
+#[path = "e2e/env.rs"]
+mod e2e_env;
+#[path = "e2e/env_tests.rs"]
+mod e2e_env_tests;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

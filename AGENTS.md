@@ -22,6 +22,7 @@ agent works in this repo and they look for different names. Edit this one.
 - Test: `cargo test --workspace`
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings`
 - Format: `cargo fmt --all`
+- Scenarios (the real banto in a PTY, judged by its screen; not in `--workspace`): `cargo test -p banto --test e2e`, lint `cargo clippy -p banto --test e2e -- -D warnings`; see `crates/banto/tests/e2e/README.md`
 
 ## Layout
 
@@ -40,6 +41,9 @@ Four crates. The dependency direction is the discipline, not a preference —
   (`crates/banto/examples/` holds diagnostic tools, not product: `inspect_input_capture`
   and `ptydrv`, which drives a program in banto's PTY host through files; both run their
   tests under `cargo test` through `test = true`)
+- `crates/banto/tests/e2e/` — the scenario harness: a throwaway world (`env.rs`), a PTY
+  driver (`driver.rs`), a stand-in model (`stub/`) and a stand-in `crit`; its README
+  holds the rules a scenario follows
 - `tools/measure` — not a crate: stdlib-only Python scripts that measure token use
   and review quality from transcripts and git, with synthetic-fixture tests; see
   `tools/measure/README.md` before running them, since they read real transcripts
@@ -73,6 +77,9 @@ Four crates. The dependency direction is the discipline, not a preference —
   in the same commit. It carries no version number. The pitch is also the `description`
   in `crates/banto/Cargo.toml`
 - Keep clippy clean with `-D warnings`
+- A request for the operator to check a change by hand says which scenarios passed,
+  on which working tree (the HEAD, and whether it had uncommitted changes). With no
+  scenario that covers the change, it says so and why
 - Put every external process invocation (the agent processes, liveness probes, etc.) behind an abstraction (trait) and mock it in unit tests
 - **Comments earn their place.** Say what the code cannot: why it has this
   shape, a fact measured on a real machine, an incident that happened, a

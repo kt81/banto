@@ -37,6 +37,10 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # `--all-targets` leaves out a target marked `test = false`, which the
+      # end-to-end scenarios are (crates/banto/Cargo.toml), so they are named.
+      - name: Clippy (end-to-end scenarios)
+        run: cargo clippy -p banto --test e2e -- -D warnings
       - name: Test
         run: cargo test --workspace
       # The measurement scripts are Python with the standard library only,
