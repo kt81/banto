@@ -13,7 +13,10 @@ cargo clippy -p banto --test e2e -- -D warnings # lint (not part of --all-target
 ```
 
 The target has `test = false`, so `cargo test --workspace` neither builds nor runs
-it; naming it is what runs it. CI lints it (`ci.yml`) and does not run it yet.
+it; naming it is what runs it. `ci.yml` lints it. `.github/workflows/e2e.yml` runs
+it on Linux, macOS and Windows (see "Per OS" below), apart from `ci.yml` because it
+installs the newest Claude Code and Codex on every run: a change upstream turns that
+workflow red and leaves the CI of `main` green.
 
 `real_agents.rs` runs the real `claude` and `codex` against the stand-in model
 (`stub/`), `scenarios::forming`, `scenarios::crit_without_planner` and
@@ -24,6 +27,52 @@ it; naming it is what runs it. CI lints it (`ci.yml`) and does not run it yet.
 
 The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
 to be on `PATH` (or named in `RUSTC`).
+
+## Per OS
+
+The scenarios are the same on the three OSes; what differs is the machine. Measured
+on the `e2e.yml` runners (ubuntu-26.04, macos-26-arm64, windows-latest) with Claude Code
+2.1.353 and Codex 0.179.0, and on a Windows 11 machine with Codex 0.178.0; nothing here
+was measured on an Intel Mac.
+
+- **Installing the agents.** Both are fetched as the plain executable from their
+  publishers (`e2e.yml`, "Install Claude Code and Codex"), never through npm: on Windows
+  the npm package is a `.cmd` wrapper, and the PTY host would then spawn the wrapper.
+  Locally, put `claude` and `codex` on `PATH` the same way; `find_executable` takes only
+  `claude.exe` and `codex.exe` on Windows. `rustc` has to be on `PATH` everywhere (the
+  `crit` stand-in).
+- **Windows: the temporary directory.** The runner's `TEMP` is `C:\Users\RUNNER~1\...`,
+  an 8.3 short name, and Claude 2.1.353 refuses to read a file under it ("suspicious
+  Windows path pattern"). `env::full_temp_dir` names a world by its full path.
+- **Windows: Codex's sandbox.** `codex::prepare` writes `[windows] sandbox = "unelevated"`
+  into the world's `config.toml`; without it a dialog ("Set up the Codex agent
+  sandbox") followed the first turn on one local run. With the key, none appeared on
+  the runner or locally. On Linux and macOS the key is not written, and five seconds
+  after the Worker's first turn the Director's and the Worker's panes showed no sandbox
+  dialog and no update notice (one run per OS, the pane screens dumped for the
+  look). On all three OSes the Director's footer says "⚠ 1 warning" and the Worker's
+  "⚠ 3 warnings"; what they say was not read.
+- **Codex's first launch is the same on all three.** In a `CODEX_HOME` with no trust
+  record the first `B` stops at banto's trust modal, the trust pane shows "Hooks need
+  review", and Codex draws its input box 65 to 125 ms before it draws that dialog (Windows,
+  local, 0.178.0), so a scenario waits for the dialog itself, never for "the dialog or the input".
+  In `scenarios::codex_first_launch` it passed on Linux, macOS and Windows runners in each of
+  the runs made. The directory trust question ("Trust this folder?") did not appear for the world's
+  work folder, which is not a git repository; a Windows run with the work folder
+  `git init`-ed showed it, in the trust pane, before the hook review.
+- **macOS: the child's environment.** A child process had `__CF_USER_TEXT_ENCODING`
+  without being given it; `env_tests.rs` allows that one name on macOS and no other.
+  `SHELL` is the same kind of exception on Unix.
+- **macOS: slower frames.** One run read banto's reading screen with its first line drawn and
+  the lines below it not (the cause is a guess: a frame handed over in pieces); a
+  scenario that waited for the first line judged that half; each scenario now waits for every string
+  it judges. A new one does the same.
+- **Time.** A full run took 24 s on Linux, 33 s on macOS and 42 s on Windows for the tests
+  themselves; a macOS runner has waited 15 minutes for a machine and been cancelled
+  (re-run it, it is not a result).
+- **Windows: the end.** The driver hangs banto up at the end of a test; a Codex trust pane
+  ended by banto's keys reported exit code 3221225786 (the Windows hang-up code) on the
+  local machine; that is not a failure.
 
 ## Looking at a world by hand
 
