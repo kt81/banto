@@ -1,7 +1,7 @@
 # Goinkyo's product: `goinkyo_agent` (2026-11-23)
 
-A Goinkyo runs as Claude Code or as Codex. The key is `[brigade] goinkyo_agent`:
-`inherit`, `claude` or `codex`, read like `worker_agent` (trimmed, case-insensitive;
+A Goinkyo runs as Claude Code or as Codex, and on Windows as agy (the last section). The
+key is `[brigade] goinkyo_agent`: `inherit`, `claude`, `codex` or `agy`, read like `worker_agent` (trimmed, case-insensitive;
 anything else, `""` included, is refused when the file is read). The built-in is
 `inherit`: the Goinkyo runs as its Director's own product, so a Codex Director's
 Goinkyo is Codex and a Claude Director's is Claude. `goinkyo_agent = "claude"` keeps
@@ -83,3 +83,19 @@ What a Codex Goinkyo is:
   death loses the first prompt (the paragraph on re-staging a Goinkyo below says
   why, and the note has the timeline).
 
+
+## agy (2026-12-19)
+
+`goinkyo_agent = "agy"` is a fourth word, accepted on every OS like `worker_agent = "agy"`;
+the file is read by builds that contain the word, and an older build refuses it at startup.
+Whether a machine runs an agy Goinkyo is the fact `AgySupport.goinkyo`, true on Windows
+only. `resolve_goinkyo_agent` takes it as a third argument: `inherit` follows the
+Director's product only where `AgentKind::can_run_here(Goinkyo, ...)` holds, so an agy
+Director's Goinkyo is agy on Windows and Claude on macOS and Linux, and `"agy"` set
+explicitly on a machine that does not run it is refused at the launch with `agy can be a
+Brigade's Goinkyo on Windows only for now`. Model is `[brigade.agy] goinkyo_model`
+(built-in `gemini-4-neon-high`, creation only, `""` passes no flag). The launch, the
+write deny (`permissions.deny = ["write_file(*)"]`, a deterrent and the weakest of the three
+products), the no-open-turn sentence (`type a line in its pane, or dismiss and consult
+again`) and what was run and not run are in "The `agents` setting", "agy as a Goinkyo and a
+Planner (Windows)". Not run: a Claude Code or a Codex Director with an agy Goinkyo.

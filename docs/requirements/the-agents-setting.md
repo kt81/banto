@@ -60,11 +60,11 @@ it and what it does not:
 - A conversation is a row; it reads *alive* while agy holds its presence lock and is
   shown by age otherwise. It is never *busy* or *waiting* from the list's side; an
   agy pane's own report (OSC 7501) gives the tile's word.
-- It can be a Brigade's Director, and on Windows and macOS a Worker ("agy as a Worker", below);
-  never a Goinkyo or a Planner: `goinkyo_agent` and `planner_agent` refuse `"agy"` when the
-  file is read, with the reason and the products they do take. A Director is started only
-  where agy's side of a Brigade is installed (`banto agy install`) and only on Windows and
-  macOS, and is refused with a sentence otherwise ("Brigade, Director and Worker cells").
+- It can be a Brigade's Director, on Windows and macOS a Worker ("agy as a Worker", below),
+  and on Windows a Goinkyo or a Planner ("agy as a Goinkyo and a Planner", below). A Director
+  is started only where agy's side of a Brigade is installed (`banto agy install`) and only on
+  Windows and macOS, and is refused with a sentence otherwise ("Brigade, Director and Worker
+  cells").
 - Its binary comes from `[agent_binaries]` `agy`, as for the other two; `banto agy
   install`, `uninstall` and `check` find it the same way.
 - A new agy session can be started from the new-session dialog (below).
@@ -94,11 +94,14 @@ fact are two predicates, on purpose:
 - *The word.* `AgentKind::can_be(Worker)` is true for agy, on every OS: `worker_agent =
   "agy"`, a worker profile's `agent = "agy"`, the picker and `add_workers` accept the
   word wherever they are read, so a config file moved between machines is not refused on
-  one of them. `goinkyo_agent` and `planner_agent` still refuse it.
-- *The fact.* Whether this machine can start an agy Worker is a boolean the shell hands
-  the core, from one function beside `agy_shell_here()` (`agy_worker_supported_here`);
-  `_mcp` and `_agy_mcp` are other processes and read the same function themselves. It is
-  true on **Windows and macOS**, the two OSes the Worker's hold and wake were measured on
+  one of them. `goinkyo_agent` and `planner_agent` take it the same way, since the Goinkyo
+  and Planner work below (a build older than that refuses the file).
+- *The fact.* Which roles this machine can start agy in is a value (`AgySupport`, one
+  boolean per role) the shell hands the core, from one function beside `agy_shell_here()`
+  (`agy_support_here`); `_mcp` and `_agy_mcp` are other processes and read the same
+  function themselves. Its `worker` field is true on **Windows and macOS**, and `goinkyo`
+  and `planner` on Windows alone ("agy as a Goinkyo and a Planner", below). `worker` is
+  true on the two OSes the Worker's hold and wake were measured on
   (`agy-data-sources-observed-macos-2026-12-10.md`, "An agy Worker's hooks on macOS"), and
   false on Linux, which has no agy Director either. It is a function of its own, apart from
   `agy_shell_here()`, although both are true on the same two OSes: the test that says a
@@ -124,14 +127,17 @@ fact are two predicates, on purpose:
 | `worker_model` | `""` | `--model <value>`, as written |
 | `worker_effort` | `""` | `--effort <value>`, as written |
 | `worker_mode` | `"auto"` | `--mode <value>`, as written |
+| `goinkyo_model` | `"gemini-4-neon-high"` | `--model <value>`, as written, an agy Goinkyo only |
+| `planner_model` | `"gemini-4-neon-high"` | `--model <value>`, as written, an agy Planner only |
 
 None is validated (agy's own slugs, such as the `gemini-4-hydrogen-high` the observation
 document used, are for agy to accept or reject), an empty value passes no flag, and all
-three go only to a **new** conversation, never to a resume (a resume's `--conversation`
+five go only to a **new** conversation, never to a resume (a resume's `--conversation`
 carries its own, and `-i` is never added to one: a resume with `-i` failed in the runs
 where it was tried, "Create and resume" under "Further observations" in the observation
 document). `--effort` produced an error log in the one run that tried it on 1.5.30 (the
-same section); the built-in is empty.
+same section); the built-in is empty. The last two have no sibling `effort` key and no
+`mode` key ("agy as a Goinkyo and a Planner", below).
 
 *A new agy Worker's launch.* `agy -i "<first line>" [--mode ..] [--model ..] [--effort ..]
 --settings <allow rule for banto's MCP tools>`, in the Worker's folder, with the
@@ -166,6 +172,88 @@ not know is unknown too, and the Worker is started: a Director's row without a `
 the check as `.`, and a path that is not absolute (judged by `is_absolute` on the string, by
 each rule's own spelling, never by the host's `Path::is_absolute`) names no place to compare.
 A resume is not checked.
+
+**agy as a Goinkyo and a Planner (Windows).** Added after the Worker, on the same two
+predicates. Where the Worker rests on measurements on two OSes, these two rest on one: the
+runs are Windows 11, agy 1.6.0 (2026-12-18 and 2026-12-19, records `agy-goinkyo-planner-2026-12-19`
+in the private notes, summarized in "agy data sources", "An agy Goinkyo and an agy Planner").
+- *The word.* `goinkyo_agent` and `planner_agent` take four words: `inherit`, `claude`,
+  `codex`, `agy`. `"agy"` is accepted on every OS, like `worker_agent = "agy"`. A config that
+  names it is read only by builds that contain this change: **an older build (0.8.x and
+  similar) refuses the file at startup**, so sharing such a file between machines works only
+  between builds that know the word.
+- *The fact.* `AgySupport.goinkyo` and `.planner` are true on **Windows only** (`agy_support_here`),
+  and false on macOS and Linux, where neither was measured. A Goinkyo or a Planner set to
+  `"agy"` on a machine where the fact is false is refused at the launch with `agy can be a
+  Brigade's Goinkyo on Windows only for now` (`... Planner ...`); nothing starts.
+- *`inherit`.* It follows the Director's product only where that product can hold the role
+  on this machine (`AgentKind::can_run_here`). **On Windows, `inherit` under an agy Director
+  makes the Goinkyo and the Planner agy too; on macOS and Linux it stays Claude** (if `agents`
+  leaves Claude out the call is refused with a sentence naming the setting, as before).
+  A Claude Code or a Codex Director whose setting says `"agy"`, on Windows, goes through the
+  same code; **it was not run**. The runs used an agy Director with `inherit`.
+- *The keys.* `[brigade.agy]` `goinkyo_model` and `planner_model` (table above). The built-in
+  `gemini-4-neon-high` is a request, not a guarantee: **a slug agy does not know shows nothing
+  on the screen, agy writes an error and a warning line to its own log and starts on the model
+  in its own `settings.json`** (measured twice, with two made-up slugs, on a creation; the
+  transcript's `model` field then still read the requested slug in both). `agy models` asks
+  the service for the list, so it depends on the account and the day; a slug outside what
+  it lists was not measured as accepted. There is no effort key and no mode key: `--mode auto`
+  is a constant (`--mode plan` stopped at an approval screen and did not refuse a write).
+  Neither the Worker's `worker_model` nor a Worker profile is read for these two.
+- *A new one's launch.* `agy -i "<one ASCII line>" --mode auto --model <slug>
+  --settings <JSON>` with the `BANTO_AGY_*` variables. The
+  line names the request file in the briefing (`Read the request file named in your banto
+  briefing, ...`); the briefing itself comes in the first `PreInvocation`'s `systemMessage`,
+  as for a Worker. A resume is `agy --settings <JSON> --conversation <id>`: no `-i`, no
+  `--mode`, no `--model`. **A model the operator set in `[brigade.agy]` therefore does not
+  survive a banto restart: a resumed conversation runs on agy's own default** (seen on an agy
+  Worker; the Goinkyo's and the Planner's resumes carry no `--model` by the same code).
+- *Read-only is a deterrent, the weakest of the three products.* `--settings` carries
+  `permissions.deny = ["write_file(*)"]` next to the allow rule for banto's tools, at creation
+  and at every resume (agy keeps `--settings` for the run only). The one deny refuses
+  `write_file` and `edit_file` (both measured), and agy's own writes of an artifact or a
+  scratchpad. It does not stop what the shell does: the shell stays allowed so that the role can
+  search the code (`Get-ChildItem`, `Select-String` ran), and **a redirect in a shell command
+  writes**. If agy adds a write tool or renames one, it passes through. A subagent of type
+  `self` that the Goinkyo or the Planner started (`invoke_subagent`) was refused its
+  `write_file` and `edit_file` by the same rule (one run); a subagent's shell writes, and the
+  other subagent types, were not measured. A Claude Goinkyo is held by the tools it is given and a
+  Codex one by Codex's read-only sandbox, which makes the agy deny the weakest of the three.
+- *Waiting, and no open turn.* A Goinkyo and a Planner wait in the `PostInvocation` hold like a
+  Worker ("Waking an agy Worker", `auto-relay.md`). A waiting pane shows "Generating…". After
+  a banto restart and after an Esc the conversation has no open turn, and nothing from outside starts one: **one typed line is needed**.
+  The sentence names the role's own way out:
+  - the Goinkyo: `type a line in its pane, or dismiss and consult again` (the new consultation
+    is a new conversation, and the old one is archived);
+  - the Planner: `type a line in its pane` only, never "replace";
+  - a Worker: `type a line in its pane or replace it`, as before.
+  The same sentence is on the tile (`idle · no turn`), in `brigade_status`, and in the note a
+  Director's `send_to_peer` returns when it mails such a member. `brigade_status` reads an agy
+  Director, Worker, Goinkyo and Planner from the pane's own report, so **a live member never
+  falls to `not running`**; an agy Director between turns reads `waiting for the operator -
+  mail will not be read until a line is typed in its pane`. When crit's comments are sent
+  while the Planner has no open turn, the status line says they wait for input in the
+  Planner's pane, and that a typed line makes it read them.
+- *Binding.* A Goinkyo or a Planner row binds its conversation from the hook's first root
+  event at or after its creation time, like a Worker. It is created once; the 15-second
+  first-turn watch only tells the operator, and the row is never hung up and never created
+  again by the watch.
+- *What was run, and what was not.* Run (Windows 11, agy 1.6.0, an agy Director with `inherit`
+  and one agy Worker): the first turn of a Goinkyo and of a Planner from a banto-built
+  command line with no approval screen; the deny, with the shell search still working;
+  the Esc, the restart and one typed line that revived each; `dismiss_goinkyo` then
+  `consult_goinkyo`; a Planner's `write_plan` of 12,724 characters (37,242 bytes) and one of
+  28,702 characters (84,600 bytes; about 4 minutes), `read_plan` returning the last line
+  exactly, approval with `A` in F5, `release_plan`, and `close_planner`; a Goinkyo
+  reading a Plan draft through `read_plan`. The briefing carried in `PreInvocation` was
+  quoted whole at 10,002 bytes (the step in the transcript held the payload byte for byte) and,
+  on `hydrogen-high` with a fresh start and one run, at 39,978 bytes (all three markers). A
+  `send_to_peer` of 24,200 bytes arrived byte for byte (against the limit of 25,000).
+  **Not run:** `update_plan_review_sent` with crit itself (the engine's unit test covers
+  the sentence, no crit was configured); a Claude Code or a Codex Director with an agy
+  Goinkyo or Planner; macOS; Linux; a `write_plan` at the full 30,000-character limit; the
+  briefing after agy's compaction or on a resume; a slug outside the model list.
 
 **Setting agy up for a Director (`banto agy install`).** agy reads MCP servers and hooks
 from its own home and from nowhere banto can hand it per launch, so a Director needs them

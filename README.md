@@ -40,8 +40,9 @@ agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows and macOS, 
 the conversation index agy keeps under `~/.gemini`. Its conversations are listed and
 resumed like the other two, and a new one can be started from the new-session dialog
 (which offers only the products `agents` enables). In a Brigade it can be the Director
-or a Worker (Windows and macOS), once you have set it up
-([agy as a Director](#agy-as-a-director-alpha), [agy as a Worker](#agy-as-a-worker-alpha));
+or a Worker (Windows and macOS), and on Windows the Goinkyo or the Planner, once you have set it up
+([agy as a Director](#agy-as-a-director-alpha), [agy as a Worker](#agy-as-a-worker-alpha),
+[agy as a Goinkyo or a Planner](#agy-as-a-goinkyo-or-a-planner-alpha));
 what was measured, and what was not,
 is in [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)
 (Windows) and [on macOS](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md).
@@ -83,7 +84,8 @@ Director also gets:
 
 The Goinkyo is the advisor session a Director consults with `consult_goinkyo`. It runs
 as its Director's own product, so a Codex Director's Goinkyo is Codex by default
-(`goinkyo_agent`); `goinkyo_agent = "claude"` keeps it on Claude. A Codex Goinkyo runs
+(`goinkyo_agent`); `goinkyo_agent = "claude"` keeps it on Claude. On Windows an agy Director's Goinkyo is
+agy ([below](#agy-as-a-goinkyo-or-a-planner-alpha)). A Codex Goinkyo runs
 read-only with no approval prompts, so it cannot build or run tests. The first
 consultation in a directory Codex has not trusted waits at Codex's own trust question
 until you answer it in the Goinkyo's pane.
@@ -93,7 +95,8 @@ work that spans several errands and whose scope or completion conditions are not
 in your words. It works the Plan out with you in its own pane and writes each draft
 with `write_plan`. A Claude Planner reads the code with `Read`, `Grep` and `Glob` only.
 It runs as its Director's own product (`planner_agent`), fixed when the Planner is
-opened; `planner_agent = "claude"` keeps it on Claude. A Codex Planner runs read-only
+opened; `planner_agent = "claude"` keeps it on Claude, and on Windows an agy Director's
+Planner is agy ([below](#agy-as-a-goinkyo-or-a-planner-alpha)). A Codex Planner runs read-only
 with no approval prompts, like a Codex Goinkyo, and keeps Codex's shell, web search
 and apps, so it can still read through read-type app tools, other Codex threads and
 fetched web pages. Nothing is
@@ -144,8 +147,8 @@ trusted.
 ### agy as a Director (alpha)
 
 Windows and macOS only. An agy session can be a Brigade's **Director** or a
-**Worker** ([below](#agy-as-a-worker-alpha)); `goinkyo_agent` and `planner_agent`
-do not take `agy`. agy reads MCP servers and hooks from its own home, so banto's side is put there
+**Worker** ([below](#agy-as-a-worker-alpha)), and on Windows its **Goinkyo** or **Planner**
+([below](#agy-as-a-goinkyo-or-a-planner-alpha)). agy reads MCP servers and hooks from its own home, so banto's side is put there
 once, by you:
 
 ```sh
@@ -207,7 +210,7 @@ On Windows and macOS an agy session can also be a Brigade's **Worker**. `worker_
 profile's `agent = "agy"`, the picker and the Director's `add_workers` take it, and the
 default `worker_agent = "inherit"` under an agy Director now gives agy Workers. The word is
 accepted on every OS so that a config file can move between machines, but a Worker is only
-started on Windows and macOS. A Goinkyo or a Planner is never agy. Model, effort and mode are set in `[brigade.agy]` (see
+started on Windows and macOS. Model, effort and mode are set in `[brigade.agy]` (see
 [Configuration](#configuration)); all three are passed on a new conversation only, as
 written, and an empty value passes nothing.
 
@@ -264,7 +267,57 @@ hooks on macOS"):
 - Not measured: a hold of the full 24 hours, or on macOS longer than 600 s; thousands of
   continuations in one run; whether the briefing survives agy's compaction; a sub-agent that
   finishes during a hold; whether agy on Windows ignores the case of a listed folder.
-- **Not confirmed on a real machine:** a Claude Code or Codex Director with an agy Worker.
+- **Not confirmed on a real machine:** a Codex Director with an agy Worker. A Claude Code
+  Director with an agy Worker was used on Windows and macOS, and no written measurement
+  record exists.
+
+### agy as a Goinkyo or a Planner (alpha)
+
+Windows only. `goinkyo_agent = "agy"` and `planner_agent = "agy"` put the Goinkyo and the
+Planner on agy. This was run live on Windows 11 with agy 1.6.0, under an agy Director.
+
+- **`inherit` follows the Director only where the role can run.** On Windows, the default
+  `inherit` under an agy Director makes its Goinkyo and its Planner agy. On macOS and Linux
+  `inherit` stays Claude. `"agy"` written out on a machine that does not run it is refused when
+  the Goinkyo or the Planner is started.
+- **Share such a config only between builds that have this change.** An older build (0.8.x
+  and similar) refuses the file at startup because it does not know the word.
+- **Model.** `[brigade.agy]` `goinkyo_model` and `planner_model`, built in as
+  `gemini-4-neon-high`, passed to a new conversation only; `""` passes no flag. banto does not
+  check the value, and there is no effort key. The built-in is a request, not a guarantee: a
+  slug agy does not know shows nothing on the screen, agy logs a warning and starts on its own
+  default model (measured twice). A slug outside the list `agy models` prints was not
+  measured. A resumed conversation carries no `--model`, so it runs on agy's default after a
+  banto restart.
+- **Read-only is a deterrent, and the weakest of the three products.** banto passes
+  `permissions.deny = ["write_file(*)"]` when it creates the conversation and on every
+  resume. That refuses `write_file`, `edit_file` and agy's own writes of an artifact or a
+  scratchpad. The shell stays allowed, so that the role can search the code, and **a redirect in a
+  shell command can still write**; a write tool that agy adds or renames later passes through.
+  A subagent of type `self` was refused its `write_file` and `edit_file` in one run; a
+  subagent's shell writes and other subagent types were not measured.
+- **A waiting pane shows "Generating…".** After a banto restart, or an Esc, the
+  conversation has no open turn and nothing from outside starts one: type one line in its
+  pane. The Goinkyo's sentence says `type a line in its pane, or dismiss and consult again`;
+  the Planner's says `type a line in its pane` only, and never offers to replace it. The tile,
+  `brigade_status` and the note the Director's `send_to_peer` returns all say so, and a live
+  member never reads `not running`. If you send crit's comments while the Planner has no open
+  turn, the status line says they wait for input in the Planner's pane.
+
+What was run on Windows 11, agy 1.6.0 ([details](docs/requirements/agy-data-sources-observed-2026-12-08.md),
+"An agy Goinkyo and an agy Planner"), and what was not:
+
+- Run: a Goinkyo's first turn, deny, Esc, restart and `dismiss_goinkyo` then
+  `consult_goinkyo` (10 checks, all passed); a Planner's first turn, `write_plan` of 12,724
+  and of 28,702 characters, `read_plan`, approval with `A` on `F5`, `release_plan`,
+  `close_planner` and a restart (12 checks, all passed). In the pieces they rest on, a
+  briefing of 10,002 bytes arrived byte for byte and one of 39,978 bytes was quoted with its
+  three markers (one run, `hydrogen-high`); a `send_to_peer` of 24,200 bytes arrived byte for
+  byte; the deny also refused a `self` subagent's writes (one run).
+- **Not run:** finishing a crit review for a Planner with no open turn (only the engine's
+  unit test covers its status sentence); a Claude Code or Codex Director with an agy Goinkyo
+  or Planner; macOS; Linux; a `write_plan` at the full 30,000 characters; the briefing after
+  agy's compaction or on a resume.
 
 ### Commands
 
@@ -275,7 +328,7 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
-banto agy install        # Windows, macOS: set agy up for Brigades (Director and Worker); also `uninstall` and `check`
+banto agy install        # Windows, macOS: set agy up for Brigades (Director, Worker; Windows also Goinkyo, Planner); also `uninstall` and `check`
 ```
 
 A script or an agent archives sessions by reading `banto list --json`, narrowing the
@@ -620,8 +673,7 @@ data_dir = "D:/banto-data"
 
 # "all" (default) | a comma-separated list of "claude", "codex" and "agy": which products
 # banto indexes. agy is listed on Windows and macOS, and can be a Brigade's Director or
-# Worker there (the word "agy" is accepted everywhere), never a Goinkyo or a Planner:
-# goinkyo_agent and planner_agent do not take it.
+# Worker there, and on Windows a Goinkyo or a Planner (the word "agy" is accepted everywhere).
 agents = "all"
 
 [agent_binaries]      # a product's binary, when it is not on the PATH
@@ -658,14 +710,17 @@ worker_prompt = "..."
 # A Claude Director needs a banto restart after an edit; a Codex Director's hook re-reads
 # it at its next session start. A running Director never sees a change: tell it in its pane.
 goinkyo_consult = "design"
-# Which product a Goinkyo runs as: "inherit" (its Director's own) | "claude" | "codex".
+# Which product a Goinkyo runs as: "inherit" (its Director's own; an agy Director's on
+# Windows only, else Claude) | "claude" | "codex" | "agy" (Windows only; builds before this
+# word refuse the file).
 # Its model and effort are goinkyo_model and goinkyo_effort under its product's table.
 goinkyo_agent = "inherit"
 # When a Director opens a Planner: "auto" (when work spans several errands and its scope
 # or completion is not settled in your words) | "off" (only when you ask). Like
 # goinkyo_consult, it does nothing if director_prompt is empty.
 planner = "auto"
-# Which product a Planner runs as: "inherit" (its Director's own) | "claude" | "codex".
+# Which product a Planner runs as: "inherit" (its Director's own; an agy Director's on
+# Windows only, else Claude) | "claude" | "codex" | "agy" (Windows only).
 # Fixed when the Planner is opened; an open Planner is not moved by an edit.
 # Its model and effort are planner_model and planner_effort under [brigade.claude]
 # or [brigade.codex].
@@ -711,10 +766,12 @@ goinkyo_effort = "xhigh"         # a Codex Goinkyo's -c model_reasoning_effort; 
 planner_model = "sol"            # a Codex Planner's model; "" = Codex's own default
 planner_effort = "xhigh"         # a Codex Planner's -c model_reasoning_effort; "" = none
 
-[brigade.agy]                    # an agy Worker (Windows, macOS); passed as written, to a new conversation only
+[brigade.agy]                    # an agy Worker (Windows, macOS), Goinkyo and Planner (Windows); passed as written, to a new conversation only
 worker_model = ""                # --model; "" = agy's own default
 worker_effort = ""               # --effort; "" = none
 worker_mode = "auto"             # --mode; "" = none
+goinkyo_model = "gemini-4-neon-high"   # an agy Goinkyo's --model; "" = no flag
+planner_model = "gemini-4-neon-high"   # an agy Planner's --model; "" = no flag
 
 [keys]
 prefix = "C-b"      # pane prefix chord; a backslash is written 'C-\' or "C-\\" in TOML

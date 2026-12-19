@@ -113,7 +113,7 @@ not choose, with nothing to show their file was never read.
 A string the key does not take is the same as a value of the wrong type (decision
 2026-11-23: "refuse the typo too"): `worker_agent = "typo"` stops banto at the line
 and column `toml` reports, with `` `worker_agent` does not take "typo"; it takes
-"inherit", "claude", "codex" or "select" `` under it. Every setting that reads one
+"inherit", "claude", "codex", "agy" or "select" `` under it. Every setting that reads one
 of a fixed set of words is held to it when the file is read: `relay` (`auto` or
 `manual`), `worker_agent`, `goinkyo_agent`, `planner_agent`, `goinkyo_consult`, `worker_autocompact`,
 `agents`, each trimmed and case-insensitive, and `[keys] prefix`, which must be exactly
