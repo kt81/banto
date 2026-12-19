@@ -1064,20 +1064,29 @@ afterwards is the fixed part's record in `panes.log`. An exit with code 0, an un
 reason, one banto asked for and an agy pane's reading of its own binding (which
 carries no excerpt) say what they said before.
 
-When the end leaves the stage empty (a pane that was alone on it, the trust pane of a
-first Codex launch, a Director that failed while its Brigade was being staged), the
-words are also left where the pane was, because the status line lets go of them and
-the stage is the one place that is free to keep them. The panel that says "Select a
-session and press Enter." gets above its hints `<name> exited with code 1. It
-printed:` (`<name> was terminated by SIGSEGV. It printed:` for a signal) and the
-whole kept chunk under it, indented, wrapped at the panel's width and cut short with
-`…` where the panel has not the rows, the hints always being the last rows left. The
-chunk is the same lines the excerpt is made from, up to 12 lines. It goes only when a
-pane next lands on the stage: not with the clock, not with a key on the list, and a
-second failed pane replaces the first one's. It is not a tile, a screen or a layout
-(the ended pane is as gone as before; focus does not move), and it lives in memory
-only, under the same conditions as the excerpt. An end that leaves other panes on the
-stage (a Worker beside its Director) says what it printed in the status line only.
+When the end leaves the stage with no pane (a pane that was alone on it, the trust pane of a
+first Codex launch, a Director that failed while its Brigade was staged), the words are
+also left where the pane was, because the status line lets go of them and the stage is
+the one place that is free to keep them. Only a pane that was on the stage makes one: a
+pane that ends in the background (a member of a Brigade that is not staged) says what
+it printed in the status line and leaves the panel as it was. The panel that says
+"Select a session and press Enter." gets above its hints a heading of one row,
+`<name> exited with code 1. It printed:` (`<name> was terminated by SIGSEGV. It
+printed:` for a signal; a long name is cut with `…` and the rest of the sentence kept),
+and the whole kept chunk under it, indented two columns (not at all where the panel is
+under four wide). The lines are cleaned of control and format characters as any
+agent's text is, wrapped by grapheme cluster and display width at spaces where they
+can, and cut with `…` where the panel has not the rows: the heading and the hints
+come first, the hints always being the last rows. Under two columns no words are
+drawn. The chunk is the same lines the excerpt is made from, up to 12 lines. It goes
+only when a pane is next on the stage, that is when the stage has a pane: not with
+the clock, not with a key on the list, and not when a Brigade is staged whose
+Director is still opening (if that open fails, the panel is still there). A second
+failed pane that was on the stage replaces the first one's. It is not a tile, a
+screen or a layout (the ended pane is as gone as before; focus does not move), and it
+lives in memory only, under the same conditions as the excerpt. An end that leaves
+other panes on the stage (a Worker beside its Director) says what it printed in the
+status line only.
 
 **The closing line.** The shutdown sweep that runs once quitting is decided
 hangs each hosted pane up (off the event loop, so one slow console close does not hold
