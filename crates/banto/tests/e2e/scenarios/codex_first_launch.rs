@@ -207,10 +207,6 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
         })
     });
 
-    // TEMP DIAGNOSTIC (to be reverted)
-    let t0 = std::time::Instant::now();
-    ui.wait_for("diag", |_| t0.elapsed() > std::time::Duration::from_secs(5));
-    panic!("DIAG-SCREEN-BEGIN\n{}\nDIAG-SCREEN-END", ui.text());
     ui.let_agents_age(brigade.formed_at);
     ui.press(Place::Pane, Key::F(2), "the list with the keys", |screen| {
         Place::List.shown(screen)
