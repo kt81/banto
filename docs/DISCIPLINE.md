@@ -519,8 +519,9 @@ Input: crossterm key/mouse/paste/resize events; the ConPTY input quirks
 (headless SGR mouse, `\r` for Enter, chunk-boundary paste semantics) live
 at this boundary. A hosted screen tracks its own Win32 input mode from child
 output; the pure key encoder uses that state and the pane's agent identity for
-the Codex newline keys and the keys whose bytes would end inside an escape
-sequence, described in `docs/REQUIREMENTS.md`.
+the Codex newline keys, the characters from U+0080 up in an agy pane, and the
+keys whose bytes would end inside an escape sequence, described in
+`docs/REQUIREMENTS.md`.
 Watch: `notify` on Claude `projects/` and `sessions/`, the Codex rollout tree,
 and filtered name-index events in the Codex home, and, on Windows, agy's
 `antigravity-cli` directory (not recursively; only the index file and its `-wal`

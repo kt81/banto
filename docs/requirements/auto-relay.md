@@ -307,14 +307,25 @@ until `CSI ? 9001 l`; this is not inferred from another pane. The spawn event
 records the launched agent even before a new session is indexed. Its agent field
 is optional for older replays; an unconflicted session row or member fact can
 also establish identity. Conflicting known identities disable this encoding.
-Without that
-mode, for non-Codex panes, and for every other key, the existing key encoding
-applies. In particular, the legacy Shift+Enter encoding is a line feed.
+
+When a known agy pane has enabled Win32 input mode, banto writes each character
+from U+0080 up, typed or pasted, as a Win32 key press carrying each of its UTF-16
+units and a release carrying none. ASCII, CR and the bracketed-paste markers stay
+bytes; Alt or Ctrl with such a character is dropped. The lone ESC and the Alt keys
+above go as records in such a pane too. Its mode and identity are tracked the way
+a Codex pane's are. Written as UTF-8, ✗ × ・ — ⛰️ 🍎 € → ① never reached agy 1.6.1
+on Windows, typed into banto or written straight to agy's ConPTY: ConPTY turns
+them into Alt codes, whose character comes only with the release of Alt, and agy
+reads the characters of key presses only. é あ 漢 ü did reach it.
+
+Without that mode, for other panes, and for every other key, the existing key
+encoding applies. In particular, the legacy Shift+Enter encoding is a line feed.
 
 The lone ESC and the Alt keys are in the list because of ConPTY. Once a pane's
 ConPTY has read one Win32 record, it holds any write that ends inside an escape
 sequence until the next write completes it. Shift+Enter and Ctrl+J were the
-first such records a Codex pane saw. After the first of them, a bare ESC waited
+first such records a Codex pane saw, and an agy pane sees one with its first
+character from U+0080 up. After the first of them, a bare ESC waited
 in the pane until the next key, and that key then arrived with Alt. With Codex
 0.178.0 on Windows (2026-12-19), Esc closed Codex's command popup in 250 ms
 before a Shift+Enter, and had not closed it 1.5 s after one. Alt+Backspace was
@@ -323,7 +334,10 @@ written next did not arrive either. The Alt keys' records carry no records for
 Alt itself, and no virtual-key code except Backspace's, since banto has no
 keyboard layout to take one from. crossterm and ultraviolet read the same key
 from them as from the bytes, and Codex deleted a word on Alt+Backspace the same
-way before and after a Shift+Enter.
+way before and after a Shift+Enter. In agy 1.6.1 on a GitHub Windows runner,
+once the characters had gone as records, Esc written as a byte left agy's command
+popup open and Alt+Backspace written as bytes deleted nothing; as records, both
+worked before and after the characters.
 
 Every status that names a brigade member — the wake and first-turn notices — names the brigade the way the
 operator knows it, by its Director's *current* session title in quotes:

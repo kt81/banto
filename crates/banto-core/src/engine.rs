@@ -39,8 +39,8 @@ use crate::input::{
     InputEvent, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crate::key_encode::{
-    InputEffect, ctrl_byte, key_to_encoded_input, normalize_paste_line_endings,
-    wrap_bracketed_paste,
+    InputEffect, PaneInput, ctrl_byte, key_to_encoded_input, normalize_paste_line_endings,
+    text_to_bytes, wrap_bracketed_paste,
 };
 use crate::member_name;
 use crate::model::{Activity, newest_worker_product_here};
@@ -3775,15 +3775,18 @@ impl EmporiumState {
         }
     }
 
-    /// Old replays omit the launch fact, so an unconflicted row or member is
-    /// still usable. A disagreement between any known facts disables the mode.
-    fn uses_codex_win32_input(&self, app: &App, key: &SessionKey) -> bool {
+    /// What banto writes into the pane in `key` as win32-input-mode records:
+    /// nothing until its ConPTY has asked for that mode, then what the product
+    /// the pane is known to run needs. Old replays omit the launch fact, so an
+    /// unconflicted row or member is still usable. A disagreement between any
+    /// known facts disables the mode.
+    fn pane_input(&self, app: &App, key: &SessionKey) -> PaneInput {
         if !self
             .screens
             .get(key)
             .is_some_and(|screen| screen.win32_input_enabled())
         {
-            return false;
+            return PaneInput::default();
         }
         let row = app.row_for_id(key.as_str()).map(|row| row.agent);
         let member = (|| {
@@ -3795,13 +3798,20 @@ impl EmporiumState {
         let mut known = None;
         for agent in [row, member, launch].into_iter().flatten() {
             if known.is_some_and(|previous| previous != agent) {
-                return false;
+                return PaneInput::default();
             }
             known = Some(agent);
         }
         match known {
-            Some(AgentKind::Codex) => true,
-            Some(AgentKind::ClaudeCode | AgentKind::Agy) | None => false,
+            Some(AgentKind::Codex) => PaneInput {
+                win32_newlines: true,
+                win32_text: false,
+            },
+            Some(AgentKind::Agy) => PaneInput {
+                win32_newlines: false,
+                win32_text: true,
+            },
+            Some(AgentKind::ClaudeCode) | None => PaneInput::default(),
         }
     }
 
@@ -9353,8 +9363,7 @@ fn update_key(
                     }
                     return Vec::new();
                 }
-                let (bytes, effect) =
-                    key_to_encoded_input(&key, state.uses_codex_win32_input(app, &target));
+                let (bytes, effect) = key_to_encoded_input(&key, state.pane_input(app, &target));
                 state.last_given_input.insert(target.clone(), now);
                 operator_gave_work(state, &target);
                 if bytes.is_empty() {
@@ -9495,8 +9504,7 @@ fn resolve_armed_prefix(
                 return Vec::new();
             };
             let literal = state.prefix.as_key_event();
-            let (bytes, _) =
-                key_to_encoded_input(&literal, state.uses_codex_win32_input(app, &target));
+            let (bytes, _) = key_to_encoded_input(&literal, state.pane_input(app, &target));
             state.last_given_input.insert(target.clone(), now);
             operator_gave_work(state, &target);
             if bytes.is_empty() {
@@ -12898,15 +12906,18 @@ fn update_paste(state: &mut EmporiumState, app: &mut App, text: String, now: Ins
         && let Some(key) = state.stage.focused_key().cloned()
         && !state.is_held(&key)
     {
-        let normalized = normalize_paste_line_endings(&text);
+        let text = text_to_bytes(
+            &normalize_paste_line_endings(&text),
+            state.pane_input(app, &key),
+        );
         let bracketed = state
             .screens
             .get(&key)
             .is_some_and(|screen| screen.screen().bracketed_paste());
         let bytes = if bracketed {
-            wrap_bracketed_paste(&normalized)
+            wrap_bracketed_paste(&text)
         } else {
-            normalized.into_bytes()
+            text
         };
         state.last_given_input.insert(key.clone(), now);
         operator_gave_work(state, &key);
