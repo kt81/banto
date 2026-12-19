@@ -5,8 +5,7 @@
 //! operator meets one the first time.
 
 use std::path::{Path, PathBuf};
-
-use std::cell::RefCell;
+use std::time::Duration;
 
 use banto_core::model::SessionId;
 use banto_io::codex_home::CodexHome;
@@ -16,7 +15,7 @@ use banto_io::provider::codex::CodexProvider;
 
 use crate::driver::{Key, Place, Ui};
 use crate::env::Sandbox;
-use crate::real_agents::{command, find_executable, report, run, skip_or_fail};
+use crate::real_agents::{command, find_executable, report, run, run_within, skip_or_fail};
 use crate::stub::{ProxyHit, Stub};
 
 /// The first message banto gives a Codex Worker in its launch's argv
@@ -111,7 +110,7 @@ pub fn unknown_hosts(stub: &Stub) -> Vec<ProxyHit> {
 /// ended with banto's keys (nothing is typed into Codex's input). Ends with the
 /// trust in `home`'s config and the keys back on the list, where the next `B`
 /// forms the Brigade.
-pub fn trust_hook_in_trust_pane(ui: &mut Ui, home: &CodexHome) {
+pub fn trust_hook_in_trust_pane(ui: &mut Ui, sandbox: &Sandbox, codex: &Path, home: &CodexHome) {
     // First `B`: banto does not form the Brigade; it asks to open the trust pane.
     const MODAL: &str = "Codex Hook Trust";
     ui.press(
@@ -129,38 +128,30 @@ pub fn trust_hook_in_trust_pane(ui: &mut Ui, home: &CodexHome) {
     // exercises.
     //
     // A Codex that rejects banto's hook override (an unknown field in it) prints
-    // why and exits within a second, and banto drops the pane with it: the words
-    // are on screen for a frame or two, so they are kept as they pass.
+    // why and exits within a second, and banto drops the pane with it. Where the
+    // exit reaches banto in the same pass as the output (Linux and macOS, measured
+    // in CI: 0-1 ms apart), the pane's last output is thrown away before a frame
+    // shows it, so the words cannot be read from the screen; only on Windows do
+    // they get one frame. When this fails, Codex is started again by itself for
+    // them ([`codex_words_on_the_override`]).
     const DIALOG: &str = "Hooks need review";
-    let said = RefCell::new(String::new());
     ui.press_when(
         "banto's Codex hook trust modal",
         |screen| screen.contains(MODAL),
         Key::Enter,
         "Codex's hook review, or the end of the trust pane",
-        |screen| {
-            if said.borrow().is_empty()
-                && let Some(words) = codex_error(screen)
-            {
-                *said.borrow_mut() = words;
-            }
-            screen.contains(DIALOG) || screen.contains("session ended:")
-        },
+        |screen| screen.contains(DIALOG) || screen.contains("session ended:"),
     );
     let screen = ui.text();
     assert!(
         screen.contains(DIALOG),
-        "the trust pane ended before Codex asked about the hook.\nbanto said: {}\nCodex printed: {}",
+        "the trust pane ended before Codex asked about the hook.\nbanto said: {}\n{}",
         screen
             .lines()
             .find(|line| line.contains("session ended:"))
             .unwrap_or("(nothing)")
             .trim(),
-        if said.borrow().is_empty() {
-            "(nothing seen)".to_string()
-        } else {
-            said.borrow().clone()
-        }
+        codex_words_on_the_override(sandbox, codex)
     );
     // `2` moves the selection to "Trust all and continue"; Enter takes it. The
     // answer is judged by the record banto reads before it forms a Brigade.
@@ -206,19 +197,103 @@ pub fn trust_hook_in_trust_pane(ui: &mut Ui, home: &CodexHome) {
     );
 }
 
-/// What Codex printed after `Error:`, taken from the pane's columns of a frame:
-/// the pane's text wraps at its width, so a continuation row joins the line
-/// without a space.
-fn codex_error(screen: &str) -> Option<String> {
-    let rows: Vec<&str> = screen.lines().collect();
-    let at = rows.iter().position(|row| row.contains("Error:"))?;
-    let first = &rows[at][rows[at].find("Error:")?..];
-    let mut words = first.trim_end_matches(['\u{2502}', ' ']).to_string();
-    if let Some((_, pane)) = rows
-        .get(at + 1)
-        .and_then(|next| next.split_once("\u{2502}\u{2502}"))
-    {
-        words.push_str(pane.trim_end_matches(['\u{2502}', ' ']));
+/// How long Codex gets, started by itself, to say what it thinks of the
+/// override. A config error is a matter of a second; a Codex that accepts it and
+/// starts its TUI on a pipe may not come back, which is not an answer either.
+const WORDS_LIMIT: Duration = Duration::from_secs(10);
+
+/// The longest stretch of one stream kept for a failure message: a line of
+/// Codex's own words, not a dump of whatever else the process wrote.
+const WORDS_KEPT: usize = 600;
+
+/// What a Codex that is handed banto's hook override says to it, for the
+/// message of a trust pane that ended too early. Not part of the judgement: the
+/// scenario has failed already, on banto's own status. Codex runs here as it
+/// does in the pane, in the scenario's world (its `CODEX_HOME`, its allow-listed
+/// environment, the refusing proxy), but on pipes, since the pane's own output
+/// is gone from banto's screen by the time anyone looks.
+fn codex_words_on_the_override(sandbox: &Sandbox, codex: &Path) -> String {
+    const HOW: &str = "Codex's own words, not read from banto's screen (which may have dropped them): Codex started again by itself with the same -c argument";
+    let Some(hook) = banto_hook_override(Path::new(env!("CARGO_BIN_EXE_banto"))) else {
+        return format!(
+            "{HOW}: not done, because the argument could not be rebuilt from launch.rs"
+        );
+    };
+    let mut cmd = command(sandbox, codex);
+    cmd.args(["-c", &hook]);
+    let outcome = run_within(cmd, WORDS_LIMIT);
+    let ended = match outcome.code {
+        Some(code) => format!("exit code {code}"),
+        None => format!(
+            "(no exit within {} s, so it was stopped)",
+            WORDS_LIMIT.as_secs()
+        ),
+    };
+    format!(
+        "{HOW}: {ended}\nstdout: {}\nstderr: {}",
+        kept(&outcome.stdout),
+        kept(&outcome.stderr)
+    )
+}
+
+/// One stream for a failure message: no control characters but line breaks,
+/// the first [`WORDS_KEPT`] characters, and a mark where it was cut.
+fn kept(stream: &str) -> String {
+    let clean: String = stream
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    if clean.is_empty() {
+        return "(nothing)".to_string();
     }
-    Some(words)
+    match clean.char_indices().nth(WORDS_KEPT) {
+        Some((at, _)) => format!("{}... (cut)", &clean[..at]),
+        None => clean,
+    }
+}
+
+/// The `-c` argument banto gives the trust pane's Codex
+/// (`launch::session_start_hook_override`, which the binary does not export), read
+/// from the line of `launch.rs` that holds its format string. A copy of the
+/// string written out here would go on passing the day the real one drifted,
+/// which is the one case this message is for. `None` when the line is not
+/// found in the shape this expects.
+fn banto_hook_override(banto: &Path) -> Option<String> {
+    const SOURCE: &str = include_str!("../../src/launch.rs");
+    let line = SOURCE
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("\"hooks.SessionStart=[{{"))?;
+    let format_string = line.strip_prefix('"')?.strip_suffix('"')?;
+    let command = format!("{} _hook", banto.to_string_lossy().replace('\\', "/"));
+    Some(
+        format_string
+            .replace("{{", "{")
+            .replace("}}", "}")
+            .replace("\\\"", "\"")
+            .replace("{command}", &command),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_override_is_rebuilt_from_the_line_in_launch_rs() {
+        let hook = banto_hook_override(Path::new(r"C:\x\banto.exe")).expect("the line is found");
+        assert_eq!(
+            hook,
+            r#"hooks.SessionStart=[{matcher="",hooks=[{type="command",timeout=600,command="C:/x/banto.exe _hook"}]}]"#
+        );
+    }
+
+    #[test]
+    fn a_stream_is_cleaned_and_cut_for_a_message() {
+        assert_eq!(kept("  \u{1b}[2Jhi\r\n"), "[2Jhi");
+        assert_eq!(kept(""), "(nothing)");
+        let long = "x".repeat(WORDS_KEPT + 5);
+        assert_eq!(kept(&long), format!("{}... (cut)", "x".repeat(WORDS_KEPT)));
+    }
 }

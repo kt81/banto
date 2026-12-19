@@ -57,7 +57,7 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
     let seed = codex::session_from_one_turn(&sb, &codex, &stub, SEED_PROMPT, SEED_REPLY);
     sb.set_agents(&Agents {
         listed: "codex",
-        binaries: vec![("codex", codex)],
+        binaries: vec![("codex", codex.clone())],
     });
     let home = CodexHome::new(sb.codex_home());
     assert_eq!(hook_trust_state(&home), HookTrustState::NotPrimed);
@@ -67,7 +67,7 @@ fn a_codex_brigade_forms_once_the_hook_is_trusted_in_the_trust_pane() {
         Place::List.shown(screen) && screen.contains(SEED_PROMPT)
     });
 
-    codex::trust_hook_in_trust_pane(&mut ui, &home);
+    codex::trust_hook_in_trust_pane(&mut ui, &sb, &codex, &home);
 
     // Second `B`: the Brigade forms. A Director and a Worker open, and the
     // Worker's first turn runs on the prompt in its launch, carrying the

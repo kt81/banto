@@ -137,7 +137,7 @@ fn a_message_to_a_codex_worker_is_answered_and_the_answer_wakes_the_codex_direct
     let seed = codex::session_from_one_turn(&sb, &codex, &stub, SEED_PROMPT, SEED_REPLY);
     sb.set_agents(&Agents {
         listed: "codex",
-        binaries: vec![("codex", codex)],
+        binaries: vec![("codex", codex.clone())],
     });
     let home = CodexHome::new(sb.codex_home());
 
@@ -145,7 +145,7 @@ fn a_message_to_a_codex_worker_is_answered_and_the_answer_wakes_the_codex_direct
     ui.wait_for("the seeded Codex session in the list", |screen| {
         Place::List.shown(screen) && screen.contains(SEED_PROMPT)
     });
-    codex::trust_hook_in_trust_pane(&mut ui, &home);
+    codex::trust_hook_in_trust_pane(&mut ui, &sb, &codex, &home);
     let brigade = Brigade::form(&mut ui, &sb, &seed);
     assert_eq!(brigade.tokens(), [DIRECTOR_TOKEN, WORKER]);
 
