@@ -108,8 +108,42 @@ pub fn key_to_encoded_input(key: &KeyEvent, win32_codex: bool) -> (Vec<u8>, Inpu
         if let Some(bytes) = bytes {
             return (bytes.to_vec(), InputEffect::Neutral);
         }
+        return (close_for_win32_input(key_to_bytes(key)), input_effect(key));
     }
     (key_to_bytes(key), input_effect(key))
+}
+
+/// Esc as a win32-input-mode key press and release, the release carrying the
+/// character as the press does.
+const WIN32_ESC: &[u8] = b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_";
+
+/// ConPTY's input parser passes on a write that ends inside a sequence as keys
+/// only until it has seen one win32-input-mode sequence; from then on it keeps
+/// that end for the next write to complete (microsoft/terminal,
+/// `StateMachine::ProcessString`). The Shift+Enter and Ctrl+J above are such
+/// sequences, so after the first of them a lone ESC stayed in a Codex pane's
+/// ConPTY until the next key, which then arrived with Alt. With Codex 0.178.0 on
+/// Windows (2026-12-19), Esc closed its command popup in 250 ms before a
+/// Shift+Enter and not within 1.5 s after one. This form gave the same console
+/// input records as a lone ESC before that first sequence, measured in both
+/// console input modes on Windows 11 build 26300. A release with character 0
+/// gave a different release record.
+///
+/// Matched on the bytes rather than on `KeyCode::Esc` because Ctrl+[ is the same
+/// byte. ESC followed by DEL, `[`, `]`, `O`, `P`, `X`, `^` or `_` (Alt with
+/// Backspace or with one of those characters) is held the same way, and after
+/// `]`, `P`, `X`, `^` or `_` the two keys written next did not arrive. They stay
+/// as they are: for a VT Alt+key, ConPTY reports VK_MENU (and VK_SHIFT) records
+/// around the key and the keyboard layout's virtual-key code, which a form
+/// written without a layout table did not reproduce. None of this is needed if
+/// ConPTY stops keeping a write's end once it has seen win32-input-mode, or if
+/// banto stops writing win32-input-mode into Codex panes.
+fn close_for_win32_input(bytes: Vec<u8>) -> Vec<u8> {
+    if bytes == [0x1b] {
+        WIN32_ESC.to_vec()
+    } else {
+        bytes
+    }
 }
 
 /// Normalize a pasted string's line endings for a PTY child: CRLF and a lone
@@ -574,5 +608,153 @@ mod tests {
             input_effect(&KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL)),
             InputEffect::Neutral
         );
+    }
+
+    /// Whether ConPTY's input parser is still inside a sequence after `bytes`,
+    /// which is what it keeps once it has seen win32-input-mode. Console input
+    /// records (2026-12-19) showed which were kept: ESC alone, ESC ESC, and ESC
+    /// followed by DEL, `[`, `]`, `O`, `P`, `X`, `^` or `_`. ESC followed by CR
+    /// (Alt+Enter), a space, `!` or `/` was passed on. That other C0 bytes and
+    /// printables after ESC are passed on too, and where a CSI, an SS3 or a
+    /// string ends, comes from reading microsoft/terminal's state machine.
+    fn ends_open(bytes: &[u8]) -> bool {
+        #[derive(Clone, Copy, PartialEq)]
+        enum State {
+            Ground,
+            Escape,
+            Csi,
+            Ss3,
+            Osc,
+            String,
+        }
+        let mut state = State::Ground;
+        for &byte in bytes {
+            state = match (state, byte) {
+                (_, 0x1b) => State::Escape,
+                (State::Ground, _) => State::Ground,
+                (State::Escape, 0x7f) => State::Escape,
+                (State::Escape, b'[') => State::Csi,
+                (State::Escape, b'O') => State::Ss3,
+                (State::Escape, b']') => State::Osc,
+                (State::Escape, b'P' | b'X' | b'^' | b'_') => State::String,
+                (State::Escape, _) => State::Ground,
+                (State::Csi | State::Ss3, 0x40..=0x7e) => State::Ground,
+                (State::Osc, 0x07) => State::Ground,
+                (open, _) => open,
+            };
+        }
+        state != State::Ground
+    }
+
+    #[test]
+    fn the_parser_model_answers_as_the_records_did() {
+        for kept in [
+            &b"\x1b"[..],
+            b"\x1b\x7f",
+            b"\x1b[",
+            b"\x1b]",
+            b"\x1bO",
+            b"\x1bP",
+            b"\x1bX",
+            b"\x1b^",
+            b"\x1b_",
+            b"\x1b\x1b",
+        ] {
+            assert!(ends_open(kept), "{kept:?}");
+        }
+        for passed in [
+            &b"\x1bx"[..],
+            b"\x1b\r",
+            b"\x1b ",
+            b"\x1b!",
+            b"\x1b/",
+            b"a",
+            super::WIN32_ESC,
+            b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_",
+        ] {
+            assert!(!ends_open(passed), "{passed:?}");
+        }
+    }
+
+    #[test]
+    fn with_the_codex_gate_esc_and_ctrl_bracket_are_win32_records() {
+        use super::{WIN32_ESC, key_to_encoded_input};
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: false,
+        };
+        for key in [
+            KeyEvent::new(KeyCode::Esc, Modifiers::NONE),
+            KeyEvent::new(KeyCode::Esc, Modifiers::ALT),
+            KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('['), ctrl_alt),
+        ] {
+            assert_eq!(
+                key_to_encoded_input(&key, true),
+                (WIN32_ESC.to_vec(), InputEffect::Neutral),
+                "{key:?}"
+            );
+            assert_eq!(
+                key_to_encoded_input(&key, false),
+                (vec![0x1b], InputEffect::Neutral),
+                "{key:?}"
+            );
+        }
+    }
+
+    /// Every key banto encodes, under each of the eight modifier sets, ends open
+    /// with the Codex gate up only as one of the Alt keys `close_for_win32_input`
+    /// leaves alone, and each of those still does.
+    #[test]
+    fn with_the_codex_gate_only_the_known_alt_keys_end_open() {
+        use super::key_to_encoded_input;
+        const LEFT_ALONE: &[u8] = b"\x7f[]OPX^_";
+        let mut codes = vec![
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Tab,
+            KeyCode::BackTab,
+            KeyCode::Backspace,
+            KeyCode::Delete,
+            KeyCode::Insert,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+            KeyCode::F(1),
+            KeyCode::F(12),
+        ];
+        codes.extend((0x20u8..=0x7e).map(|byte| KeyCode::Char(byte as char)));
+        codes.extend(['é', 'ü', 'あ', '漢', '→', '①', '🍎'].map(KeyCode::Char));
+        let mut seen = Vec::new();
+        for code in codes {
+            for ctrl in [false, true] {
+                for alt in [false, true] {
+                    for shift in [false, true] {
+                        let key = KeyEvent::new(code, Modifiers { ctrl, alt, shift });
+                        let (bytes, _) = key_to_encoded_input(&key, true);
+                        if ends_open(&bytes) {
+                            assert!(
+                                bytes.len() == 2
+                                    && bytes[0] == 0x1b
+                                    && LEFT_ALONE.contains(&bytes[1]),
+                                "{key:?} ends open as {bytes:?}"
+                            );
+                            seen.push(bytes[1]);
+                        }
+                    }
+                }
+            }
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        let mut left_alone = LEFT_ALONE.to_vec();
+        left_alone.sort_unstable();
+        assert_eq!(seen, left_alone);
     }
 }

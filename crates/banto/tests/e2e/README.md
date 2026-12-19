@@ -21,9 +21,10 @@ Codex on every run: a change upstream turns that workflow red and leaves the CI 
 
 `real_agents.rs` runs the real `claude` and `codex` against the stand-in model
 (`stub/`), `scenarios::forming`, `scenarios::crit_without_planner` and
-`scenarios::relay_round_trip` form a brigade on a real Claude, and
+`scenarios::relay_round_trip` form a brigade on a real Claude,
 `scenarios::codex_first_launch` and `scenarios::codex_relay_round_trip` form
-one on a real Codex. They print
+one on a real Codex, and `scenarios::codex_esc` resumes a real Codex in a pane.
+They print
 `skipped: <agent>: <reason>` when an agent is not installed;
 `BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
 
@@ -85,6 +86,11 @@ How often they passed where they were run over and over:
 - **Time.** A full run took 24 s on Linux, 33 s on macOS and 42 s on Windows for the tests
   themselves; a macOS runner has waited 15 minutes for a machine and been cancelled
   (re-run it, it is not a result).
+- **Windows: Esc and Shift+Enter.** The driver writes both as win32-input-mode
+  records, the form Windows Terminal sends every key in. Once banto's ConPTY has read
+  one such record, it holds a bare ESC until the next write (measured with console
+  input records on Windows 11, 2026-12-19). Written as one byte, Esc reached banto
+  only together with the next key, and that key carried Alt.
 - **Windows: the end.** The driver hangs banto up at the end of a test; a Codex trust pane
   ended by banto's keys reported exit code 3221225786 (the Windows hang-up code) on the
   local machine; that is not a failure.
@@ -135,6 +141,10 @@ undoing the thing it guards, by hand and never committed:
 - `codex_first_launch`: with the hook's `timeout` written back as `timeout_sec`, a run on
   all three OSes went red with Codex's own error (the run linked under "When a run goes
   red").
+- `codex_esc`: with `close_for_win32_input` (`banto-core/src/key_encode.rs`) made to
+  return its bytes unchanged, a Windows run with Codex 0.178.0 failed on "not on screen
+  after 30s: Codex's command popup closed by Esc, after a Shift+Enter". On Linux and
+  macOS there is nothing to undo, since banto writes no win32-input-mode there.
 - `startup::banto_opens_no_agent_pane_by_itself` has no repair to undo: its cause was a
   mistake in how the world was prepared, and no change fixed it. It stays as a guard.
 
@@ -207,7 +217,10 @@ The stand-in's `plan` client ends by itself after two minutes.
 - **One key at a time**, the next only once the screen shows what the last did:
   characters, Enter and Tab that arrive within 25 ms are read as one paste. Check where
   focus is before sending: right after a brigade is formed it is on the pane.
-  Keys whose bytes are ambiguous (Shift+Enter) are not sent.
+  A terminal has no byte of its own for Shift+Enter. `Key::ShiftEnter` sends it in
+  win32-input-mode on Windows and as `CSI 13;2u` elsewhere, which crossterm's Unix
+  parser reads as Shift+Enter. This shows what banto does with the key. It does not
+  show what a given terminal sends for it.
 - **Judge by what banto depends on**: a pane opened (`panes.log`), a session id in the
   database, a state that changed, a call the stand-in recorded. Do not depend on an
   agent's own wording, except what is needed to answer its dialog. No whole-screen
@@ -246,8 +259,8 @@ end of this section rests on it:
    "Install Claude Code and Codex" or the build, no scenario ran. If it is "E2E", the
    end of that step's log lists `failures:` with the scenario names. A scenario's name
    gives its product: `real_claude_*`, `forming`, `crit_without_planner` and
-   `relay_round_trip` run a real Claude; `real_codex_*`, `codex_first_launch` and
-   `codex_relay_round_trip` a real Codex; the others (`reading`, `startup`, `crit`, …)
+   `relay_round_trip` run a real Claude; `real_codex_*`, `codex_first_launch`,
+   `codex_relay_round_trip` and `codex_esc` a real Codex; the others (`reading`, `startup`, `crit`, …)
    start no agent and cannot be agent drift.
 2. **Read the versions.** The install step ends with `claude --version` and
    `codex --version`, before any compiling. Open the last green run of the workflow

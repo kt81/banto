@@ -70,6 +70,9 @@ pub enum Key {
     /// Control and a letter: `Ctrl('b')` is banto's prefix.
     Ctrl(char),
     Esc,
+    /// Shift and Enter. By default a terminal sends Enter's own byte for it.
+    ShiftEnter,
+    Backspace,
     /// F1 to F12.
     F(u8),
 }
@@ -84,7 +87,19 @@ impl Key {
                 assert!(c.is_ascii_lowercase(), "no Ctrl+{c:?}");
                 vec![c as u8 - b'a' + 1]
             }
+            // On Windows, Esc and Shift+Enter go in win32-input-mode, the way Windows
+            // Terminal sends every key: once banto's ConPTY has seen one such
+            // sequence, which Shift+Enter is, it holds a lone ESC until the next
+            // write (`close_for_win32_input` in banto-core's `key_encode.rs`).
+            Key::Esc if cfg!(windows) => b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_".to_vec(),
             Key::Esc => b"\x1b".to_vec(),
+            Key::ShiftEnter if cfg!(windows) => {
+                b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_".to_vec()
+            }
+            // CSI u, which crossterm's Unix parser reads as Shift+Enter whether or
+            // not the terminal was asked for that protocol.
+            Key::ShiftEnter => b"\x1b[13;2u".to_vec(),
+            Key::Backspace => vec![0x7f],
             Key::F(n) => match n {
                 1 => b"\x1bOP".to_vec(),
                 2 => b"\x1bOQ".to_vec(),

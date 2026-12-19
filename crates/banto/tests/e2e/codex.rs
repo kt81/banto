@@ -23,6 +23,10 @@ use crate::stub::{ProxyHit, Stub};
 /// which the hook hands over the briefing.
 pub const WORKER_FIRST_PROMPT: &str = "This pane just started as a brigade member";
 
+/// The model the world's `config.toml` names. Codex shows it on the line under its
+/// input box.
+pub const MODEL: &str = "stub-model";
+
 /// The Codex executable on this process's `PATH`, or `None` after saying it is
 /// skipped (a failure where `BANTO_E2E_REQUIRE` names it).
 pub fn find() -> Option<PathBuf> {
@@ -46,7 +50,7 @@ pub fn prepare(sandbox: &mut Sandbox, stub: &Stub) {
     std::fs::write(
         sandbox.codex_home().join("config.toml"),
         format!(
-            "model = \"stub-model\"\nmodel_provider = \"stub\"\n\n\
+            "model = \"{MODEL}\"\nmodel_provider = \"stub\"\n\n\
              [model_providers.stub]\nname = \"Stub\"\nbase_url = \"{}\"\nwire_api = \"responses\"\n\n{windows_sandbox}",
             stub.openai_base_url()
         ),

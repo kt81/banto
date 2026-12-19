@@ -233,3 +233,47 @@ fn exit_and_lost_output_forget_launched_agent() {
         assert!(!state.launch_agents.contains_key(&pane));
     }
 }
+
+#[test]
+fn negotiated_codex_esc_is_a_win32_record() {
+    let (mut state, mut app, _pane, now) = fresh(Some(AgentKind::Codex), true);
+    for key in [
+        KeyEvent::new(KeyCode::Esc, Modifiers::NONE),
+        KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL),
+    ] {
+        assert_eq!(
+            send_key(&mut state, &mut app, key, now),
+            b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_",
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
+fn esc_stays_a_bare_byte_outside_a_negotiated_codex_pane() {
+    let esc = KeyEvent::new(KeyCode::Esc, Modifiers::NONE);
+    for (agent, mode) in [
+        (None, true),
+        (Some(AgentKind::ClaudeCode), true),
+        (Some(AgentKind::Codex), false),
+    ] {
+        let (mut state, mut app, _pane, now) = fresh(agent, mode);
+        assert_eq!(
+            send_key(&mut state, &mut app, esc, now),
+            [0x1b],
+            "{agent:?} {mode}"
+        );
+    }
+    let (mut state, mut app, pane, now) = fresh(Some(AgentKind::Codex), true);
+    update(
+        &mut state,
+        &mut app,
+        &BrigadeConfig::default(),
+        Event::PtyOutput {
+            key: pane,
+            chunk: b"\x1b[?9001l".to_vec(),
+        },
+        now,
+    );
+    assert_eq!(send_key(&mut state, &mut app, esc, now), [0x1b]);
+}
