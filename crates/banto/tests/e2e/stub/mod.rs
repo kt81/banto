@@ -7,9 +7,9 @@
 //! A scenario hands it rules: "to a request like this, answer like that". A
 //! request no rule covers gets a harmless minimal text answer and is recorded
 //! (`Stub::unscripted`), not failed: an agent that adds one more side request
-//! in a release must not turn every scenario red. A scenario that times out
-//! prints `Stub::describe_unscripted` beside the screen, which is where such a
-//! request shows.
+//! in a release must not turn every scenario red. A scenario that fails prints
+//! `Stub::describe_unscripted` and the proxy's hits after the screen, from the
+//! stub's drop, which is where such a request shows.
 //!
 //! Nothing here prints or stores a request body (it holds the agent's own
 //! instructions, and CI logs are public). A `RequestRecord` carries the kind,
@@ -353,6 +353,16 @@ impl Stub {
 
 impl Drop for Stub {
     fn drop(&mut self) {
+        // A scenario that fails part-way never reaches the lines that print the
+        // stand-in's side; the unwinding reaches this. Any guard the test thread
+        // held was in a deeper frame, so it is gone by now.
+        if std::thread::panicking() {
+            eprintln!(
+                "{}\nproxy hits: {:?}",
+                self.describe_unscripted(),
+                self.proxy_hits()
+            );
+        }
         self.shared.stop.store(true, Ordering::SeqCst);
         // `accept` blocks; a connection to each listener wakes it to see the flag.
         for port in [self.port, self.proxy_port] {
