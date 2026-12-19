@@ -15,9 +15,6 @@ on:
   push:
     branches:
       - main
-      # DEV ONLY: delete this line before the file lands on main. A branch under e2e/ is
-      # where this workflow is developed; on main only the three triggers around it stay.
-      - "e2e/**"
   schedule:
     # Once a morning, 07:23 JST. GitHub runs a schedule only from the default branch, in
     # UTC, and not on the hour (the hour is when its queue is longest).
