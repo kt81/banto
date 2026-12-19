@@ -1029,11 +1029,20 @@ pub fn suppressed_line(count: u64) -> Line {
     Line::new("suppressed").num("count", count)
 }
 
-/// A run of terminal input whose pastes carried fewer characters than this in all
-/// is not written. Typed keys go out one at a time and count nothing here, and an
-/// input method's commit is a paste of a few characters. On macOS and Linux the
-/// terminal's own paste is one event the UI does not join, and never counts.
+/// A run of terminal input is written when its pastes carried this many
+/// characters in all, or when [`INPUT_BURST_MIN_KEYS`] keys that could join a
+/// paste came in it. An input method's commit is a paste of a few characters. On
+/// macOS and Linux the terminal's own paste is one event the UI does not join,
+/// and counts toward neither.
 pub const INPUT_BURST_MIN_PASTED: u64 = 256;
+
+/// The other way a run is written: this many keys that could join a paste
+/// (`absorbed` and `flushing`), however they came out. A paste split so finely
+/// that nearly every key came out alone carries few pasted characters, and its
+/// keys cannot be told from typing: measured on Windows with every core of the
+/// machine busy, they reached the pane 2 to 16 a second. So a run of this much
+/// typing without a second's pause writes a line too.
+pub const INPUT_BURST_MIN_KEYS: u64 = 512;
 
 /// One run of terminal input, counted by the UI from the moment an event arrives
 /// to the moment input has stopped for a while with no key held for a paste. Kept
@@ -1076,11 +1085,13 @@ pub struct InputBurstCounts {
     pub max_wait_ms: u64,
 }
 
-/// The `InputBurst` line for a finished run, or `None` for a run under
-/// [`INPUT_BURST_MIN_PASTED`]. Fields run from the ones that tell a split apart
-/// to the ones that say how fast it went, so a cut drops the latter.
+/// The `InputBurst` line for a finished run, or `None` for a run under both
+/// [`INPUT_BURST_MIN_PASTED`] and [`INPUT_BURST_MIN_KEYS`]. Fields run from the
+/// ones that tell a split apart to the ones that say how fast it went, so a cut
+/// drops the latter.
 pub fn input_burst_line(counts: &InputBurstCounts) -> Option<Line> {
-    (counts.paste_chars >= INPUT_BURST_MIN_PASTED).then(|| {
+    let keys = counts.absorbed.saturating_add(counts.flushing);
+    (counts.paste_chars >= INPUT_BURST_MIN_PASTED || keys >= INPUT_BURST_MIN_KEYS).then(|| {
         Line::new("InputBurst")
             .num("events", counts.events)
             .num("absorbed", counts.absorbed)

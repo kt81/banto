@@ -131,8 +131,10 @@ answer "was it mid-turn when it died, and was someone typing" without any pane t
 An `InputBurst` line counts one run of terminal input. The run ends once input has
 stopped for a second with no key held for a paste, so the pieces of a split paste
 are one run, and it is written only if its pastes carried at least 256 characters in
-all: typing writes none, and neither does a paste on macOS or Linux, which arrives as
-one event banto does not join. Its fields are counts and milliseconds: `events`,
+all or 512 keys came in it that could join a paste, so a paste split down to single
+keys is written too. Typing writes one only after 512 such keys without a second's
+pause, and a paste on macOS or Linux, which arrives as one event banto does not join,
+writes none. Its fields are counts and milliseconds: `events`,
 `absorbed` (keys taken into a paste), `releases`, `out_of_scope` (keys sent on their
 own), `gaps` (pauses long enough to split a paste between two keys that could join
 one) and `max_gap_ms`, `pastes` and `paste_chars`, `lone_keys`, `flushing` (keys that

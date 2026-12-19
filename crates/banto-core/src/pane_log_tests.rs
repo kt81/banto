@@ -891,25 +891,39 @@ fn suppressed_line_names_the_count() {
 #[test]
 fn an_input_burst_is_written_from_its_minimum_size_and_fits_a_line_whole() {
     let small = InputBurstCounts {
+        pastes: 1,
         paste_chars: INPUT_BURST_MIN_PASTED - 1,
+        absorbed: INPUT_BURST_MIN_PASTED - 1,
         ..InputBurstCounts::default()
     };
     assert_eq!(input_burst_line(&small), None);
-    // Typing, or a pointer moving over the window, however long it goes on.
+    // Typing short of the key minimum, and a pointer moving over the window
+    // however long it goes on.
     let typing = InputBurstCounts {
         events: 100_000,
-        absorbed: 50_000,
-        lone_keys: 50_000,
-        other: 50_000,
+        absorbed: INPUT_BURST_MIN_KEYS - 1,
+        lone_keys: INPUT_BURST_MIN_KEYS - 1,
+        other: 100_000 - (INPUT_BURST_MIN_KEYS - 1),
         ..InputBurstCounts::default()
     };
     assert_eq!(input_burst_line(&typing), None);
-    let split = InputBurstCounts {
+    let pasted = InputBurstCounts {
         pastes: 2,
         paste_chars: INPUT_BURST_MIN_PASTED,
+        absorbed: INPUT_BURST_MIN_PASTED - 1,
+        flushing: 1,
         ..InputBurstCounts::default()
     };
-    assert!(input_burst_line(&split).is_some());
+    assert!(input_burst_line(&pasted).is_some());
+    // A paste split down to single keys: nothing pasted, every key out alone,
+    // the keys that flushed a gap counted with the rest.
+    let singles = InputBurstCounts {
+        absorbed: INPUT_BURST_MIN_KEYS / 2,
+        flushing: INPUT_BURST_MIN_KEYS / 2,
+        lone_keys: INPUT_BURST_MIN_KEYS,
+        ..InputBurstCounts::default()
+    };
+    assert!(input_burst_line(&singles).is_some());
 
     // Every field at a large paste's size, so a cut would show.
     let large = InputBurstCounts {

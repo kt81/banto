@@ -21073,7 +21073,7 @@ mod tests {
                 .is_over(at(100) + INPUT_BURST_QUIET - Duration::from_millis(1))
         );
         assert!(bench.burst.is_over(at(100) + INPUT_BURST_QUIET));
-        assert_eq!(bench.burst.finish(), None, "nothing was pasted");
+        assert_eq!(bench.burst.finish(), None, "a run under both minimums");
         assert_eq!(bench.burst.counts, pane_lines::InputBurstCounts::default());
         assert!(
             !bench.burst.is_over(at(10_000)),
