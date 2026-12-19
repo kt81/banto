@@ -115,10 +115,9 @@ fn opening_the_director_by_hand_is_logged_as_a_pane_opening() {
     ui.wait_for("the seeded Director in the list", |screen| {
         Place::List.shown(screen) && screen.contains(DIRECTOR_TITLE)
     });
-    // `Key` has no Enter; a terminal sends it as a carriage return.
     ui.press(
         Place::List,
-        Key::Char('\r'),
+        Key::Enter,
         "a pane opening in banto's log",
         |_| {
             panes::kinds(&sandbox)
