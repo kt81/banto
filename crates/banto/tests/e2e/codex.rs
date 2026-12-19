@@ -282,11 +282,14 @@ mod tests {
 
     #[test]
     fn the_override_is_rebuilt_from_the_line_in_launch_rs() {
+        // The field names and values are not pinned: they are what a scenario
+        // run against a changed launch.rs is there to see.
         let hook = banto_hook_override(Path::new(r"C:\x\banto.exe")).expect("the line is found");
-        assert_eq!(
-            hook,
-            r#"hooks.SessionStart=[{matcher="",hooks=[{type="command",timeout=600,command="C:/x/banto.exe _hook"}]}]"#
-        );
+        assert!(hook.starts_with("hooks.SessionStart=["), "{hook}");
+        assert!(hook.contains(r#"command="C:/x/banto.exe _hook""#), "{hook}");
+        for left_over in ["{{", "}}", "{command}"] {
+            assert!(!hook.contains(left_over), "{left_over} left in {hook}");
+        }
     }
 
     #[test]
