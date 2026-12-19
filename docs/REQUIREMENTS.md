@@ -122,4 +122,4 @@ What it does not hold
 - [Architecture decision (2026-07-22): the emporium — banto becomes a multiplexer](requirements/architecture-decision-2026-07-22-the-emporium-banto-becomes-a-multiplexer.md): Why banto became a multiplexer after all, and the spike that showed it viable; its wording on modes is superseded.
 - [Architecture decision (2026-07-26): the chōba is feature-frozen](requirements/architecture-decision-2026-07-26-the-choba-is-feature-frozen.md): Why the chōba was frozen, and the incident of a policy sentence misread; moot since the one-UI decision.
 - [Phases](requirements/phases.md): The build order, and what each phase shipped.
-- [Risks](requirements/risks.md): The one risk still tracked, JSONL format changes, and how it is contained.
+- [Risks](requirements/risks.md): The one risk still tracked, JSONL format changes, and how it is contained (lenient parsing, fixtures, the daily end-to-end run).
