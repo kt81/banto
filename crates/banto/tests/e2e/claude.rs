@@ -61,6 +61,11 @@ pub fn prepare(sandbox: &mut Sandbox, stub: &Stub) {
     sandbox.set_var("ANTHROPIC_AUTH_TOKEN", "dummy-token-for-the-stub");
     // The executable is the one installed on the machine, which an update rewrites.
     sandbox.set_var("DISABLE_AUTOUPDATER", "1");
+    // With only TMPDIR in the world, 2.1.353 on the macOS runner still wrote its
+    // session markers and a file-watch probe to /private/tmp/claude-<uid>; with
+    // this set they were in the world and nothing was added there.
+    let tmp = sandbox.tmp().display().to_string();
+    sandbox.set_var("CLAUDE_CODE_TMPDIR", tmp);
     sandbox.set_var("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     sandbox.set_var("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "1");
     // Keeps instruction files out of what an agent sends, so that a request
