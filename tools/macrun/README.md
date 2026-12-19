@@ -56,6 +56,28 @@ off, key not accepted, host key changed) and the tool stops. A name that did not
 resolve is tried once more, since a `.local` name can miss once right after the Mac
 wakes.
 
+## Running the scenarios with the real agents
+
+The login shell does not have `claude` or `codex` on its `PATH` (they are put there
+by `~/.zshrc`, which a login shell does not read), so the scenarios that run the
+real agents print `skipped:` and pass. To run them:
+
+```sh
+python3 tools/macrun/macrun.py run -- 'PATH=/Users/<user>/.local/bin:$PATH BANTO_E2E_REQUIRE=claude,codex cargo test -p banto --test e2e'
+```
+
+- Name the directory by its real path. `run` points `HOME` at the dedicated
+  directory, so `$HOME/.local/bin` would be an empty one. Keep `:$PATH`: it holds
+  `cargo` and `rustc`, which the stand-in `crit` needs.
+- `BANTO_E2E_REQUIRE` turns a missing agent into a failure, so a wrong `PATH` cannot
+  pass as a skip.
+- `claude` and `codex` there are the Mac user's own installed executables (symlinks
+  to the real binaries, not wrappers), so a scenario runs whichever version is
+  installed. Each scenario puts the agent's home, its temporary files and its
+  `PATH` inside its own world; none of this was seen to write in the Mac user's
+  `~/.claude`, `~/.codex` or `~/.local` (a before-and-after listing of those and
+  of `~/.cache` and `/private/tmp` was identical).
+
 ## What goes where
 
 What is sent: every file git tracks, and every untracked file that is not ignored,
