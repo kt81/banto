@@ -1931,7 +1931,7 @@ mod tests {
         // drift by even a byte once it lands (see
         // `session_start_hook_override`'s doc).
         let brigade = CodexBrigade {
-            exe: PathBuf::from(r#"C:\Users\kt81\banto-dogfood\banto.exe"#),
+            exe: PathBuf::from(r#"C:\Users\me\banto-dogfood\banto.exe"#),
             brigade_id: 1,
             token: "director".to_string(),
             role: BrigadeRole::Director,
@@ -1941,11 +1941,11 @@ mod tests {
         let overrides = brigade.overrides();
         assert_eq!(
             overrides[0],
-            r#"hooks.SessionStart=[{matcher="",hooks=[{type="command",timeout=600,command="C:/Users/kt81/banto-dogfood/banto.exe _hook"}]}]"#
+            r#"hooks.SessionStart=[{matcher="",hooks=[{type="command",timeout=600,command="C:/Users/me/banto-dogfood/banto.exe _hook"}]}]"#
         );
         assert_eq!(
             overrides[1],
-            r#"mcp_servers.banto.command="C:/Users/kt81/banto-dogfood/banto.exe""#
+            r#"mcp_servers.banto.command="C:/Users/me/banto-dogfood/banto.exe""#
         );
     }
 

@@ -31,8 +31,8 @@
 //! Measured, not assumed, on this machine: Claude Code keys `.projects` in
 //! `~/.claude.json` by whatever exact string it happened to receive as a cwd at
 //! some past launch, with **no normalization at all**: the same real directory
-//! was found stored under both `C:\Users\kt81\...` (backslashes, mixed case
-//! preserved) and `C:/Users/kt81/...` (forward slashes) as two distinct keys —
+//! was found stored under both `C:\Users\me\...` (backslashes, mixed case
+//! preserved) and `C:/Users/me/...` (forward slashes) as two distinct keys —
 //! and, for two of those directories, the two forms *disagreed* on
 //! `hasTrustDialogAccepted`. [`claude_directory_trust_in`] treats any matching
 //! key reporting `true` as trusted, which is deliberately optimistic: a false
@@ -154,16 +154,16 @@ mod tests {
     #[test]
     fn normalize_path_unifies_case_separators_and_a_trailing_slash() {
         assert_eq!(
-            normalize_path(r"C:\Users\kt81\Projects\banto"),
-            "c:\\users\\kt81\\projects\\banto"
+            normalize_path(r"C:\Users\me\Projects\banto"),
+            "c:\\users\\me\\projects\\banto"
         );
         assert_eq!(
-            normalize_path("C:/Users/kt81/Projects/banto/"),
-            "c:\\users\\kt81\\projects\\banto"
+            normalize_path("C:/Users/me/Projects/banto/"),
+            "c:\\users\\me\\projects\\banto"
         );
         assert_eq!(
-            normalize_path(r"\\?\C:\Users\kt81\Projects\banto"),
-            "c:\\users\\kt81\\projects\\banto"
+            normalize_path(r"\\?\C:\Users\me\Projects\banto"),
+            "c:\\users\\me\\projects\\banto"
         );
     }
 
@@ -229,10 +229,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let home = claude_home_with_registry(
             &dir,
-            r#"{"projects": {"C:\\Users\\kt81\\Projects\\banto": {"hasTrustDialogAccepted": true}}}"#,
+            r#"{"projects": {"C:\\Users\\me\\Projects\\banto": {"hasTrustDialogAccepted": true}}}"#,
         );
         assert_eq!(
-            trust(&home, Path::new(r"C:\Users\kt81\Projects\banto")),
+            trust(&home, Path::new(r"C:\Users\me\Projects\banto")),
             DirectoryTrust::Trusted
         );
     }
@@ -242,10 +242,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let home = claude_home_with_registry(
             &dir,
-            r#"{"projects": {"C:/Users/kt81/Projects/banto": {"hasTrustDialogAccepted": true}}}"#,
+            r#"{"projects": {"C:/Users/me/Projects/banto": {"hasTrustDialogAccepted": true}}}"#,
         );
         assert_eq!(
-            trust(&home, Path::new(r"c:\users\kt81\projects\banto")),
+            trust(&home, Path::new(r"c:\users\me\projects\banto")),
             DirectoryTrust::Trusted
         );
     }
@@ -258,12 +258,12 @@ mod tests {
         let home = claude_home_with_registry(
             &dir,
             r#"{"projects": {
-                "C:\\Users\\kt81": {"hasTrustDialogAccepted": false},
-                "C:/Users/kt81": {"hasTrustDialogAccepted": true}
+                "C:\\Users\\me": {"hasTrustDialogAccepted": false},
+                "C:/Users/me": {"hasTrustDialogAccepted": true}
             }}"#,
         );
         assert_eq!(
-            trust(&home, Path::new(r"C:\Users\kt81")),
+            trust(&home, Path::new(r"C:\Users\me")),
             DirectoryTrust::Trusted
         );
     }
@@ -273,10 +273,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let home = claude_home_with_registry(
             &dir,
-            r#"{"projects": {"C:\\Users\\kt81": {"hasTrustDialogAccepted": false}}}"#,
+            r#"{"projects": {"C:\\Users\\me": {"hasTrustDialogAccepted": false}}}"#,
         );
         assert_eq!(
-            trust(&home, Path::new(r"C:\Users\kt81")),
+            trust(&home, Path::new(r"C:\Users\me")),
             DirectoryTrust::NotTrusted
         );
     }

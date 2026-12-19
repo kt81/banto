@@ -69,7 +69,7 @@ mod tests {
         // The whole point of this pane: what the operator trusts here must
         // be exactly what a real brigade launch sends, or the approval they
         // just gave doesn't cover it.
-        let exe = PathBuf::from(r"C:\Users\kt81\banto-dogfood\banto.exe");
+        let exe = PathBuf::from(r"C:\Users\me\banto-dogfood\banto.exe");
         let binaries = AgentBinaries::default();
 
         let trust_hook = trust_argv(&exe, &binaries)[2].clone();

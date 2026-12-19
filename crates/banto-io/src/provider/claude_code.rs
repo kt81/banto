@@ -1143,15 +1143,12 @@ mod tests {
             "proj",
             "s1.jsonl",
             r#"{"type":"summary","cwd":12345}
-{"type":"user","cwd":"/home/kt81/work","message":{"content":"hi"}}
+{"type":"user","cwd":"/home/me/work","message":{"content":"hi"}}
 {"type":"assistant","cwd":"/somewhere/else"}
 "#,
         );
         let sessions = discover_sorted(&root);
-        assert_eq!(
-            sessions[0].cwd.as_deref(),
-            Some(Path::new("/home/kt81/work"))
-        );
+        assert_eq!(sessions[0].cwd.as_deref(), Some(Path::new("/home/me/work")));
     }
 
     #[test]
