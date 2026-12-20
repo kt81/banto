@@ -14405,7 +14405,7 @@ fn update_pty_exited(
         .then(|| end_hold_cmd(state, &key))
         .flatten();
     let mut cmds: Vec<Cmd> = release.into_iter().collect();
-    // The pane that said an agy Director or Worker had a turn open or not is
+    // The pane that said an agy member (of any role) had a turn open or not is
     // gone: the word goes with it, so `brigade_status` falls back to what it
     // can read itself.
     if let (Some(brigade_id), Some(token)) = (

@@ -1501,7 +1501,8 @@ impl Store {
             .optional()?)
     }
 
-    /// Say whether an agy Director's or Worker's pane has a turn open: the one
+    /// Say whether an agy member's pane (a Director's, a Worker's, a Goinkyo's or a
+    /// Planner's: the UI writes it for every hosted agy member) has a turn open: the one
     /// fact its hooks cannot know, because a turn that ended without a hold (an
     /// Esc, a resume, a limit, a quiet brigade) leaves them nothing to write.
     /// `None` takes the word back (the pane ended, or was replaced). Written by
