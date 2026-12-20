@@ -57,7 +57,13 @@ fn new_pane(
     pane
 }
 
-fn said(state: &mut EmporiumState, app: &mut App, pane: &SessionKey, bytes: &[u8], at: Instant) {
+fn said(
+    state: &mut EmporiumState,
+    app: &mut App,
+    pane: &SessionKey,
+    bytes: &[u8],
+    at: Instant,
+) -> Vec<Cmd> {
     feed(
         state,
         app,
@@ -66,7 +72,7 @@ fn said(state: &mut EmporiumState, app: &mut App, pane: &SessionKey, bytes: &[u8
             chunk: bytes.to_vec(),
         },
         at,
-    );
+    )
 }
 
 fn seen(id: &str, open: bool, panes: &[&SessionKey]) -> AgySeen {
@@ -612,7 +618,7 @@ fn a_pane_nobody_typed_into_does_not_keep_the_one_beside_it_from_its_row() {
 }
 
 #[test]
-fn a_conversation_renamed_before_its_first_prompt_is_bound_once_its_turn_reports_done() {
+fn a_conversation_renamed_first_whose_row_reads_open_only_after_its_done_is_bound_by_that_read() {
     let (mut state, mut app, at) = fixture();
     let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
     let older = || seen("older", false, &[&pane]);
@@ -622,16 +628,105 @@ fn a_conversation_renamed_before_its_first_prompt_is_bound_once_its_turn_reports
     pressed(&mut state, &mut app, &pane, KeyCode::Enter, at);
     let renamed = vec![older(), seen("mine", false, &[&pane])];
     read(&mut state, &mut app, &[&pane], renamed, at);
-    // The first prompt: its turn opens the conversation's lock.
     pressed(&mut state, &mut app, &pane, KeyCode::Enter, at);
     said(&mut state, &mut app, &pane, WORKING, at);
-    let open = || vec![older(), seen("mine", true, &[&pane])];
-    let cmds = read(&mut state, &mut app, &[&pane], open(), at);
+    let cmds = said(&mut state, &mut app, &pane, DONE, at);
+    assert!(rekeys(&cmds).is_empty(), "the row does not read open yet");
+    let open = vec![older(), seen("mine", true, &[&pane])];
+    let cmds = read(&mut state, &mut app, &[&pane], open, at);
+    assert_eq!(
+        rekeys(&cmds),
+        [(pane.as_str().to_string(), "mine".to_string())]
+    );
+}
+
+// The shell sends a read only when it differs from the one before (`agy_watch`).
+// A read that finds the row open while the turn runs is the last one: the turn's
+// end changes nothing in the index, so no read follows the done.
+#[test]
+fn a_conversation_renamed_first_is_bound_by_its_done_with_no_read_after_it() {
+    let (mut state, mut app, at) = fixture();
+    let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    let older = || seen("older", false, &[&pane]);
+    read(&mut state, &mut app, &[&pane], vec![older()], at);
+    pressed(&mut state, &mut app, &pane, KeyCode::Char('/'), at);
+    pressed(&mut state, &mut app, &pane, KeyCode::Enter, at);
+    read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![older(), seen("mine", false, &[&pane])],
+        at,
+    );
+    pressed(&mut state, &mut app, &pane, KeyCode::Enter, at);
+    said(&mut state, &mut app, &pane, WORKING, at);
+    let cmds = read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![older(), seen("mine", true, &[&pane])],
+        at,
+    );
+    assert!(rekeys(&cmds).is_empty(), "the turn has not reported done");
+    let cmds = said(&mut state, &mut app, &pane, DONE, at);
+    assert_eq!(
+        rekeys(&cmds),
+        [(pane.as_str().to_string(), "mine".to_string())]
+    );
+}
+
+// The same for a pane beside it: once its prompt is taken, a row it saw before
+// sending its line is not its own, and nothing in the index changes when that
+// becomes so.
+#[test]
+fn a_neighbour_taking_its_prompt_frees_the_row_beside_it_with_no_read_after_it() {
+    let (mut state, mut app, at) = fixture();
+    let a = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    let b = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    read(&mut state, &mut app, &[&a, &b], Vec::new(), at);
+    typed(&mut state, &a, at);
+    typed(&mut state, &b, at);
+    said(&mut state, &mut app, &a, WORKING, at);
+    let cmds = read(
+        &mut state,
+        &mut app,
+        &[&a, &b],
+        vec![seen("a-made", true, &[&a, &b])],
+        at,
+    );
     assert!(
         rekeys(&cmds).is_empty(),
-        "a row seen before the prompt waits for done"
+        "B, typed into, could have made it"
     );
-    said(&mut state, &mut app, &pane, DONE, at);
+    pressed(&mut state, &mut app, &b, KeyCode::Enter, at);
+    let cmds = said(&mut state, &mut app, &b, WORKING, at);
+    assert_eq!(
+        rekeys(&cmds),
+        [(a.as_str().to_string(), "a-made".to_string())]
+    );
+}
+
+// What the index holds is not known after a read that failed: a done then waits
+// for the next read, which the shell sends since it differs from the failure.
+#[test]
+fn a_done_after_an_index_that_could_not_be_read_waits_for_the_next_read() {
+    let (mut state, mut app, at) = fixture();
+    let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    read(&mut state, &mut app, &[&pane], Vec::new(), at);
+    pressed(&mut state, &mut app, &pane, KeyCode::Enter, at);
+    read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![seen("mine", false, &[&pane])],
+        at,
+    );
+    said(&mut state, &mut app, &pane, WORKING, at);
+    let open = || vec![seen("mine", true, &[&pane])];
+    read(&mut state, &mut app, &[&pane], open(), at);
+    unreadable(&mut state, &mut app, &[&pane], at);
+    let cmds = said(&mut state, &mut app, &pane, DONE, at);
+    assert!(rekeys(&cmds).is_empty(), "{cmds:?}");
     let cmds = read(&mut state, &mut app, &[&pane], open(), at);
     assert_eq!(
         rekeys(&cmds),

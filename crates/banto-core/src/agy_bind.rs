@@ -509,10 +509,26 @@ mod tests {
         let rows = [seen("old", true, &[&a, &b])];
         let mut binder_b = AgyBinder::new();
         binder_b.note_read(&ids_of(&rows));
+        binder_b.note_sent();
         binder_b.fix();
         let binders = [(&a, &binder_a), (&b, &binder_b)];
         let typed_b = |pane: &SessionKey| *pane == b;
         assert_eq!(settle(binders, &rows, nobody, typed_b).len(), 1);
+    }
+
+    #[test]
+    fn a_pane_that_took_its_prompt_with_no_line_seen_sent_could_own_a_row_it_saw_before() {
+        let a = key("pane-a");
+        let b = key("pane-b");
+        let binder_a = fixed(&a, &[]);
+        let rows = [seen("b-made", true, &[&a, &b])];
+        let mut binder_b = AgyBinder::new();
+        binder_b.note_read(&ids_of(&rows));
+        binder_b.fix();
+        let typed_b = |pane: &SessionKey| *pane == b;
+        assert!(settle([(&a, &binder_a), (&b, &binder_b)], &rows, nobody, typed_b).is_empty());
+        binder_b.note_done();
+        assert!(settle([(&a, &binder_a), (&b, &binder_b)], &rows, nobody, typed_b).is_empty());
     }
 
     #[test]
