@@ -26,7 +26,7 @@ toml = "0.9.8"
 # `killpg` in `pty::Hangup` — a Unix pty hangs up when the *last* fd on its
 # master closes, which dropping banto's own copies cannot guarantee (see that
 # trait's doc); `proc_pidinfo` in `status::probe` (macOS); and `fcntl(F_GETLK)`
-# in `agy_presence` (macOS).
+# in `agy_presence` (macOS), plus device-number decoding (Linux).
 libc = "0.2.186"
 
 [target.'cfg(windows)'.dependencies]

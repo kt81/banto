@@ -32,7 +32,7 @@
 
 #[cfg(any(windows, target_os = "macos", test))]
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::agy_home::AgyHome;
 
@@ -62,19 +62,82 @@ impl PresenceReading {
     }
 }
 
+/// A granted Linux FLOCK from a snapshot of `/proc/locks`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcFlock {
+    pub inode: u64,
+    pub major: u64,
+    pub minor: u64,
+    pub pid: u32,
+}
+
+/// A `/proc/locks` row did not have the expected shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MalformedProcLocks;
+
+/// Parse a complete `/proc/locks` snapshot, ignoring waiters. A malformed row
+/// makes the snapshot unusable: silently skipping one could hide a holder.
+pub fn proc_flocks(contents: &str) -> Result<Vec<ProcFlock>, MalformedProcLocks> {
+    let mut locks = Vec::new();
+    for line in contents.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let Some(number) = fields.first().and_then(|s| s.strip_suffix(':')) else {
+            return Err(MalformedProcLocks);
+        };
+        number.parse::<u64>().map_err(|_| MalformedProcLocks)?;
+        let waiting = fields.get(1) == Some(&"->");
+        let fields = &fields[1 + usize::from(waiting)..];
+        if fields.len() != 7 || fields[0].is_empty() || fields[1].is_empty() || fields[2].is_empty()
+        {
+            return Err(MalformedProcLocks);
+        }
+        let pid: i64 = fields[3].parse().map_err(|_| MalformedProcLocks)?;
+        let mut identity = fields[4].split(':');
+        let major = u64::from_str_radix(identity.next().ok_or(MalformedProcLocks)?, 16)
+            .map_err(|_| MalformedProcLocks)?;
+        let minor = u64::from_str_radix(identity.next().ok_or(MalformedProcLocks)?, 16)
+            .map_err(|_| MalformedProcLocks)?;
+        let inode: u64 = identity
+            .next()
+            .ok_or(MalformedProcLocks)?
+            .parse()
+            .map_err(|_| MalformedProcLocks)?;
+        if identity.next().is_some()
+            || fields[5].parse::<u64>().is_err()
+            || (fields[6] != "EOF" && fields[6].parse::<u64>().is_err())
+        {
+            return Err(MalformedProcLocks);
+        }
+        if fields[0] == "FLOCK" && !waiting {
+            let pid = u32::try_from(pid).map_err(|_| MalformedProcLocks)?;
+            if pid == 0 {
+                return Err(MalformedProcLocks);
+            }
+            locks.push(ProcFlock {
+                inode,
+                major,
+                minor,
+                pid,
+            });
+        }
+    }
+    Ok(locks)
+}
+
 /// Probe one presence file. A trait so a caller's tests can say what a file
 /// reads as without a locked file on disk.
 pub trait PresenceProbe {
     fn read(&self, lock_path: &Path) -> PresenceReading;
+
+    fn read_many(&self, paths: &[PathBuf]) -> Vec<PresenceReading> {
+        paths.iter().map(|path| self.read(path)).collect()
+    }
 }
 
 /// The probe against the real file. On Windows it opens with full sharing and
 /// reads one byte; on macOS it asks `fcntl(F_GETLK)` about the whole file.
-/// Elsewhere it reads nothing and answers [`PresenceReading::Undeterminable`]:
-/// agy's lock is not measured there, and a plain read would answer `NotOpen` for
-/// a conversation that is open. It is not `cfg(unix)`: on Linux `F_GETLK` does
-/// not report an `flock(2)` lock (not measured), so the same code would answer
-/// `NotOpen` for an open conversation, which is worse than not answering.
+/// On Linux it checks `/proc/locks` and the holders' file descriptors without
+/// taking a lock. Elsewhere it answers [`PresenceReading::Undeterminable`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FileLockPresence;
 
@@ -88,21 +151,119 @@ impl PresenceProbe for FileLockPresence {
         {
             presence_from_blocked(write_lock_is_blocked(lock_path))
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            self.read_many(&[lock_path.to_path_buf()])[0]
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = lock_path;
             PresenceReading::Undeterminable
         }
     }
+    #[cfg(target_os = "linux")]
+    fn read_many(&self, paths: &[PathBuf]) -> Vec<PresenceReading> {
+        let snapshot = std::fs::read_to_string("/proc/locks")
+            .ok()
+            .and_then(|text| proc_flocks(&text).ok());
+        paths
+            .iter()
+            .map(|path| linux_presence(path, snapshot.as_deref()))
+            .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_presence(path: &Path, snapshot: Option<&[ProcFlock]>) -> PresenceReading {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return PresenceReading::NotOpen;
+        }
+        Err(_) => return PresenceReading::Undeterminable,
+    };
+    let Some(snapshot) = snapshot else {
+        return PresenceReading::Undeterminable;
+    };
+    let dev = metadata.dev();
+    let identity = FileIdentity {
+        major: u64::from(libc::major(dev)),
+        minor: u64::from(libc::minor(dev)),
+        inode: metadata.ino(),
+    };
+    classify_flocks(identity, snapshot, |pid| {
+        linux_fd_check(pid, dev, metadata.ino())
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_fd_check(pid: u32, dev: u64, inode: u64) -> FdCheck {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return FdCheck::Unreadable;
+    };
+    let mut unreadable = false;
+    for entry in entries {
+        let meta = entry.and_then(|entry| std::fs::metadata(entry.path()));
+        match meta {
+            Ok(meta) if meta.dev() == dev && meta.ino() == inode => return FdCheck::Match,
+            Ok(_) => {}
+            Err(_) => unreadable = true,
+        }
+    }
+    if unreadable {
+        FdCheck::Unreadable
+    } else {
+        FdCheck::NoMatch
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FileIdentity {
+    pub major: u64,
+    pub minor: u64,
+    pub inode: u64,
+}
+#[derive(Debug, Clone, Copy)]
+pub enum FdCheck {
+    Match,
+    NoMatch,
+    Unreadable,
+}
+
+/// Resolve inode candidates through their holders' descriptors. The device in
+/// `/proc/locks` can refer to an overlay's backing device instead of the file's.
+pub fn classify_flocks(
+    identity: FileIdentity,
+    locks: &[ProcFlock],
+    mut check: impl FnMut(u32) -> FdCheck,
+) -> PresenceReading {
+    let mut uncertain = false;
+    for lock in locks.iter().filter(|lock| lock.inode == identity.inode) {
+        match check(lock.pid) {
+            FdCheck::Match => return PresenceReading::Open,
+            FdCheck::NoMatch => {}
+            FdCheck::Unreadable if lock.major == identity.major && lock.minor == identity.minor => {
+                return PresenceReading::Open;
+            }
+            FdCheck::Unreadable => uncertain = true,
+        }
+    }
+    if uncertain {
+        PresenceReading::Undeterminable
+    } else {
+        PresenceReading::NotOpen
+    }
 }
 
 /// Whether [`FileLockPresence`] can tell an open conversation from a closed one
-/// on this platform: Windows and macOS, where agy's lock was measured. The list
+/// on this platform: Windows, macOS and Linux, where agy's lock was measured. The list
 /// shows agy only where this holds (`startup::agy_home_in`), because on another
 /// platform every row would read by age alone and one running would look stopped.
 /// A test pins it to what the real probe answers, so a platform added to the
 /// probe cannot stay unlisted, nor the reverse.
-pub const READABLE_HERE: bool = cfg!(any(windows, target_os = "macos"));
+pub const READABLE_HERE: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 
 /// Whether `conversation_id` is open, through `probe`. An id that is not one
 /// path component is [`PresenceReading::Undeterminable`] without probing.
@@ -215,6 +376,112 @@ mod tests {
     }
 
     #[test]
+    fn proc_snapshot_finds_granted_flocks_and_not_waiters_or_other_locks() {
+        let text = "1: FLOCK ADVISORY WRITE 123 08:01:77 0 EOF\n2: -> FLOCK ADVISORY WRITE 124 08:01:77 0 EOF\n3: POSIX ADVISORY READ 9 00:05:77 0 10\n4: OFDLCK ADVISORY WRITE -1 00:05:5 0 EOF\n5: FLOCK ADVISORY READ 125 103:01:88 0 EOF\n";
+        assert_eq!(
+            proc_flocks(text),
+            Ok(vec![
+                ProcFlock {
+                    inode: 77,
+                    major: 8,
+                    minor: 1,
+                    pid: 123
+                },
+                ProcFlock {
+                    inode: 88,
+                    major: 0x103,
+                    minor: 1,
+                    pid: 125
+                }
+            ])
+        );
+        assert_eq!(proc_flocks(""), Ok(vec![]));
+    }
+
+    #[test]
+    fn malformed_proc_rows_are_never_silently_ignored() {
+        for text in [
+            "bad",
+            "1: FLOCK ADVISORY WRITE 1 08:01:7 0",
+            "1: FLOCK ADVISORY WRITE -1 08:01:7 0 EOF",
+            "1: FLOCK ADVISORY WRITE 1 xx:01:7 0 EOF",
+            "1: FLOCK ADVISORY WRITE 1 08:01:bad 0 EOF",
+            "1: FLOCK ADVISORY WRITE 1 08:01:7 0 EOF extra",
+        ] {
+            assert!(proc_flocks(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn candidate_fds_resolve_overlay_devices_and_inaccessible_holders() {
+        let id = FileIdentity {
+            major: 8,
+            minor: 1,
+            inode: 77,
+        };
+        let row = ProcFlock {
+            major: 0,
+            minor: 42,
+            inode: 77,
+            pid: 12,
+        };
+        assert_eq!(
+            classify_flocks(id, &[row], |_| FdCheck::Match),
+            PresenceReading::Open
+        );
+        assert_eq!(
+            classify_flocks(id, &[row], |_| FdCheck::NoMatch),
+            PresenceReading::NotOpen
+        );
+        assert_eq!(
+            classify_flocks(id, &[row], |_| FdCheck::Unreadable),
+            PresenceReading::Undeterminable
+        );
+        let same = ProcFlock {
+            major: 8,
+            minor: 1,
+            ..row
+        };
+        assert_eq!(
+            classify_flocks(id, &[same], |_| FdCheck::Unreadable),
+            PresenceReading::Open
+        );
+        assert_eq!(
+            classify_flocks(id, &[ProcFlock { inode: 78, ..row }], |_| panic!(
+                "not a candidate"
+            )),
+            PresenceReading::NotOpen
+        );
+        assert_eq!(
+            classify_flocks(id, &[row, same], |pid| {
+                assert_eq!(pid, 12);
+                FdCheck::Unreadable
+            }),
+            PresenceReading::Open
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_probe_observes_a_real_flock_without_taking_it() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.lock");
+        let holder = std::fs::File::create(&path).unwrap();
+        assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
+        // SAFETY: the descriptor is valid throughout each call.
+        assert_eq!(
+            unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        assert_eq!(FileLockPresence.read(&path), PresenceReading::Open);
+        assert_eq!(FileLockPresence.read(&path), PresenceReading::Open);
+        // SAFETY: the descriptor is valid throughout the call.
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_UN) }, 0);
+        assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
+    }
+
+    #[test]
     fn the_read_outcome_decides_the_reading() {
         let os = |code| Err(io::Error::from_raw_os_error(code));
         assert_eq!(presence_from_read(os(33)), PresenceReading::Open);
@@ -304,7 +571,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     #[test]
     fn where_agys_lock_is_not_measured_the_real_probe_does_not_decide() {
         let dir = tempfile::tempdir().unwrap();

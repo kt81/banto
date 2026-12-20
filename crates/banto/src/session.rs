@@ -16,7 +16,7 @@ pub use banto_core::model::SessionRow;
 use banto_core::model::{Activity, AgentKind, ProductUnreadable, SessionMeta};
 use banto_core::status::{AgeThresholds, age_bucket};
 use banto_io::agy_home::AgyHome;
-use banto_io::agy_presence::{FileLockPresence, PresenceProbe, read_presence};
+use banto_io::agy_presence::{FileLockPresence, PresenceProbe};
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_home::CodexHome;
 use banto_io::codex_liveness::live_candidate_thread_ids;
@@ -295,11 +295,24 @@ pub(crate) fn rows_from_metas_probing(
     // conversation's presence lock: a positive reading of "open" is alive, and
     // anything else, a probe that could not tell included, is shown by age.
     let live_agy: BTreeSet<String> = agy.map_or_else(BTreeSet::new, |(home, probe)| {
-        metas
+        let paths: Vec<_> = metas
             .iter()
             .filter(|meta| meta.agent == AgentKind::Agy)
-            .filter(|meta| read_presence(home, &meta.id.0, probe).is_open())
-            .map(|meta| meta.id.0.clone())
+            .filter_map(|meta| {
+                home.presence_lock_path(&meta.id.0)
+                    .map(|path| (&meta.id.0, path))
+            })
+            .collect();
+        let readings = probe.read_many(
+            &paths
+                .iter()
+                .map(|(_, path)| path.clone())
+                .collect::<Vec<_>>(),
+        );
+        paths
+            .into_iter()
+            .zip(readings)
+            .filter_map(|((id, _), reading)| reading.is_open().then(|| id.clone()))
             .collect()
     });
     let live_claude = alive_claude_pids(&live);
@@ -1202,6 +1215,55 @@ mod tests {
             agent: AgentKind::Agy,
             ..meta(id, mtime)
         }
+    }
+
+    #[test]
+    fn agy_listing_probes_valid_paths_in_one_batch() {
+        struct Batch(std::cell::Cell<usize>);
+        impl PresenceProbe for Batch {
+            fn read(&self, _: &Path) -> PresenceReading {
+                panic!("listing must use a batch")
+            }
+            fn read_many(&self, paths: &[std::path::PathBuf]) -> Vec<PresenceReading> {
+                self.0.set(self.0.get() + 1);
+                assert_eq!(paths.len(), 2);
+                paths
+                    .iter()
+                    .map(|p| {
+                        if p.file_stem().unwrap() == "open" {
+                            PresenceReading::Open
+                        } else {
+                            PresenceReading::NotOpen
+                        }
+                    })
+                    .collect()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let claude = ClaudeHome::new(dir.path().join("claude"));
+        let agy = AgyHome::new(dir.path().join("agy"));
+        let old = SystemTime::now() - Duration::from_secs(SECS_PER_DAY * 30);
+        let batch = Batch(std::cell::Cell::new(0));
+        let rows = rows_from_metas_probing(
+            vec![
+                agy_meta("open", old),
+                agy_meta("closed", old),
+                agy_meta("../bad", old),
+            ],
+            &claude,
+            None,
+            Some((&agy, &batch)),
+            &AgeThresholds::default(),
+        );
+        assert_eq!(batch.0.get(), 1);
+        assert_eq!(
+            rows.iter().find(|r| r.id == "open").unwrap().activity,
+            Activity::Alive
+        );
+        assert_eq!(
+            rows.iter().find(|r| r.id == "../bad").unwrap().activity,
+            Activity::Idle(AgeBucket::Older)
+        );
     }
 
     #[test]

@@ -122,8 +122,8 @@ impl Env {
 }
 
 /// agy's directory under the resolved gemini home, where banto lists agy at all.
-/// `listed_here` is whether this platform lists agy (Windows and macOS: agy's
-/// presence lock has been measured there and nowhere else, so on another platform
+/// `listed_here` is whether this platform lists agy (Windows, macOS and Linux: agy's
+/// presence lock has been measured there, so on another platform
 /// a row could not be told running from stopped; `READABLE_HERE`). Kept apart from
 /// the constant that supplies it so that the rule is tested on every platform:
 /// gating the I/O, not the logic.
