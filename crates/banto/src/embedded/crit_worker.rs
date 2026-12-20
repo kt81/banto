@@ -44,6 +44,8 @@ pub struct CritStart {
     pub version: i64,
     pub generation: u64,
     pub body: String,
+    /// Start the client with `--no-open` ([`banto_core::engine::Cmd::StartCrit`]).
+    pub no_open: bool,
     /// The Plan's own directory; `None` when banto has no data directory.
     pub dir: Option<PathBuf>,
 }
@@ -240,6 +242,7 @@ impl CritHost for CritWorker {
             version,
             generation,
             body,
+            no_open,
             dir,
         } = request;
         let Some(dir) = dir else {
@@ -292,6 +295,7 @@ impl CritHost for CritWorker {
                             &slug_in(&dir, brigade_id, number),
                             &version_file_name(version),
                             &body,
+                            no_open,
                             &cancel,
                         )
                     });
@@ -606,6 +610,8 @@ mod tests {
         order: Mutex<Vec<&'static str>>,
         /// The slugs the clients were started under.
         slugs: Mutex<Vec<String>>,
+        /// Whether each client was started with `--no-open`.
+        no_opens: Mutex<Vec<bool>>,
         /// The directories `crit status` was asked in, and what it answers.
         status_dirs: Mutex<Vec<PathBuf>>,
         url: Result<String, String>,
@@ -627,6 +633,7 @@ mod tests {
                 stops: Mutex::new(Vec::new()),
                 order: Mutex::new(Vec::new()),
                 slugs: Mutex::new(Vec::new()),
+                no_opens: Mutex::new(Vec::new()),
                 status_dirs: Mutex::new(Vec::new()),
                 url: Ok("http://localhost:41234".to_string()),
                 heard: Mutex::new(Vec::new()),
@@ -650,9 +657,11 @@ mod tests {
             slug: &str,
             file_name: &str,
             body: &str,
+            no_open: bool,
             cancel: &AtomicBool,
         ) -> Result<CritExit, String> {
             self.timeline.lock().unwrap().push("client-starts");
+            self.no_opens.lock().unwrap().push(no_open);
             self.reviews.fetch_add(1, Ordering::SeqCst);
             self.slugs.lock().unwrap().push(slug.to_string());
             std::fs::write(dir.join(file_name), body).map_err(|e| e.to_string())?;
@@ -772,8 +781,25 @@ mod tests {
             version: 3,
             generation,
             body: "body\n".to_string(),
+            no_open: false,
             dir,
         }
+    }
+
+    #[test]
+    fn a_client_started_by_banto_is_told_not_to_open_a_tab_and_the_key_s_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("plans").join("5-2");
+        let fake = FakeCrit::new(false);
+        let worker = worker_of(Arc::clone(&fake));
+        worker.start(start(5, 2, 1, Some(dir.clone())));
+        wait_for(&worker, 1);
+        worker.start(CritStart {
+            no_open: true,
+            ..start(5, 2, 2, Some(dir))
+        });
+        wait_for(&worker, 1);
+        assert_eq!(*fake.no_opens.lock().unwrap(), vec![false, true]);
     }
 
     #[test]

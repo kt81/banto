@@ -203,6 +203,7 @@ fn every_text_carrying_variant_leaves_its_marker_out() {
             version: 2,
             generation: 4,
             body: MARKER.to_string(),
+            no_open: false,
         },
         Cmd::OpenCodexTrustPane { key: key.clone() },
         Cmd::RekeyPty {
@@ -391,12 +392,40 @@ fn a_crit_review_leaves_its_start_reopen_stop_and_how_the_client_ended_and_an_ig
         version: 3,
         generation: 4,
         body: "text".to_string(),
+        no_open: false,
     };
     assert_eq!(
         cmd_line(&start, "Input", CmdFacts::default())
             .unwrap()
             .body(),
         "CritStart by=Input brigade=1 plan=2 version=3 generation=4"
+    );
+    let followed = Cmd::StartCrit {
+        brigade_id: 1,
+        number: 2,
+        version: 3,
+        generation: 5,
+        body: "text".to_string(),
+        no_open: true,
+    };
+    assert_eq!(
+        cmd_line(&followed, "CritDraftRead", CmdFacts::default())
+            .unwrap()
+            .body(),
+        "CritStart by=CritDraftRead brigade=1 plan=2 version=3 generation=5 follow=yes"
+    );
+    let overtaken = Cmd::NoteCritSuperseded {
+        brigade_id: 1,
+        number: 2,
+        shown: 3,
+        draft: 4,
+    };
+    assert!(is_logged_cmd(&overtaken));
+    assert_eq!(
+        cmd_line(&overtaken, "Tick", CmdFacts::default())
+            .unwrap()
+            .body(),
+        "CritSuperseded by=Tick brigade=1 plan=2 shown=3 draft=4"
     );
     let stop = Cmd::StopCrit {
         brigade_id: 1,
@@ -698,6 +727,7 @@ fn is_logged_cmd_agrees_with_the_line_cmd_line_writes() {
             version: 3,
             generation: 4,
             body: String::new(),
+            no_open: false,
         },
         Cmd::StopCrit {
             brigade_id: 1,

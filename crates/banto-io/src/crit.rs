@@ -54,13 +54,15 @@ pub trait Crit: Send + Sync {
     /// Write `body` to `<dir>/<file_name>` and run `crit plan --name <slug>` on it
     /// until the operator finishes the review, or until `cancel` is set (the
     /// client is then killed and the exit says no code). An `Err` is a client that
-    /// never ran.
+    /// never ran. `no_open` keeps it from opening a browser tab
+    /// ([`banto_core::crit::plan_args`]).
     fn review(
         &self,
         dir: &Path,
         slug: &str,
         file_name: &str,
         body: &str,
+        no_open: bool,
         cancel: &AtomicBool,
     ) -> Result<CritExit, String>;
 
@@ -136,6 +138,7 @@ impl Crit for CritCli {
         slug: &str,
         file_name: &str,
         body: &str,
+        no_open: bool,
         cancel: &AtomicBool,
     ) -> Result<CritExit, String> {
         let file = dir.join(file_name);
@@ -144,7 +147,7 @@ impl Crit for CritCli {
         run_client(
             &self.resolved(),
             dir,
-            &self.with_leading(plan_args(slug, Path::new(file_name))),
+            &self.with_leading(plan_args(slug, Path::new(file_name), no_open)),
             cancel,
         )
     }

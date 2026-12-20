@@ -1760,12 +1760,14 @@ fn execute_cmd(
             version,
             generation,
             body,
+            no_open,
         } => deps.crit.start(CritStart {
             brigade_id,
             number,
             version,
             generation,
             body,
+            no_open,
             dir: plan_review_dir(deps, brigade_id, number),
         }),
         Cmd::ListenCrit {
@@ -1783,7 +1785,7 @@ fn execute_cmd(
             brigade_id,
             dir: plan_review_dir(deps, brigade_id, number),
         }),
-        Cmd::NoteCritKeyIgnored { .. } => Vec::new(),
+        Cmd::NoteCritKeyIgnored { .. } | Cmd::NoteCritSuperseded { .. } => Vec::new(),
         Cmd::StopCrit {
             brigade_id, number, ..
         } => {
@@ -2992,6 +2994,31 @@ fn execute_store_intent_with(
             vec![Event::BrigadeReadingRead {
                 brigade_id,
                 result: result.map_err(|err| err.to_string()),
+            }]
+        }
+        // The newest draft of the open Plan, whole: the version a round is started on
+        // and the text it shows are read together, so they cannot be two drafts.
+        StoreIntent::ReadCritDraft {
+            brigade_id,
+            generation,
+        } => {
+            let result = store
+                .borrow()
+                .open_plan_view(brigade_id)
+                .map(|view| {
+                    view.and_then(|view| {
+                        view.pending.map(|draft| banto_core::crit::CritDraft {
+                            number: view.plan.number,
+                            version: draft.version,
+                            body: draft.body,
+                        })
+                    })
+                })
+                .map_err(|err| err.to_string());
+            vec![Event::CritDraftRead {
+                brigade_id,
+                generation,
+                result,
             }]
         }
         StoreIntent::ClearRequest { brigade_id, seq } => {

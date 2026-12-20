@@ -705,6 +705,18 @@ fn crit_lines(
             crit.waiting_plan == Some(shown.number) && shown.version == version
         });
         let text = match shown {
+            // A round waits for its Finish and the Planner has written a newer draft:
+            // the page stays on the text the operator is reading, and what the
+            // Finish does is said before they press it.
+            _ if crit.newer_draft.is_some() => {
+                let draft = crit.newer_draft.unwrap_or_default();
+                format!(
+                    "crit is version {version}, the draft is version {draft}: finish the review \
+                     there. Rejecting it sends your comments to the Planner and moves crit to \
+                     version {draft} in the same tab. Approving version {version} is refused, \
+                     since a newer draft exists: o then opens version {draft} in a new tab."
+                )
+            }
             // Past the first Finish the daemon waits with no client: `o` on a newer
             // version adds it to this tab as the next round, and stops nothing.
             Some(shown) if !same && crit.listening => format!(
