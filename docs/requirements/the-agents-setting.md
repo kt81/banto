@@ -54,17 +54,17 @@ list. Today no state is unreadable on purpose: agy's index once declined a `-wal
 without its `-shm` (the instant of a normal agy exit), and reads it now, as Codex's
 does; the reason and the measurement are in "agy data sources".
 
-**agy.** Listed on Windows and macOS, and only as sessions: `agents` accepts the name on
+**agy.** Listed on Windows, macOS and Linux, and only as sessions: `agents` accepts the name on
 every platform, and elsewhere it finds nothing (`banto_io::agy_presence::READABLE_HERE`). It is a beta. What banto does with
 it and what it does not:
 - A conversation is a row; it reads *alive* while agy holds its presence lock and is
   shown by age otherwise. It is never *busy* or *waiting* from the list's side; an
   agy pane's own report (OSC 7501) gives the tile's word.
-- It can be a Brigade's Director, and on Windows and macOS a Worker ("agy as a Worker",
-  below), a Goinkyo or a Planner ("agy as a Goinkyo and a Planner", below). A Director
-  is started only where agy's side of a Brigade is installed (`banto agy install`) and only on
-  Windows and macOS, and is refused with a sentence otherwise ("Brigade, Director and Worker
-  cells").
+- It can be a Brigade's Director, a Worker ("agy as a Worker", below), a Goinkyo or a
+  Planner ("agy as a Goinkyo and a Planner", below), on Windows, macOS and Linux. A
+  Director is started only where agy's side of a Brigade is installed (`banto agy
+  install`) and only on those three, and is refused with a sentence otherwise ("Brigade,
+  Director and Worker cells").
 - Its binary comes from `[agent_binaries]` `agy`, as for the other two; `banto agy
   install`, `uninstall` and `check` find it the same way.
 - A new agy session can be started from the new-session dialog (below).
@@ -89,7 +89,7 @@ it and what it does not:
   sources" (`agy-data-sources-observed-2026-12-08.md`), not repeated here. `~/.gemini` is
   an agent home and read-only like the other two (`AGENTS.md`, invariant 1).
 
-**agy as a Worker (Windows, macOS).** Added with plugin 1.1.0. What is a word and what is a
+**agy as a Worker (Windows, macOS, Linux).** Added with plugin 1.1.0. What is a word and what is a
 fact are two predicates, on purpose:
 - *The word.* `AgentKind::can_be(Worker)` is true for agy, on every OS: `worker_agent =
   "agy"`, a worker profile's `agent = "agy"`, the picker and `add_workers` accept the
@@ -100,22 +100,23 @@ fact are two predicates, on purpose:
   boolean per role) the shell hands the core, from one function beside `agy_shell_here()`
   (`agy_support_here`); `_mcp` and `_agy_mcp` are other processes and read the same
   function themselves. Its `worker`, `goinkyo` and `planner` fields are true on
-  **Windows and macOS** ("agy as a Goinkyo and a Planner", below). `worker` is
-  true on the two OSes the Worker's hold and wake were measured on
-  (`agy-data-sources-observed-macos-2026-12-10.md`, "An agy Worker's hooks on macOS"), and
-  false on Linux, which has no agy Director either. It is a function of its own, apart from
-  `agy_shell_here()`, although both are true on the same two OSes: the test that says a
+  **Windows, macOS and Linux** ("agy as a Goinkyo and a Planner", below). `worker` is
+  true on the OSes the Worker's hold and wake were measured on
+  (`agy-data-sources-observed-macos-2026-12-10.md`, "An agy Worker's hooks on macOS", and
+  `agy-data-sources-observed-linux-2026-12-20.md`; on Linux against a stand-in for the model, not
+  a signed-in agy). It is a function of its own, apart from
+  `agy_shell_here()`, although both are true on the same three OSes: the test that says a
   Worker's OS has a shell is what keeps them from drifting. It is read where the answer
   would otherwise start something that is refused at launch:
   `WorkerAgentSetting::follow_here` (so the default `inherit` under an agy Director
-  resolves to an agy Worker on Windows and macOS, as does `select` on the routes that show
+  resolves to an agy Worker on Windows, macOS and Linux, as does `select` on the routes that show
   no picker; with the fact false they take the product of the newest Worker, or refuse
   with a sentence that says to pass a profile or set `worker_agent`; the real runs used
   `worker_agent = "agy"`, so `inherit` and `select` are known from the code and its tests), the picker,
   `add_workers`'s count of what is possible, `newest_worker_product`, and `member_refusal`
-  (`AgyWorkerUnsupportedHere`, "agy can be a Brigade's Worker on Windows and macOS only for
+  (`AgyWorkerUnsupportedHere`, "agy can be a Brigade's Worker on Windows, macOS and Linux only for
   now"). The core has no `cfg`; both arms of each are tested on every OS.
-- *Elsewhere.* With the fact false (Linux) an agy Worker is refused on every route, and an
+- *Elsewhere.* With the fact false (any other OS) an agy Worker is refused on every route, and an
   agy Director's `inherit` opens what it opened before the Worker work (pinned by a test
   that holds the fact false).
 
@@ -173,7 +174,7 @@ the check as `.`, and a path that is not absolute (judged by `is_absolute` on th
 each rule's own spelling, never by the host's `Path::is_absolute`) names no place to compare.
 A resume is not checked.
 
-**agy as a Goinkyo and a Planner (Windows, macOS).** Added after the Worker, on the same two
+**agy as a Goinkyo and a Planner (Windows, macOS, Linux).** Added after the Worker, on the same
 predicates. The runs with a real model are Windows 11, agy 1.6.0 (2026-12-18 and 2026-12-19,
 records `agy-goinkyo-planner-2026-12-19` in the private notes, summarized in "agy data
 sources", "An agy Goinkyo and an agy Planner") and macOS, agy 1.6.1 signed in (2026-12-20,
@@ -185,15 +186,15 @@ Planner".
   names it is read only by builds that contain this change: **an older build (0.8.x and
   similar) refuses the file at startup**, so sharing such a file between machines works only
   between builds that know the word.
-- *The fact.* `AgySupport.goinkyo` and `.planner` are true on **Windows and macOS**
-  (`agy_support_here`), as `.worker` is, and false on Linux. A Goinkyo or a Planner set to
+- *The fact.* `AgySupport.goinkyo` and `.planner` are true on **Windows, macOS and Linux**
+  (`agy_support_here`), as `.worker` is, and false elsewhere. A Goinkyo or a Planner set to
   `"agy"` on a machine where the fact is false is refused at the launch with `agy can be a
-  Brigade's Goinkyo on Windows and macOS only for now` (`... Planner ...`); nothing starts.
+  Brigade's Goinkyo on Windows, macOS and Linux only for now` (`... Planner ...`); nothing starts.
 - *`inherit`.* It follows the Director's product only where that product can hold the role
-  on this machine (`AgentKind::can_run_here`). **On Windows and macOS, `inherit` under an agy
-  Director makes the Goinkyo and the Planner agy too; on Linux it stays Claude** (if `agents`
+  on this machine (`AgentKind::can_run_here`). **On Windows, macOS and Linux, `inherit` under an agy
+  Director makes the Goinkyo and the Planner agy too; on any other OS it stays Claude** (if `agents`
   leaves Claude out the call is refused with a sentence naming the setting, as before).
-  A Claude Code or a Codex Director whose setting says `"agy"`, on Windows or macOS, goes
+  A Claude Code or a Codex Director whose setting says `"agy"`, on Windows, macOS or Linux, goes
   through the same code; **it was not run**. The runs used an agy Director with `inherit`.
 - *The keys.* `[brigade.agy]` `goinkyo_model` and `planner_model` (table above). The built-in
   `gemini-4-neon-high` is a request, not a guarantee: **a slug agy does not know shows nothing
@@ -266,23 +267,32 @@ Planner".
   29,433 characters. There agy showed an approval screen before each shell command and before
   reading the request file; the same stand-in on GitHub's Windows runner showed the first
   kind and not the second.
+  Run on Linux against a stand-in for the model (agy 1.6.1 in its API-key mode, on GitHub's
+  `ubuntu-latest` runner, the Goinkyo also on WSL2): a Goinkyo's `consult_goinkyo`, its first
+  turn, a refused `write_file` (no file, "denied" in the result) and its answer reaching the
+  Director; a Planner's `open_planner`, `write_plan` and the Director reading the draft; a Plan
+  approved after the Brigade had gone quiet reaching the held Director. No approval screen
+  came at any step; the Goinkyo and the Planner were not run signed in, the restart and the
+  long `write_plan` were not run, and neither was an agy Director with a `worker_agent`
+  other than agy (`agy-data-sources-observed-linux-2026-12-20.md`, "banto's own scenarios on
+  Linux").
   **Not run:** `update_plan_review_sent` with crit itself (the engine's unit test covers
   the sentence; no crit review was run for it); a Claude Code or a Codex Director with an agy
-  Goinkyo or Planner; Linux; a `write_plan` at the full 30,000-character limit; the
+  Goinkyo or Planner; Linux with a signed-in agy and a real model (the Linux runs were against a stand-in for the model: `agy-data-sources-observed-linux-2026-12-20.md`); a `write_plan` at the full 30,000-character limit; the
   briefing after agy's compaction or on a resume; a slug outside the model list.
 
 **Setting agy up for a Director (`banto agy install`).** agy reads MCP servers and hooks
 from its own home and from nowhere banto can hand it per launch, so a Director needs them
-installed there once, by an operator, on Windows or macOS. agy starts both commands
+installed there once, by an operator, on Windows, macOS or Linux. agy starts both commands
 without a shell, so each form names its own (`banto_core::agy_hook::AgyShell`):
 - `banto agy install` runs `agy mcp add banto cmd /d /c if defined BANTO_AGY_MCP
   %BANTO_AGY_MCP%` on Windows, and `agy mcp add banto /bin/sh -c 'if [ -n
-  "${BANTO_AGY_MCP-}" ]; then exec "$BANTO_AGY_MCP" _agy_mcp; fi'` on macOS (no `--`:
+  "${BANTO_AGY_MCP-}" ]; then exec "$BANTO_AGY_MCP" _agy_mcp; fi'` on macOS and Linux (no `--`:
   agy keeps only what follows it; and agy expands no `$VAR` in `command` or `args`, at
   `add` or at start, measured on macOS, agy 1.5.28) (so it is agy that writes
   `mcp_config.json`; banto never does) and writes a plugin into
   `~/.gemini/config/plugins/banto/`: `hooks.json`, the script (`scripts/hook.cmd`, or
-  `scripts/hook.sh` run as `/bin/sh scripts/hook.sh`, which needs neither a shebang nor
+  `scripts/hook.sh` run as `/bin/sh scripts/hook.sh` (on macOS and Linux), which needs neither a shebang nor
   an execute bit), and `plugin.json` last. Neither names banto's executable. On
   Windows each variable holds the whole command line; on macOS it holds the path alone
   and is quoted and run, never evaluated, so a path with a space, `$`, a quote or a
@@ -292,7 +302,8 @@ without a shell, so each form names its own (`banto_core::agy_hook::AgyShell`):
   A registration banto wrote in the other form (a `~/.gemini` kept in sync between a
   Windows and a macOS machine) is banto's, not foreign: `install` registers again in
   the form of this platform, `uninstall` removes it, and `check` says it is not ready.
-  On a platform with neither shell (Linux) every one of the three commands declines.
+  On a platform with neither shell (an OS other than Windows, macOS and Linux) every one of
+  the three commands declines.
   The panes banto starts carry the variables the two commands call (`BANTO_AGY_MCP`,
   `BANTO_AGY_HOOK`, and the pane's conversation and launch time); an agy banto did not
   start has none of them, and both commands end at once having done nothing. The
@@ -338,7 +349,7 @@ What an operator who sets agy up should be told, and where it is said (`README.m
 3. After `uninstall` the file is `{"mcpServers": {}}`, not empty and not deleted.
 4. Whether a running agy reads the registration again after install or uninstall was not
    measured: close agy first.
-5. Every agy on the machine runs the plugin's `hook.cmd` (macOS: `hook.sh`), banto's or not: before each
+5. Every agy on the machine runs the plugin's `hook.cmd` (macOS and Linux: `hook.sh`), banto's or not: before each
    model call (`PreInvocation`), after it (`PostInvocation`), and before each turn ends (`Stop`). `PostInvocation` answers `{}`. Without the variable
    it reads its stdin, prints `{}` and ends. What that costs a turn was not measured.
 6. An agy started from an agy Director's own shell inherits the environment, and with it
@@ -371,7 +382,7 @@ What an operator who sets agy up should be told, and where it is said (`README.m
    - A line typed while it waits is queued by agy. A plain Enter forwarded to the pane
      ends the hold (Shift+Enter and other keys do not), so the line then runs as the next
      turn, in the first wait of a turn and in the wait after three continuations alike
-     (2026-12-20, agy 1.6.1, Windows and macOS). alt+m, which agy offers for sending a
+     (2026-12-20, agy 1.6.1, Windows and macOS; on Linux not measured). alt+m, which agy offers for sending a
      queued line at once, did not skip the wait when measured, and banto does not treat it
      as a release; Enter is the key.
    - A line that starts with `/` runs at once in agy (measured with `/mcp`, the wait
@@ -421,7 +432,7 @@ conversation by watching agy's index while the pane waits:
 
 **The new-session dialog follows `agents`.** It offers only the products `agents`
 enables whose sessions this machine can list (Claude Code, Codex, agy, in that order;
-agy on Windows and macOS), and starts on the first of them. With `agents = "codex"` the dialog
+agy on Windows, macOS and Linux), and starts on the first of them. With `agents = "codex"` the dialog
 offers Codex alone, and its starting product is Codex rather than Claude. This changes
 Claude's and Codex's behaviour too: before, the dialog always offered both. When that
 leaves nothing (`agents = "agy"` where agy cannot be listed) the dialog offers Claude

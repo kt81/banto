@@ -48,7 +48,7 @@ other keys do not). **The Brigade going quiet does not end it.** Mail can still 
 after the team has settled (the operator approving a Plan, a reply that took its time),
 and only a held Director is woken by it: one whose hold ended on the quiet read such mail
 only when the operator typed a line, while its tile said `waiting` (measured 2026-12-20,
-agy 1.6.1, Windows and macOS; `docs/notes/agy-director-hold-2026-12-20.md`). A held Director reads idle, so the quiet bell rings on the
+agy 1.6.1, Windows and macOS; on Linux not measured; `docs/notes/agy-director-hold-2026-12-20.md`). A held Director reads idle, so the quiet bell rings on the
 stretch all the same, once.
 The last resort is the waiter's own deadline, measured on a clock from the hook's start
 and set a minute short of the Stop hook's `timeout` in the plugin (`STOP_TIMEOUT_SECS`); there is no check on the parent
@@ -56,7 +56,7 @@ process and no detection of Esc, because the generation rules make what an Esc l
 harmless. On Windows an Esc (and a `timeout`) leaves the hook child running until agy
 exits; on macOS both kill the hook's whole process group with SIGKILL (no trap runs), so
 no waiter is left and the armed mark is, and a `kill -9` of agy leaves a live orphan
-(`agy-data-sources-observed-macos-2026-12-10.md`, "A Stop hook that waits"). After any end (deadline, Esc, the cap of
+(`agy-data-sources-observed-macos-2026-12-10.md`, "A Stop hook that waits"); on Linux what an Esc, a `timeout`, a closed pane or a `kill -9` leaves was not measured. After any end (deadline, Esc, the cap of
 10, manual relay) the Director falls back to the notice above. A stale armed mark left by
 a crash is cleared when the Director's pane is next spawned.
 
@@ -71,12 +71,12 @@ Director's opening or resume until the operator's first line, which is so. agy's
 does not clear the draft, at the ordinary input or in a wait; agy exits on the second
 press at the ordinary input and on the third in a wait, the first in a wait being the one
 that cancels; and a Director that exits closes its Brigade (measured 2026-12-20, agy 1.6.1,
-in banto's pane, Windows and macOS; `docs/notes/agy-director-hold-2026-12-20.md`).
+in banto's pane, Windows and macOS; on Linux not measured; `docs/notes/agy-director-hold-2026-12-20.md`).
 
 ## Waking an agy Worker
 
 The fact "this machine can start an agy Worker" (`agy_support_here().worker`) is true on
-Windows and macOS, and false on Linux, where no path starts one (and agy is not listed). An
+Windows, macOS and Linux. An
 agy Worker is woken the way a Director is, by a hook that does not return, with two
 differences. agy cuts a `Stop` hook's continuations
 at 10 per turn and no setting moves that (measured on 1.5.27, and not shown to differ on
@@ -87,7 +87,7 @@ passed 200 consecutive times and whose hold lasted 31 minutes without a disconne
 (both measured once, on Windows with agy 1.5.30; on macOS, with agy 1.5.32 and a stand-in
 hook, 18 consecutive `force_continue` and a hold of 600 s, and with banto's own hook one
 turn with 21 `SYSTEM_MESSAGE` rows, background-task reports among them, in `agy-data-sources-observed-macos-2026-12-10.md`,
-"An agy Worker's hooks on macOS": the longer hold and the 200 were not repeated there).
+"An agy Worker's hooks on macOS": the longer hold and the 200 were not repeated there; on Linux the hold and the wake ran in the E2E scenarios against a stand-in for the model, one turn each, and neither the length of a hold nor the 200 was tried: `agy-data-sources-observed-linux-2026-12-20.md`, "banto's own scenarios on Linux").
 **`Stop` guarantees, `PostInvocation`
 extends:** a Worker is held in `PostInvocation` while it is idle in the sense below; the
 `Stop` hook stays as the back-stop for the turns that cannot be held there. A Director
@@ -268,8 +268,8 @@ is up. A Worker that is not held is waiting for the operator's line or for a rep
 
 ## Waking an agy Goinkyo and an agy Planner
 
-On Windows and macOS an agy Goinkyo and an agy Planner (`AgySupport.goinkyo` and `.planner`,
-"agy as a Goinkyo and a Planner (Windows, macOS)" in "The `agents` setting") are held and woken as a Worker is
+On Windows, macOS and Linux an agy Goinkyo and an agy Planner (`AgySupport.goinkyo` and `.planner`,
+"agy as a Goinkyo and a Planner (Windows, macOS, Linux)" in "The `agents` setting") are held and woken as a Worker is
 (`BrigadeRole::waits_in_agy_hook`): the same `PostInvocation` hold, the same evidence of
 idleness, the same `Stop` back-stop, and the same binding of the conversation by the first
 root hook of the launch. Only the Director is not held this way. Where they differ from a
@@ -292,7 +292,9 @@ Worker:
 Measured on Windows 11 with agy 1.6.0 (`agy-data-sources-observed-2026-12-08.md`, "An agy
 Goinkyo and an agy Planner"); on macOS with agy 1.6.1, against a stand-in for the model and
 once signed in with a real model (`agy-data-sources-observed-macos-2026-12-10.md`, "An agy
-Goinkyo and an agy Planner"); Linux was not.
+Goinkyo and an agy Planner"); on Linux with agy 1.6.1 against a stand-in for the model only, on a GitHub
+runner and on WSL2, never signed in (`agy-data-sources-observed-linux-2026-12-20.md`, "banto's own
+scenarios on Linux").
 
 ## Waking a Claude member
 

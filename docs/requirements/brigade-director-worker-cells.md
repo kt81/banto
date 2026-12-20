@@ -976,7 +976,7 @@ and Planner ("The `agents` setting"). `[brigade]` keeps what is not about one pr
 (`director_prompt`, `worker_prompt`, `goinkyo_prompt`, `planner_prompt`).
 `[agent_binaries]` stays at the top level because it applies to solo sessions as well as to a brigade.
 
-**agy can be a Director, and on Windows and macOS a Worker, a Goinkyo or a Planner.** `AgentKind::can_be` is the
+**agy can be a Director, a Worker, a Goinkyo or a Planner, on Windows, macOS and Linux.** `AgentKind::can_be` is the
 one table of which product holds which role as a *word*: Claude and Codex hold all four, agy
 every role (whether a role can be started on this machine is a second predicate,
 `AgySupport`, below). The next paragraphs say what a Director is; the Worker follows them. Every
@@ -992,8 +992,8 @@ the one it really runs in (measured on macOS), and a pane would otherwise carry 
 spelling of that folder, which can differ from the folder's (a capital it does not have). A
 folder that is not an absolute path, or an absolute one that is not valid UTF-8 (a variable
 holds text), leaves `PWD` as inherited. It is refused with a sentence, and nothing starts,
-when agy's side is not installed (`banto agy install`), on an OS that is neither Windows nor
-macOS (no agy shell, `agy_shell_here`), or when the conversation has no id or banto's own
+when agy's side is not installed (`banto agy install`), on an OS that is none of Windows, macOS and
+Linux (no agy shell, `agy_shell_here`), or when the conversation has no id or banto's own
 path cannot be carried in a variable. Whether it is installed is a fact (`AgyInstall`) that the core
 holds as the newest `Event::AgyInstallRead`, and a route that would start an agy Director
 asks for it first (`Cmd::ReadAgyInstall`, answered from a thread, so that the read does
@@ -1010,15 +1010,15 @@ same words. The reading is `banto agy check`'s: the MCP registration and the plu
 files, read at each ask, with no process started. `goinkyo_agent` and `planner_agent` accept
 the word `"agy"`, like `worker_agent` and a worker profile's `agent`, on every OS; the file
 moved to a build older than this change is refused when it is read. Whether a machine runs
-the role is the fact `AgySupport.goinkyo` or `.planner`, true on Windows and macOS. `inherit`
+the role is the fact `AgySupport.goinkyo` or `.planner`, true on Windows, macOS and Linux. `inherit`
 follows the Director's product only where that product can hold the role here: under an agy
-Director on Windows and macOS it gives the Goinkyo and the Planner agy, on Linux Claude; if
+Director on Windows, macOS and Linux it gives the Goinkyo and the Planner agy, elsewhere Claude; if
 `agents` leaves Claude out that call is refused with a sentence naming `goinkyo_agent` or
 `planner_agent`. A `"agy"` the machine does not run is refused at the launch ("agy can be a
-Brigade's Goinkyo on Windows and macOS only for now"). "agy as a Goinkyo and a Planner" in "The `agents`
+Brigade's Goinkyo on Windows, macOS and Linux only for now"). "agy as a Goinkyo and a Planner" in "The `agents`
 setting" has the launch, the read-only deny and what was run. A Worker
 follows its Director's product where that product can be a Worker on this machine
-(`WorkerAgentSetting::follow_here`): under an agy Director on Windows and macOS `inherit`
+(`WorkerAgentSetting::follow_here`): under an agy Director on Windows, macOS and Linux `inherit`
 gives an agy Worker on every route where the product comes from the setting (a product
 named by a profile, and the product of a Worker already in the Brigade, win over it), and `select` does where banto has no screen (the
 Director's `add_workers` without `profile`, re-opening a Worker whose row records no
@@ -1032,11 +1032,11 @@ runs covered: `worker_agent = "agy"`, never `inherit` or `select` under an agy D
 those two are known from the code and its tests. `[agent_binaries]` takes an `agy` entry for solo sessions, like the other
 two. "The `agents` setting" says what agy is.
 
-**An agy Worker (Windows, macOS).** The keys (`[brigade.agy]` `worker_model`, `worker_effort`,
+**An agy Worker (Windows, macOS, Linux).** The keys (`[brigade.agy]` `worker_model`, `worker_effort`,
 `worker_mode`), the word-and-fact split, the trust pre-check and plugin 1.1.0 are in "The
 `agents` setting"; how it is woken, held and told is in `auto-relay.md` ("Waking an agy
 Worker"). What belongs to this file:
-- *Which product.* Under an agy Director on Windows or macOS the default `inherit` resolves
+- *Which product.* Under an agy Director on Windows, macOS or Linux the default `inherit` resolves
   to an agy Worker, and so does `select` on the routes that show no picker
   (`WorkerAgentSetting::follow_here` with the shell's fact; the Director's own product is
   what a Worker follows, as under a Claude or a Codex Director). The picker lists agy where
@@ -1611,7 +1611,7 @@ the limit can be pushed over by text the operator did not write.
 
 **The Planner.** A Planner is a fourth role, token `planner`: a session that works a
 Plan out with the operator in its own pane, writes it down for the operator's approval
-and ends with the Plan. It runs on Claude, on Codex or, on Windows and macOS, on agy (**The Planner's settings.**). A
+and ends with the Plan. It runs on Claude, on Codex or on agy (**The Planner's settings.**). A
 brigade has at most one Planner and at most one open Plan, and the two lifetimes are one:
 a Planner exists exactly while its Plan is open. The flow: the operator gives the Director
 a request; for work that spans several errands and whose scope or completion the

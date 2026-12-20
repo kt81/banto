@@ -8,7 +8,7 @@ runs the ones you open in panes it hosts itself. There is one UI:
 
 - **The list** (the chōba, "the ledger") on the left: every session, read from the
   files Claude Code keeps under `~/.claude`, the index Codex keeps under `~/.codex` and,
-  on Windows and macOS and as a beta, the conversation index agy (the Antigravity CLI) keeps
+  on Windows, macOS and Linux and as a beta, the conversation index agy (the Antigravity CLI) keeps
   under `~/.gemini`. banto never writes to any of them, except that an operator can
   run `banto agy install` and `banto agy uninstall` (`AGENTS.md`, invariant 1; how each
   is opened without writing, and what those two write: `docs/DISCIPLINE.md`, Appendix A).
@@ -108,6 +108,7 @@ What it does not hold
 - [Codex data sources (observed 2026-07-26, this machine's installed Codex CLI)](requirements/codex-data-sources-observed-2026-07-26.md): Where Codex keeps threads, rollouts and live state, how banto discovers and watches them, and what the pane's own report (OSC 7501) says.
 - [agy data sources (observed 2026-12-08 and 2026-12-09, agy 1.5.26 and 1.5.27, Windows 11)](requirements/agy-data-sources-observed-2026-12-08.md): Where the Antigravity CLI keeps its conversation index and presence locks, how each can be read without changing agy, how a conversation is resumed or started, when an MCP server is declared, how a hook that waits and the input typed meanwhile behave, and what was not measured.
 - [agy data sources on macOS (observed 2026-12-10, agy 1.5.28, Darwin 27.2.0, Apple silicon)](requirements/agy-data-sources-observed-macos-2026-12-10.md): The macOS side of the same questions: where agy keeps its files, how its index sidecars come and go (they do not follow "agy is running"), which read of the index wrote under `~/.gemini`, what the presence lock is and how `F_GETLK` reads it, how a file watch sees agy start, exit and be killed, what banto does with it on macOS, how an MCP server, a hook and a Stop hook that waits behave on macOS (and under which plan each was run), what an agy Worker's hooks and launch do there (a third stage, agy 1.5.32: the `PostInvocation` hold, an Esc, the trust screen, the transcript rows `decide` reads), what an agy Goinkyo and an agy Planner do there, against a stand-in for the model and signed in with a real model (a fourth stage, agy 1.6.1), and what was not measured.
+- [agy data sources on Linux (observed 2026-12-20, agy 1.6.1, GitHub `ubuntu-latest` runners and WSL2 Ubuntu)](requirements/agy-data-sources-observed-linux-2026-12-20.md): The Linux side of the same questions, never with a signed-in model: where agy keeps its files and what it writes beside its own executable, what the presence lock is (`flock(2)`, which `F_GETLK` cannot see) and how `/proc/locks` and the holders' open files read it on ext4, tmpfs, overlayfs and btrfs (where the device in `/proc/locks` and in `stat` differ), an agy in another pid namespace, what two agy on one conversation hold, how the index sidecars follow the process and what `mode=ro` and `immutable=1` do to them, `workspace_uris` for odd folder names, what inotify reports, and what was not measured.
 
 ### How it is built
 

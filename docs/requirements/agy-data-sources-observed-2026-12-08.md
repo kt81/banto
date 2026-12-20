@@ -5,7 +5,7 @@ as far as it was measured. Everything here was observed on one machine: agy
 1.5.26 on Windows 11 (2026-12-08), and 1.5.27 for what a section marks "1.5.27"
 (2026-12-09 and 2026-12-10), driven in a ConPTY, free tier, default model, a handful of
 conversations. Counts are given where they matter; most facts rest on one to
-three runs and say so. Nothing here was measured on Linux (macOS has its own file,
+three runs and say so. Nothing here was measured on Linux (`agy-data-sources-observed-linux-2026-12-20.md` has it, and macOS has its own file,
 `agy-data-sources-observed-macos-2026-12-10.md`, which is the one to read where the
 two disagree). The 2026-12-13 measurements below used a signed-in paid plan;
 the earlier measurements used the free tier. The readers are `banto_io::agy_home`,
@@ -547,7 +547,7 @@ Measurements for an agy Goinkyo and an agy Planner in a Brigade, and for the pie
 on. One machine, Google AI Pro, a debug build of banto for the live runs, synthetic folders,
 no real conversation kept here. Counts describe the runs: most are one run (n=1) and say so.
 The behaviour built on them is in "The `agents` setting", "agy as a Goinkyo and a Planner
-(Windows, macOS)", and "Waking an agy Goinkyo and an agy Planner" (`auto-relay.md`).
+(Windows, macOS, Linux)", and "Waking an agy Goinkyo and an agy Planner" (`auto-relay.md`).
 
 **The write deny (M1, one run).** `--settings` carried `{"permissions":{"allow":["mcp(banto/*)"],"deny":["write_file(*)"]}}`
 with banto's real `_agy_mcp` and the hold.

@@ -232,18 +232,20 @@ the real agents are the oracle. Three checks, with different jobs:
    stays green. What a red run means and how to sort it:
    `crates/banto/tests/e2e/README.md`, "When a run goes red".
 
-   agy is run by a job of its own in the same workflow (`e2e-agy`, macOS only
-   for now): the day's newest agy, fetched from its installer's manifest and
+   agy is run by a job of its own in the same workflow (`e2e-agy`, on macOS and
+   Linux): the day's newest agy, fetched from its installer's manifest and
    checked against the manifest's digest, started from a copy inside the world
    and never from `PATH`, against a stand-in for Google's Gemini API. agy has no
    variable that moves its home, so it runs only on OSes where the world's `HOME`
    does (macOS and Linux), and the harness refuses to list it anywhere else. Its
-   scenarios (`agy_forming`, `agy_relay_round_trip`) check the promises between
-   banto and agy: what `banto agy install` registers, the hooks that hold a
-   member's turn, the relay waking a member out of the hold. A green run does
+   scenarios (the `agy_` ones: `agy_forming`, `agy_relay_round_trip`,
+   `agy_list_resume`, `agy_install_lifecycle` and the Planner's) check the promises
+   between banto and agy: what `banto agy install` registers, the hooks that hold a
+   member's turn, the relay waking a member out of the hold, the list showing an agy
+   conversation as open and refusing its resume. A green run does
    not say that a signed-in agy works, and agy's terms screen is not passed
    each day: the world seeds the file that skips it (measured with agy 1.6.1
-   on macOS only). A red one is sorted by
+   on macOS and Linux; Windows not). A red one is sorted by
    `crates/banto/tests/e2e/README.md`, "When an agy run goes red".
 
    Only the model's API is replaced, by a stand-in on 127.0.0.1 (Claude's
@@ -262,9 +264,9 @@ the real agents are the oracle. Three checks, with different jobs:
      agent that adds a side request does not turn the run red by itself.
    - **Anything behind a login:** accounts, plans, features that depend on
      them.
-   - **agy on Windows and Linux.** The agy scenarios run on macOS only (Linux
-     is to follow); a change in agy's files, hook or MCP behavior that shows
-     only on Windows shows only to someone who runs it there.
+   - **agy on Windows.** The agy scenarios run on macOS and Linux only; a change
+     in agy's files, hook or MCP behavior that shows only on Windows shows only
+     to someone who runs it there.
    - **Long or varied sessions.** A scenario takes a few scripted turns, so
      what appears only after compaction, in a long history, with many tools,
      or on resuming an old session is not exercised.
@@ -426,8 +428,8 @@ refuses databases with a WAL but no shared-memory sidecar, and rejects a
 replaced log file, rather than creating sidecars or trusting a changed source.
 These bounds apply to log rows and retained associations, not necessarily the
 number or cost of candidate-session queries.
-agy (Windows and macOS; added on 2026-12-09 by reading the code, not by repeating the
-sweep; measurements in "agy data sources", `docs/REQUIREMENTS.md`) reads two things
+agy (Windows, macOS and Linux; added on 2026-12-09 by reading the code, not by repeating the
+sweep, and Linux on 2026-12-20; measurements in "agy data sources", `docs/REQUIREMENTS.md`) reads two things
 under `~/.gemini/antigravity-cli`. *The conversation index*
 (`conversation_summaries.db`) is opened through `banto_io::sqlite_ro::open_read_only`,
 exactly as Codex's databases are: `mode=ro` when a `-wal` exists, `immutable=1` when
@@ -443,7 +445,14 @@ watch ignores `-shm`, so the reader's own write raises no reload. *Presence*
 (`presence/<conversation id>.lock`) is opened with full sharing (read, write, delete)
 and one byte is read on Windows, and opened read-only and asked `F_GETLK` on macOS; a
 held lock makes the first fail and the second report a conflict, which is the answer
-"open". No lock is taken: a lock held by a reader at agy's launch changes what agy
+"open". On Linux the file is not opened: `/proc/locks` is read once for every row the
+list shows, its `FLOCK` rows with the file's inode are the candidates, and `stat` of the
+holder's `/proc/<pid>/fd/*` against the file's confirms the holder (`F_GETLK` and
+`F_OFD_GETLK` cannot see agy's `flock(2)`, and a `flock` probe would take the lock for
+an instant; a device number that `/proc/locks` and `stat` disagree on, as on btrfs, is
+why the row is chosen by inode and not by device). A holder that is not shown, or
+whose descriptors cannot be read, ends in the named limit of `AGENTS.md`, invariant 4(b).
+No lock is taken: a lock held by a reader at agy's launch changes what agy
 does on Windows (it skips its own), so taking one is not an option. Presence writes
 nothing to `~/.gemini`.
 An agy Worker adds two more reads under `~/.gemini`, both read-only (added on
@@ -483,7 +492,7 @@ does): not the UI, `_mcp`, `_hook`, `_agy_hook`, `_agy_mcp`,
 `banto agy check`, `list`, `archive` or `unarchive` (`check` and the Brigade's
 own question whether agy is set up only read: `read_facts`). What banto itself
 writes or removes is `config/plugins/banto/` (`install` writes `hooks.json` and
-`scripts/hook.cmd` on Windows or `scripts/hook.sh` on macOS (no execute bit; the hook
+`scripts/hook.cmd` on Windows or `scripts/hook.sh` on macOS and Linux (no execute bit; the hook
 runs as `/bin/sh scripts/hook.sh`), then `plugin.json` through a temporary file renamed into
 place, so that a stop halfway leaves a directory without the manifest that says
 it is banto's; `uninstall` removes the directory, and `config/plugins/` after it
@@ -541,8 +550,8 @@ the Codex newline keys, the characters from U+0080 up in an agy pane, and the
 keys whose bytes would end inside an escape sequence, described in
 `docs/REQUIREMENTS.md`.
 Watch: `notify` on Claude `projects/` and `sessions/`, the Codex rollout tree,
-and filtered name-index events in the Codex home, and, on Windows, agy's
-`antigravity-cli` directory (not recursively; only the index file and its `-wal`
+and filtered name-index events in the Codex home, and, wherever agy is listed (Windows,
+macOS and Linux), agy's `antigravity-cli` directory (not recursively; only the index file and its `-wal`
 count) (`LiveWatch`; its debounce is already a pure function of injected
 timestamps).
 Processes: PID liveness via sysinfo (`ProcessProbe`).

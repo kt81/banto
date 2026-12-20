@@ -344,7 +344,7 @@ macOS shares. Decided on 2026-12-10.
   refusal said "Windows only", so a macOS row was listed and resumable and could not
   be made a Director. The `sh` form of `banto agy install` lifted it
   (`docs/requirements/the-agents-setting.md`, "Setting agy up for a Director"; the
-  refusal now says "Windows and macOS only"). Linux stays unlisted: `F_GETLK` may not report an `flock`
+  refusal now says "Windows and macOS only"). Linux stayed unlisted then (it is listed since, read through `/proc`: `agy-data-sources-observed-linux-2026-12-20.md`): `F_GETLK` may not report an `flock`
   there, and a reading that always said "not open" would show a running conversation
   as stopped.
 - **Alive is the presence lock.** `FileLockPresence` opens the file read-only and
@@ -781,7 +781,7 @@ banto's own drove the UI in a PTY (not checked in). Where it ran: GitHub's `maco
 runner (image `macos-26-arm64`, macOS 26.7.3) and a Mac (Apple silicon, Darwin 27.3.0), one
 run per role on each, with the same scenario on GitHub's `windows-latest` (Windows Server
 2025) beside it for comparison. Every run below used agy 1.6.1. The behaviour built on it is in
-"The `agents` setting", "agy as a Goinkyo and a Planner (Windows, macOS)".
+"The `agents` setting", "agy as a Goinkyo and a Planner (Windows, macOS, Linux)".
 
 **A Goinkyo (15 checks, all passed on the runner and on the Mac).** An agy Director with
 `inherit` and one agy Worker.
@@ -932,7 +932,8 @@ Planner's work; a Claude Code or a Codex Director with an agy Goinkyo or Planner
 - **A reader that takes a lock** (`flock`, `fcntl(F_SETLK)`, or an
   open-file-description lock) at launch.
 - **Linux.** `F_GETLK` may not report an `flock` lock there (inferred from the
-  documented separation of the two lock kinds; not run).
+  documented separation of the two lock kinds; not run). Later measured: `agy-data-sources-observed-linux-2026-12-20.md` found that
+  it does not, and reads the lock from `/proc/locks` instead.
 - **An agy started from a terminal application** instead of the PTY host, and its
   being ended by closing the terminal (`SIGHUP`) or by a `kill` from another shell.
   The kills here were `SIGKILL` of the agy that the PTY host started.
