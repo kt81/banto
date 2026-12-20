@@ -24,7 +24,8 @@ pub fn lines_of(sandbox: &Sandbox, kind: &str) -> Vec<String> {
         .collect()
 }
 
-fn lines(sandbox: &Sandbox) -> Vec<String> {
+/// Every line of the log, in order.
+pub fn lines(sandbox: &Sandbox) -> Vec<String> {
     let path = sandbox.data().join("logs").join("panes.log");
     match std::fs::read_to_string(&path) {
         Ok(text) => text.lines().map(str::to_string).collect(),

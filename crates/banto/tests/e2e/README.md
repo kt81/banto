@@ -384,6 +384,13 @@ check of Claude Code and Codex. What differs:
   what `install` made. `scenarios::lab_agy_goinkyo` is a lab, not a daily scenario (its
   name does not start with `agy_`): an agy Goinkyo's first turn tries a write, which its
   settings deny, and answers the Director. It prints the tools agy offered the Goinkyo.
+  `scenarios::agy_holders` starts the conversations in banto's own panes (`n`) and judges
+  what banto lets the operator do with their rows: a pane renamed before its first line
+  is joined to its conversation and forms a Brigade, an unknown Worker model leaves the
+  Director's conversation openable, a Brigade refused for an untrusted folder leaves the
+  Director's pane running, and a conversation a pane switched to (`/new`, or `/resume`
+  of one from another folder) is refused with that pane marked until it is closed. The
+  refusal is matched on `is open in agy` and `unidentified`, which its wording keeps.
 
 ### When an agy run goes red
 

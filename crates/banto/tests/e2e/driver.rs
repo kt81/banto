@@ -135,7 +135,6 @@ pub struct Ui {
     started: Instant,
     last_key: Option<Instant>,
     exit: Option<PtyExitReason>,
-    cols: u16,
 }
 
 impl Ui {
@@ -157,21 +156,8 @@ impl Ui {
         set: &[(String, String)],
         remove: &[&str],
     ) -> Ui {
-        Ui::start_sized(argv, work, set, remove, ROWS, COLS)
-    }
-
-    /// Measurement only (`e2e/agy-advisers-mac`): [`Ui::start_with`] in a terminal
-    /// of `rows` by `cols`, so that four panes each show an approval question whole.
-    pub fn start_sized(
-        argv: &[String],
-        work: &std::path::Path,
-        set: &[(String, String)],
-        remove: &[&str],
-        rows: u16,
-        cols: u16,
-    ) -> Ui {
         let io = PortablePtyHost
-            .open(argv, Some(work), set, remove, rows, cols)
+            .open(argv, Some(work), set, remove, ROWS, COLS)
             .unwrap_or_else(|error| panic!("cannot start banto in a PTY: {error:#}"));
         Ui {
             input: Some(io.input),
@@ -180,11 +166,10 @@ impl Ui {
             master: Some(io.resizer),
             killer: io.killer,
             hangup: io.hangup,
-            screen: Screen::new(rows, cols),
+            screen: Screen::new(ROWS, COLS),
             started: Instant::now(),
             last_key: None,
             exit: None,
-            cols,
         }
     }
 
@@ -193,7 +178,7 @@ impl Ui {
     pub fn text(&self) -> String {
         self.screen
             .screen()
-            .rows(0, self.cols)
+            .rows(0, COLS)
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -220,7 +205,7 @@ impl Ui {
         self.send(Key::Enter);
     }
 
-    /// Measurement only: the text of every run of reversed cells, which is how
+    /// The text of every run of reversed cells, which is how
     /// banto draws the title of the pane that has the keys (`pane_title`).
     pub fn reversed_runs(&self) -> Vec<String> {
         let screen = self.screen.screen();
@@ -246,41 +231,10 @@ impl Ui {
         runs
     }
 
-    /// Measurement only: `bytes` as one write, with no check of where they land.
-    pub fn write_raw(&mut self, bytes: &[u8]) {
-        let input = self
-            .input
-            .as_mut()
-            .expect("the input is open until the driver ends banto");
-        if let Err(error) = input.write_all(bytes).and_then(|()| input.flush()) {
-            self.fail(&format!("cannot write {bytes:?}: {error}"));
-        }
-        self.last_key = Some(Instant::now());
-    }
-
-    /// Measurement only: `key` with no check of where it lands.
+    /// `key` with no check of where it lands: for a key that goes to a dialog or
+    /// to an agent's own screen, which no [`Place`] names.
     pub fn tap(&mut self, key: Key) {
         self.send(key);
-    }
-
-    /// Measurement only: like [`Ui::wait_for`], but a miss is `false`.
-    pub fn wait_soft(&mut self, limit: Duration, mut done: impl FnMut(&str) -> bool) -> bool {
-        let deadline = Instant::now() + limit;
-        loop {
-            if done(&self.text()) {
-                return true;
-            }
-            let now = Instant::now();
-            if self.exit.is_some() || now >= deadline {
-                return false;
-            }
-            self.pump((deadline - now).min(Duration::from_millis(50)));
-        }
-    }
-
-    /// Measurement only: how the program in the PTY ended, if it has.
-    pub fn exit_reason(&self) -> Option<String> {
-        self.exit.as_ref().map(|reason| format!("{reason:?}"))
     }
 
     /// Read what has arrived, waiting at most `wait` for the first chunk, and note an
