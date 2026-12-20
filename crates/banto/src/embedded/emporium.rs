@@ -2360,8 +2360,8 @@ fn execute_open_embedded(
         };
         let known_id = (!target.id.is_empty()).then_some(target.id.as_str());
         // An agy member is started in the one shape every route shares: refused in
-        // words when it cannot be (not installed, not Windows or macOS, a path that cannot
-        // be carried), and otherwise given the variables its installed MCP server
+        // words when it cannot be (not installed, not Windows, macOS or Linux, a path that
+        // cannot be carried), and otherwise given the variables its installed MCP server
         // and hook read. Before the channel is wired, so that a refusal writes
         // nothing.
         if let launch::AgentLaunch::Agy { director, .. } = &mut launch {
@@ -22183,8 +22183,9 @@ mod tests {
             ),
         ]
         .into_iter()
-        // Where the fact is true (Windows, macOS) a Worker is started, not refused:
-        // the refusal is what Linux answers, and the core tests both arms.
+        // Where the fact is true (Windows, macOS, Linux) a Worker is started, not
+        // refused: the refusal is what any other OS answers, and the core tests both
+        // arms.
         .filter(|(role, ..)| {
             *role != BrigadeRole::Worker || !crate::agy_launch::agy_support_here().worker
         }) {

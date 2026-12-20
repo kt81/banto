@@ -11569,9 +11569,9 @@ enabled = true
         (is_error(&response), result_text(&response))
     }
 
-    /// `add_workers` as it answers on a machine that cannot start an agy Worker
-    /// (Linux), whatever OS the test runs on: the real fact is true on Windows and
-    /// macOS, which would turn an agy Director's `inherit` into an agy Worker here.
+    /// `add_workers` as it answers on a machine that cannot start an agy Worker,
+    /// whatever OS the test runs on: the real fact is true on Windows, macOS and
+    /// Linux, which would turn an agy Director's `inherit` into an agy Worker here.
     fn add_workers_without_agy_workers(
         ctx: &mut ServerContext,
         arguments: Value,

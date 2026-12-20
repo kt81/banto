@@ -58,14 +58,13 @@ pub(crate) trait AgyInstallSource {
 }
 
 /// The shell agy's commands are run with on this operating system: `cmd` on
-/// Windows, `sh` on macOS, and none elsewhere (agy is not listed there, and a
-/// Director is refused). The one `cfg!` that decides the shape of everything banto
-/// installs for agy; the rest take it as an argument so that both shapes are
-/// tested on every OS.
+/// Windows, `sh` on macOS and Linux, and none elsewhere (a Director is refused).
+/// The one `cfg!` that decides the shape of everything banto installs for agy; the
+/// rest take it as an argument so that both shapes are tested on every OS.
 pub(crate) fn agy_shell_here() -> Option<AgyShell> {
     if cfg!(windows) {
         Some(AgyShell::Cmd)
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(any(target_os = "macos", target_os = "linux")) {
         Some(AgyShell::Sh)
     } else {
         None
@@ -110,21 +109,22 @@ pub(crate) fn agy_trust_rule_here() -> banto_core::agy_trust::TrustRule {
     }
 }
 
-/// Which Brigade roles this machine runs agy in. The Worker is the two OSes its
-/// hold and wake were measured on; Linux has neither an agy Director nor a Worker.
-/// Kept apart from [`agy_shell_here`] although both are true on the same two OSes,
-/// so that a third OS with a shell and no measured Worker is one line here. The
-/// Goinkyo and the Planner run on the same two OSes. Their first turn, hold, write
-/// deny and resume were measured live with a real model on Windows, and on macOS
-/// against a stand-in model only
-/// (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`). The one
+/// Which Brigade roles this machine runs agy in. The Worker is the OSes its hold
+/// and wake were measured on: Windows, macOS and Linux. Kept apart from
+/// [`agy_shell_here`] although both are true on the same three OSes, so that a
+/// further OS with a shell and no measured Worker is one line here. The Goinkyo and
+/// the Planner run on the same three. Their first turn, hold, write deny and resume
+/// were measured live with a real model on Windows and macOS
+/// (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`), and on Linux
+/// against a stand-in model
+/// (`docs/requirements/agy-data-sources-observed-linux-2026-12-20.md`). The one
 /// place that reads the OS for this: the core takes the answer as a value and tests
 /// every arm on every OS, and `_mcp` and the emporium read it from here too.
 pub(crate) fn agy_support_here() -> AgySupport {
     AgySupport {
-        worker: cfg!(any(windows, target_os = "macos")),
-        goinkyo: cfg!(any(windows, target_os = "macos")),
-        planner: cfg!(any(windows, target_os = "macos")),
+        worker: cfg!(any(windows, target_os = "macos", target_os = "linux")),
+        goinkyo: cfg!(any(windows, target_os = "macos", target_os = "linux")),
+        planner: cfg!(any(windows, target_os = "macos", target_os = "linux")),
     }
 }
 
@@ -538,8 +538,9 @@ mod tests {
             BrigadeRole::Goinkyo,
             BrigadeRole::Planner,
         ] {
-            // With the fact false, as on Linux: the real one is true on Windows and
-            // macOS for a Worker, which would let it through here. The sentence is
+            // With the fact false, as on an OS that runs no agy member: the real one
+            // is true on Windows, macOS and Linux for a Worker, which would let it
+            // through here. The sentence is
             // the one `consult_goinkyo`, `open_planner` and the status line say.
             for conversation in [None, Some("conv-7")] {
                 assert_eq!(
@@ -568,11 +569,11 @@ mod tests {
         }
         assert_eq!(
             launch(BrigadeRole::Goinkyo, AgySupport::none(), None).unwrap_err(),
-            "agy can be a Brigade's Goinkyo on Windows and macOS only for now"
+            "agy can be a Brigade's Goinkyo on Windows, macOS and Linux only for now"
         );
         assert_eq!(
             launch(BrigadeRole::Planner, AgySupport::none(), None).unwrap_err(),
-            "agy can be a Brigade's Planner on Windows and macOS only for now"
+            "agy can be a Brigade's Planner on Windows, macOS and Linux only for now"
         );
     }
 
@@ -797,10 +798,10 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_of_this_os_is_cmd_on_windows_sh_on_macos_and_none_elsewhere() {
+    fn the_shell_of_this_os_is_cmd_on_windows_sh_on_macos_and_linux_and_none_elsewhere() {
         let expected = if cfg!(windows) {
             Some(AgyShell::Cmd)
-        } else if cfg!(target_os = "macos") {
+        } else if cfg!(any(target_os = "macos", target_os = "linux")) {
             Some(AgyShell::Sh)
         } else {
             None
@@ -811,19 +812,19 @@ mod tests {
     }
 
     #[test]
-    fn agy_workers_are_started_on_windows_and_macos_and_only_where_there_is_a_shell() {
+    fn agy_workers_are_started_on_windows_macos_and_linux_and_only_where_there_is_a_shell() {
         assert_eq!(
             agy_support_here().worker,
-            cfg!(any(windows, target_os = "macos"))
+            cfg!(any(windows, target_os = "macos", target_os = "linux"))
         );
-        // The Goinkyo and the Planner run on the same two OSes.
+        // The Goinkyo and the Planner run on the same three OSes.
         assert_eq!(
             agy_support_here().goinkyo,
-            cfg!(any(windows, target_os = "macos"))
+            cfg!(any(windows, target_os = "macos", target_os = "linux"))
         );
         assert_eq!(
             agy_support_here().planner,
-            cfg!(any(windows, target_os = "macos"))
+            cfg!(any(windows, target_os = "macos", target_os = "linux"))
         );
         // A Worker is a pane in agy's shell: no OS may start one without it.
         assert!(!agy_support_here().worker || agy_shell_here().is_some());
@@ -832,7 +833,7 @@ mod tests {
             MemberRefusal::AgyWorkerUnsupportedHere.agy_sentence(),
             Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE)
         );
-        assert!(AgentKind::AGY_WORKER_UNSUPPORTED_HERE.contains("Windows and macOS"));
+        assert!(AgentKind::AGY_WORKER_UNSUPPORTED_HERE.contains("Windows, macOS and Linux"));
     }
 
     #[test]
@@ -840,7 +841,7 @@ mod tests {
         let cwd = Path::new("/Users/me/Projects/app");
         let pwd = Some(("PWD".to_string(), "/Users/me/Projects/app".to_string()));
         assert_eq!(agy_pane_pwd(AgentKind::Agy, Some(AgyShell::Sh), cwd), pwd);
-        // Windows has none for agy to read; elsewhere agy is not started at all.
+        // Windows has none for agy to read; with no shell agy is not started at all.
         assert_eq!(agy_pane_pwd(AgentKind::Agy, Some(AgyShell::Cmd), cwd), None);
         assert_eq!(agy_pane_pwd(AgentKind::Agy, None, cwd), None);
         // Another product's pane keeps what it inherited.

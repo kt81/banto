@@ -1062,7 +1062,10 @@ mod tests {
                 }),
             );
             assert_eq!(said.code, 1, "{action:?}");
-            assert!(said.stderr.contains("Windows and macOS only"), "{said:?}");
+            assert!(
+                said.stderr.contains("Windows, macOS and Linux only"),
+                "{said:?}"
+            );
             let said = run(action, Some(AgyShell::Cmd), None, None);
             assert_eq!(said.code, 1, "{action:?}");
             assert!(said.stderr.contains("no home directory"), "{said:?}");
@@ -1253,7 +1256,10 @@ mod tests {
                 }),
             );
             assert_eq!(said.code, 1, "{action:?}");
-            assert!(said.stderr.contains("Windows and macOS only"), "{said:?}");
+            assert!(
+                said.stderr.contains("Windows, macOS and Linux only"),
+                "{said:?}"
+            );
         }
         assert_eq!(fake.calls(), calls);
         assert_eq!(snapshot(&gemini), before);

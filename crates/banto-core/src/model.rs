@@ -123,15 +123,15 @@ impl AgentKind {
     /// The sentence every route says when [`Self::can_work_here`] is false for agy,
     /// so that the status line, a tool error and a launch refusal cannot drift.
     pub const AGY_WORKER_UNSUPPORTED_HERE: &'static str =
-        "agy can be a Brigade's Worker on Windows and macOS only for now";
+        "agy can be a Brigade's Worker on Windows, macOS and Linux only for now";
 
     /// [`Self::AGY_WORKER_UNSUPPORTED_HERE`] for the Goinkyo.
     pub const AGY_GOINKYO_UNSUPPORTED_HERE: &'static str =
-        "agy can be a Brigade's Goinkyo on Windows and macOS only for now";
+        "agy can be a Brigade's Goinkyo on Windows, macOS and Linux only for now";
 
     /// [`Self::AGY_WORKER_UNSUPPORTED_HERE`] for the Planner.
     pub const AGY_PLANNER_UNSUPPORTED_HERE: &'static str =
-        "agy can be a Brigade's Planner on Windows and macOS only for now";
+        "agy can be a Brigade's Planner on Windows, macOS and Linux only for now";
 
     /// Whether this product can be a Worker given the shell's availability fact.
     pub fn can_work_here(self, agy_support: AgySupport) -> bool {
@@ -329,11 +329,11 @@ mod agent_kind_tests {
         // The sentences name the role, and the OS list is the one place to edit.
         assert_eq!(
             AgySupport::none().refusal(BrigadeRole::Goinkyo),
-            Some("agy can be a Brigade's Goinkyo on Windows and macOS only for now")
+            Some("agy can be a Brigade's Goinkyo on Windows, macOS and Linux only for now")
         );
         assert_eq!(
             AgySupport::none().refusal(BrigadeRole::Planner),
-            Some("agy can be a Brigade's Planner on Windows and macOS only for now")
+            Some("agy can be a Brigade's Planner on Windows, macOS and Linux only for now")
         );
         assert_eq!(
             AgySupport::none().refusal(BrigadeRole::Worker),

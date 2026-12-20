@@ -16,11 +16,12 @@ mod common;
 use common::isolated_command;
 
 /// The shell banto runs agy's commands with on this OS, as the binary decides it:
-/// `cmd` on Windows, `sh` on macOS, none elsewhere, where nothing is looked at.
+/// `cmd` on Windows, `sh` on macOS and Linux, none elsewhere, where nothing is
+/// looked at.
 fn shell_here() -> Option<AgyShell> {
     if cfg!(windows) {
         Some(AgyShell::Cmd)
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(any(target_os = "macos", target_os = "linux")) {
         Some(AgyShell::Sh)
     } else {
         None
@@ -133,7 +134,7 @@ fn check_says_what_is_missing_exits_nonzero_and_writes_nothing() {
         assert!(said.contains("Not ready:"), "{said}");
     } else {
         // Nothing is looked at where banto does not start agy members.
-        assert!(text(&output.stderr).contains("Windows and macOS only"));
+        assert!(text(&output.stderr).contains("Windows, macOS and Linux only"));
     }
     assert_eq!(home.snapshot(), before);
 }
@@ -150,7 +151,7 @@ fn install_with_no_agy_changes_nothing_and_says_why() {
         assert!(said.contains("no agy executable was found"), "{said}");
         assert!(said.contains("Nothing was changed."), "{said}");
     } else {
-        assert!(said.contains("Windows and macOS only"), "{said}");
+        assert!(said.contains("Windows, macOS and Linux only"), "{said}");
     }
     assert_eq!(home.snapshot(), before);
 }

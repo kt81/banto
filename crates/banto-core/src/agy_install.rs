@@ -293,8 +293,8 @@ pub fn classify_plugin(shell: AgyShell, dir: &PluginDir) -> PluginState {
 pub struct Facts {
     /// The shell banto's agy support runs its commands with on this operating
     /// system, or `None` where banto starts no agy members (Windows has `cmd`, macOS
-    /// has `sh`). A parameter and not a `cfg!` here so that the rule is tested
-    /// everywhere.
+    /// and Linux have `sh`). A parameter and not a `cfg!` here so that the rule is
+    /// tested everywhere.
     pub shell: Option<AgyShell>,
     /// An agy executable was found where `[agent_binaries]` and `PATH` say.
     pub agy_found: bool,
@@ -371,7 +371,7 @@ impl Problem {
     pub fn sentence(self) -> &'static str {
         match self {
             Problem::UnsupportedHere => {
-                "banto starts agy Brigade members on Windows and macOS only, so there is nothing to check here"
+                "banto starts agy Brigade members on Windows, macOS and Linux only, so there is nothing to check here"
             }
             Problem::AgyNotFound => {
                 "no agy executable was found; put it on PATH or set `agy` under [agent_binaries] in config.toml"
@@ -1160,7 +1160,8 @@ mod tests {
 
     #[test]
     fn where_there_is_no_shell_every_command_declines_before_looking_at_anything() {
-        // Linux, today. Whatever the files say, none of the three goes on.
+        // An OS that runs no agy member. Whatever the files say, none of the three
+        // goes on.
         for (registration, plugin) in [
             (Registration::Absent, PluginState::Absent),
             (BANTO, PluginState::Current),
@@ -1176,6 +1177,10 @@ mod tests {
             assert_eq!(plan_install(&nowhere), Err(Refusal::UnsupportedHere));
             assert_eq!(plan_uninstall(&nowhere), Err(Refusal::UnsupportedHere));
         }
-        assert!(Problem::UnsupportedHere.sentence().contains("macOS"));
+        assert!(
+            Problem::UnsupportedHere
+                .sentence()
+                .contains("Windows, macOS and Linux")
+        );
     }
 }

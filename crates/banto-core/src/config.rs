@@ -331,7 +331,7 @@ impl GoinkyoAgentSetting {
 /// The product a Goinkyo runs as, given the operator's setting and the product
 /// of the Director that summons it. `inherit` follows the Director, and reads as
 /// Claude under a Director whose product this machine does not run as a Goinkyo
-/// (an agy Director where `agy_support.goinkyo` is false: otherwise a macOS agy
+/// (an agy Director where `agy_support.goinkyo` is false: otherwise that agy
 /// Director's consultations would all be refused). The one place `inherit` is
 /// resolved:
 /// `consult_goinkyo` calls it to decide whether the consultation can start at
@@ -380,7 +380,7 @@ pub enum MemberRefusal {
     /// `banto agy install` has not been run, and an agy without them fails
     /// silently (its `/mcp` shows a cross and nothing else).
     AgyNotInstalled,
-    /// banto starts an agy Director on Windows and macOS only.
+    /// banto starts an agy Director on Windows, macOS and Linux only.
     AgyUnsupportedHere,
     /// This build does not start agy Workers on this machine.
     AgyWorkerUnsupportedHere,
@@ -401,7 +401,7 @@ impl MemberRefusal {
                  then try again",
             ),
             Self::AgyUnsupportedHere => {
-                Some("agy can be a Brigade's Director on Windows and macOS only for now")
+                Some("agy can be a Brigade's Director on Windows, macOS and Linux only for now")
             }
             Self::AgyWorkerUnsupportedHere => Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE),
             Self::AgyGoinkyoUnsupportedHere => Some(AgentKind::AGY_GOINKYO_UNSUPPORTED_HERE),
@@ -3152,15 +3152,15 @@ goinkyo_agent = 5
         let said = MemberRefusal::AgyNotInstalled.agy_sentence().unwrap();
         assert!(said.contains("`banto agy install`"), "{said}");
         let said = MemberRefusal::AgyUnsupportedHere.agy_sentence().unwrap();
-        assert!(said.contains("Windows and macOS"), "{said}");
+        assert!(said.contains("Windows, macOS and Linux"), "{said}");
         // Pinned in full: a config key, a status line and a tool error repeat it.
         assert_eq!(
             MemberRefusal::AgyWorkerUnsupportedHere.agy_sentence(),
-            Some("agy can be a Brigade's Worker on Windows and macOS only for now")
+            Some("agy can be a Brigade's Worker on Windows, macOS and Linux only for now")
         );
         assert_eq!(
             AgentKind::AGY_WORKER_UNSUPPORTED_HERE,
-            "agy can be a Brigade's Worker on Windows and macOS only for now"
+            "agy can be a Brigade's Worker on Windows, macOS and Linux only for now"
         );
         assert_eq!(MemberRefusal::CodexHookNotPrimed.agy_sentence(), None);
     }

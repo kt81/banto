@@ -88,7 +88,7 @@ fn agy_word_and_machine_availability_are_separate() {
     }
 }
 
-/// Linux is the machine that refuses an agy Worker, and the core can say so with no
+/// A machine that runs no agy Worker refuses one, and the core can say so with no
 /// `cfg`: the fact is an argument. What it answers is the one sentence, in its words.
 #[test]
 fn a_machine_that_starts_no_agy_worker_says_where_one_can_be_started() {
@@ -108,7 +108,7 @@ fn a_machine_that_starts_no_agy_worker_says_where_one_can_be_started() {
     assert_eq!(refusal, MemberRefusal::AgyWorkerUnsupportedHere);
     assert_eq!(
         refusal.agy_sentence(),
-        Some("agy can be a Brigade's Worker on Windows and macOS only for now")
+        Some("agy can be a Brigade's Worker on Windows, macOS and Linux only for now")
     );
     assert_eq!(
         refusal.agy_sentence(),
