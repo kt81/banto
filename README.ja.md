@@ -20,7 +20,7 @@
 
 左の一覧は**帳場**（chōba、「店の勘定台」の意）です。全セッションを並べたもので、Claude Code が `~/.claude` の下に書くセッションファイルと、Codex が `~/.codex` の下に持つセッション索引から、読み取り専用で作ります。検索、ピン留め、アーカイブ、Group への振り分けができます。新しいセッションは、選ぶか入力したディレクトリで始められます。セッションを選べば、id を知らなくても再開できます。再開したセッションは右のペイン（大店、*emporium*）で開き、Vim のバッファのように切り替えながら、バックグラウンドで生かしておけます。すでに開いているセッションを選ぶとそのペインに切り替わり、banto の外のどこか（別の banto や素の `claude`）で動いているセッションは、メッセージを出して拒み、二重には起動しません。動いているセッションをもう一度再開すると、履歴がフォークするからです（agy には限界が一つあります。後述）。
 
-agy（Antigravity CLI）も一覧に載ります。**アルファ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、設定をすませたあとなら Director、Worker、Goinkyo、Planner のどれにもなれます（Windows と macOS。[Director としての agy](#director-としての-agyアルファ)、[Worker としての agy](#worker-としての-agyアルファ)、[Goinkyo と Planner としての agy](#goinkyo-と-planner-としての-agyアルファ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。banto は、agy が会話に掛けるロックで、その会話が開いていると見分けます。同じ会話を開いた 2 つ目の agy はロックを取りません。そのため、先に開いた agy を先に閉じると、2 つ目はまだ開いているのに再開が断られません（macOS、agy 1.5.30 で 1 回測りました。Windows は測っていません）。
+agy（Antigravity CLI）も一覧に載ります。**ベータ**で、Windows と macOS で、agy が `~/.gemini` の下に持つ会話の索引から読みます。会話の一覧と再開は他の 2 つと同じで、新しい会話も新規セッションのダイアログから始められます（ダイアログに出るのは `agents` で有効にしたプロダクトだけです）。Brigade では、設定をすませたあとなら Director、Worker、Goinkyo、Planner のどれにもなれます（Windows と macOS。[Director としての agy](#director-としての-agyベータ)、[Worker としての agy](#worker-としての-agyベータ)、[Goinkyo と Planner としての agy](#goinkyo-と-planner-としての-agyベータ)）。測ったこと、測っていないことは [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)（Windows）と [macOS の分](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)にあります。banto は、agy が会話に掛けるロックで、その会話が開いていると見分けます。同じ会話を開いた 2 つ目の agy はロックを取りません。そのため、先に開いた agy を先に閉じると、2 つ目はまだ開いているのに再開が断られません（macOS、agy 1.5.30 で 1 回測りました。Windows は測っていません）。
 
 ### Director/Worker の Brigade
 
@@ -35,9 +35,9 @@ banto は MCP 上でメンバー間のメッセージを中継します。各メ
 - `interrupt_worker`: Director が書いた理由をメッセージとして Worker に渡し、Claude の Worker には、リレーが `auto` のときだけ、それを読むまで次のツール呼び出しを banto が断ります（最大 3 回）。ターンを止めることも、実行中の呼び出しを切ることもできません。リレーが `manual` の場合と Codex の Worker には、通常のメッセージとして届くだけで、何も断られません
 - `name_member`: Worker の常設の役割に表示名を付けます（宛先は引き続きトークンです）
 
-Goinkyo は、Director が `consult_goinkyo` で相談する助言役のセッションです。既定では Director と同じプロダクトで動くため、Codex の Director の Goinkyo は Codex になります（`goinkyo_agent`）。`goinkyo_agent = "claude"` にすると Claude のままです。Windows と macOS では agy の Director の Goinkyo は agy になります（[後述](#goinkyo-と-planner-としての-agyアルファ)）。Codex の Goinkyo は読み取り専用で、承認の確認なしに動くので、ビルドやテストはできません。Codex がまだ信頼していないディレクトリでの最初の相談は、Codex 自身の信頼の質問で止まり、Goinkyo のペインで答えるまで待ちます。
+Goinkyo は、Director が `consult_goinkyo` で相談する助言役のセッションです。既定では Director と同じプロダクトで動くため、Codex の Director の Goinkyo は Codex になります（`goinkyo_agent`）。`goinkyo_agent = "claude"` にすると Claude のままです。Windows と macOS では agy の Director の Goinkyo は agy になります（[後述](#goinkyo-と-planner-としての-agyベータ)）。Codex の Goinkyo は読み取り専用で、承認の確認なしに動くので、ビルドやテストはできません。Codex がまだ信頼していないディレクトリでの最初の相談は、Codex 自身の信頼の質問で止まり、Goinkyo のペインで答えるまで待ちます。
 
-Planner は複数の用事にまたがり、かつ範囲や完了条件があなたの言葉で決まっていない作業を頼まれたときに、Director が `open_planner` で開くセッションです。Planner は専用のペインであなたと Plan を詰め、下書きを `write_plan` で書きます。Claude の Planner がコードを読むのは `Read`、`Grep`、`Glob` だけです。Planner は Director と同じプロダクトで動き（`planner_agent`）、プロダクトは Planner を開いたときに決まります。`planner_agent = "claude"` にすると Claude のままです。Windows と macOS では agy の Director の Planner は agy になります（[後述](#goinkyo-と-planner-としての-agyアルファ)）。Codex の Planner は Codex の Goinkyo と同じく読み取り専用で、承認の確認なしに動き、Codex のシェル、Web 検索、アプリはそのまま使えるので、読み取り型のアプリのツール、ほかの Codex のスレッド、取得した Web ページの中身は読めます。下書きを承認するまで、何も確定しません。承認の経路は 3 つあります。読み取り画面（`F5`）で下書きを読み、`A`（Shift）を押して画面に出ている版を承認する経路、crit のレビューを承認して終える経路（後述）、Director にペインや Remote Control で言葉で伝え、Director が `approve_plan` で渡す経路です。3 つ目の経路の言葉は、banto が確かめずにそのまま記録し、`F5` に表示します。承認しようとした版より新しい版を Planner が書いていたときは、どの経路でも banto は承認を断り、先にその版を読むよう伝えます。`plan_reviewer = "crit"` のときは `o` でその版を crit で開けます。crit で承認してレビューを終えるとその版を承認し、承認せずに終えるとコメントを Planner に渡します。このマシン上のどのプロセスでも crit のレビューを終えて承認できます。banto のペイン内のエージェントも含みます。これは承知のうえで受け入れており、crit での承認は `A` を押すより弱い確認です。承認すると banto から Director にメッセージが届きます。メッセージには `goinkyo_consult` に従って Plan を Goinkyo のレビューに回すかどうかも書かれています。Director は承認された Plan を用事に分けます。下書きの段階で Worker を始めないのは、`read_plan` ツールの説明にある指示で、banto が確かめるわけではありません。Director は `close_planner` で Plan を終え、banto は Planner のセッションをアーカイブして、Plan の Markdown の書き出しを残します。
+Planner は複数の用事にまたがり、かつ範囲や完了条件があなたの言葉で決まっていない作業を頼まれたときに、Director が `open_planner` で開くセッションです。Planner は専用のペインであなたと Plan を詰め、下書きを `write_plan` で書きます。Claude の Planner がコードを読むのは `Read`、`Grep`、`Glob` だけです。Planner は Director と同じプロダクトで動き（`planner_agent`）、プロダクトは Planner を開いたときに決まります。`planner_agent = "claude"` にすると Claude のままです。Windows と macOS では agy の Director の Planner は agy になります（[後述](#goinkyo-と-planner-としての-agyベータ)）。Codex の Planner は Codex の Goinkyo と同じく読み取り専用で、承認の確認なしに動き、Codex のシェル、Web 検索、アプリはそのまま使えるので、読み取り型のアプリのツール、ほかの Codex のスレッド、取得した Web ページの中身は読めます。下書きを承認するまで、何も確定しません。承認の経路は 3 つあります。読み取り画面（`F5`）で下書きを読み、`A`（Shift）を押して画面に出ている版を承認する経路、crit のレビューを承認して終える経路（後述）、Director にペインや Remote Control で言葉で伝え、Director が `approve_plan` で渡す経路です。3 つ目の経路の言葉は、banto が確かめずにそのまま記録し、`F5` に表示します。承認しようとした版より新しい版を Planner が書いていたときは、どの経路でも banto は承認を断り、先にその版を読むよう伝えます。`plan_reviewer = "crit"` のときは `o` でその版を crit で開けます。crit で承認してレビューを終えるとその版を承認し、承認せずに終えるとコメントを Planner に渡します。このマシン上のどのプロセスでも crit のレビューを終えて承認できます。banto のペイン内のエージェントも含みます。これは承知のうえで受け入れており、crit での承認は `A` を押すより弱い確認です。承認すると banto から Director にメッセージが届きます。メッセージには `goinkyo_consult` に従って Plan を Goinkyo のレビューに回すかどうかも書かれています。Director は承認された Plan を用事に分けます。下書きの段階で Worker を始めないのは、`read_plan` ツールの説明にある指示で、banto が確かめるわけではありません。Director は `close_planner` で Plan を終え、banto は Planner のセッションをアーカイブして、Plan の Markdown の書き出しを残します。
 
 各メンバーには所属する Brigade、トークン、同僚を示す役割ブリーフィングも渡します。Claude Code ではシステムプロンプトへ追記し、Codex では banto 自身の `SessionStart` フックで届けます。中継されたメッセージには別の AI から来たものだと明示する枠を付けるので、操作者の入力と取り違えられることはありません。banto の自動リレーは、未読メッセージがあるアイドルのメンバーを起こします。Claude Code では起動用フックを使い、Codex では短い定型の Nudge（催促）を `codex queue` で積みます。そのため Director→Worker→Director の往復に人手の橋渡しは要りません。`relay = "auto"` のとき、この起こし方はメンバーの文脈全体に対するターンを始めるので、メッセージに依頼の中身がなくても、アイドルのメンバーは 1 ターン分の費用を使うことがあります。このリポジトリの大部分はこのループで作られました。
 
@@ -47,9 +47,9 @@ Planner は複数の用事にまたがり、かつ範囲や完了条件があな
 
 最初の Codex の Brigade ができる前に、banto は承認用のペインを 1 回だけ開きます。Codex は起動時に banto のフックを信頼してよいか確認しますが、確認は初回だけで、承認すれば以降の Brigade はすでに信頼済みだからです。
 
-### Director としての agy（アルファ）
+### Director としての agy（ベータ）
 
-Windows と macOS のみです。agy のセッションは Brigade の **Director**、**Worker**（[後述](#worker-としての-agyアルファ)）、**Goinkyo**、**Planner**（[後述](#goinkyo-と-planner-としての-agyアルファ)）のどれにもなれます。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
+Windows と macOS のみです。agy のセッションは Brigade の **Director**、**Worker**（[後述](#worker-としての-agyベータ)）、**Goinkyo**、**Planner**（[後述](#goinkyo-と-planner-としての-agyベータ)）のどれにもなれます。agy は MCP サーバーとフックを自分のホームから読むので、banto 側の仕掛けは、あなたが一度だけそこへ置きます。
 
 ```sh
 banto agy install        # close agy first
@@ -67,7 +67,7 @@ banto agy uninstall
 - `install` と `uninstall` の前に、動いている agy を閉じてください。動いている agy が登録を読み直すかどうかは測っていません。
 - このマシンのすべての agy は、banto のものかどうかを問わず、モデルを呼ぶ前と、ターンが終わる前に、プラグインのフックスクリプトを実行します。banto の変数がなければ `{}` を出して終わります。それがターンにどれだけ響くかは測っていません。
 - agy の Director 自身のシェルから起動した agy は、banto の変数を引き継ぐと見込まれます（環境が agy の子プロセスに届くことからの推論で、試していません）。そのフックは、ペインが開いた会話にだけ答えるので何も答えませんが、MCP サーバーは Director として banto の道具を提供してしまいます。Director のシェルから agy を起動しないでください。
-- banto の MCP サーバーを agy のグローバル設定に入れなければならないあいだは、agy への対応はベータ止まりです。今はアルファです。
+- banto の MCP サーバーを agy のグローバル設定に入れなければならないあいだは、agy への対応はベータのままで、それより先には進みません。
 
 Director がチームを待つあいだ（relay が `auto` のとき）、banto は agy の `Stop` フックを開いたままにして、メールで起こせるようにします。時間には上限があります。
 
@@ -76,7 +76,7 @@ Director がチームを待つあいだ（relay が `auto` のとき）、banto 
 - 待っているあいだに打った 1 行は、agy がキューに入れます（`▸ <行> (alt+m to send immediately)`）。Enter を押すと待ちが終わり、その行が次のターンになります（ターンの最初の待ちでだけ測りました）。alt+m では送られず、待ちも終わりません。Enter を使ってください。
 - `/` で始まる行は、その場で動きます。banto は普通の Enter のたびに待ちを終わらせるので、これでも待ちは終わります（コードから読んだことで、実行はしていません）。
 
-### Worker としての agy（アルファ）
+### Worker としての agy（ベータ）
 
 Windows と macOS では、agy のセッションは Brigade の **Worker** にもなれます。`worker_agent = "agy"`、プロファイルの `agent = "agy"`、選択画面、Director の `add_workers` が受け付け、Director が agy のとき、既定の `worker_agent = "inherit"` は agy の Worker になります。設定ファイルを別のマシンへ移せるように、`agy` という語は OS を問わず受け付けますが、Worker を起動するのは Windows と macOS だけです。モデル、effort、モードは `[brigade.agy]` で指定します（[設定](#設定)）。3 つとも新しい会話にだけ、書いたとおりに渡し、空なら何も渡しません。
 
@@ -95,7 +95,7 @@ Windows と macOS では、agy のセッションは Brigade の **Worker** に�
 - 測っていないこと: 24 時間まるごとの待ち、および macOS での 600 秒を超える待ち。1 回の実行での数千回の続行。agy の圧縮のあとも briefing が残るか。待っているあいだにサブエージェントが終わった場合。Windows で、agy が載っているフォルダーの大文字小文字を無視するか。
 - **実機で確かめていないこと:** Codex の Director に agy の Worker を付けた構成。Claude Code の Director に agy の Worker を付けた構成は Windows と macOS で使いましたが、測定の記録は書かれていません。
 
-### Goinkyo と Planner としての agy（アルファ）
+### Goinkyo と Planner としての agy（ベータ）
 
 Windows と macOS のみです。`goinkyo_agent = "agy"` と `planner_agent = "agy"` で、Goinkyo と Planner を agy にできます。agy の Director のもとで、Windows 11 の agy 1.6.0 と、macOS の agy 1.6.1 で実際に動かして確かめました（後述）。
 
@@ -138,7 +138,7 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 
 ## なぜ herdr だけではだめなのか
 
-[herdr](https://github.com/herdrdev/herdr) はコーディングエージェント向けに作られたターミナルマルチプレクサです。バックグラウンドのサーバーがペインを所有するので、デタッチして後で戻ってこられます。20 を超えるエージェントのうち、どれが作業中か、ブロックされているか、アイドルかも表示します。種類を問わず多数のエージェントを、デタッチやマシン、SSH をまたいで生かし続けたいなら、それは herdr の仕事で、banto にはできません。banto の主題はセッションです。Claude Code と Codex 自身のファイルを読み取り専用で読むので、banto が存在する前や banto の外で始めたセッションも把握でき、同じ会話を二度再開することもありません。また、Director/Worker のセッション間のメッセージも banto 自身が中継します。herdr は、スクリプトやエージェントに CLI とソケット API を渡します。その代わり、banto が話せるエージェントは 2 つで、banto より長生きするサーバーは持ちません。
+[herdr](https://github.com/herdrdev/herdr) はコーディングエージェント向けに作られたターミナルマルチプレクサです。バックグラウンドのサーバーがペインを所有するので、デタッチして後で戻ってこられます。20 を超えるエージェントのうち、どれが作業中か、ブロックされているか、アイドルかも表示します。種類を問わず多数のエージェントを、デタッチやマシン、SSH をまたいで生かし続けたいなら、それは herdr の仕事で、banto にはできません。banto の主題はセッションです。Claude Code と Codex 自身のファイルを読み取り専用で読むので、banto が存在する前や banto の外で始めたセッションも把握でき、同じ会話を二度再開することもありません。また、Director/Worker のセッション間のメッセージも banto 自身が中継します。herdr は、スクリプトやエージェントに CLI とソケット API を渡します。その代わり、banto が話せるエージェントは、Claude Code と Codex はどこでも、agy は Windows と macOS だけで、banto より長生きするサーバーは持ちません。
 
 ## 状況と注意点
 
@@ -148,7 +148,7 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 
 ## 読み取り専用の保証
 
-**banto は `~/.claude`、`~/.codex`、`~/.gemini` の下には何も書き込みません**。ただし、あなたが手で実行する 2 つのコマンド、`banto agy install` と `banto agy uninstall` は別です（[Director としての agy](#director-としての-agyアルファ)）。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベース、agy の会話の索引と presence ファイル、そして agy の Worker のための `settings.json` の信頼リストと、その会話自身のメッセージ・transcript ファイルは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
+**banto は `~/.claude`、`~/.codex`、`~/.gemini` の下には何も書き込みません**。ただし、あなたが手で実行する 2 つのコマンド、`banto agy install` と `banto agy uninstall` は別です（[Director としての agy](#director-としての-agyベータ)）。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベース、agy の会話の索引と presence ファイル、そして agy の Worker のための `settings.json` の信頼リストと、その会話自身のメッセージ・transcript ファイルは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
 
 - 設定: 既定では `dirs::config_dir()/banto/config.toml`（Windows: `%APPDATA%\banto\`）。解決順序は[設定](#設定)を参照してください
 - データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude`、`~/.codex`、`~/.gemini` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive` はエラーで止まり、エージェントのフックは黙ってストアを開きません

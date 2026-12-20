@@ -8,7 +8,7 @@ runs the ones you open in panes it hosts itself. There is one UI:
 
 - **The list** (the chōba, "the ledger") on the left: every session, read from the
   files Claude Code keeps under `~/.claude`, the index Codex keeps under `~/.codex` and,
-  on Windows and macOS and as an alpha, the conversation index agy (the Antigravity CLI) keeps
+  on Windows and macOS and as a beta, the conversation index agy (the Antigravity CLI) keeps
   under `~/.gemini`. banto never writes to any of them, except that an operator can
   run `banto agy install` and `banto agy uninstall` (`AGENTS.md`, invariant 1; how each
   is opened without writing, and what those two write: `docs/DISCIPLINE.md`, Appendix A).
