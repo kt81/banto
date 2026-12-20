@@ -57,6 +57,11 @@ the home, or a system with no `/proc`) reads as not open; and an agy whose open 
 cannot read, on a filesystem where `/proc/locks` and `stat` disagree on the device (btrfs;
 an agy run by another user, such as root in a container), cannot be told. Measured on
 ext4, tmpfs, overlayfs, btrfs and WSL2's ext4; nothing else was.
+When agy switches conversation inside a pane (`/new`, `/resume <id>`, `/clear`, `/fork`),
+banto does not follow it: the pane keeps the id it was bound to, and banto cannot read which
+conversation it moved to. A pane that may hold an open conversation comes forward on its
+own, marked ` · unidentified`, when you try to open that conversation, and the status line
+says how to close it.
 
 ### Director/Worker brigades
 
