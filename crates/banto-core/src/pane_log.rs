@@ -245,6 +245,7 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::PlannerClosed { .. } => "PlannerClosed",
         Event::PlanApprovalAnswered { .. } => "PlanApprovalAnswered",
         Event::CritClientEnded { .. } => "CritClientEnded",
+        Event::CritListened { .. } => "CritListened",
         Event::CritBrowserOpened { .. } => "CritBrowserOpened",
         Event::CritCommentsRead { .. } => "CritCommentsRead",
         Event::PlanReviewSent { .. } => "PlanReviewSent",
@@ -309,6 +310,7 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::PlannerClosed { .. }
         | Event::PlanApprovalAnswered { .. }
         | Event::CritClientEnded { .. }
+        | Event::CritListened { .. }
         | Event::CritBrowserOpened { .. }
         | Event::CritCommentsRead { .. }
         | Event::PlanReviewSent { .. }
@@ -523,6 +525,29 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
                 Err(_) => line.word("exit", "error").word("verdict", "none"),
             }]
         }
+        // What the daemon's listener reported. `CritFinishHeard` is the Finish itself and
+        // carries only the verdict (the event's body holds the operator's words and is
+        // never read past `approved`); `why` is a short word `read_finish_event` and the
+        // shell's handshake chose, never crit's text.
+        Event::CritListened {
+            brigade_id,
+            generation,
+            heard,
+        } => {
+            let line = |kind| {
+                Line::new(kind)
+                    .num("brigade", brigade_id)
+                    .num("generation", generation)
+            };
+            vec![match heard {
+                crit::Listened::Attached => line("CritListening"),
+                crit::Listened::Heard(verdict) => line("CritFinishHeard")
+                    .word("via", "listener")
+                    .flag("approved", *verdict == crit::Verdict::Approved),
+                crit::Listened::CannotListen(why) => line("CritCannotListen").token("why", why),
+                crit::Listened::Gone => line("CritDaemonGone"),
+            }]
+        }
         Event::Input(_)
         | Event::Resized { .. }
         | Event::PtyOutput { .. }
@@ -588,6 +613,7 @@ pub fn cmd_handle_key(cmd: &Cmd) -> Option<&SessionKey> {
         | Cmd::QueueCodexMessage { .. }
         | Cmd::SweepDataDir
         | Cmd::StartCrit { .. }
+        | Cmd::ListenCrit { .. }
         | Cmd::StopCrit { .. }
         | Cmd::OpenCritBrowser { .. }
         | Cmd::NoteCritKeyIgnored { .. }
@@ -611,6 +637,7 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         | Cmd::KillPty { .. }
         | Cmd::RekeyPty { .. }
         | Cmd::StartCrit { .. }
+        | Cmd::ListenCrit { .. }
         | Cmd::StopCrit { .. }
         | Cmd::OpenCritBrowser { .. }
         | Cmd::NoteCritKeyIgnored { .. } => true,
@@ -692,6 +719,17 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
             generation,
             ..
         } => Line::new("CritStart")
+            .word("by", by)
+            .num("brigade", brigade_id)
+            .num("plan", number)
+            .num("version", version)
+            .num("generation", generation),
+        Cmd::ListenCrit {
+            brigade_id,
+            number,
+            version,
+            generation,
+        } => Line::new("CritListen")
             .word("by", by)
             .num("brigade", brigade_id)
             .num("plan", number)

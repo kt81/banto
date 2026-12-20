@@ -15,9 +15,15 @@
 //!   first and the summary after, when it is not quiet), so the verdict is a line
 //!   of stderr, not its last. Stdout is the prompt crit builds from the review,
 //!   which carries the operator's comment text; banto never reads it.
-//! - A client whose daemon was stopped with `crit stop` while it waited exits 1
-//!   with an `Error: Review file: …` line and no verdict. A client banto kills
-//!   itself has no exit code at all.
+//! - A client whose daemon was stopped with `crit stop` while it waited exits 0, prints
+//!   `approved: false` on stderr and `crit daemon shut down before review was
+//!   finished.` on stdout (measured with crit 0.25.1, Windows, three times): the
+//!   verdict line alone cannot tell that from an operator's rejection, so a
+//!   rejection is believed only once the daemon is seen to be running
+//!   ([`Listened::Gone`]). A client banto kills itself has no exit code at all.
+//! - A daemon outlives the client that started it, and `GET /api/wait-for-event`
+//!   returns the next Finish to whoever asks, without starting a round
+//!   ([`read_finish_event`]; measured, `docs/requirements/the-emporium-hosted-panes.md`).
 //! - Starting the same slug again while one waits makes both return on one Finish.
 //!   Replacing a client therefore stops the old one first, and an exit that
 //!   arrives from a replaced client is dropped by its generation.
@@ -134,6 +140,65 @@ pub fn daemon_url(status_json: &str) -> Result<String, String> {
     Ok(format!("http://localhost:{port}"))
 }
 
+/// What `crit status --json` says of a directory's daemon, for the listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonState {
+    Running(u16),
+    /// The daemon is not running (`running: false`): the only thing that says the
+    /// daemon is gone. A refused or timed-out connection never does: a stopping daemon
+    /// still accepts for about two seconds and then answers nothing (measured).
+    Stopped,
+    /// Not JSON, or no daemon object: crit could not be asked.
+    Unreadable,
+}
+
+/// Reads `crit status --json` for [`DaemonState`]. As [`daemon_url`] does, a daemon
+/// that is not marked stopped and names a port is running.
+pub fn read_daemon_state(status_json: &str) -> DaemonState {
+    let Ok(status) = serde_json::from_str::<serde_json::Value>(status_json) else {
+        return DaemonState::Unreadable;
+    };
+    let Some(daemon) = status.get("daemon") else {
+        return DaemonState::Unreadable;
+    };
+    if daemon.get("running").and_then(serde_json::Value::as_bool) == Some(false) {
+        return DaemonState::Stopped;
+    }
+    match daemon
+        .get("port")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+    {
+        Some(port) => DaemonState::Running(port),
+        None => DaemonState::Unreadable,
+    }
+}
+
+/// What `GET /api/health` says of a daemon banto may listen to: `api_version` 1 is
+/// the only one this build was written against (measured with crit 0.25.1). Anything
+/// else is a crit whose events banto would be guessing at; the word it returns goes
+/// into the log and the note.
+pub fn read_health(status: u16, body: &str) -> Result<(), String> {
+    if status == 404 {
+        return Err("no_endpoint".to_string());
+    }
+    if status != 200 {
+        return Err("health_status".to_string());
+    }
+    let Ok(health) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Err("health_not_json".to_string());
+    };
+    match health
+        .get("api_version")
+        .and_then(serde_json::Value::as_u64)
+    {
+        Some(1) => Ok(()),
+        Some(other) => Err(format!("api_version_{other}")),
+        None => Err("api_version_missing".to_string()),
+    }
+}
+
 /// How a `crit plan` client ended, as the shell saw it: its exit code (`None` for
 /// a signal) and what it wrote to stderr, cut to its end. Stdout is not here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +250,16 @@ pub enum CritStopReason {
     Disbanded,
     /// An earlier client of another Plan of the brigade.
     LeftBehind,
+    /// banto could not listen to the daemon (its page does not answer the way
+    /// this build reads, or its `api_version` is not one this build knows): the
+    /// review is ended after the comments are delivered, and the next round opens
+    /// in a new tab.
+    CannotListen,
+    /// `o` on another version before the daemon's first Finish: the daemon is
+    /// replaced, not joined, because a round started in it is not signalled to the
+    /// page, which keeps the old text, so a Finish there would approve text the
+    /// operator was never shown.
+    ReplacedBeforeFinish,
 }
 
 impl CritStopReason {
@@ -198,6 +273,8 @@ impl CritStopReason {
             Self::ClientEnded => "client_ended",
             Self::Disbanded => "disbanded",
             Self::LeftBehind => "left_behind",
+            Self::CannotListen => "cannot_listen",
+            Self::ReplacedBeforeFinish => "replaced_before_finish",
         }
     }
 
@@ -218,7 +295,9 @@ impl CritStopReason {
             | Self::Approved
             | Self::ClientEnded
             | Self::Disbanded
-            | Self::LeftBehind => None,
+            | Self::LeftBehind
+            | Self::CannotListen
+            | Self::ReplacedBeforeFinish => None,
         }
     }
 }
@@ -278,6 +357,92 @@ pub fn read_client_end(exit_code: Option<i32>, stderr: &str) -> ClientEnd {
     }
 }
 
+/// An operator's decision, as the daemon's Finish carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Verdict {
+    Approved,
+    Rejected,
+}
+
+impl From<Verdict> for ClientEnd {
+    fn from(verdict: Verdict) -> Self {
+        match verdict {
+            Verdict::Approved => Self::Approved,
+            Verdict::Rejected => Self::Rejected,
+        }
+    }
+}
+
+/// What one answer of `GET /api/wait-for-event` comes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinishRead {
+    Verdict(Verdict),
+    /// Not an answer that says anything (a 504, an empty body, a status that is not
+    /// 200): the request ended with no Finish. The caller asks `crit status` whether
+    /// the daemon is still there; nothing is concluded from the end itself (a reset
+    /// is what `crit stop` does to a waiting request, measured).
+    NoVerdict,
+    /// A 200 that is not a Finish this build reads. Never guessed at: the listener
+    /// cannot be trusted with this crit, and the caller falls back to stopping it.
+    Unreadable(String),
+}
+
+/// Reads the answer of `GET /api/wait-for-event` (crit 0.25.1: `{"type":"finish",
+/// "filename":"","content":"<JSON text>"}`, and in `content` an `approved` boolean
+/// beside the operator's comments, the prompt and the stats). Only `type` and
+/// `approved` are read: every other field holds the operator's words or is not
+/// banto's to interpret, and none of it is kept. The event names no version or
+/// round (measured), so which version an approval is for is banto's to know
+/// ([`CritReviews`]), not the event's to say.
+///
+/// `approved` must be a JSON boolean: a string `"true"` is a crit this build has not
+/// read, and a guess here would approve a Plan.
+pub fn read_finish_event(status: u16, body: &str) -> FinishRead {
+    if status != 200 {
+        return FinishRead::NoVerdict;
+    }
+    if body.trim().is_empty() {
+        return FinishRead::NoVerdict;
+    }
+    let unreadable = |what: &str| FinishRead::Unreadable(format!("crit's finish event {what}"));
+    let Ok(event) = serde_json::from_str::<serde_json::Value>(body) else {
+        return unreadable("is not JSON");
+    };
+    if event.get("type").and_then(serde_json::Value::as_str) != Some("finish") {
+        return unreadable("is not a finish");
+    }
+    let Some(content) = event.get("content").and_then(serde_json::Value::as_str) else {
+        return unreadable("has no content");
+    };
+    let Ok(content) = serde_json::from_str::<serde_json::Value>(content) else {
+        return unreadable("has content that is not JSON");
+    };
+    match content.get("approved").and_then(serde_json::Value::as_bool) {
+        Some(true) => FinishRead::Verdict(Verdict::Approved),
+        Some(false) => FinishRead::Verdict(Verdict::Rejected),
+        None => unreadable("says approved as something other than true or false"),
+    }
+}
+
+/// What the shell's listener reports of a daemon banto started
+/// ([`crate::engine::Event::CritListened`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Listened {
+    /// The first connect worked: the daemon is up, answers `/api/health` with an
+    /// `api_version` this build knows, and a wait request is held on it.
+    Attached,
+    /// A Finish came, and whose it was.
+    Heard(Verdict),
+    /// The daemon runs but cannot be listened to (the handshake or the reply does
+    /// not read the way this build was written for). The rejection, if one is being
+    /// handled, was real. The string is a short plain word (`api_version_2`,
+    /// `no_endpoint`, `unreadable_reply`…): it goes into the pane log and the note
+    /// as it is, so it never carries crit's own text.
+    CannotListen(String),
+    /// `crit status --json` in the Plan's directory names no running daemon.
+    Gone,
+}
+
 /// How many comments a `crit comments --json` output holds: `Ok(0)` for `[]`.
 /// Anything that is not a JSON array is an error, and the shell sends nothing.
 pub fn count_comments(json: &str) -> Result<usize, String> {
@@ -303,19 +468,38 @@ pub fn rejection_message(number: i64, version: i64, count: usize, comments: &Pat
     )
 }
 
-/// The client banto is waiting on, or whose comments it is reading, for one
-/// brigade's Plan.
+/// Who hears the daemon's next Finish for a brigade's Plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ear {
+    /// A `crit plan` client, for the round's first Finish. It is the only ear
+    /// before that Finish, and the only one that starts a round in the page.
+    Round,
+    /// The client said not approved; the shell is attaching a listener. The
+    /// comments are read once it has.
+    Joining,
+    /// The listener (`GET /api/wait-for-event`), for every Finish after the first.
+    Listening,
+    /// The listener could not be attached and the comments of the rejection are
+    /// being read; the daemon is stopped after them.
+    GivingUp,
+}
+
+/// The review banto is hearing, or whose comments it is reading, for one
+/// brigade's Plan. `version` is the version of the last client banto started on
+/// this daemon (the design's `shown`): every Finish that is heard is for it, never
+/// for "the newest draft".
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Client {
     number: i64,
     version: i64,
-    /// Which start this is. A result from any other is dropped.
+    /// Which ear this is. A result from any other is dropped.
     generation: u64,
     /// Whether the version was a draft when the client started: only then does a
     /// version that is no longer one mean "approved somewhere else". A client
     /// opened on the version already in force has nothing to be approved.
     started_on_draft: bool,
     reading_comments: bool,
+    ear: Ear,
 }
 
 /// What a start decided.
@@ -325,6 +509,10 @@ pub struct Started {
     /// The number of the Plan an earlier client of this brigade belonged to, when
     /// it was another Plan's: its directory still holds a daemon.
     pub left_behind: Option<i64>,
+    /// An earlier client of this very Plan had not yet had its first Finish: the
+    /// daemon is stopped before the new client starts, not joined (see
+    /// [`CritStopReason::ReplacedBeforeFinish`]).
+    pub replaced_before_finish: bool,
 }
 
 /// What a client's exit calls for.
@@ -336,8 +524,10 @@ pub enum Ended {
         number: i64,
         version: i64,
     },
-    /// Read the comments, then tell the Planner.
-    ReadComments {
+    /// Not approved: attach a listener to the daemon before anything is read or
+    /// sent. A client stopped from outside also says `approved: false`, and only
+    /// the daemon's absence tells that from a rejection.
+    Listen {
         number: i64,
         version: i64,
         generation: u64,
@@ -345,6 +535,33 @@ pub enum Ended {
     /// An exit that decided nothing; the view's note says why. The Plan's
     /// directory may still hold a daemon.
     Undecided {
+        number: i64,
+    },
+}
+
+/// What a listener's report calls for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListenAnswer {
+    Ignore,
+    /// Read the comments, then tell the Planner (the same code as for a client's
+    /// rejection).
+    ReadComments {
+        number: i64,
+        version: i64,
+        generation: u64,
+    },
+    /// The operator approved, in a tab that shows `version` (the version banto last
+    /// gave the daemon).
+    Approve {
+        number: i64,
+        version: i64,
+    },
+    /// The listener cannot go on: stop the daemon now (the comments were read).
+    StopNow {
+        number: i64,
+    },
+    /// No daemon runs any more: the record is gone and nothing is read or sent.
+    Gone {
         number: i64,
     },
 }
@@ -362,22 +579,34 @@ pub enum CommentsAnswered {
     Failed,
 }
 
+/// [`CommentsAnswered`], and the Plan whose daemon is to be stopped now that the
+/// comments are in (the listener could not be attached).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentsRead {
+    pub answer: CommentsAnswered,
+    pub stop: Option<i64>,
+}
+
 /// What the reading screen shows of the reviewer for the brigade it is open on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CritView {
     /// `[brigade] plan_reviewer` is `crit`.
     pub configured: bool,
-    /// The version crit is open on, while a client waits.
+    /// The version crit is open on, while a client waits or the daemon is heard.
     pub waiting_on: Option<i64>,
     /// The number of the Plan that version belongs to, with `waiting_on`.
     pub waiting_plan: Option<i64>,
+    /// The review is past its first Finish: the daemon is alive with no client, and
+    /// `o` on a newer version shows it in the same tab as a new round.
+    pub listening: bool,
     /// What the last client ended in, when it was not an approval or a delivered
     /// set of comments.
     pub note: Option<String>,
 }
 
-/// Every brigade's current crit client, at most one each: a brigade has one open
-/// Plan, and one live client per Plan.
+/// Every brigade's current crit review, at most one each: a brigade has one open
+/// Plan, and one live ear per Plan (the client, or the listener after the first
+/// rejection). "A daemon banto started lives only while banto hears its Finish."
 #[derive(Debug, Default)]
 pub struct CritReviews {
     next_generation: u64,
@@ -396,6 +625,11 @@ pub struct CritReviews {
 }
 
 impl CritReviews {
+    fn issue_generation(&mut self) -> u64 {
+        self.next_generation += 1;
+        self.next_generation
+    }
+
     /// A new client for `version` of Plan `number` replaces the brigade's old one.
     pub fn start(
         &mut self,
@@ -404,8 +638,15 @@ impl CritReviews {
         version: i64,
         started_on_draft: bool,
     ) -> Started {
-        self.next_generation += 1;
-        let generation = self.next_generation;
+        // A version joins a live daemon only as a round after a Finish: before the
+        // first one, a second client is not signalled to the page (measured), which
+        // keeps the old text and offers a reload, and its Finish would approve text
+        // the operator was never shown.
+        let replaced_before_finish = self
+            .clients
+            .get(&brigade_id)
+            .is_some_and(|old| old.ear == Ear::Round && old.number == number);
+        let generation = self.issue_generation();
         self.clients.insert(
             brigade_id,
             Client {
@@ -414,6 +655,7 @@ impl CritReviews {
                 generation,
                 started_on_draft,
                 reading_comments: false,
+                ear: Ear::Round,
             },
         );
         let left_behind = self
@@ -424,16 +666,16 @@ impl CritReviews {
         Started {
             generation,
             left_behind,
+            replaced_before_finish,
         }
     }
 
-    /// A client ended. The record is kept only while its comments are still to be
-    /// read.
+    /// A client ended. Only the round's own client counts, once.
     pub fn ended(&mut self, brigade_id: BrigadeId, generation: u64, end: ClientEnd) -> Ended {
-        let Some(client) = self.clients.get_mut(&brigade_id) else {
+        let Some(client) = self.clients.get(&brigade_id) else {
             return Ended::Ignore;
         };
-        if client.generation != generation || client.reading_comments {
+        if client.generation != generation || client.ear != Ear::Round {
             return Ended::Ignore;
         }
         let (number, version) = (client.number, client.version);
@@ -444,8 +686,15 @@ impl CritReviews {
                 Ended::Approve { number, version }
             }
             ClientEnd::Rejected => {
-                client.reading_comments = true;
-                Ended::ReadComments {
+                // A new generation for the listener: the client's own end, once
+                // handled, cannot be handled again.
+                let generation = self.issue_generation();
+                if let Some(client) = self.clients.get_mut(&brigade_id) {
+                    client.ear = Ear::Joining;
+                    client.generation = generation;
+                    client.reading_comments = false;
+                }
+                Ended::Listen {
                     number,
                     version,
                     generation,
@@ -461,22 +710,129 @@ impl CritReviews {
         }
     }
 
+    /// The listener reported. Only the current ear's report counts.
+    pub fn listened(
+        &mut self,
+        brigade_id: BrigadeId,
+        generation: u64,
+        heard: Listened,
+    ) -> ListenAnswer {
+        let Some(client) = self.clients.get_mut(&brigade_id) else {
+            return ListenAnswer::Ignore;
+        };
+        if client.generation != generation {
+            return ListenAnswer::Ignore;
+        }
+        let (number, version) = (client.number, client.version);
+        match (client.ear, heard) {
+            (Ear::Joining, Listened::Attached) => {
+                client.ear = Ear::Listening;
+                client.reading_comments = true;
+                ListenAnswer::ReadComments {
+                    number,
+                    version,
+                    generation,
+                }
+            }
+            (Ear::Joining, Listened::CannotListen(why)) => {
+                // The daemon runs and the rejection was real: deliver it, then
+                // stop (the next round opens in a new tab).
+                client.ear = Ear::GivingUp;
+                client.reading_comments = true;
+                self.notes.insert(
+                    brigade_id,
+                    format!(
+                        "this crit cannot be listened to ({why}): each round of this review \
+                         opens in a new tab"
+                    ),
+                );
+                ListenAnswer::ReadComments {
+                    number,
+                    version,
+                    generation,
+                }
+            }
+            (Ear::Listening, Listened::CannotListen(why)) => {
+                self.clients.remove(&brigade_id);
+                self.daemons.remove(&brigade_id);
+                self.approving.remove(&brigade_id);
+                self.notes.insert(
+                    brigade_id,
+                    format!(
+                        "this crit can no longer be listened to ({why}): its review ended; o \
+                         opens the draft in a new tab"
+                    ),
+                );
+                ListenAnswer::StopNow { number }
+            }
+            (Ear::Joining | Ear::Listening, Listened::Gone) => {
+                self.clients.remove(&brigade_id);
+                self.daemons.remove(&brigade_id);
+                self.approving.remove(&brigade_id);
+                self.notes.insert(
+                    brigade_id,
+                    "crit was stopped before a verdict; o opens the draft again".to_string(),
+                );
+                ListenAnswer::Gone { number }
+            }
+            (Ear::Listening, Listened::Heard(Verdict::Rejected)) => {
+                // Two rejections while the first one's comments are being read: the
+                // read takes whatever is there when it runs, and one message is
+                // enough.
+                if client.reading_comments {
+                    return ListenAnswer::Ignore;
+                }
+                client.reading_comments = true;
+                ListenAnswer::ReadComments {
+                    number,
+                    version,
+                    generation,
+                }
+            }
+            (Ear::Listening, Listened::Heard(Verdict::Approved)) => {
+                // For the version banto last gave this daemon, whatever the store's
+                // newest draft is: a page that still shows an older one is answered
+                // as stale by the store, never approved by luck. Not twice while the
+                // store has not answered.
+                if self.approving.contains_key(&brigade_id) {
+                    return ListenAnswer::Ignore;
+                }
+                self.approving.insert(brigade_id, version);
+                ListenAnswer::Approve { number, version }
+            }
+            // The listener's first report is `Attached` and nothing arrives from
+            // it while the client is the ear (a late one has another generation).
+            _ => ListenAnswer::Ignore,
+        }
+    }
+
     /// The comments of a rejected version were read: `count` of them, or why not.
     pub fn comments_read(
         &mut self,
         brigade_id: BrigadeId,
         generation: u64,
         result: Result<usize, String>,
-    ) -> CommentsAnswered {
-        let Some(client) = self.clients.get(&brigade_id) else {
-            return CommentsAnswered::Ignore;
+    ) -> CommentsRead {
+        let ignore = CommentsRead {
+            answer: CommentsAnswered::Ignore,
+            stop: None,
+        };
+        let Some(client) = self.clients.get_mut(&brigade_id) else {
+            return ignore;
         };
         if client.generation != generation || !client.reading_comments {
-            return CommentsAnswered::Ignore;
+            return ignore;
         }
         let (number, version) = (client.number, client.version);
-        self.clients.remove(&brigade_id);
-        match result {
+        client.reading_comments = false;
+        let stop = if client.ear == Ear::GivingUp {
+            self.clients.remove(&brigade_id);
+            self.daemons.remove(&brigade_id);
+            Some(number)
+        } else {
+            None
+        };
+        let answer = match result {
             Ok(0) => {
                 self.notes.insert(
                     brigade_id,
@@ -492,7 +848,8 @@ impl CritReviews {
                 );
                 CommentsAnswered::Failed
             }
-        }
+        };
+        CommentsRead { answer, stop }
     }
 
     /// Sets a line the reading screen shows (a delivery that failed).
@@ -512,6 +869,14 @@ impl CritReviews {
                 ),
             );
         }
+    }
+
+    /// Whether the daemon is alive past its first Finish, heard by the listener:
+    /// the tab it serves is the one `o` shows a newer version in.
+    pub fn is_listening(&self, brigade_id: BrigadeId) -> bool {
+        self.clients
+            .get(&brigade_id)
+            .is_some_and(|client| matches!(client.ear, Ear::Joining | Ear::Listening))
     }
 
     /// Whether the brigade has a client or a daemon that something would have to
@@ -555,33 +920,37 @@ impl CritReviews {
             .flatten()
     }
 
-    /// Whether the brigade's client is waiting on this very version of Plan
-    /// `number`: opening it again is then only a matter of showing the browser the
-    /// review that is already there. A client that ended, or whose comments are
-    /// being read, is not waiting; neither is one on another version or Plan.
+    /// Whether the brigade's review is open on this very version of Plan `number`
+    /// in a tab that is alive: opening it again is then only a matter of showing
+    /// the browser the review that is already there. A client that ended with no
+    /// verdict, or a review given up, is not; neither is one on another version or
+    /// Plan. A daemon that is being listened to is, until banto starts a round in
+    /// it.
     pub fn is_waiting_on(&self, brigade_id: BrigadeId, number: i64, version: i64) -> bool {
         self.clients.get(&brigade_id).is_some_and(|client| {
-            !client.reading_comments && client.number == number && client.version == version
+            client.ear != Ear::GivingUp && client.number == number && client.version == version
         })
     }
 
-    /// The version crit is open on for the brigade, while a client waits.
+    /// The version crit is open on for the brigade, while a client waits or the
+    /// daemon is heard.
     pub fn waiting_on(&self, brigade_id: BrigadeId) -> Option<i64> {
         self.clients
             .get(&brigade_id)
-            .filter(|client| !client.reading_comments)
+            .filter(|client| client.ear != Ear::GivingUp)
             .map(|client| client.version)
     }
 
     pub fn view(&self, brigade_id: BrigadeId, configured: bool) -> CritView {
+        let client = self
+            .clients
+            .get(&brigade_id)
+            .filter(|client| client.ear != Ear::GivingUp);
         CritView {
             configured,
-            waiting_on: self.waiting_on(brigade_id),
-            waiting_plan: self
-                .clients
-                .get(&brigade_id)
-                .filter(|client| !client.reading_comments)
-                .map(|client| client.number),
+            waiting_on: client.map(|client| client.version),
+            waiting_plan: client.map(|client| client.number),
+            listening: self.is_listening(brigade_id),
             note: self.notes.get(&brigade_id).cloned(),
         }
     }
@@ -647,8 +1016,16 @@ mod tests {
         assert!(!reviews.is_waiting_on(1, 2, 4), "another version");
         assert!(!reviews.is_waiting_on(1, 9, 3), "another Plan");
         assert!(!reviews.is_waiting_on(5, 2, 3), "another brigade");
-        // A rejection: the client is gone and only its comments are being read.
-        reviews.ended(1, started.generation, ClientEnd::Rejected);
+        // A rejection: the client is gone, but the daemon is heard, and the tab it
+        // serves is still the one that shows this version.
+        let Ended::Listen { generation, .. } =
+            reviews.ended(1, started.generation, ClientEnd::Rejected)
+        else {
+            panic!("a rejection attaches a listener");
+        };
+        assert!(reviews.is_waiting_on(1, 2, 3));
+        // A review given up (the listener could not be attached) is not waited on.
+        reviews.listened(1, generation, Listened::CannotListen("x".to_string()));
         assert!(!reviews.is_waiting_on(1, 2, 3));
     }
 
@@ -729,29 +1106,69 @@ mod tests {
         assert_eq!(crit.start(1, 2, 1, true).left_behind, Some(1));
     }
 
-    #[test]
-    fn a_rejection_reads_the_comments_and_a_mismatch_sends_nothing() {
-        let mut crit = CritReviews::default();
-        let started = crit.start(1, 1, 2, true);
+    /// The rejected client's listener is attached before anything is read.
+    fn rejected_and_attached(crit: &mut CritReviews, generation: u64) -> u64 {
+        let Ended::Listen { generation, .. } = crit.ended(1, generation, ClientEnd::Rejected)
+        else {
+            panic!("a rejection attaches a listener");
+        };
         assert_eq!(
-            crit.ended(1, started.generation, ClientEnd::Rejected),
-            Ended::ReadComments {
+            crit.listened(1, generation, Listened::Attached),
+            ListenAnswer::ReadComments {
                 number: 1,
                 version: 2,
-                generation: started.generation
+                generation
             }
         );
+        generation
+    }
+
+    #[test]
+    fn a_rejection_attaches_the_listener_then_reads_the_comments() {
+        let mut crit = CritReviews::default();
+        let started = crit.start(1, 1, 2, true);
+        let Ended::Listen {
+            number,
+            version,
+            generation,
+        } = crit.ended(1, started.generation, ClientEnd::Rejected)
+        else {
+            panic!("a rejection attaches a listener");
+        };
+        assert_eq!((number, version), (1, 2));
+        assert_ne!(generation, started.generation, "the listener is a new ear");
         assert_eq!(
             crit.waiting_on(1),
-            None,
-            "no longer waiting on the operator"
+            Some(2),
+            "the daemon is still heard: the version it shows is not forgotten"
+        );
+        assert!(crit.is_waiting_on(1, 1, 2));
+        assert_eq!(
+            crit.ended(1, started.generation, ClientEnd::Rejected),
+            Ended::Ignore,
+            "the client's own end is handled once"
         );
         assert_eq!(
-            crit.comments_read(1, started.generation + 1, Ok(1)),
+            crit.comments_read(1, generation, Ok(1)),
+            CommentsRead {
+                answer: CommentsAnswered::Ignore,
+                stop: None
+            },
+            "nothing is read before the listener is attached"
+        );
+    }
+
+    #[test]
+    fn a_mismatch_sends_nothing_and_a_start_clears_the_note() {
+        let mut crit = CritReviews::default();
+        let started = crit.start(1, 1, 2, true);
+        let generation = rejected_and_attached(&mut crit, started.generation);
+        assert_eq!(
+            crit.comments_read(1, generation + 1, Ok(1)).answer,
             CommentsAnswered::Ignore
         );
         assert_eq!(
-            crit.comments_read(1, started.generation, Ok(0)),
+            crit.comments_read(1, generation, Ok(0)).answer,
             CommentsAnswered::Mismatch
         );
         assert!(
@@ -763,9 +1180,9 @@ mod tests {
 
         let again = crit.start(1, 1, 2, true);
         assert_eq!(crit.view(1, true).note, None, "a new start clears the note");
-        crit.ended(1, again.generation, ClientEnd::Rejected);
+        let generation = rejected_and_attached(&mut crit, again.generation);
         assert_eq!(
-            crit.comments_read(1, again.generation, Ok(3)),
+            crit.comments_read(1, generation, Ok(3)).answer,
             CommentsAnswered::Send {
                 number: 1,
                 version: 2
@@ -848,5 +1265,293 @@ mod tests {
             Ended::Ignore,
             "what was forgotten approves nothing"
         );
+    }
+
+    fn finish_body(content: &str) -> String {
+        serde_json::json!({"type": "finish", "filename": "", "content": content}).to_string()
+    }
+
+    #[test]
+    fn read_finish_event_takes_only_a_json_boolean_in_a_finish() {
+        let approved = |flag: &str| {
+            finish_body(&format!(
+                "{{\"approved\":{flag},\"comments\":[{{\"body\":\"not read\"}}]}}"
+            ))
+        };
+        for (status, body, want) in [
+            (
+                200,
+                approved("true"),
+                FinishRead::Verdict(Verdict::Approved),
+            ),
+            (
+                200,
+                approved("false"),
+                FinishRead::Verdict(Verdict::Rejected),
+            ),
+            // Other fields, and a filename, change nothing.
+            (
+                200,
+                serde_json::json!({
+                    "type": "finish",
+                    "filename": "plan.md",
+                    "extra": 1,
+                    "content": "{\"approved\":true,\"prompt\":\"x\"}",
+                })
+                .to_string(),
+                FinishRead::Verdict(Verdict::Approved),
+            ),
+            // The ends that say nothing: asked again after `crit status`.
+            (504, String::new(), FinishRead::NoVerdict),
+            (504, approved("true"), FinishRead::NoVerdict),
+            (200, String::new(), FinishRead::NoVerdict),
+            (200, "  \r\n".to_string(), FinishRead::NoVerdict),
+        ] {
+            assert_eq!(read_finish_event(status, &body), want, "{status} {body}");
+        }
+        for (what, body) in [
+            ("approved as a string", approved("\\\"true\\\"")),
+            ("approved as a number", approved("1")),
+            ("approved missing", finish_body("{\"comments\":[]}")),
+            ("content not JSON", finish_body("approved: true")),
+            ("content absent", "{\"type\":\"finish\"}".to_string()),
+            (
+                "content not text",
+                "{\"type\":\"finish\",\"content\":{\"approved\":true}}".to_string(),
+            ),
+            (
+                "not a finish",
+                serde_json::json!({"type": "edit-detected", "content": "{\"approved\":true}"})
+                    .to_string(),
+            ),
+            (
+                "type missing",
+                serde_json::json!({"content": "{\"approved\":true}"}).to_string(),
+            ),
+            ("body not JSON", "approved: true".to_string()),
+            ("body a list", "[]".to_string()),
+        ] {
+            assert!(
+                matches!(read_finish_event(200, &body), FinishRead::Unreadable(_)),
+                "{what}: {:?}",
+                read_finish_event(200, &body)
+            );
+        }
+    }
+
+    #[test]
+    fn what_read_finish_event_says_never_carries_the_operators_words() {
+        let secret = "SECRET-COMMENT-TEXT";
+        let body = finish_body(&format!(
+            "{{\"approved\":\"yes\",\"comments\":[{{\"body\":\"{secret}\"}}]}}"
+        ));
+        let FinishRead::Unreadable(why) = read_finish_event(200, &body) else {
+            panic!("a string is not a verdict");
+        };
+        assert!(!why.contains(secret), "{why}");
+    }
+
+    /// Any order of starts, ends, reports, comments and stops, on two brigades:
+    /// a record has exactly the one ear the last start or rejection gave it, any
+    /// other ear's report changes nothing, and what is asked of the store as an
+    /// approval is always the version banto last gave that brigade's daemon.
+    #[test]
+    fn whatever_the_order_one_ear_is_current_and_an_approval_is_for_the_version_shown() {
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut crit = CritReviews::default();
+        // Per brigade: the version of the last start, the current ear's generation,
+        // and every generation that was once an ear.
+        let mut shown: HashMap<BrigadeId, i64> = HashMap::new();
+        let mut current: HashMap<BrigadeId, u64> = HashMap::new();
+        let mut past: HashMap<BrigadeId, Vec<u64>> = HashMap::new();
+        for step in 0..20_000 {
+            let brigade = 1 + next(2) as BrigadeId;
+            let op = next(9);
+            let alive = crit.brigades().contains(&brigade);
+            // A generation that is not the current ear's: an old one, or one never issued.
+            let stale = past
+                .get(&brigade)
+                .and_then(|all| {
+                    all.iter()
+                        .rev()
+                        .find(|g| Some(**g) != current.get(&brigade).copied())
+                })
+                .copied()
+                .unwrap_or(9_999);
+            let ear = current.get(&brigade).copied().unwrap_or(9_999);
+            let before = format!("{:?}", crit.view(brigade, true));
+            match op {
+                0 | 1 => {
+                    let version = 1 + next(4) as i64;
+                    let started = crit.start(brigade, 1, version, next(2) == 0);
+                    shown.insert(brigade, version);
+                    current.insert(brigade, started.generation);
+                    past.entry(brigade).or_default().push(started.generation);
+                }
+                2 => {
+                    let end = match next(3) {
+                        0 => ClientEnd::Approved,
+                        1 => ClientEnd::Rejected,
+                        _ => ClientEnd::Unknown("x".to_string()),
+                    };
+                    match crit.ended(brigade, ear, end) {
+                        Ended::Approve { version, .. } => {
+                            assert_eq!(Some(&version), shown.get(&brigade), "step {step}");
+                            current.remove(&brigade);
+                        }
+                        Ended::Listen {
+                            version,
+                            generation,
+                            ..
+                        } => {
+                            assert_eq!(Some(&version), shown.get(&brigade), "step {step}");
+                            assert_ne!(generation, ear, "the listener is a new ear");
+                            current.insert(brigade, generation);
+                            past.entry(brigade).or_default().push(generation);
+                        }
+                        Ended::Undecided { .. } => {
+                            current.remove(&brigade);
+                        }
+                        Ended::Ignore => {}
+                    }
+                }
+                3 | 4 => {
+                    let heard = match next(6) {
+                        0 => Listened::Attached,
+                        1 => Listened::Heard(Verdict::Approved),
+                        2 => Listened::Heard(Verdict::Rejected),
+                        3 => Listened::CannotListen("x".to_string()),
+                        4 => Listened::Gone,
+                        _ => Listened::Attached,
+                    };
+                    match crit.listened(brigade, ear, heard) {
+                        ListenAnswer::Approve { version, .. } => {
+                            assert_eq!(Some(&version), shown.get(&brigade), "step {step}");
+                        }
+                        ListenAnswer::ReadComments {
+                            version,
+                            generation,
+                            ..
+                        } => {
+                            assert_eq!(Some(&version), shown.get(&brigade), "step {step}");
+                            assert_eq!(generation, ear);
+                        }
+                        ListenAnswer::StopNow { .. } | ListenAnswer::Gone { .. } => {
+                            current.remove(&brigade);
+                        }
+                        ListenAnswer::Ignore => {}
+                    }
+                }
+                5 => {
+                    let read = crit.comments_read(brigade, ear, Ok(next(3) as usize));
+                    if read.stop.is_some() {
+                        current.remove(&brigade);
+                    }
+                    if let CommentsAnswered::Send { version, .. } = read.answer {
+                        assert_eq!(Some(&version), shown.get(&brigade), "step {step}");
+                    }
+                }
+                6 => {
+                    // A stop, by any of the causes: the record is gone.
+                    crit.forget(brigade);
+                    current.remove(&brigade);
+                }
+                7 => {
+                    // Every other ear's report: nothing happens.
+                    let state = format!("{:?}", crit.view(brigade, true));
+                    assert_eq!(
+                        crit.ended(brigade, stale, ClientEnd::Approved),
+                        Ended::Ignore,
+                        "step {step}"
+                    );
+                    assert_eq!(
+                        crit.listened(brigade, stale, Listened::Heard(Verdict::Approved)),
+                        ListenAnswer::Ignore,
+                        "step {step}"
+                    );
+                    assert_eq!(
+                        crit.listened(brigade, stale, Listened::Gone),
+                        ListenAnswer::Ignore,
+                        "step {step}"
+                    );
+                    assert_eq!(
+                        crit.comments_read(brigade, stale, Ok(1)).answer,
+                        CommentsAnswered::Ignore,
+                        "step {step}"
+                    );
+                    assert_eq!(
+                        state,
+                        format!("{:?}", crit.view(brigade, true)),
+                        "step {step}"
+                    );
+                }
+                _ => {
+                    // A glance that settles the Plan: the draft was decided elsewhere.
+                    if crit
+                        .sync_glance(brigade, Some(&glance(1, 9, false)))
+                        .is_some()
+                    {
+                        current.remove(&brigade);
+                    }
+                }
+            }
+            // The record and the ear agree: no record means no current ear.
+            let now_alive = crit.brigades().contains(&brigade);
+            assert_eq!(
+                now_alive,
+                current.contains_key(&brigade),
+                "step {step} op {op} (was alive: {alive}, before {before})"
+            );
+            if now_alive && crit.view(brigade, true).waiting_on.is_some() {
+                assert!(
+                    crit.is_waiting_on(brigade, 1, shown[&brigade]),
+                    "step {step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_daemon_state_and_the_health_are_read_strictly() {
+        for (json, want) in [
+            (
+                r#"{"daemon":{"pid":1,"port":5000,"running":true}}"#,
+                DaemonState::Running(5000),
+            ),
+            (r#"{"daemon":{"port":5000}}"#, DaemonState::Running(5000)),
+            (r#"{"daemon":{"running":false}}"#, DaemonState::Stopped),
+            (
+                r#"{"daemon":{"running":false,"port":5000}}"#,
+                DaemonState::Stopped,
+            ),
+            (r#"{"daemon":{"running":true}}"#, DaemonState::Unreadable),
+            (r#"{"daemon":{"port":70000}}"#, DaemonState::Unreadable),
+            (r#"{"daemon":{"port":0}}"#, DaemonState::Unreadable),
+            (r#"{}"#, DaemonState::Unreadable),
+            ("not json", DaemonState::Unreadable),
+        ] {
+            assert_eq!(read_daemon_state(json), want, "{json}");
+        }
+        assert_eq!(
+            read_health(200, r#"{"api_version":1,"status":"ok"}"#),
+            Ok(())
+        );
+        for (status, body, why) in [
+            (200, r#"{"api_version":2}"#, "api_version_2"),
+            (200, r#"{"api_version":0}"#, "api_version_0"),
+            (200, r#"{"status":"ok"}"#, "api_version_missing"),
+            (200, r#"{"api_version":"1"}"#, "api_version_missing"),
+            (200, "<html>", "health_not_json"),
+            (404, "", "no_endpoint"),
+            (500, "{}", "health_status"),
+        ] {
+            assert_eq!(read_health(status, body), Err(why.to_string()), "{body}");
+        }
     }
 }

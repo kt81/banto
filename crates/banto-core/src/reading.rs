@@ -705,6 +705,13 @@ fn crit_lines(
             crit.waiting_plan == Some(shown.number) && shown.version == version
         });
         let text = match shown {
+            // Past the first Finish the daemon waits with no client: `o` on a newer
+            // version adds it to this tab as the next round, and stops nothing.
+            Some(shown) if !same && crit.listening => format!(
+                "crit shows version {version}; o shows version {} in the same tab, as the \
+                 next round.",
+                shown.version
+            ),
             Some(shown) if !same => format!(
                 "crit is open on version {version}: finish the review there. This screen shows \
                  version {}: o closes that review and opens this one in crit, which adds it \
