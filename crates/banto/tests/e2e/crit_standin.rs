@@ -45,7 +45,10 @@
 //! `record/events.log` says how many heard each (`finish approved=… plan_clients=…
 //! listeners=…`). An approval a `plan` client heard also ends the daemon, as the real
 //! client's does. `stop` (or `halt`, or [`LIFETIME`]) ends it otherwise, and a
-//! `plan` client still waiting then exits 1 with crit's own words.
+//! `plan` client still waiting then exits 1 with crit's own words. A queued `stop`
+//! stands for a `crit stop` from outside while a client waits: the client is told
+//! `approved: false` (measured with crit 0.25.1: exit 0, that line, no verdict
+//! of the operator's) and the daemon goes.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -117,7 +120,17 @@ fn live(record: &Path, daemon_mode: bool) {
     let verdict = record.join(format!("verdict-{}", std::process::id()));
     while record.exists() && !record.join("halt").exists() && started.elapsed() < LIFETIME {
         if daemon_mode {
-            if let Ok(word) = std::fs::read_to_string(&verdict) {
+            let told = std::fs::read_to_string(&verdict).ok().or_else(|| {
+                // A stop from outside takes the daemon's file away just before it
+                // writes the verdicts: give the verdict the moment it needs before
+                // calling this a daemon that went without a word.
+                if record.join("daemon").exists() {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                std::fs::read_to_string(&verdict).ok()
+            });
+            if let Some(word) = told {
                 let _ = std::fs::remove_file(&waiting);
                 eprintln!("approved: {}", word.trim());
                 return;
@@ -262,7 +275,7 @@ fn daemon(record: &Path) -> ! {
 
     let started = Instant::now();
     let mut ends_after_this = false;
-    while record.exists()
+    'serving: while record.exists()
         && !record.join("halt").exists()
         && !record.join("daemon-stop").exists()
         && started.elapsed() < LIFETIME
@@ -276,8 +289,20 @@ fn daemon(record: &Path) -> ! {
             .collect();
         queued.sort();
         for path in queued {
-            let approved = std::fs::read_to_string(&path).is_ok_and(|text| text.trim() == "true");
+            let word = std::fs::read_to_string(&path).unwrap_or_default();
             let _ = std::fs::remove_file(&path);
+            if word.trim() == "stop" {
+                // `crit stop` run from outside while a client waits: the client
+                // ends with exit 0 and `approved: false` and no word of comments
+                // (measured with crit 0.25.1), and the daemon is gone.
+                // The daemon is gone before the client says so: banto asks `status`
+                // the moment the client ends.
+                let _ = std::fs::remove_file(record.join("daemon"));
+                let clients = tell_clients(record, false);
+                event(record, &format!("stopped from outside plan_clients={clients}"));
+                break 'serving;
+            }
+            let approved = word.trim() == "true";
             let clients = tell_clients(record, approved);
             let listeners = tell_listeners(record, &held, approved);
             event(

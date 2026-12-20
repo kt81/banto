@@ -164,7 +164,8 @@ fn an_approval_of_the_old_version_approves_nothing_and_o_goes_on_in_the_same_tab
 
     heard_by_banto(&crit, true);
     ui.wait_for("what crit shows, and the way to the draft", |screen| {
-        screen.contains("crit shows version 1") && screen.contains("version 2")
+        screen.contains("crit shows version 1; o shows version 2 in the same tab")
+            && screen.contains("is the draft now")
     });
     let view = store
         .open_plan_view(brigade)
@@ -234,9 +235,48 @@ fn a_crit_banto_cannot_listen_to_is_stopped_after_the_rejection_is_read() {
         "`comments` has to come before `stop`: {:?}",
         crit.calls()
     );
-    ui.wait_for("the note about a new tab", |screen| {
-        screen.contains("new tab")
+    ui.wait_for("the note that each round opens in a new tab", |screen| {
+        screen.contains("cannot be listened to") && screen.contains("each round of this review")
     });
     assert_eq!(subs.iter().filter(|sub| *sub == "plan").count(), 1);
+    leave(ui, &crit);
+}
+
+/// `crit stop` run from outside while the client waits is not a rejection: the client
+/// ends with exit 0 and `approved: false` all the same, and only `status` says the
+/// daemon is gone. Nothing is read and nothing is sent to the Planner, the screen
+/// says crit was stopped, and `o` opens the draft again.
+#[test]
+fn a_crit_stopped_from_outside_is_not_a_rejection() {
+    let (sandbox, crit, _) = world();
+    let mut ui = review_started(&sandbox, &crit);
+
+    crit.set_comments(&[COMMENT]);
+    crit.stop_from_outside();
+    ui.wait_for("the note that crit was stopped", |screen| {
+        screen.contains("stopped before a verdict")
+    });
+    assert_eq!(
+        crit.events(),
+        ["stopped from outside plan_clients=1"],
+        "the stand-in's daemon was not the one stopped"
+    );
+    assert_eq!(crit.count("comments"), 0, "{:?}", crit.calls());
+    assert!(
+        seed::queued_messages(&sandbox)
+            .iter()
+            .all(|message| !message.contains("did not approve")),
+        "the Planner was told of a rejection: {:?}",
+        seed::queued_messages(&sandbox)
+    );
+
+    // `o` starts the review again, on a daemon of its own.
+    ui.press(
+        Place::Reading,
+        Key::Char('o'),
+        "crit started again on the draft",
+        |_| crit.count("plan") == 2,
+    );
+    crit.wait_for_client();
     leave(ui, &crit);
 }

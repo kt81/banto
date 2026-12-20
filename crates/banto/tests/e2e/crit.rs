@@ -135,13 +135,23 @@ impl CritStandIn {
     /// `/api/wait-for-event`, is told; with nobody waiting it is lost, as in the
     /// real daemon. The scenario judges who heard it from [`CritStandIn::events`].
     pub fn finish(&self, approved: bool) {
+        self.queue(&approved.to_string());
+    }
+
+    /// Someone runs `crit stop` from outside while a client waits: the client ends
+    /// as it would for a rejection, and there is no daemon any more.
+    pub fn stop_from_outside(&self) {
+        self.queue("stop");
+    }
+
+    fn queue(&self, word: &str) {
         let queue = self.record.join("finish");
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("a clock after 1970")
             .as_nanos();
         let pending = queue.join(format!("{nanos:040}.tmp"));
-        std::fs::write(&pending, approved.to_string()).expect("write the Finish");
+        std::fs::write(&pending, word).expect("write the Finish");
         std::fs::rename(&pending, queue.join(format!("{nanos:040}.json")))
             .expect("queue the Finish");
     }
