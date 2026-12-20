@@ -18008,6 +18008,9 @@ mod products_unreadable_tests;
 mod agy_gate_tests;
 
 #[cfg(test)]
+mod agy_holder_tests;
+
+#[cfg(test)]
 mod agy_new_session_tests;
 
 #[cfg(test)]
@@ -18671,19 +18674,9 @@ mod tests {
             app.modal(),
             Some(Modal::ConfirmDirectorReopen { .. })
         ));
-        assert!(
-            matches!(confirm_director_reopen_modal(&mut state, &mut app, test_instant()).as_slice(), [Cmd::HangUpPty { key }] if key == &real)
-        );
-        let cmds = update(
-            &mut state,
-            &mut app,
-            &brigade,
-            Event::PtyExited {
-                key: real.clone(),
-                reason: None,
-            },
-            test_instant(),
-        );
+        // The trust check is answered with the pane still running; the formation
+        // that passed it kills the pane and is written once it has exited.
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
         assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::CheckCodexTrust)));
         let cmds = update(
             &mut state,
@@ -18692,6 +18685,20 @@ mod tests {
             Event::CodexTrustChecked {
                 primed: true,
                 hook_launchable: true,
+            },
+            test_instant(),
+        );
+        assert!(
+            cmds.iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { key } if key == &real))
+        );
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::PtyExited {
+                key: real.clone(),
+                reason: None,
             },
             test_instant(),
         );
@@ -21679,7 +21686,7 @@ mod tests {
         let mut app = app_with(vec![row("dir")]);
         app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
 
-        let cmds = confirm_director_reopen_modal(&mut state, &mut app, test_instant());
+        let cmds = press_enter(&mut state, &mut app, &brigade_config(), test_instant());
 
         assert_eq!(
             cmds,
@@ -21747,16 +21754,16 @@ mod tests {
     }
 
     #[test]
-    fn director_reopen_gate_runs_before_the_select_picker_and_codex_trust_check() {
+    fn director_reopen_kills_the_pane_only_after_the_select_picker_and_codex_trust_check() {
         // All three formation gates in one press: pane already open, AND
-        // `worker_agent = "select"`, AND (once picked) Codex untrusted.
-        // Director-reopen must resolve completely — kill, wait, exit —
-        // before the picker ever opens; the picker's own Codex pick must
-        // then resolve before `FormBrigade` is even considered.
+        // `worker_agent = "select"`, AND (once picked) Codex not yet trusted.
+        // The confirmation comes first; the picker and the trust check are then
+        // answered with the Director's pane still running, and only the formation
+        // that has passed them kills it, so one turned away on the way leaves the
+        // conversation open.
         let mut state = EmporiumState::new(PrefixKey::default());
-        state
-            .screens
-            .insert(SessionKey::from_id("dir"), Screen::new(24, 80));
+        let director = SessionKey::from_id("dir");
+        state.screens.insert(director.clone(), Screen::new(24, 80));
         let mut app = app_with(vec![row("dir")]);
         let brigade = BrigadeConfig {
             worker_agent: WorkerAgentSetting::Select,
@@ -21784,12 +21791,40 @@ mod tests {
             "director-reopen must come first, not the picker"
         );
 
-        let cmds = confirm_director_reopen_modal(&mut state, &mut app, test_instant());
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
+        assert!(cmds.is_empty(), "nothing is killed yet: {cmds:?}");
+        assert!(matches!(app.modal(), Some(Modal::WorkerAgentPicker(_))));
+        assert!(state.screens.contains_key(&director));
+
+        app.modal_toggle_agent(); // Claude -> Codex
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
+        assert!(
+            cmds.contains(&Cmd::CheckCodexTrust),
+            "the picker's Codex pick must route through the trust check next: {cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|cmd| matches!(cmd, Cmd::HangUpPty { .. })),
+            "{cmds:?}"
+        );
+        assert!(state.pending_codex_trust_formation.is_some());
+        assert!(state.pending_director_reopen.is_none());
+
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::CodexTrustChecked {
+                primed: true,
+                hook_launchable: true,
+            },
+            test_instant(),
+        );
         assert_eq!(
             cmds,
             vec![Cmd::HangUpPty {
-                key: SessionKey::from_id("dir")
-            }]
+                key: director.clone()
+            }],
+            "the formation is ready, so the pane is killed, and nothing is written yet"
         );
 
         let cmds = update(
@@ -21797,23 +21832,189 @@ mod tests {
             &mut app,
             &brigade,
             Event::PtyExited {
-                key: SessionKey::from_id("dir"),
+                key: director.clone(),
                 reason: None,
             },
             test_instant(),
         );
-        assert!(cmds.is_empty(), "nothing forms yet — the picker is next");
-        assert!(matches!(app.modal(), Some(Modal::WorkerAgentPicker(_))));
-
-        app.modal_toggle_agent(); // Claude -> Codex
-        let cmds = confirm_worker_agent_modal(&mut state, &mut app);
-
-        assert_eq!(
-            cmds,
-            vec![Cmd::CheckCodexTrust],
-            "the picker's Codex pick must route through the trust check next"
+        assert!(
+            matches!(
+                cmds.as_slice(),
+                [Cmd::Store(StoreIntent::FormBrigade {
+                    worker_agent: AgentKind::Codex,
+                    ..
+                })]
+            ),
+            "{cmds:?}"
         );
-        assert!(state.pending_codex_trust_formation.is_some());
+    }
+
+    #[test]
+    fn a_director_reopen_turned_away_because_its_workers_cannot_run_here_leaves_the_pane_running() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let director = SessionKey::from_id("dir");
+        state.screens.insert(director.clone(), Screen::new(24, 80));
+        let mut app = app_with(vec![row("dir")]);
+        assert!(!AgentKind::Agy.can_work_here(app.agy_support()));
+        let brigade = BrigadeConfig {
+            worker_agent: WorkerAgentSetting::Agy,
+            ..BrigadeConfig::default()
+        };
+        app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
+
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(
+            state.status.as_deref(),
+            Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE)
+        );
+        assert!(state.screens.contains_key(&director));
+        assert!(state.pending_director_reopen.is_none());
+    }
+
+    #[test]
+    fn a_director_reopen_turned_away_by_codex_trust_leaves_the_pane_running() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let director = SessionKey::from_id("dir");
+        state.screens.insert(director.clone(), Screen::new(24, 80));
+        let mut app = app_with(vec![row("dir")]);
+        let brigade = BrigadeConfig {
+            worker_agent: WorkerAgentSetting::Codex,
+            ..BrigadeConfig::default()
+        };
+        app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
+
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
+        assert_eq!(cmds, vec![Cmd::CheckCodexTrust]);
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::CodexTrustChecked {
+                primed: false,
+                hook_launchable: true,
+            },
+            test_instant(),
+        );
+        assert!(
+            !cmds
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { .. } | Cmd::Store(_))),
+            "{cmds:?}"
+        );
+        assert!(matches!(app.modal(), Some(Modal::ConfirmCodexTrust)));
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Input(InputEvent::Key(KeyEvent::new(
+                KeyCode::Esc,
+                Modifiers::NONE,
+            ))),
+            test_instant(),
+        );
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(state.screens.contains_key(&director));
+        assert!(state.pending_director_reopen.is_none());
+    }
+
+    #[test]
+    fn an_agy_brigade_on_an_open_director_reads_trust_before_the_pane_is_killed() {
+        // `update`'s rule for a route that starts an agy Director: what it does,
+        // a pane killed to be reopened included, comes after what can refuse it
+        // has been read. agy's workspace trust is one of those readings. With agy
+        // 1.6.1 (macOS and Windows), `b` on an agy conversation open in its pane,
+        // in a folder agy had not trusted, hung up the pane and then refused the
+        // Brigade. This answers whatever the core asks for and judges only what
+        // was left; trusted, the pane is killed and the Brigade written after.
+        for (worker_agent, trusted) in [
+            (WorkerAgentSetting::Agy, false),
+            (WorkerAgentSetting::Select, false),
+            (WorkerAgentSetting::Agy, true),
+            (WorkerAgentSetting::Select, true),
+        ] {
+            let director = SessionKey::from_id("dir");
+            let mut state = EmporiumState::new(PrefixKey::default());
+            state.set_agy_support(AgySupport::worker_only(true));
+            state.screens.insert(director.clone(), Screen::new(24, 80));
+            let agy_row = SessionRow {
+                agent: AgentKind::Agy,
+                ..row("dir")
+            };
+            let mut app = app_with(vec![agy_row]).with_agy_support(AgySupport::worker_only(true));
+            let brigade = BrigadeConfig {
+                worker_agent,
+                ..BrigadeConfig::default()
+            };
+            state.pending_membership = Some((PendingMembership::BrigadeKey, "dir".to_string()));
+            let mut events = VecDeque::from([Event::MembershipResolved {
+                session_id: "dir".to_string(),
+                membership: None,
+                members: None,
+                layout: None,
+                names: Vec::new(),
+                worker_rows: Vec::new(),
+            }]);
+            let (mut hung_up, mut stored, mut asked_trust) = (Vec::new(), Vec::new(), false);
+            for _ in 0..32 {
+                let Some(event) = events.pop_front().or_else(|| {
+                    app.modal().is_some().then(|| {
+                        Event::Input(InputEvent::Key(KeyEvent::new(
+                            KeyCode::Enter,
+                            Modifiers::NONE,
+                        )))
+                    })
+                }) else {
+                    break;
+                };
+                for cmd in update(&mut state, &mut app, &brigade, event, test_instant()) {
+                    match cmd {
+                        Cmd::ReadAgyInstall => events.push_back(Event::AgyInstallRead {
+                            install: AgyInstall::Ready,
+                        }),
+                        Cmd::HangUpPty { key } | Cmd::KillPty { key } => {
+                            hung_up.push(key.clone());
+                            events.push_back(Event::PtyExited { key, reason: None });
+                        }
+                        Cmd::ReadAgyWorkspaceTrust { intent, .. } => {
+                            asked_trust = true;
+                            events.push_back(Event::AgyWorkspaceTrustRead {
+                                intent,
+                                trusted: Some(trusted),
+                            });
+                        }
+                        // The picker's own memory of the product is not the Brigade.
+                        Cmd::Store(intent @ StoreIntent::FormBrigade { .. }) => stored.push(intent),
+                        _ => {}
+                    }
+                }
+            }
+            assert!(
+                asked_trust,
+                "{worker_agent:?}: the route never read agy's trust"
+            );
+            if trusted {
+                assert_eq!(hung_up, std::slice::from_ref(&director), "{worker_agent:?}");
+                assert_eq!(stored.len(), 1, "{worker_agent:?}: {stored:?}");
+                assert!(!state.screens.contains_key(&director), "{worker_agent:?}");
+                continue;
+            }
+            assert!(
+                state
+                    .status
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("not trusted"),
+                "{worker_agent:?}: the refusal is what the operator is told: {:?}",
+                state.status
+            );
+            assert!(stored.is_empty(), "{worker_agent:?}: {stored:?}");
+            assert!(
+                !hung_up.contains(&director),
+                "{worker_agent:?}: the Director's pane was hung up for a Brigade that was refused"
+            );
+            assert!(state.screens.contains_key(&director), "{worker_agent:?}");
+        }
     }
 
     #[test]
