@@ -1458,6 +1458,21 @@ struct PendingWorkerAddition {
     cwd: PathBuf,
 }
 
+/// What an agy refusal names ([`settle_agy_holder_refusal`]).
+#[derive(Debug, Clone)]
+struct AgyHolderRefusal {
+    /// The row the operator asked for.
+    row_id: String,
+    /// The unbound agy panes that may hold it open.
+    panes: Vec<SessionKey>,
+    /// The operator asked, so a named pane comes forward. Not for a Worker's own
+    /// relaunch, which no one asked for.
+    forward: bool,
+    /// The words are also kept for the panel that stands where a pane would be,
+    /// for a refusal the shell made at the spawn.
+    panel: bool,
+}
+
 /// A brigade formation waiting on a fresh `Cmd::CheckCodexTrust` round trip
 /// before `StoreIntent::FormBrigade` is issued — everything `FormBrigade`
 /// needs, stashed the moment the Director's product or the resolved Worker
@@ -1860,6 +1875,20 @@ pub struct EmporiumState {
     /// line says first: told only that a pane is unidentified, an operator who
     /// believes the formation failed forms it again, and the brigade is saved twice.
     identification_saved_brigade: bool,
+    /// The panes an agy refusal named ([`settle_agy_holder_refusal`]), so their
+    /// tile says so for as long as banto cannot tell where they are.
+    agy_refused_for: HashSet<SessionKey>,
+    /// Something in this update was turned away because an agy pane banto hosts
+    /// may hold the row's conversation open. The entrances only set this; the end
+    /// of the update answers it once ([`settle_agy_holder_refusal`]).
+    agy_holder_refusal: Option<AgyHolderRefusal>,
+    /// Events that would form or stage a Brigade on an agy conversation a pane may
+    /// hold, each with that conversation, held until `Cmd::ReadAgyPresence` is
+    /// answered for it ([`wants_agy_presence`]).
+    agy_presence_held: Vec<(String, Event)>,
+    /// The reading that released the event being handled, while the events held
+    /// for it are replayed: the conversation and whether its lock was held.
+    agy_presence_fresh: Option<(String, bool)>,
     /// Workers that exited on their own while a Codex pane was unidentified, whose
     /// reopen waits for the wait to end ([`hold_relaunch`], [`release_held_relaunches`]).
     /// Kept in the order they exited. Their tiles stay staged with no screen.
@@ -1922,15 +1951,28 @@ pub struct EmporiumState {
     /// held.
     codex_catalog_waiting_since: Option<Instant>,
     /// The session id of a Director-to-be whose already-open pane was just
-    /// killed (`confirm_director_reopen_modal`), waiting for that pane to be gone
-    /// before formation can continue — reopening any sooner would resume a
-    /// session `banto::launch::is_live` still sees as live and refuse.
+    /// killed ([`kill_director_before_forming`]), waiting for that pane to be gone
+    /// before the formation is written ([`Self::reopen_formation`]) — reopening any
+    /// sooner would resume a session `banto::launch::is_live` still sees as live
+    /// and refuse.
     /// `update_pty_exited` takes it when this exact child is known to have
     /// exited; losing its output alone does not prove that. Unlike `pending_brigade_formation`/
     /// `pending_codex_trust_formation`, not cleared on every Esc: by the
     /// time this is set, `Modal::ConfirmDirectorReopen` is already closed
     /// (see that function), so no *other* modal's Esc should touch it.
     pending_director_reopen: Option<String>,
+    /// The Director-to-be whose reopen the operator confirmed, while the formation
+    /// is still being decided with its pane open: the Worker picker, the trust
+    /// checks. The pane is killed only when the formation is ready to be written
+    /// ([`kill_director_before_forming`]), so a formation turned away on the way
+    /// leaves the conversation running. Not cleared when it is turned away: it is
+    /// read only for a formation of this same Director with its pane open, which
+    /// is either this reopen again or one the residual race
+    /// ([`Self::pending_director_wiring`]) would restart all the same.
+    reopen_deciding: Option<String>,
+    /// The formation that is written once the pane
+    /// [`Self::pending_director_reopen`] waits for has exited.
+    reopen_formation: Option<StoreIntent>,
     /// The residual-race counterpart to [`Self::pending_director_reopen`] —
     /// set by `update_brigade_formed` instead of the interactive gate, so it
     /// carries the full [`PendingDirectorWiring`] rather than just a row id
@@ -2506,6 +2548,10 @@ impl EmporiumState {
             identification_forward: false,
             identification_held: None,
             identification_saved_brigade: false,
+            agy_refused_for: HashSet::new(),
+            agy_holder_refusal: None,
+            agy_presence_held: Vec::new(),
+            agy_presence_fresh: None,
             held_relaunches: Vec::new(),
             relaunching: HashSet::new(),
             relaunch_printed: HashMap::new(),
@@ -2520,6 +2566,8 @@ impl EmporiumState {
             next_catalog_round: 1,
             codex_catalog_waiting_since: None,
             pending_director_reopen: None,
+            reopen_deciding: None,
+            reopen_formation: None,
             pending_director_wiring: None,
             pending_dismiss: None,
             pending_dismiss_member: None,
@@ -3653,7 +3701,9 @@ impl EmporiumState {
     /// ([`crate::layout::title_columns`]).
     pub fn tile_label(&self, key: &SessionKey) -> String {
         let label = self.tile_label_bare(key);
-        if self.refused_for.contains(key) && self.unresolved_codex.contains(key) {
+        if (self.refused_for.contains(key) && self.unresolved_codex.contains(key))
+            || self.agy_refused_for.contains(key)
+        {
             format!("{label}{UNIDENTIFIED_MARK}")
         } else {
             label
@@ -5514,6 +5564,15 @@ pub enum Cmd {
     /// an earlier one: the operator may have run `banto agy install` in another
     /// terminal since, and the next attempt has to see it.
     ReadAgyInstall,
+    /// Read whether agy's presence lock on `conversation` is held now, for a
+    /// Brigade about to be formed on or staged with that agy conversation while a
+    /// pane banto hosts may hold it ([`wants_agy_presence`]). The shell answers with
+    /// `Event::AgyPresenceRead`; the event that asked is held until then
+    /// ([`EmporiumState::agy_presence_held`]). The list's own reading may be a
+    /// reload old.
+    ReadAgyPresence {
+        conversation: String,
+    },
     /// Read trust before writing a new agy Worker row.
     ReadAgyWorkspaceTrust {
         intent: Box<StoreIntent>,
@@ -6063,6 +6122,13 @@ pub enum Event {
     AgyInstallRead {
         install: AgyInstall,
     },
+    /// The shell's answer to `Cmd::ReadAgyPresence`: whether the conversation's
+    /// presence lock was held, `false` when it could not be read. The core replays
+    /// the events it held for that conversation with this reading in force.
+    AgyPresenceRead {
+        conversation: String,
+        open: bool,
+    },
     /// The shell's trust reading for a pending Worker creation.
     AgyWorkspaceTrustRead {
         intent: Box<StoreIntent>,
@@ -6438,6 +6504,39 @@ fn refuse_agy_director(state: &mut EmporiumState, now: Instant) -> bool {
     true
 }
 
+/// The conversation whose presence `ev` waits for: an answer to `B` on an agy row
+/// that is in no Brigade, or to the staging of a Brigade whose agy Director has no
+/// pane, while some agy pane banto hosts is out of sight
+/// ([`EmporiumState::agy_panes_out_of_sight`]). Such a route stores a Brigade or
+/// closes panes, so it is judged by a reading taken now, not by the list's, which
+/// may be a reload old and would let a Brigade be formed on a conversation a pane
+/// holds. With no pane out of sight nothing can be pointed at and nothing waits.
+fn wants_agy_presence(state: &EmporiumState, app: &App, ev: &Event) -> Option<String> {
+    let Event::MembershipResolved {
+        session_id,
+        membership,
+        ..
+    } = ev
+    else {
+        return None;
+    };
+    let Some((purpose, asked)) = &state.pending_membership else {
+        return None;
+    };
+    let forms = match purpose {
+        PendingMembership::BrigadeKey => membership.is_none(),
+        PendingMembership::Activate => matches!(membership, Some((_, _, BrigadeRole::Director))),
+        PendingMembership::CloseKey | PendingMembership::DismissWorker => false,
+    };
+    let row = app.row_for_id(session_id)?;
+    (forms
+        && asked == session_id
+        && row.agent == AgentKind::Agy
+        && !state.screens.contains_key(&SessionKey::from_id(&row.id))
+        && !state.agy_panes_out_of_sight(app).is_empty())
+    .then(|| row.id.clone())
+}
+
 /// The core: a pure function from one [`Event`] to state mutations and
 /// [`Cmd`]s. No clock reads (`now` is the only time), no I/O of any kind.
 ///
@@ -6504,7 +6603,26 @@ fn update_event(
         state.agy_install_fresh = false;
         return cmds;
     }
-    if !state.agy_install_fresh && wants_agy_install(state, app, &ev) {
+    if let Event::AgyPresenceRead { conversation, open } = ev {
+        let (released, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.agy_presence_held)
+            .into_iter()
+            .partition(|(held_for, _)| *held_for == conversation);
+        state.agy_presence_held = kept;
+        state.agy_presence_fresh = Some((conversation, open));
+        let mut cmds = Vec::new();
+        for (_, held) in released {
+            cmds.extend(update(state, app, brigade, held, now));
+        }
+        state.agy_presence_fresh = None;
+        return cmds;
+    }
+    // Not while a presence reading is replayed: the install reading in force is
+    // the one that released the event a moment before, and holding it again would
+    // ask for both readings for ever.
+    if !state.agy_install_fresh
+        && state.agy_presence_fresh.is_none()
+        && wants_agy_install(state, app, &ev)
+    {
         state.agy_held.push(ev);
         state.set_status(AGY_CHECKING.to_string(), now);
         let waiting = state
@@ -6517,17 +6635,25 @@ fn update_event(
             vec![Cmd::ReadAgyInstall]
         };
     }
+    if state.agy_presence_fresh.is_none()
+        && let Some(conversation) = wants_agy_presence(state, app, &ev)
+    {
+        state.agy_presence_held.push((conversation.clone(), ev));
+        return vec![Cmd::ReadAgyPresence { conversation }];
+    }
     if let Event::AgyWorkspaceTrustRead { intent, trusted } = ev {
         return if trusted == Some(false) {
+            state.reopen_deciding = None;
             state.set_status(
                 "agy has not trusted this workspace; trust it in agy and try again",
                 now,
             );
             Vec::new()
         } else if state.agy_support.worker && refuse_agy_director(state, now) {
+            state.reopen_deciding = None;
             Vec::new()
         } else {
-            vec![Cmd::Store(*intent)]
+            kill_director_before_forming(state, vec![Cmd::Store(*intent)])
         };
     }
     // What the Codex and agy panes reported is laid over the list at the end of every
@@ -6561,6 +6687,11 @@ fn update_event(
                     && let Some(binder) = state.agy_binders.get_mut(&key)
                 {
                     binder.fix();
+                }
+                if screen.take_turn_done()
+                    && let Some(binder) = state.agy_binders.get_mut(&key)
+                {
+                    binder.note_done();
                 }
                 rang = screen.take_audible_bell();
                 // Drained right after the chunk that staged it is processed
@@ -6621,6 +6752,21 @@ fn update_event(
             // this function, and is answered by the same code.
             if refusal == SpawnRefusal::CodexIdentifying {
                 state.refuse_reopen_for_unidentified_codex(&key);
+            }
+            // The shell read the conversation as open when it was asked to resume
+            // it, which is the row's being open for this answer, whatever the list
+            // read last. Its words stay in the panel as well: an open the shell
+            // refuses may leave the stage with no pane, and the status line lets go
+            // of them after a few seconds.
+            if refusal == SpawnRefusal::AlreadyRunning
+                && let Some(row) = app.row_for_id(key.as_str()).cloned()
+            {
+                let forward = !state.relaunching.contains(&key);
+                if state.refuse_for_agy_holder(app, &row, true, forward)
+                    && let Some(refused) = &mut state.agy_holder_refusal
+                {
+                    refused.panel = true;
+                }
             }
             update_spawn_failed(state, app, key, error, refusal, now)
         }
@@ -6811,7 +6957,9 @@ fn update_event(
             hook_launchable,
         } => update_codex_trust_checked(state, app, primed, hook_launchable, now),
         // Answered at the top of `update`, which has to replay what it held.
-        Event::AgyInstallRead { .. } | Event::AgyWorkspaceTrustRead { .. } => Vec::new(),
+        Event::AgyInstallRead { .. }
+        | Event::AgyPresenceRead { .. }
+        | Event::AgyWorkspaceTrustRead { .. } => Vec::new(),
         Event::AgyLaunchStamped {
             key,
             launched_at_ms,
@@ -7093,6 +7241,7 @@ fn update_event(
     state
         .agy_binders
         .retain(|key, _| state.screens.contains_key(key));
+    settle_agy_holder_refusal(state, app, now);
     for cmd in &cmds {
         if let Cmd::OpenEmbedded { key, target, .. } = cmd
             && target.agent.may_launch_unidentified()
@@ -7125,7 +7274,59 @@ fn update_event(
     cmds.extend(refresh_reading(state, app));
     cmds.extend(refresh_waiting_display(state, app, now));
     cmds.extend(emit_focus_transitions(state));
-    read_agy_trust_before_store(cmds)
+    let cmds = kill_director_before_forming(state, read_agy_trust_before_store(cmds));
+    write_decided_formation(state, cmds)
+}
+
+/// The formation [`kill_director_before_forming`] held, written once its Director's
+/// pane has exited, and after [`read_agy_trust_before_store`]: it passed that read
+/// before the pane was killed, and asking again could turn it away with the
+/// conversation already closed.
+fn write_decided_formation(state: &mut EmporiumState, mut cmds: Vec<Cmd>) -> Vec<Cmd> {
+    if state.pending_director_reopen.is_none()
+        && let Some(intent) = state.reopen_formation.take()
+    {
+        cmds.push(Cmd::Store(intent));
+    }
+    cmds
+}
+
+/// A formation whose Director's open pane the operator agreed to restart
+/// ([`confirm_director_reopen_modal`]), now ready to be written: the pane is killed
+/// here and nowhere earlier, and the formation is written once it has exited
+/// ([`update_pty_exited`]). By now everything that could turn the formation away
+/// without the operator has answered (a Worker product that cannot run here, the
+/// Codex and agy trust checks), as has the Worker picker, which the operator may
+/// cancel, so a formation that is turned away leaves the conversation running.
+/// Last of all, after the agy trust read is asked for ([`read_agy_trust_before_store`]):
+/// a formation that still waits for it is not ready.
+fn kill_director_before_forming(state: &mut EmporiumState, cmds: Vec<Cmd>) -> Vec<Cmd> {
+    let mut out = Vec::with_capacity(cmds.len());
+    for cmd in cmds {
+        let director = match &cmd {
+            Cmd::Store(StoreIntent::FormBrigade {
+                director_row_id, ..
+            }) if state.reopen_deciding.as_deref() == Some(director_row_id.as_str())
+                && state
+                    .screens
+                    .contains_key(&SessionKey::from_id(director_row_id)) =>
+            {
+                director_row_id.clone()
+            }
+            _ => {
+                out.push(cmd);
+                continue;
+            }
+        };
+        let Cmd::Store(intent) = cmd else {
+            unreachable!("matched as a store above")
+        };
+        state.reopen_deciding = None;
+        state.reopen_formation = Some(intent);
+        state.pending_director_reopen = Some(director.clone());
+        out.extend(kill_pane(state, SessionKey::from_id(&director)));
+    }
+    out
 }
 
 fn read_agy_trust_before_store(cmds: Vec<Cmd>) -> Vec<Cmd> {
@@ -9307,7 +9508,7 @@ fn update_key(
     }
 
     if app.modal().is_some() {
-        return update_modal_key(state, app, code, key.modifiers, now);
+        return update_modal_key(state, app, brigade, code, key.modifiers, now);
     }
     if app.mode() == Mode::Search {
         update_search_key(app, code);
@@ -9416,6 +9617,11 @@ fn update_key(
                 }
                 let (bytes, effect) = key_to_encoded_input(&key, state.pane_input(app, &target));
                 state.last_given_input.insert(target.clone(), now);
+                if effect == InputEffect::Submits
+                    && let Some(binder) = state.agy_binders.get_mut(&target)
+                {
+                    binder.note_sent();
+                }
                 operator_gave_work(state, &target);
                 if bytes.is_empty() {
                     Vec::new()
@@ -9782,6 +9988,7 @@ fn update_search_key(app: &mut App, code: KeyCode) {
 fn update_modal_key(
     state: &mut EmporiumState,
     app: &mut App,
+    brigade: &BrigadeConfig,
     code: KeyCode,
     mods: Modifiers,
     now: Instant,
@@ -9859,7 +10066,7 @@ fn update_modal_key(
             app.modal_delete_forward();
             Vec::new()
         }
-        KeyCode::Enter => confirm_modal(state, app, now),
+        KeyCode::Enter => confirm_modal(state, app, brigade, now),
         KeyCode::Char(c) => {
             app.modal_push_char(c);
             Vec::new()
@@ -9868,7 +10075,12 @@ fn update_modal_key(
     }
 }
 
-fn confirm_modal(state: &mut EmporiumState, app: &mut App, now: Instant) -> Vec<Cmd> {
+fn confirm_modal(
+    state: &mut EmporiumState,
+    app: &mut App,
+    brigade: &BrigadeConfig,
+    now: Instant,
+) -> Vec<Cmd> {
     enum Kind {
         Archive,
         Group,
@@ -9912,7 +10124,7 @@ fn confirm_modal(state: &mut EmporiumState, app: &mut App, now: Instant) -> Vec<
         Some(Kind::Kill) => confirm_kill_modal(state, app),
         Some(Kind::WorkerAgent) => confirm_worker_agent_modal(state, app),
         Some(Kind::CodexTrust) => confirm_codex_trust_modal(state, app),
-        Some(Kind::DirectorReopen) => confirm_director_reopen_modal(state, app, now),
+        Some(Kind::DirectorReopen) => confirm_director_reopen_modal(state, app, brigade, now),
         None => Vec::new(),
     }
 }
@@ -10537,6 +10749,13 @@ fn update_membership_resolved(
             {
                 Vec::new()
             }
+            // Before anything is staged: the Director's resume would be refused, and
+            // the brigade's stage would take the place of the pane that holds it.
+            Some((_, _, BrigadeRole::Director))
+                if state.refuse_for_agy_holder(app, &row, false, true) =>
+            {
+                Vec::new()
+            }
             Some((brigade_id, _, BrigadeRole::Director)) => {
                 adopt_stored_layout(state, brigade_id, read.layout.as_ref());
                 stage_brigade(
@@ -10595,6 +10814,9 @@ fn update_membership_resolved(
                     // Not "no open pane": a new Codex pane that banto has not
                     // identified may well be this row's, and it has no way to say.
                     state.refuse_for_unidentified_codex();
+                } else if state.refuse_for_agy_holder(app, &row, false, true) {
+                    // Nor for agy: a pane banto hosts may have moved to this row's
+                    // conversation, and banto cannot tell.
                 } else {
                     state.status = Some(format!("{} has no open pane", row.sentence_name()));
                 }
@@ -10643,6 +10865,13 @@ fn update_membership_resolved(
                 state.refuse_for_unidentified_codex();
                 Vec::new()
             }
+            // Before the pane is asked to restart and before anything is stored, as
+            // the Codex wait above: a Director opened on a conversation a pane holds
+            // is refused as running elsewhere, and the formation would take the stage
+            // from that pane. The one place a formation is judged for it: what
+            // changes while the picker is open is caught by the shell's refusal of
+            // the Director's open.
+            None if state.refuse_for_agy_holder(app, &row, false, true) => Vec::new(),
             None if state
                 .lost_output_waiting_for_exit
                 .contains(&SessionKey::from_id(&row.id)) =>
@@ -10862,16 +11091,19 @@ fn confirm_codex_trust_modal(state: &mut EmporiumState, app: &mut App) -> Vec<Cm
     vec![Cmd::OpenCodexTrustPane { key }]
 }
 
-/// Confirm [`Modal::ConfirmDirectorReopen`]: kill the Director-to-be's
-/// already-open pane and stash `pending_director_reopen` so
-/// [`update_pty_exited`] can pick formation back up (via
-/// [`begin_brigade_formation`]) once — not before — that pane's process has
-/// actually exited. Nothing is written to the store here or by that
-/// continuation's first steps; Esc leaves the brigade unformed with no
-/// cleanup needed, same as never having pressed `B` at all.
+/// Confirm [`Modal::ConfirmDirectorReopen`]: decide the formation
+/// ([`begin_brigade_formation`]) with the Director-to-be's pane still open. Its
+/// pane is killed only once the formation is ready to be written
+/// ([`kill_director_before_forming`]), and the formation is written once — not
+/// before — that pane's process has actually exited ([`update_pty_exited`]). The
+/// kill used to come first, and a formation then turned away for a Worker product
+/// that cannot run here, or for a folder Codex or agy does not trust, left the
+/// conversation closed with no Brigade. Esc on the confirmation leaves the brigade
+/// unformed with no cleanup needed, same as never having pressed `B` at all.
 fn confirm_director_reopen_modal(
     state: &mut EmporiumState,
     app: &mut App,
+    brigade: &BrigadeConfig,
     now: Instant,
 ) -> Vec<Cmd> {
     let Some(Modal::ConfirmDirectorReopen {
@@ -10899,8 +11131,8 @@ fn confirm_director_reopen_modal(
         app.close_modal();
         return Vec::new();
     }
-    // The pane is killed only for a Brigade that can then be formed: an agy
-    // conversation that is running is not ended for one that cannot start.
+    // Turned away before anything is decided: an agy Director that cannot
+    // start is not asked about its Workers.
     if app
         .row_for_id(&director_row_id)
         .is_some_and(|row| row.agent == AgentKind::Agy)
@@ -10910,9 +11142,11 @@ fn confirm_director_reopen_modal(
         return Vec::new();
     }
     app.close_modal();
-    let director_key = SessionKey::from_id(&director_row_id);
-    state.pending_director_reopen = Some(director_row_id);
-    kill_pane(state, director_key).into_iter().collect()
+    state.reopen_deciding = Some(director_row_id.clone());
+    match app.row_for_id(&director_row_id).cloned() {
+        Some(row) => begin_brigade_formation(state, app, brigade, &row),
+        None => Vec::new(),
+    }
 }
 
 /// Stage `row` solo: reuse its screen if already open, else request a spawn.
@@ -12971,6 +13205,9 @@ fn update_paste(state: &mut EmporiumState, app: &mut App, text: String, now: Ins
             text
         };
         state.last_given_input.insert(key.clone(), now);
+        if let Some(binder) = state.agy_binders.get_mut(&key) {
+            binder.note_sent();
+        }
         operator_gave_work(state, &key);
         return vec![Cmd::WritePty { key, bytes }];
     }
@@ -13897,6 +14134,187 @@ fn settle_identification_refusal(state: &mut EmporiumState, app: &App, now: Inst
     state.set_status(text, now);
 }
 
+/// The one answer to anything turned away because an agy pane banto hosts may
+/// hold the row's conversation open ([`EmporiumState::agy_panes_that_may_hold`]),
+/// run at the end of every update, so every entrance only raises
+/// [`EmporiumState::agy_holder_refusal`]: `B`, the staging of a Brigade whose agy
+/// Director has no pane, `x` on a row with no pane, and the shell's refusal of a
+/// resume it reads as running (which is how the list's Enter is answered: the
+/// open goes through, and only the shell's reading of the lock, the newer one,
+/// can turn it away).
+///
+/// Its own and not [`settle_identification_refusal`]'s, though shaped like it: a
+/// Codex pane is waiting to be named and will be, while an agy pane may have moved
+/// to another conversation and banto never learns which ([`crate::agy_bind`]).
+/// What both keep is that the refusal points at what it is waiting for: it brings
+/// a named pane to the stage and focuses it (asked again with one already shown,
+/// the next comes forward, so every pane named can be reached from the row), marks
+/// the tiles for as long as banto cannot tell where they are, and says how to get
+/// on. Nothing is stored, opened or killed.
+fn settle_agy_holder_refusal(state: &mut EmporiumState, app: &App, now: Instant) {
+    if !state.agy_refused_for.is_empty() {
+        let out_of_sight = state.agy_panes_out_of_sight(app);
+        state
+            .agy_refused_for
+            .retain(|key| out_of_sight.contains(key));
+    }
+    let Some(refusal) = state.agy_holder_refusal.take() else {
+        return;
+    };
+    state.agy_refused_for.extend(refusal.panes.iter().cloned());
+    if refusal.forward {
+        let focused = if state.focus == Focus::Pane {
+            state.stage.focused_key().cloned()
+        } else {
+            None
+        };
+        let staged = refusal.panes.iter().position(|key| state.stage.holds(key));
+        let next = match staged {
+            Some(index) if focused.as_ref() == Some(&refusal.panes[index]) => {
+                (index + 1) % refusal.panes.len()
+            }
+            Some(index) => index,
+            None => 0,
+        };
+        let key = refusal.panes[next].clone();
+        state.bring_forward(&key);
+    }
+    let text = state.agy_holder_text(app, &refusal);
+    if refusal.panel {
+        state.ended_panel = Some(EndedPanel {
+            name: app
+                .row_for_id(&refusal.row_id)
+                .map(SessionRow::sentence_name)
+                .unwrap_or_else(|| refusal.row_id.clone()),
+            said: "was not opened".to_string(),
+            lines: vec![text.clone()],
+        });
+    }
+    state.set_status(text, now);
+}
+
+/// Whether the list reads `row` as open: some process has it now.
+fn reads_open(row: &SessionRow) -> bool {
+    matches!(
+        row.activity,
+        Activity::Busy | Activity::Waiting | Activity::Alive
+    )
+}
+
+impl EmporiumState {
+    /// The agy panes banto hosts whose whereabouts it does not know: the process
+    /// is running, the operator has given it a key or a paste since it started,
+    /// and its own key is a placeholder or the last list read found its
+    /// conversation's lock free ([`App::agy_lock_read_held`], not the row as shown,
+    /// which the pane itself makes read alive). Sorted by key, so a refusal asked
+    /// again names them in the same order.
+    ///
+    /// One agy holds the presence lock of the conversation it is in and no other
+    /// (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`,
+    /// "Presence"), so a pane whose own conversation reads open is in it. Any
+    /// other may be anywhere, because agy moves to another conversation inside one
+    /// pane (`/new`, `/clear`, `/resume <id>` even of another folder's, `/fork`;
+    /// agy 1.6.1, Windows and macOS, against the stand-in model), or nowhere yet.
+    /// A pane that was never bound and one that moved after it was bound are the
+    /// same case here; no folder is compared, since `/resume` crosses folders.
+    ///
+    /// The input is what keeps the others out: agy changes conversation only on
+    /// something typed into it, banto types no slash command, and a resumed pane
+    /// reads as not open for its first moments (about 115 ms was measured) before
+    /// anyone could have typed.
+    fn agy_panes_out_of_sight(&self, app: &App) -> Vec<SessionKey> {
+        let mut found: Vec<SessionKey> = self
+            .screens
+            .keys()
+            .filter(|key| {
+                self.launch_agents.get(*key) == Some(&AgentKind::Agy)
+                    && self.last_given_input.contains_key(*key)
+                    && (key.is_synthetic() || !app.agy_lock_read_held(key.as_str()))
+            })
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        found
+    }
+
+    /// The agy panes that may hold `row`'s conversation open: the row is open (by
+    /// `known_open`, the shell's word, or by the reading in force), no pane is
+    /// hosted under its own key, and some pane is out of sight
+    /// ([`Self::agy_panes_out_of_sight`]). Every such pane is named: which of them
+    /// has it, if any does, cannot be read.
+    ///
+    /// Only that such a pane exists and must not be hidden: banto's resume of the
+    /// row would be refused as running, and a formation would leave the pane off
+    /// the stage with no row to reach it by. It points and does not know: the row
+    /// may be open in an agy outside banto with every named pane elsewhere. Only
+    /// agy rows come here.
+    fn agy_panes_that_may_hold(
+        &self,
+        app: &App,
+        row: &SessionRow,
+        known_open: bool,
+    ) -> Vec<SessionKey> {
+        let open = known_open
+            || match &self.agy_presence_fresh {
+                Some((conversation, open)) if *conversation == row.id => *open,
+                _ => reads_open(row),
+            };
+        if row.agent != AgentKind::Agy
+            || !open
+            || self.screens.contains_key(&SessionKey::from_id(&row.id))
+        {
+            return Vec::new();
+        }
+        self.agy_panes_out_of_sight(app)
+    }
+
+    /// Turn the operator away from `row` if an agy pane banto hosts may hold it
+    /// open ([`Self::agy_panes_that_may_hold`]), and say whether it did. The end of
+    /// the update answers ([`settle_agy_holder_refusal`]).
+    fn refuse_for_agy_holder(
+        &mut self,
+        app: &App,
+        row: &SessionRow,
+        known_open: bool,
+        forward: bool,
+    ) -> bool {
+        let panes = self.agy_panes_that_may_hold(app, row, known_open);
+        if panes.is_empty() {
+            return false;
+        }
+        self.agy_holder_refusal = Some(AgyHolderRefusal {
+            row_id: row.id.clone(),
+            panes,
+            forward,
+            panel: false,
+        });
+        true
+    }
+
+    /// What the status line says for an agy refusal: no more than banto knows.
+    /// The row is open in agy; the marked pane may be the one that has it, since
+    /// agy moves between conversations inside one pane; closing that pane frees
+    /// the row; and if it is not that pane, the row is open outside banto. The
+    /// panes are pointed at by the mark the refusal puts on their tiles
+    /// ([`UNIDENTIFIED_MARK`]): a pane that moved still carries the name of the
+    /// conversation it was opened on.
+    fn agy_holder_text(&self, app: &App, refusal: &AgyHolderRefusal) -> String {
+        let row = app
+            .row_for_id(&refusal.row_id)
+            .map(SessionRow::sentence_name)
+            .unwrap_or_else(|| refusal.row_id.clone());
+        let prefix = self.prefix_label();
+        match refusal.panes.len() {
+            1 => format!(
+                "{row} is open in agy. The agy pane marked unidentified may have it, since agy can switch conversations inside one pane: close that pane with {prefix} x and the row is free. If it isn't that pane, {row} is open outside banto.",
+            ),
+            count => format!(
+                "{row} is open in agy. One of the {count} agy panes marked unidentified may have it, since agy can switch conversations inside one pane: close the one that has it with {prefix} x and the row is free (asking again shows the next). If it is none of them, {row} is open outside banto.",
+            ),
+        }
+    }
+}
+
 impl EmporiumState {
     /// Whether `key`'s tile is a Worker's whose reopen is held, with no process behind it.
     fn is_held(&self, key: &SessionKey) -> bool {
@@ -14551,11 +14969,10 @@ fn update_pty_exited_inner(
         .as_deref()
         .is_some_and(|id| SessionKey::from_id(id) == key)
     {
-        let director_row_id = state.pending_director_reopen.take().unwrap();
-        return match app.row_for_id(&director_row_id).cloned() {
-            Some(row) => begin_brigade_formation(state, app, brigade, &row),
-            None => Vec::new(),
-        };
+        // The formation itself is written at the end of the update
+        // ([`write_decided_formation`]).
+        state.pending_director_reopen = None;
+        return Vec::new();
     }
     // The residual-race counterpart above (`PendingDirectorWiring`'s own
     // doc): the brigade already exists in the store, so there is nothing
@@ -15193,7 +15610,7 @@ fn update_agy_index_read(
 ) -> Vec<Cmd> {
     for key in panes {
         if let Some(binder) = state.agy_binders.get_mut(key) {
-            binder.note_read(ids, state.last_given_input.contains_key(key));
+            binder.note_read(ids);
         }
     }
     let bound = crate::agy_bind::settle(
@@ -17986,6 +18403,9 @@ mod products_unreadable_tests;
 mod agy_gate_tests;
 
 #[cfg(test)]
+mod agy_holder_tests;
+
+#[cfg(test)]
 mod agy_new_session_tests;
 
 #[cfg(test)]
@@ -18544,6 +18964,16 @@ mod tests {
         let key = SessionKey::from_id("dir");
         state.screens.insert(key.clone(), Screen::new(24, 80));
         state.pending_director_reopen = Some("dir".into());
+        state.reopen_formation = Some(StoreIntent::FormBrigade {
+            director_row_id: "dir".into(),
+            director_agent: AgentKind::ClaudeCode,
+            name: "dir".into(),
+            cwd: PathBuf::from("/work/alpha"),
+            worker_count: 1,
+            worker_agent: AgentKind::ClaudeCode,
+            worker_model: String::new(),
+            worker_effort: String::new(),
+        });
         state.expected_exits.insert(key.clone(), None);
         let mut app = app_with(vec![row("dir")]);
         let brigade = brigade_config();
@@ -18649,19 +19079,9 @@ mod tests {
             app.modal(),
             Some(Modal::ConfirmDirectorReopen { .. })
         ));
-        assert!(
-            matches!(confirm_director_reopen_modal(&mut state, &mut app, test_instant()).as_slice(), [Cmd::HangUpPty { key }] if key == &real)
-        );
-        let cmds = update(
-            &mut state,
-            &mut app,
-            &brigade,
-            Event::PtyExited {
-                key: real.clone(),
-                reason: None,
-            },
-            test_instant(),
-        );
+        // The trust check is answered with the pane still running; the formation
+        // that passed it kills the pane and is written once it has exited.
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
         assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::CheckCodexTrust)));
         let cmds = update(
             &mut state,
@@ -18670,6 +19090,20 @@ mod tests {
             Event::CodexTrustChecked {
                 primed: true,
                 hook_launchable: true,
+            },
+            test_instant(),
+        );
+        assert!(
+            cmds.iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { key } if key == &real))
+        );
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::PtyExited {
+                key: real.clone(),
+                reason: None,
             },
             test_instant(),
         );
@@ -21657,7 +22091,7 @@ mod tests {
         let mut app = app_with(vec![row("dir")]);
         app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
 
-        let cmds = confirm_director_reopen_modal(&mut state, &mut app, test_instant());
+        let cmds = press_enter(&mut state, &mut app, &brigade_config(), test_instant());
 
         assert_eq!(
             cmds,
@@ -21707,6 +22141,7 @@ mod tests {
         let cmds = update_modal_key(
             &mut state,
             &mut app,
+            &brigade_config(),
             KeyCode::Esc,
             Modifiers::NONE,
             test_instant(),
@@ -21725,16 +22160,16 @@ mod tests {
     }
 
     #[test]
-    fn director_reopen_gate_runs_before_the_select_picker_and_codex_trust_check() {
+    fn director_reopen_kills_the_pane_only_after_the_select_picker_and_codex_trust_check() {
         // All three formation gates in one press: pane already open, AND
-        // `worker_agent = "select"`, AND (once picked) Codex untrusted.
-        // Director-reopen must resolve completely — kill, wait, exit —
-        // before the picker ever opens; the picker's own Codex pick must
-        // then resolve before `FormBrigade` is even considered.
+        // `worker_agent = "select"`, AND (once picked) Codex not yet trusted.
+        // The confirmation comes first; the picker and the trust check are then
+        // answered with the Director's pane still running, and only the formation
+        // that has passed them kills it, so one turned away on the way leaves the
+        // conversation open.
         let mut state = EmporiumState::new(PrefixKey::default());
-        state
-            .screens
-            .insert(SessionKey::from_id("dir"), Screen::new(24, 80));
+        let director = SessionKey::from_id("dir");
+        state.screens.insert(director.clone(), Screen::new(24, 80));
         let mut app = app_with(vec![row("dir")]);
         let brigade = BrigadeConfig {
             worker_agent: WorkerAgentSetting::Select,
@@ -21762,12 +22197,40 @@ mod tests {
             "director-reopen must come first, not the picker"
         );
 
-        let cmds = confirm_director_reopen_modal(&mut state, &mut app, test_instant());
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
+        assert!(cmds.is_empty(), "nothing is killed yet: {cmds:?}");
+        assert!(matches!(app.modal(), Some(Modal::WorkerAgentPicker(_))));
+        assert!(state.screens.contains_key(&director));
+
+        app.modal_toggle_agent(); // Claude -> Codex
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
+        assert!(
+            cmds.contains(&Cmd::CheckCodexTrust),
+            "the picker's Codex pick must route through the trust check next: {cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|cmd| matches!(cmd, Cmd::HangUpPty { .. })),
+            "{cmds:?}"
+        );
+        assert!(state.pending_codex_trust_formation.is_some());
+        assert!(state.pending_director_reopen.is_none());
+
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::CodexTrustChecked {
+                primed: true,
+                hook_launchable: true,
+            },
+            test_instant(),
+        );
         assert_eq!(
             cmds,
             vec![Cmd::HangUpPty {
-                key: SessionKey::from_id("dir")
-            }]
+                key: director.clone()
+            }],
+            "the formation is ready, so the pane is killed, and nothing is written yet"
         );
 
         let cmds = update(
@@ -21775,23 +22238,189 @@ mod tests {
             &mut app,
             &brigade,
             Event::PtyExited {
-                key: SessionKey::from_id("dir"),
+                key: director.clone(),
                 reason: None,
             },
             test_instant(),
         );
-        assert!(cmds.is_empty(), "nothing forms yet — the picker is next");
-        assert!(matches!(app.modal(), Some(Modal::WorkerAgentPicker(_))));
-
-        app.modal_toggle_agent(); // Claude -> Codex
-        let cmds = confirm_worker_agent_modal(&mut state, &mut app);
-
-        assert_eq!(
-            cmds,
-            vec![Cmd::CheckCodexTrust],
-            "the picker's Codex pick must route through the trust check next"
+        assert!(
+            matches!(
+                cmds.as_slice(),
+                [Cmd::Store(StoreIntent::FormBrigade {
+                    worker_agent: AgentKind::Codex,
+                    ..
+                })]
+            ),
+            "{cmds:?}"
         );
-        assert!(state.pending_codex_trust_formation.is_some());
+    }
+
+    #[test]
+    fn a_director_reopen_turned_away_because_its_workers_cannot_run_here_leaves_the_pane_running() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let director = SessionKey::from_id("dir");
+        state.screens.insert(director.clone(), Screen::new(24, 80));
+        let mut app = app_with(vec![row("dir")]);
+        assert!(!AgentKind::Agy.can_work_here(app.agy_support()));
+        let brigade = BrigadeConfig {
+            worker_agent: WorkerAgentSetting::Agy,
+            ..BrigadeConfig::default()
+        };
+        app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
+
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(
+            state.status.as_deref(),
+            Some(AgentKind::AGY_WORKER_UNSUPPORTED_HERE)
+        );
+        assert!(state.screens.contains_key(&director));
+        assert!(state.pending_director_reopen.is_none());
+    }
+
+    #[test]
+    fn a_director_reopen_turned_away_by_codex_trust_leaves_the_pane_running() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let director = SessionKey::from_id("dir");
+        state.screens.insert(director.clone(), Screen::new(24, 80));
+        let mut app = app_with(vec![row("dir")]);
+        let brigade = BrigadeConfig {
+            worker_agent: WorkerAgentSetting::Codex,
+            ..BrigadeConfig::default()
+        };
+        app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
+
+        let cmds = press_enter(&mut state, &mut app, &brigade, test_instant());
+        assert_eq!(cmds, vec![Cmd::CheckCodexTrust]);
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::CodexTrustChecked {
+                primed: false,
+                hook_launchable: true,
+            },
+            test_instant(),
+        );
+        assert!(
+            !cmds
+                .iter()
+                .any(|cmd| matches!(cmd, Cmd::HangUpPty { .. } | Cmd::Store(_))),
+            "{cmds:?}"
+        );
+        assert!(matches!(app.modal(), Some(Modal::ConfirmCodexTrust)));
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::Input(InputEvent::Key(KeyEvent::new(
+                KeyCode::Esc,
+                Modifiers::NONE,
+            ))),
+            test_instant(),
+        );
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert!(state.screens.contains_key(&director));
+        assert!(state.pending_director_reopen.is_none());
+    }
+
+    #[test]
+    fn an_agy_brigade_on_an_open_director_reads_trust_before_the_pane_is_killed() {
+        // `update`'s rule for a route that starts an agy Director: what it does,
+        // a pane killed to be reopened included, comes after what can refuse it
+        // has been read. agy's workspace trust is one of those readings. With agy
+        // 1.6.1 (macOS and Windows), `b` on an agy conversation open in its pane,
+        // in a folder agy had not trusted, hung up the pane and then refused the
+        // Brigade. This answers whatever the core asks for and judges only what
+        // was left; trusted, the pane is killed and the Brigade written after.
+        for (worker_agent, trusted) in [
+            (WorkerAgentSetting::Agy, false),
+            (WorkerAgentSetting::Select, false),
+            (WorkerAgentSetting::Agy, true),
+            (WorkerAgentSetting::Select, true),
+        ] {
+            let director = SessionKey::from_id("dir");
+            let mut state = EmporiumState::new(PrefixKey::default());
+            state.set_agy_support(AgySupport::worker_only(true));
+            state.screens.insert(director.clone(), Screen::new(24, 80));
+            let agy_row = SessionRow {
+                agent: AgentKind::Agy,
+                ..row("dir")
+            };
+            let mut app = app_with(vec![agy_row]).with_agy_support(AgySupport::worker_only(true));
+            let brigade = BrigadeConfig {
+                worker_agent,
+                ..BrigadeConfig::default()
+            };
+            state.pending_membership = Some((PendingMembership::BrigadeKey, "dir".to_string()));
+            let mut events = VecDeque::from([Event::MembershipResolved {
+                session_id: "dir".to_string(),
+                membership: None,
+                members: None,
+                layout: None,
+                names: Vec::new(),
+                worker_rows: Vec::new(),
+            }]);
+            let (mut hung_up, mut stored, mut asked_trust) = (Vec::new(), Vec::new(), false);
+            for _ in 0..32 {
+                let Some(event) = events.pop_front().or_else(|| {
+                    app.modal().is_some().then(|| {
+                        Event::Input(InputEvent::Key(KeyEvent::new(
+                            KeyCode::Enter,
+                            Modifiers::NONE,
+                        )))
+                    })
+                }) else {
+                    break;
+                };
+                for cmd in update(&mut state, &mut app, &brigade, event, test_instant()) {
+                    match cmd {
+                        Cmd::ReadAgyInstall => events.push_back(Event::AgyInstallRead {
+                            install: AgyInstall::Ready,
+                        }),
+                        Cmd::HangUpPty { key } | Cmd::KillPty { key } => {
+                            hung_up.push(key.clone());
+                            events.push_back(Event::PtyExited { key, reason: None });
+                        }
+                        Cmd::ReadAgyWorkspaceTrust { intent, .. } => {
+                            asked_trust = true;
+                            events.push_back(Event::AgyWorkspaceTrustRead {
+                                intent,
+                                trusted: Some(trusted),
+                            });
+                        }
+                        // The picker's own memory of the product is not the Brigade.
+                        Cmd::Store(intent @ StoreIntent::FormBrigade { .. }) => stored.push(intent),
+                        _ => {}
+                    }
+                }
+            }
+            assert!(
+                asked_trust,
+                "{worker_agent:?}: the route never read agy's trust"
+            );
+            if trusted {
+                assert_eq!(hung_up, std::slice::from_ref(&director), "{worker_agent:?}");
+                assert_eq!(stored.len(), 1, "{worker_agent:?}: {stored:?}");
+                assert!(!state.screens.contains_key(&director), "{worker_agent:?}");
+                continue;
+            }
+            assert!(
+                state
+                    .status
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("not trusted"),
+                "{worker_agent:?}: the refusal is what the operator is told: {:?}",
+                state.status
+            );
+            assert!(stored.is_empty(), "{worker_agent:?}: {stored:?}");
+            assert!(
+                !hung_up.contains(&director),
+                "{worker_agent:?}: the Director's pane was hung up for a Brigade that was refused"
+            );
+            assert!(state.screens.contains_key(&director), "{worker_agent:?}");
+        }
     }
 
     #[test]
@@ -22180,6 +22809,7 @@ mod tests {
         let cmds = update_modal_key(
             &mut state,
             &mut app,
+            &brigade_config(),
             KeyCode::Esc,
             Modifiers::NONE,
             test_instant(),
@@ -22213,6 +22843,7 @@ mod tests {
         update_modal_key(
             &mut state,
             &mut app,
+            &brigade_config(),
             KeyCode::BackTab,
             Modifiers::NONE,
             test_instant(),
@@ -22353,6 +22984,7 @@ mod tests {
         let cmds = update_modal_key(
             &mut state,
             &mut app,
+            &brigade_config(),
             KeyCode::Esc,
             Modifiers::NONE,
             test_instant(),
@@ -24151,7 +24783,7 @@ mod tests {
         let solo = SessionKey::from_id("synthetic-solo");
         for key in [&member, &solo] {
             let mut binder = crate::agy_bind::AgyBinder::new();
-            binder.note_read(&[], false);
+            binder.note_read(&[]);
             binder.fix();
             state.agy_binders.insert(key.clone(), binder);
         }

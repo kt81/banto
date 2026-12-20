@@ -404,35 +404,62 @@ discover zero rows, which looks identical to a genuinely empty machine.
 when `total_len() == 0`; a search query narrowing an otherwise-populated
 list to nothing keeps its own unrelated "No matching sessions." message.
 
-**Starting a new agy session, and finding its conversation.** agy gives a new
-conversation an id of its own after the first prompt, so banto cannot name it at launch
-("agy data sources", "Resuming and starting a conversation"). The pane is joined to its
-conversation by watching agy's index while the pane waits:
-- Before the pane has taken its prompt, every conversation the index shows is noted as
-  one it already knew, whether or not its folder is known.
-- The set is fixed the first time the pane reports `working`, `blocked` or `done`, even
-  when the pane is back to `idle` in the same chunk of output. A pane for which one
-  read of the index failed before that does not bind at all (the safe side).
-- After that, a row binds to the pane when exactly one row is in the pane's folder, is
-  open (its presence lock is held), is not one the pane knew, and belongs to no other
-  pane; sub-agent rows never count. Nothing binds when more than one row fits or two
-  panes claim the same row.
-- A pane in the same folder that could own the row also stops the bind: one that has
-  taken input and is not fixed yet, one fixed whose set does not hold the row (or that
-  first saw the row after its input), and one whose set cannot be trusted. A pane that
-  has taken no input and is not fixed does not. The cost is a delay only: while a pane
-  has typed something that is not a prompt (`/help`, say), the other new panes in that
-  folder stay "new session" tiles until it is fixed or closed.
-- The index is read once a second, and only while an agy pane is waiting to be joined.
-  Presence is read only for rows that appeared after the set was fixed and are not in it.
-- A pane that never binds stays a "new session" tile and has no row in the list: the
-  same treatment as a Codex pane whose id is not yet known.
-- Limits. Whether agy's first `working` report or the index row comes first was not
-  measured (the real-machine check will see it); if the row is seen first it counts as
-  already known and the pane does not bind (the safe side). An agy started by hand in
-  an ordinary terminal in the same folder, creating its conversation after the pane's
-  set was fixed, can be taken for the pane's. A double resume is stopped separately, by
-  the presence check just before a resume.
+**Starting a new agy session, and finding its conversation.** agy chooses its own
+conversation id and does not report it to banto. A first `/rename` can create a
+conversation before any prompt, so a pane started with `n` stays a "new session"
+tile until banto can bind it from the index and presence lock (agy 1.6.1 on Windows
+and macOS, against a stand-in model). For each waiting pane:
+
+- Until its first prompt report, every index id is collected in `known`, even if
+  hidden, in another folder, or without a folder. An id first seen after an Enter or
+  paste was sent to the pane also enters `late`: that line may have created it.
+- The first `working`, non-auth `blocked`, or `done` report fixes `known`; a read
+  that failed, or no read at all, leaves the set untrusted and the pane unbound.
+  A `done` report is latched even if another report follows in the same output.
+- A candidate is an open, unclaimed row in the pane's folder outside `known`.
+  If none fits, once the pane has reported `done`, a row in `late` can be a
+  candidate instead. A fresh row takes precedence over a late row. The shell asks
+  for presence of both kinds after the set is fixed, including rows hidden from
+  the list. The index is read once a second while a pane waits, and just after a
+  spawn.
+- Exactly one candidate must fit, and no other pane in its folder may be able to
+  own it. Another waiting pane can own a row when it was typed into and has not
+  fixed its set, when its fixed set is untrusted, or when that row is outside its
+  known set or in its late set. Two candidates or possible owners bind nothing.
+
+**A pane whose current conversation is not known.** agy can switch conversations
+inside a pane (`/new`, `/resume <id>`, `/clear`, `/fork`) and a bound pane keeps
+its original id. A running agy pane given a key or paste is therefore out of sight
+when its key is still a placeholder or the last list read did not find its own
+conversation's presence lock held. This uses the list's underlying lock reading,
+not the displayed activity overlaid by a hosted pane. No folder comparison is made:
+`/resume` can move to a conversation in another folder.
+
+When an agy row is open, no pane is hosted under that row's own id, and at least
+one agy pane is out of sight, banto brings a possible holder forward as a solo pane,
+marks its tile ` · unidentified`, and explains in the status line that it may hold
+the row and how to close it. Repeating the request cycles through possible holders.
+For `B` on an unassigned row and staging a saved Brigade whose Director has no pane,
+banto reads that row's presence again before deciding; the event waits for the
+answer. Enter attempts the resume and uses the shell's fresh `AlreadyRunning` answer;
+`x` on a row without a pane uses the list reading. If the shell refuses a Director
+open, the possible holder comes forward as a solo pane and the explanation is on the
+status line only. Neither the guard nor a refusal proves which pane holds the row.
+Claude and Codex rows do not use this rule.
+
+Limits of the binding and guard:
+
+1. A different agy in the same folder can create an open row during the binding
+   window; if it is the only candidate, banto can assign its id to the wrong pane.
+2. A pane bound before an internal conversation switch retains its original id;
+   banto cannot read which conversation it switched to, including across folders.
+3. The out-of-sight test uses the last list read for a pane's original lock: a stale
+   or unreadable reading may name a pane unnecessarily or fail to notice a switch
+   until a later reload. The target lock is read again for `B`, staging and resume.
+4. A lock that cannot be read is not a positive `open` reading, and a second agy
+   can hold the same conversation without its own lock (invariant 4). The guard
+   cannot identify or refuse every open conversation. A double resume is separately
+   refused when the pre-resume presence read is positive.
 
 **The new-session dialog follows `agents`.** It offers only the products `agents`
 enables whose sessions this machine can list (Claude Code, Codex, agy, in that order;

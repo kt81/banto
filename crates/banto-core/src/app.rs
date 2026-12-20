@@ -2371,6 +2371,16 @@ impl App {
             .collect()
     }
 
+    /// Whether the last list read found the lock on agy conversation `id` held, as
+    /// [`Self::agy_rows_read`] has it. Not [`Self::row_for_id`]'s activity: the row
+    /// of a hosted pane reads alive there whatever the lock said, since the pane is
+    /// laid over it.
+    pub fn agy_lock_read_held(&self, id: &str) -> bool {
+        self.base_rows.iter().any(|row| {
+            row.id == id && row.agent == AgentKind::Agy && row.activity == Activity::Alive
+        })
+    }
+
     /// Rebuild `rows` from `base_rows` sorted pinned-first, and `haystacks`
     /// to match. The sort is stable and `base_rows` is already
     /// mtime-descending, so each group (pinned / not) keeps that relative

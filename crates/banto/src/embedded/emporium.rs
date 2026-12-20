@@ -1713,6 +1713,20 @@ fn execute_cmd(
         Cmd::CheckCodexTrust => execute_check_codex_trust(deps),
         Cmd::ReadCodexCatalog { round } => execute_read_codex_catalog(round, deps),
         Cmd::ReadAgyInstall => deps.agy_install.ask(),
+        // A conversation whose lock could not be read counts as not open, as at a
+        // launch (`launch::is_live`): the shell's refusal of the Director's open is
+        // still behind it.
+        Cmd::ReadAgyPresence { conversation } => {
+            let open = deps.agy_home.is_some_and(|home| {
+                banto_io::agy_presence::read_presence(
+                    home,
+                    &conversation,
+                    &banto_io::agy_presence::FileLockPresence,
+                )
+                .is_open()
+            });
+            vec![Event::AgyPresenceRead { conversation, open }]
+        }
         Cmd::ReadAgyWorkspaceTrust { intent, cwd } => {
             let trusted = deps.agy_home.and_then(|home| {
                 cwd.to_str().and_then(|cwd| {
