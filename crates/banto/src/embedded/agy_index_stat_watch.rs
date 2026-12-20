@@ -20,12 +20,11 @@
 //! each reload for one commit. A reload that came from elsewhere (an archive, say)
 //! does not stamp: the next tick reloads once more, and then agrees.
 
-/// Whether this build watches the index by stamp. macOS only: that is where the
-/// watch was measured late. On Windows `ReadDirectoryChanges` reported the `-wal` 70
-/// to 250 ms after a commit, though one turn's end was missed in one of two runs
-/// (`docs/requirements/agy-data-sources-observed-2026-12-08.md`); nothing here is
-/// measured for it.
-pub(super) const WATCHES_INDEX_STAT: bool = cfg!(target_os = "macos");
+/// macOS delivers open WAL writes late. Linux delivers WAL `MODIFY`, but the
+/// agy home is not watched if absent at startup (or registration fails), so
+/// later commits can be missed. Windows measurements are in
+/// `docs/requirements/agy-data-sources-observed-2026-12-08.md`.
+pub(super) const WATCHES_INDEX_STAT: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 /// The last stamp seen. Generic so the decision is tested without files.
 #[derive(Debug)]
@@ -98,7 +97,10 @@ mod tests {
     }
 
     #[test]
-    fn the_index_is_stamped_on_macos_only() {
-        assert_eq!(WATCHES_INDEX_STAT, cfg!(target_os = "macos"));
+    fn the_index_is_stamped_on_macos_and_linux() {
+        assert_eq!(
+            WATCHES_INDEX_STAT,
+            cfg!(any(target_os = "macos", target_os = "linux"))
+        );
     }
 }

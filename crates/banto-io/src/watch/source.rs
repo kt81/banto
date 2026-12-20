@@ -212,9 +212,8 @@ impl WatchRoots {
 /// `-shm` is left out on purpose: it is created and removed around the run,
 /// carries no row, and is the file banto's own `mode=ro` read writes into
 /// (`crate::sqlite_ro`), so an event on it would be the reader's own echo and
-/// could only be noise or a loop. The directory also holds presence
-/// locks, logs and per-conversation files that change constantly and say nothing
-/// about the list.
+/// could only be noise or a loop. Presence locks are read separately; logs and
+/// per-conversation files are not index changes.
 fn is_agy_index_file(root: &WatchedRoot, path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
@@ -634,6 +633,23 @@ mod tests {
             classify_paths(&["given/home/session_index.jsonl".into()], &roots, true).is_empty()
         );
     }
+    #[test]
+    fn an_absent_agy_home_does_not_register_its_parent_for_later_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = ClaudeHome::new(dir.path().join("claude"));
+        let agy = AgyHome::new(dir.path().join("gemini").join("antigravity-cli"));
+        std::fs::create_dir_all(agy.root().parent().unwrap()).unwrap();
+        let roots = WatchRoots::new(&claude, None, Some(&agy));
+        let mut registered = Vec::new();
+        register_roots(&roots, |path, _| {
+            registered.push(path.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!registered.contains(&agy.root().to_path_buf()));
+        assert!(!registered.contains(&agy.root().parent().unwrap().to_path_buf()));
+    }
+
     #[test]
     fn index_watch_failure_does_not_disable_existing_watches() {
         let claude = tempfile::tempdir().unwrap();

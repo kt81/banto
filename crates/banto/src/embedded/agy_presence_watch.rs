@@ -21,15 +21,18 @@
 //! stays different, so an index that cannot be read (the reload would keep the old
 //! rows) does not repeat the reload every second.
 //!
-//! The cost is one `F_GETLK` per listed agy row a second, about 17 µs each
-//! (measured), with no cap on the rows: an index holds every conversation agy ever
-//! made, so revisit it when a list can hold hundreds.
+//! On macOS the cost is one `F_GETLK` per listed row a second, about 17 µs each
+//! (measured). On Linux a batch uses one `/proc/locks` snapshot per tick.
 
 use std::collections::BTreeSet;
 
-/// Whether this build watches presence. macOS only: the lock is read there, and a
-/// close and an open with no write to the index were measured there.
-pub(super) const WATCHES_PRESENCE: bool = cfg!(target_os = "macos");
+use banto_io::agy_home::AgyHome;
+use banto_io::agy_presence::PresenceProbe;
+
+/// macOS can open or close without an index change. On Linux the agy watch
+/// excludes presence files, and notify's open and close-write events are filtered
+/// as access; a lock acquisition itself emits no event (Linux, agy 1.6.1).
+pub(super) const WATCHES_PRESENCE: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 /// Which rows a reload has already been asked for while they differ.
 #[derive(Debug, Default)]
@@ -38,6 +41,40 @@ pub(super) struct AgyPresenceWatch {
 }
 
 impl AgyPresenceWatch {
+    /// Read the listed paths as a batch only on a tick. Invalid ids remain
+    /// undeterminable and therefore are not open.
+    pub(super) fn poll_reading(
+        &mut self,
+        tick_due: bool,
+        rows: &[(String, bool)],
+        home: &AgyHome,
+        probe: &dyn PresenceProbe,
+    ) -> bool {
+        if !tick_due || rows.is_empty() {
+            return self.poll(tick_due, rows, |_| false);
+        }
+        let paths: Vec<_> = rows
+            .iter()
+            .filter_map(|(id, _)| home.presence_lock_path(id).map(|path| (id, path)))
+            .collect();
+        let open: BTreeSet<&str> = if paths.is_empty() {
+            BTreeSet::new()
+        } else {
+            let readings = probe.read_many(
+                &paths
+                    .iter()
+                    .map(|(_, path)| path.clone())
+                    .collect::<Vec<_>>(),
+            );
+            paths
+                .iter()
+                .zip(readings)
+                .filter_map(|((id, _), reading)| reading.is_open().then_some(id.as_str()))
+                .collect()
+        };
+        self.poll(true, rows, |id| open.contains(id))
+    }
+
     /// Whether a reload is wanted now. `rows` is the agy rows the list shows, each
     /// with whether the list last read it as alive; `open` reads one id's presence
     /// and says whether it is open. Nothing is read between ticks or with no rows.
@@ -181,7 +218,49 @@ mod tests {
     }
 
     #[test]
-    fn the_presence_watch_is_built_for_macos_only() {
-        assert_eq!(WATCHES_PRESENCE, cfg!(target_os = "macos"));
+    fn a_tick_reads_all_valid_paths_in_one_batch() {
+        use banto_io::agy_presence::PresenceReading;
+        use std::cell::Cell;
+        use std::path::{Path, PathBuf};
+        struct Batch(Cell<usize>);
+        impl PresenceProbe for Batch {
+            fn read(&self, _: &Path) -> PresenceReading {
+                panic!("expected a batch")
+            }
+            fn read_many(&self, paths: &[PathBuf]) -> Vec<PresenceReading> {
+                self.0.set(self.0.get() + 1);
+                assert_eq!(paths.len(), 2);
+                paths
+                    .iter()
+                    .map(|path| {
+                        if path.file_stem().unwrap() == "open" {
+                            PresenceReading::Open
+                        } else {
+                            PresenceReading::NotOpen
+                        }
+                    })
+                    .collect()
+            }
+        }
+        let probe = Batch(Cell::new(0));
+        let home = AgyHome::new(PathBuf::from("/synthetic/agy"));
+        let mut watch = AgyPresenceWatch::default();
+        let rows = rows(&["closed"], &["open", "../bad"]);
+        assert!(!watch.poll_reading(false, &rows, &home, &probe));
+        assert_eq!(probe.0.get(), 0);
+        assert!(watch.poll_reading(true, &rows, &home, &probe));
+        assert_eq!(probe.0.get(), 1);
+        assert!(!watch.poll_reading(true, &rows, &home, &probe));
+        assert_eq!(probe.0.get(), 2);
+        assert!(!watch.poll_reading(true, &[], &home, &probe));
+        assert_eq!(probe.0.get(), 2);
+    }
+
+    #[test]
+    fn the_presence_watch_is_built_for_macos_and_linux() {
+        assert_eq!(
+            WATCHES_PRESENCE,
+            cfg!(any(target_os = "macos", target_os = "linux"))
+        );
     }
 }

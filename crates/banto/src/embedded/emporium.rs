@@ -897,21 +897,19 @@ fn event_loop(
             && let Some(home) = deps.agy_home
         {
             let tick_due = last_tick.is_none_or(|tick| now.duration_since(tick) >= TICK_INTERVAL);
-            agy_presence_differs = agy_presence.poll(tick_due, &app.agy_rows_read(), |id| {
-                banto_io::agy_presence::read_presence(
-                    home,
-                    id,
-                    &banto_io::agy_presence::FileLockPresence,
-                )
-                .is_open()
-            });
+            agy_presence_differs = agy_presence.poll_reading(
+                tick_due,
+                &app.agy_rows_read(),
+                home,
+                &banto_io::agy_presence::FileLockPresence,
+            );
         }
         let discovery_dur = discovery_start.elapsed();
 
         let reload_start = Instant::now();
         let watch_ready = watch.poll_ready(SystemTime::now());
-        // On macOS the file watch does not report agy's commits to its open `-wal`
-        // until the turn ends, so the files are stamped on the tick
+        // On macOS the file watch can report commits late; on Linux the agy
+        // directory may not have been watched at startup, so files are stamped
         // (`agy_index_stat_watch`). Stamped as well when the watch asks for a reload:
         // that reload reads the commit, and the tick should not read it again.
         let mut agy_index_changed = false;
