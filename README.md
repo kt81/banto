@@ -274,8 +274,8 @@ hooks on macOS"):
 ### agy as a Goinkyo or a Planner (alpha)
 
 Windows and macOS only. `goinkyo_agent = "agy"` and `planner_agent = "agy"` put the Goinkyo
-and the Planner on agy. This was run live on Windows 11 with agy 1.6.0, under an agy Director.
-On macOS it was run only against a stand-in for the model (below).
+and the Planner on agy. This was run live under an agy Director, on Windows 11 with agy 1.6.0
+and on macOS with agy 1.6.1 (below).
 
 - **`inherit` follows the Director only where the role can run.** On Windows and macOS, the
   default `inherit` under an agy Director makes its Goinkyo and its Planner agy. On Linux
@@ -316,15 +316,20 @@ What was run, on Windows 11 with agy 1.6.0 ([details](docs/requirements/agy-data
   briefing of 10,002 bytes arrived byte for byte and one of 39,978 bytes was quoted with its
   three markers (one run, `hydrogen-high`); a `send_to_peer` of 24,200 bytes arrived byte for
   byte; the deny also refused a `self` subagent's writes (one run).
-- Run on macOS, against a stand-in for the model with a placeholder API key, on a GitHub
-  macOS runner and on a Mac: the same Goinkyo and Planner checks and a few more (15 and 19,
-  all passed), with a `write_plan` of 29,433 characters. agy asked in its pane, and was
-  answered `1`, before each shell command and before reading the request banto writes for
-  the role outside the workspace.
+- Run on macOS with a signed-in agy and a real model, once each, under an agy Director: a
+  Goinkyo's first turn and the hold after it, a restart, and `dismiss_goinkyo` then
+  `consult_goinkyo`; a Planner's conversation in Japanese, `write_plan` of up to 29,251
+  characters, approval in crit, a Goinkyo reading the Plan, and `close_planner`. No approval
+  screen came at any step, reading the request banto writes for the role outside the
+  workspace and the shell searches included. After the restart the resumed conversation ran
+  on agy's default model, as **Model** above says.
+- Run on macOS against a stand-in for the model, in agy's API-key mode with a placeholder key,
+  on a GitHub macOS runner and on a Mac: the same Goinkyo and Planner checks and a few more (15
+  and 19, all passed), with a `write_plan` of 29,433 characters. In that mode agy asked in its
+  pane, and was answered `1`, before each shell command and before reading that request.
 - **Not run:** finishing a crit review for a Planner with no open turn (only the engine's
   unit test covers its status sentence); a Claude Code or Codex Director with an agy Goinkyo
-  or Planner; on macOS, a signed-in agy (and whether it asks those approvals there) and a
-  real model; Linux; a `write_plan` at the full 30,000 characters; the briefing after
+  or Planner; Linux; a `write_plan` at the full 30,000 characters; the briefing after
   agy's compaction or on a resume.
 
 ### Commands

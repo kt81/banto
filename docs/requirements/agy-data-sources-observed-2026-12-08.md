@@ -645,8 +645,8 @@ the Worker on `hydrogen-high`, the Director on `neon-high`.
   needs one typed line first; the built-in model for the Goinkyo and the Planner does not
   follow `worker_model`.
 
-Not measured here: macOS (run against a stand-in for the model only: "agy data sources on
-macOS", "An agy Goinkyo and an agy Planner") and Linux; a Claude Code or a Codex Director with an agy Goinkyo
+Not measured here: macOS (measured in "agy data sources on macOS", "An agy Goinkyo and an
+agy Planner") and Linux; a Claude Code or a Codex Director with an agy Goinkyo
 or Planner; a slug outside the model list as accepted; a `write_plan` at the 30,000-character
 limit; crit's review for a Planner without an open turn.
 

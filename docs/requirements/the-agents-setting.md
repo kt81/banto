@@ -176,9 +176,10 @@ A resume is not checked.
 **agy as a Goinkyo and a Planner (Windows, macOS).** Added after the Worker, on the same two
 predicates. The runs with a real model are Windows 11, agy 1.6.0 (2026-12-18 and 2026-12-19,
 records `agy-goinkyo-planner-2026-12-19` in the private notes, summarized in "agy data
-sources", "An agy Goinkyo and an agy Planner"). macOS rests on the same checks run against a
-stand-in for the model only, agy 1.6.1 (2026-12-20, "agy data sources on macOS", "An agy
-Goinkyo and an agy Planner").
+sources", "An agy Goinkyo and an agy Planner") and macOS, agy 1.6.1 signed in (2026-12-20,
+once). macOS also ran the same checks against a stand-in for the model (2026-12-19 and
+2026-12-20). Both macOS runs are in "agy data sources on macOS", "An agy Goinkyo and an agy
+Planner".
 - *The word.* `goinkyo_agent` and `planner_agent` take four words: `inherit`, `claude`,
   `codex`, `agy`. `"agy"` is accepted on every OS, like `worker_agent = "agy"`. A config that
   names it is read only by builds that contain this change: **an older build (0.8.x and
@@ -210,7 +211,8 @@ Goinkyo and an agy Planner").
   as for a Worker. A resume is `agy --settings <JSON> --conversation <id>`: no `-i`, no
   `--mode`, no `--model`. **A model the operator set in `[brigade.agy]` therefore does not
   survive a banto restart: a resumed conversation runs on agy's own default** (seen on an agy
-  Worker; the Goinkyo's and the Planner's resumes carry no `--model` by the same code).
+  Worker on Windows, and signed in on macOS after a restart that resumed an agy Goinkyo and
+  Planner; their resumes carry no `--model` by the same code).
 - *Read-only is a deterrent, the weakest of the three products.* `--settings` carries
   `permissions.deny = ["write_file(*)"]` next to the allow rule for banto's tools, at creation
   and at every resume (agy keeps `--settings` for the run only). The one deny refuses
@@ -252,15 +254,21 @@ Goinkyo and an agy Planner").
   quoted whole at 10,002 bytes (the step in the transcript held the payload byte for byte) and,
   on `hydrogen-high` with a fresh start and one run, at 39,978 bytes (all three markers). A
   `send_to_peer` of 24,200 bytes arrived byte for byte (against the limit of 25,000).
-  Run on macOS (agy 1.6.1, agy's API-key mode against a stand-in for the model, on GitHub's
+  Run on macOS signed in, with a real model (agy 1.6.1, the same Director, Worker and
+  `inherit`, once each): the Goinkyo's first turn and hold, the restart, `dismiss_goinkyo`
+  then `consult_goinkyo`; the Planner's conversation in Japanese, `write_plan` of up to
+  29,251 characters, approval in crit, a Goinkyo quoting the Plan, and `close_planner`. No
+  approval screen came at any step, the request file outside the workspace and the shell
+  search included. After the restart the resumed conversation ran on agy's default model
+  (*A new one's launch* above).
+  Run on macOS against a stand-in for the model (agy 1.6.1 in its API-key mode, on GitHub's
   `macos-latest` runner and on a Mac): the same checks, all passed, and a `write_plan` of
   29,433 characters. There agy showed an approval screen before each shell command and before
-  reading the request file, which lies outside the workspace; the same stand-in on GitHub's
-  Windows runner showed the first kind and not the second.
+  reading the request file; the same stand-in on GitHub's Windows runner showed the first
+  kind and not the second.
   **Not run:** `update_plan_review_sent` with crit itself (the engine's unit test covers
-  the sentence, no crit was configured); a Claude Code or a Codex Director with an agy
-  Goinkyo or Planner; on macOS, a signed-in agy (and whether it shows those approval screens
-  there) and a real model; Linux; a `write_plan` at the full 30,000-character limit; the
+  the sentence; no crit review was run for it); a Claude Code or a Codex Director with an agy
+  Goinkyo or Planner; Linux; a `write_plan` at the full 30,000-character limit; the
   briefing after agy's compaction or on a resume; a slug outside the model list.
 
 **Setting agy up for a Director (`banto agy install`).** agy reads MCP servers and hooks

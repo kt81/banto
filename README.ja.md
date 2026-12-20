@@ -97,7 +97,7 @@ Windows と macOS では、agy のセッションは Brigade の **Worker** に�
 
 ### Goinkyo と Planner としての agy（アルファ）
 
-Windows と macOS のみです。`goinkyo_agent = "agy"` と `planner_agent = "agy"` で、Goinkyo と Planner を agy にできます。agy の Director のもとで、Windows 11、agy 1.6.0 で実際に動かして確かめました。macOS では、モデルの代わりのスタブを相手に動かしただけです（後述）。
+Windows と macOS のみです。`goinkyo_agent = "agy"` と `planner_agent = "agy"` で、Goinkyo と Planner を agy にできます。agy の Director のもとで、Windows 11 の agy 1.6.0 と、macOS の agy 1.6.1 で実際に動かして確かめました（後述）。
 
 - **`inherit` は、そのロールが動くマシンでだけ Director に従います。** Windows と macOS で agy の Director のもとにある既定の `inherit` は、Goinkyo と Planner も agy にします。Linux では `inherit` は Claude のままです。動かないマシンで `"agy"` と明記すると、Goinkyo や Planner を起動するときに断られます。
 - **この設定の config を共有できるのは、この変更を含むバージョン同士だけです。** 古いバージョン（0.8.x など）はこの語を知らないので、起動時にファイルを断ります。
@@ -108,8 +108,9 @@ Windows と macOS のみです。`goinkyo_agent = "agy"` と `planner_agent = "a
 測ったこと、測っていないこと（Windows 11、agy 1.6.0 は[詳細](docs/requirements/agy-data-sources-observed-2026-12-08.md)、macOS、agy 1.6.1 は[詳細](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)の、どちらも「An agy Goinkyo and an agy Planner」）:
 
 - Windows で動かして確かめたこと: Goinkyo の最初のターン、deny、Esc、再起動、`dismiss_goinkyo` に続く `consult_goinkyo`（10 項目、すべて合格）。Planner の最初のターン、12,724 文字と 28,702 文字の `write_plan`、`read_plan`、`F5` での `A` による承認、`release_plan`、`close_planner`、再起動（12 項目、すべて合格）。これらの土台となる測定では、10,002 バイトの briefing が 1 バイトも違わず届き、39,978 バイトの briefing は 3 つの目印を含めて引用されました（1 回、`hydrogen-high`）。24,200 バイトの `send_to_peer` も 1 バイトも違わず届き、deny は `self` サブエージェントの書き込みも断りました（1 回）。
-- macOS で動かしたこと（モデルの代わりのスタブとダミーの API キーで、GitHub の macOS のランナーと Mac で）: Goinkyo と Planner の同じ項目といくつかの追加（15 項目と 19 項目、すべて合格）。29,433 文字の `write_plan` も含みます。agy はシェルのコマンドを実行する前と、banto がそのロールに書く依頼をワークスペースの外から読む前に、ペインで承認を求め、そのたびに `1` で答えました。
-- **動かしていないこと:** 開いているターンの無い Planner に対して crit のレビューを終えること（ステータス行の文面はエンジンのユニットテストだけが覆っています）。Claude Code や Codex の Director に agy の Goinkyo や Planner を付けた構成。macOS でログインした agy と本物のモデル（そこで承認を求めるかどうかも）。Linux。30,000 文字の上限ちょうどの `write_plan`。agy の圧縮のあとや再開での briefing。
+- macOS でログインした agy と本物のモデルで、agy の Director のもとで 1 回ずつ動かしたこと: Goinkyo の最初のターンとその後の hold、再起動、`dismiss_goinkyo` に続く `consult_goinkyo`。Planner との日本語の対話、29,251 文字までの `write_plan`、crit での承認、Plan を読む Goinkyo、`close_planner`。承認画面はどのステップでも出ませんでした。banto がそのロールに書く依頼をワークスペースの外から読むときも、シェルで検索するときも同じです。再起動のあと、再開した会話は、上の**モデル**のとおり agy の既定のモデルで動きました。
+- macOS で、モデルの代わりのスタブを相手に、ダミーのキーを使う agy の API キーのモードで動かしたこと（GitHub の macOS のランナーと Mac で）: Goinkyo と Planner の同じ項目といくつかの追加（15 項目と 19 項目、すべて合格）。29,433 文字の `write_plan` も含みます。このモードの agy は、シェルのコマンドを実行する前と、その依頼を読む前に、ペインで承認を求め、そのたびに `1` で答えました。
+- **動かしていないこと:** 開いているターンの無い Planner に対して crit のレビューを終えること（ステータス行の文面はエンジンのユニットテストだけが覆っています）。Claude Code や Codex の Director に agy の Goinkyo や Planner を付けた構成。Linux。30,000 文字の上限ちょうどの `write_plan`。agy の圧縮のあとや再開での briefing。
 
 ### コマンド
 

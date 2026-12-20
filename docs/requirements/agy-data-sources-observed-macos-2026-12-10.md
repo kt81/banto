@@ -13,8 +13,8 @@ MCP server and a Stop that waits" is the second, and says under which plan each
 was run. "An agy Worker's hooks on macOS" is a third stage, measured on 2026-12-16 and 2026-12-17
 with agy 1.5.32 (one run on 1.5.30, before agy updated itself) and the banto plugin
 1.1.0, and says which of its rows ran which version. "An agy Goinkyo and an agy Planner" is a
-fourth stage, agy 1.6.1 against a stand-in for the model, on a GitHub runner and a Mac, and says
-where each part ran.
+fourth stage, agy 1.6.1, against a stand-in for the model on a GitHub runner and a Mac and then
+signed in with a real model on the Mac, and says where each part ran.
 
 "Verified" below means seen in a run on that machine. "Not measured" means no run
 looked. A sentence that says "reads as" or "should" is an inference and is marked.
@@ -770,7 +770,8 @@ first with a stand-in for banto's hook and then with banto's own hook holding th
 
 ## An agy Goinkyo and an agy Planner (fourth stage, agy 1.6.1)
 
-Run on 2026-12-19 and 2026-12-20 **against a stand-in for the model, never a real one**: agy
+The parts before "Signed in, with a real model" were run on 2026-12-19 and 2026-12-20
+**against a stand-in for the model, never a real one**: agy
 in its API-key mode with a placeholder key (`GEMINI_API_KEY`), its model endpoint
 (`GOOGLE_GEMINI_BASE_URL`) pointed at a local stand-in that answers each turn with scripted
 tool calls, and every other connection sent to a proxy that refuses it. Each run had a
@@ -838,8 +839,9 @@ rule for them was set. Two kinds were seen:
 
 That made 5 a run for each role on the macOS runner and on the Mac, and 3 on the Windows runner.
 The Windows live runs (signed in, agy 1.6.0, a real model; the Windows file) record no approval
-screen. Why the stand-in runs differ was not measured: the mode, the version and the model all
-differ.
+screen, and the signed-in run on the Mac (below) showed none either. So the screens go with
+the API-key mode or with the stand-in, not with macOS (an inference); which of the two was not
+measured.
 
 **Connections the proxy refused.** In the Planner run, 121 on the macOS runner and 108 on the
 Windows runner. On the Mac, 111 in the Goinkyo run (to agy's auto-updater, `play.googleapis.com`
@@ -851,16 +853,58 @@ not go through the proxy was not watched.
 not read it until a line was typed in 9 of 15 tries on the macOS runner (three runs: 0 of 1,
 6 of 7, 3 of 7), in 3 of 15 on the Windows runner (1 of 1, 1 of 7, 1 of 7) and in 1 of 1 on the
 Mac. In the Planner run, the Director read the Planner's and the Goinkyo's reports without a
-typed line 0 times, on all three.
+typed line 0 times, on all three. Signed in with a real model (below), 0 of 1.
 
 **Around the runs on the Mac.** The Mac user's own `~/.gemini` held no file newer than the first
 run. The directory that holds the agy executable (`~/.local/bin`, outside the throwaway home)
 changed its mtime and ctime to the same second as the last run's auto-updater line in agy's
 log, and none of its entries changed. That agy's updater touched it is an inference.
 
-**Not measured in this stage:** a signed-in agy on macOS, and whether it shows the approval
-screens above; a real model, and the quality of an agy Goinkyo's or Planner's work; crit's
-review for real; a Claude Code or a Codex Director with an agy Goinkyo or Planner; a
+**Signed in, with a real model (2026-12-20, on the Mac, one run of each step).** agy 1.6.1 in
+its signed-in mode. banto was built in release from this change (schema 29, plugin 1.1.0) and
+used its default data directory, `~/Library/Application Support/banto/`. The Brigade had an
+agy Director and one agy Worker, the Goinkyo and the Planner at `inherit` with no model set,
+and `plan_reviewer = "crit"`. Approval screens, the model a pane showed and the Planner's
+conversation were read off the screen; the rest from banto's database (opened read only), the
+processes' command lines and `panes.log`.
+- **No approval screen at any step**: not when the Goinkyo or the Planner started, not when the
+  Goinkyo read its request file (under the data directory: outside the workspace, in a path
+  with a space), not for `rg`, `ls` and `grep` after the restart, and not when the new
+  Goinkyo read its request after `dismiss_goinkyo`.
+- **The Goinkyo** was launched with `-i "Read the request file named in your banto briefing,
+  then answer it." --mode auto --model gemini-4-neon-high --settings
+  {"permissions":{"allow":["mcp(banto/*)"],"deny":["write_file(*)"]}}`. The Director read its
+  first answer (6,029 characters) 3 s after it came, with no typed line. Then the Goinkyo was
+  held (`hold_generation` equal to `wake_waiter`, `agy_turn_open` 1).
+- **After a banto restart** it was resumed with `--settings` (the allow and the deny) and
+  `--conversation <id>` and nothing else. One typed line brought it back, and the shell ran
+  without approval. The resumed conversation ran on agy's default model (a Helium model on
+  that Mac), not on `gemini-4-neon-high`, as a resume without `--model` was expected to ("The
+  `agents` setting", *A new one's launch*).
+- **`dismiss_goinkyo` then `consult_goinkyo`**: the new row bound a new conversation and the
+  old one was archived. The new Goinkyo showed a Neon model, and the Director read its answer
+  (4,862 characters) with no typed line.
+- **The Planner** held a conversation of several turns in Japanese on a real task and stored
+  its Plan with `write_plan`, never as an artifact: version 1 of 15,005 characters, then 23,542,
+  27,510 and 29,251 characters (45,714 bytes, 35 headings), the last whole to its end marker.
+  From the Director's request to version 2 took 4 min 17 s, spent on the turns before the
+  Plan; the store itself was quick. Versions 1 and 4 were approved in crit (`approved_via`
+  `crit`). A Goinkyo consulted again quoted the last line of version 4 word for word.
+  `close_planner` archived the Planner's conversation and exported the Plan under `plans/`
+  (46,567 bytes), whole to its end marker.
+- **Seen besides.** Once the Brigade went quiet, the quiet rule (5 s) ended the agy Director's
+  hold, and a notice that came after it did not wake the Director: the Plan's approval in crit,
+  for version 1 and for version 4. Its tile read `idle`, as a held one does. That reads as the
+  specified behaviour ("Auto-relay", "Waking an agy Director"), an inference from the code and
+  the times: the write that ended the hold is not in `panes.log`. It was seen on Windows too.
+  Separately, the agy Director once exited with code 0 one second after input; banto closed
+  the Brigade's other panes and started them all again (`PtyExited` and `HangUpPty
+  by=PtyExited` in `panes.log`), and the Planner's hold ended with it (`agy_no_recatch` 1).
+  Why the Director exited was not found.
+
+**Not measured in this stage:** crit's review for a Planner with no open turn; a signed-in
+run more than once, and with a model set in `[brigade.agy]`; the quality of an agy Goinkyo's or
+Planner's work; a Claude Code or a Codex Director with an agy Goinkyo or Planner; a
 `write_plan` at the full 30,000-character limit; Intel Macs.
 
 ## Not measured

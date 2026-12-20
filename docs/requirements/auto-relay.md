@@ -270,9 +270,9 @@ Worker:
   engine unit test only; no crit review was run for it.**
 
 Measured on Windows 11 with agy 1.6.0 (`agy-data-sources-observed-2026-12-08.md`, "An agy
-Goinkyo and an agy Planner"); on macOS with agy 1.6.1 against a stand-in for the model only
-(`agy-data-sources-observed-macos-2026-12-10.md`, "An agy Goinkyo and an agy Planner"); Linux
-was not.
+Goinkyo and an agy Planner"); on macOS with agy 1.6.1, against a stand-in for the model and
+once signed in with a real model (`agy-data-sources-observed-macos-2026-12-10.md`, "An agy
+Goinkyo and an agy Planner"); Linux was not.
 
 ## Waking a Claude member
 
