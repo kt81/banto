@@ -41,6 +41,8 @@ const RENAMED: &str = "e2e-renamed-session";
 /// a pane to start.
 const SLOW: Duration = Duration::from_secs(60);
 /// How many panes a scenario may start for one that reads agy's index cleanly.
+/// How long the stand-in holds the first turn of scenario a open.
+const TURN_HELD: Duration = Duration::from_secs(5);
 const START_ATTEMPTS: usize = 3;
 
 /// Prints banto's own record of its panes when the scenario fails, and only then:
@@ -83,18 +85,27 @@ struct World {
 /// request to a small model (what the list then shows), and the turn itself.
 fn script(stub: &Stub, turns: &[(&str, &str)]) {
     for (line, reply) in turns {
-        stub.add_rule(Rule::new(
-            When::default()
-                .api(Api::Gemini)
-                .kind(RequestKind::Auxiliary)
-                .anywhere_contains(*line),
-            Reply::text(*line),
-        ));
-        stub.add_rule(Rule::new(
-            When::default().api(Api::Gemini).fresh_contains(*line),
-            Reply::text(*reply),
-        ));
+        script_held(stub, line, reply, Duration::ZERO);
     }
+}
+
+/// [`script`] for one line whose turn stays open for `hold` before the stand-in
+/// answers it.
+fn script_held(stub: &Stub, line: &str, reply: &str, hold: Duration) {
+    stub.add_rule(Rule::new(
+        When::default()
+            .api(Api::Gemini)
+            .kind(RequestKind::Auxiliary)
+            .anywhere_contains(line),
+        Reply::text(line),
+    ));
+    stub.add_rule(
+        Rule::new(
+            When::default().api(Api::Gemini).fresh_contains(line),
+            Reply::text(reply),
+        )
+        .delayed(hold),
+    );
 }
 
 /// A world with agy installed. `picker` sets `[brigade] worker_agent = "select"`,
@@ -426,7 +437,7 @@ fn expect_refusal(ui: &mut Ui, w: &World, row: &SessionId, key: Key, what: &str)
     select_row(ui, &w.sandbox, row);
     ui.tap(key);
     ui.wait_for_within(SLOW, what, |screen| {
-        screen.contains("is open in agy") && screen.contains("unidentified")
+        screen.contains("is open in agy") && screen.contains("marked unidentified")
     });
     // The refusal brings the pane forward with the keys; while it is up it covers the
     // key hints, so the pane is judged once it has let go.
@@ -477,7 +488,11 @@ fn agy_a_pane_renamed_before_its_first_line_forms_a_brigade_and_its_director_ope
     };
     let stub = Stub::start().expect("start the stand-in model endpoint");
     let _trail = Trail(&stub);
-    script(&stub, &[(FIRST_LINE, FIRST_REPLY)]);
+    // The turn stays open for seconds, so that the first read that finds the row open
+    // falls between the turn's start and its end (seen on a runner, where it fell
+    // there by chance): the binding then has to come from the turn's end, with no
+    // read after it that differs.
+    script_held(&stub, FIRST_LINE, FIRST_REPLY, TURN_HELD);
     let w = world(&stub, &exe, false);
     let _panes = PanesTrail(&w.sandbox);
 
