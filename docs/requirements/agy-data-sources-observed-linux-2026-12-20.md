@@ -367,7 +367,7 @@ Linux. The numbers are runs, and every one of them passed.
 
 - **Where.** The `e2e-agy` job on GitHub's `ubuntu-latest` (runs 50578861472 and
   50579888290, 2026-12-20; the macOS leg of the same runs gave the same results), and
-  the same scenarios on the WSL2 Ubuntu machine above. Each ran in a throw-away world
+  `agy_list_resume`, `agy_install_lifecycle` and `lab_agy_goinkyo` (those three only) on the WSL2 Ubuntu machine above. Each ran in a throw-away world
   with its own `HOME`, agy copied into it and started from there, unsigned
   API-key mode, and no route out of the machine.
   The runner's home was compared before and after each run (528 entries, names, types
@@ -380,7 +380,7 @@ Linux. The numbers are runs, and every one of them passed.
   runs, 1 WSL run): the registration and the plugin directory were written inside
   the throw-away home and removed again; `hook.sh` runs as `/bin/sh scripts/hook.sh`.
 - **A Director and a Worker** (`agy_forming`, `agy_relay_round_trip`, 2 runner runs
-  each, 1 WSL run): the Director's message reached the Worker held in
+  each, none on WSL): the Director's message reached the Worker held in
   `PostInvocation` and woke it, and the Worker's answer woke the Director out of its
   `Stop` hook; the cursors moved.
 - **A Planner** (`agy_planner`, `agy_plan_approval_after_quiet`, 2 runner runs each):
