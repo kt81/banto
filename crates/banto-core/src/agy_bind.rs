@@ -33,8 +33,13 @@
 //!    the operator sent a line into the pane (a plain Enter, or a paste, which may
 //!    carry one) are also put in `late`: that line may have made them.
 //! 2. From the first report that a prompt was taken, `known` is fixed. A pane
-//!    that could not read the index at some point before that, or at all, is
-//!    fixed on a `known` with a hole in it and binds nothing.
+//!    that never read the index before that, or whose last read before it
+//!    failed, is fixed on a `known` with a hole in it and binds nothing. A read
+//!    that works after a failed one closes the hole, since it holds every id of
+//!    the index, unless a line was sent while the reads were failing: an id first
+//!    seen after that line may be another agy's, made before it, or the line's
+//!    own, and nothing tells which. A read that fails after the line leaves no
+//!    hole, since an id first seen after the line is in `late` anyway.
 //! 3. A row can then be the pane's if it is in the pane's folder, is open, is not
 //!    in `known`, and is not held by another pane.
 //! 4. When no row fits 3 and the pane has reported `done`, a row in `late` can be
@@ -97,16 +102,29 @@ pub struct AgySeen {
     pub panes: Vec<SessionKey>,
 }
 
+/// What failed reads of the index have left in a pane's `known` while it collects
+/// (2 of the rule).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gap {
+    /// No read has failed since the last one that worked.
+    None,
+    /// The last read failed, and no line has been sent since: the next read that
+    /// works closes it.
+    Open,
+    /// A line was sent while it was open. Stays until the pane is fixed.
+    Broken,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     /// Before the pane has taken a prompt. `read` is whether the index has been
     /// read at least once in this phase.
-    Collecting { read: bool, gap: bool },
+    Collecting { read: bool, gap: Gap },
     /// From the first prompt. `complete` is whether `known` rests on at least
-    /// one read and no failed one; `done` is whether the pane has reported a
-    /// turn done since (4 of the rule); `line_seen` is whether a line had been
-    /// sent into the pane when it took the prompt, so that `late` holds what that
-    /// line made (5 of the rule).
+    /// one read and has no hole (2 of the rule); `done` is whether the pane has
+    /// reported a turn done since (4 of the rule); `line_seen` is whether a line
+    /// had been sent into the pane when it took the prompt, so that `late` holds
+    /// what that line made (5 of the rule).
     Fixed {
         complete: bool,
         done: bool,
@@ -160,7 +178,7 @@ impl Default for AgyBinder {
             sent: false,
             phase: Phase::Collecting {
                 read: false,
-                gap: false,
+                gap: Gap::None,
             },
         }
     }
@@ -187,7 +205,7 @@ impl AgyBinder {
         self.trusted() && (!self.known.contains(id) || self.late.contains(id))
     }
 
-    /// Fixed on a `known` that rests on a read and no failed one.
+    /// Fixed on a `known` that rests on a read and has no hole.
     fn trusted(&self) -> bool {
         matches!(self.phase, Phase::Fixed { complete: true, .. })
     }
@@ -196,13 +214,25 @@ impl AgyBinder {
     /// may carry one. Other keys make no conversation, so they open no window.
     pub fn note_sent(&mut self) {
         self.sent = true;
+        // An id the next read shows first may then be another agy's, made before
+        // the line, or the line's own, and nothing tells which: in `late`, 4 of
+        // the rule could take another agy's conversation for the pane's.
+        if let Phase::Collecting { gap, .. } = &mut self.phase
+            && *gap == Gap::Open
+        {
+            *gap = Gap::Broken;
+        }
     }
 
     /// One read of the index, which covered this pane, and every id it held.
-    /// Before the pane is fixed it only collects; after, it changes nothing.
+    /// Before the pane is fixed it collects, and closes the hole a failed read
+    /// left, unless a line was sent while it was open; after, it changes nothing.
     pub fn note_read(&mut self, ids: &[String]) {
-        if let Phase::Collecting { read, .. } = &mut self.phase {
+        if let Phase::Collecting { read, gap } = &mut self.phase {
             *read = true;
+            if *gap == Gap::Open {
+                *gap = Gap::None;
+            }
             for id in ids {
                 if self.known.insert(id.clone()) && self.sent {
                     self.late.insert(id.clone());
@@ -213,12 +243,21 @@ impl AgyBinder {
 
     /// A read of the index that could not be made, which would have covered this
     /// pane. What it missed may be a conversation made by another agy, which the
-    /// pane would then take for its own once it has taken a prompt: a pane that
-    /// has not taken one yet is marked, and never binds. After the prompt, `known`
-    /// is no longer being added to, and a miss costs nothing.
+    /// pane would take for its own once it has taken a prompt. The next read that
+    /// works puts it in `known`: a read holds every id of the index, so it holds
+    /// every row the failed one would have seen. So a pane is marked only until
+    /// then, and one fixed while marked never binds.
+    ///
+    /// A pane a line has already been sent into is not marked: what it missed is
+    /// first seen by a later read, which puts it in `late`, as it would have
+    /// without the failure. After the prompt, `known` is no longer being added to,
+    /// and a miss costs nothing.
     pub fn note_unreadable(&mut self) {
-        if let Phase::Collecting { gap, .. } = &mut self.phase {
-            *gap = true;
+        if let Phase::Collecting { gap, .. } = &mut self.phase
+            && *gap == Gap::None
+            && !self.sent
+        {
+            *gap = Gap::Open;
         }
     }
 
@@ -226,7 +265,7 @@ impl AgyBinder {
     pub fn fix(&mut self) {
         if let Phase::Collecting { read, gap } = self.phase {
             self.phase = Phase::Fixed {
-                complete: read && !gap,
+                complete: read && gap == Gap::None,
                 done: false,
                 line_seen: self.sent,
             };

@@ -6473,7 +6473,8 @@ pub enum Event {
     /// agy's index is there and could not be read, at a time `panes` were waiting
     /// for their conversation. Sent once per stretch of failures and for a pane
     /// the first time: what was missed in between is what a pane that has not
-    /// taken its prompt yet can no longer know ([`crate::agy_bind`]).
+    /// taken its prompt yet does not know until a read works again
+    /// ([`crate::agy_bind`]).
     AgyIndexUnreadable {
         panes: Vec<SessionKey>,
     },

@@ -414,8 +414,15 @@ and macOS, against a stand-in model). For each waiting pane:
 - Until its first prompt report, every index id is collected in `known`, even if
   hidden, in another folder, or without a folder. An id first seen after an Enter or
   paste was sent to the pane also enters `late`: that line may have created it.
-- The first `working`, non-auth `blocked`, or `done` report fixes `known`; a read
-  that failed, or no read at all, leaves the set untrusted and the pane unbound.
+- The first `working`, non-auth `blocked`, or `done` report fixes `known`. No read
+  at all, or a last read before that report that failed, leaves the set untrusted
+  and the pane unbound. A read that works after a failed one mends the set, since
+  every read holds every id, unless an Enter or paste was sent while the reads were
+  failing: an id first seen after that line may be another agy's, made before it,
+  or the line's own. A read that fails after such a line costs nothing, since what
+  it missed enters `late`. (A new world's first agy was seen on a Linux CI runner
+  to fail one read about 300 ms after launch, with the index there and no table in
+  it yet, and to read it a second later.)
   A `done` report is latched even if another report follows in the same output.
 - A candidate is an open, unclaimed row in the pane's folder outside `known`.
   If none fits, once the pane has reported `done`, a row in `late` can be a
