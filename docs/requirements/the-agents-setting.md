@@ -401,11 +401,15 @@ and macOS, against a stand-in model). For each waiting pane:
   candidate instead. A fresh row takes precedence over a late row. The shell asks
   for presence of both kinds after the set is fixed, including rows hidden from
   the list. The index is read once a second while a pane waits, and just after a
-  spawn.
+  spawn. The shell passes a read on only when it differs from the last one, so a
+  pane's prompt or `done` report, which changes nothing in the index, is decided
+  again on the last read.
 - Exactly one candidate must fit, and no other pane in its folder may be able to
   own it. Another waiting pane can own a row when it was typed into and has not
-  fixed its set, when its fixed set is untrusted, or when that row is outside its
-  known set or in its late set. Two candidates or possible owners bind nothing.
+  fixed its set, when its fixed set is untrusted, when it took its prompt with no
+  Enter or paste seen sent (a member's first prompt, or a key such as Ctrl+M that
+  also sends a carriage return), or when that row is outside its known set or in
+  its late set. Two candidates or possible owners bind nothing.
 
 **A pane whose current conversation is not known.** agy can switch conversations
 inside a pane (`/new`, `/resume <id>`, `/clear`, `/fork`) and a bound pane keeps

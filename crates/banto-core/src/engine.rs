@@ -1706,6 +1706,12 @@ pub struct EmporiumState {
     /// found ([`crate::agy_bind`]) or the pane is gone. Pruned to the panes that
     /// still have a screen at the end of every update.
     agy_binders: HashMap<SessionKey, crate::agy_bind::AgyBinder>,
+    /// The rows of the last [`Event::AgyIndexRead`], until a read fails or no pane
+    /// waits. The shell sends a read only when it differs from the last one
+    /// (`agy_watch`), and a pane's prompt or done changes nothing in the index, so
+    /// the binders are settled on these when one of those comes: the next read
+    /// waits for as long as the index stays as it is.
+    agy_last_read: Vec<crate::agy_bind::AgySeen>,
     pub stage: Stage,
     /// What the pane that left the stage empty printed as it ended. Replaces the
     /// panel's "Select a session" text above its hints, and goes only when a pane
@@ -2509,6 +2515,7 @@ impl EmporiumState {
             screens: HashMap::new(),
             launch_agents: HashMap::new(),
             agy_binders: HashMap::new(),
+            agy_last_read: Vec::new(),
             stage: Stage::Empty,
             ended_panel: None,
             focus: Focus::Sidebar,
@@ -6680,6 +6687,7 @@ fn update_event(
         Event::PtyOutput { key, chunk } => {
             let mut cmds = Vec::new();
             let mut rang = false;
+            let mut binder_moved = false;
             overlay_may_have_changed = false;
             if let Some(screen) = state.screens.get_mut(&key) {
                 let reported = screen.reported_state();
@@ -6694,11 +6702,13 @@ fn update_event(
                     && let Some(binder) = state.agy_binders.get_mut(&key)
                 {
                     binder.fix();
+                    binder_moved = true;
                 }
                 if screen.take_turn_done()
                     && let Some(binder) = state.agy_binders.get_mut(&key)
                 {
                     binder.note_done();
+                    binder_moved = true;
                 }
                 rang = screen.take_audible_bell();
                 // Drained right after the chunk that staged it is processed
@@ -6731,6 +6741,15 @@ fn update_event(
                 // A latch on an off-stage pane marks a row: a member's
                 // Director's, or a session in no brigade's own.
                 overlay_may_have_changed = true;
+            }
+            // Last, since a pane bound here is under another key from then on. A
+            // done is what lets a pane take a row first seen after its line was
+            // sent, and a prompt is what stops a pane beside it from blocking a
+            // row it saw before: a read that found that row open has already come.
+            if binder_moved {
+                let bound = settle_agy_binders(state, now);
+                overlay_may_have_changed |= !bound.is_empty();
+                cmds.extend(bound);
             }
             cmds
         }
@@ -6792,7 +6811,7 @@ fn update_event(
             Vec::new()
         }
         Event::AgyIndexRead { panes, rows, ids } => {
-            update_agy_index_read(state, &panes, &rows, &ids, now)
+            update_agy_index_read(state, &panes, rows, &ids, now)
         }
         Event::AgyIndexUnreadable { panes } => {
             for key in &panes {
@@ -6800,6 +6819,7 @@ fn update_event(
                     binder.note_unreadable();
                 }
             }
+            state.agy_last_read.clear();
             Vec::new()
         }
         Event::DiscoveryResult {
@@ -7248,6 +7268,9 @@ fn update_event(
     state
         .agy_binders
         .retain(|key, _| state.screens.contains_key(key));
+    if state.agy_binders.is_empty() {
+        state.agy_last_read.clear();
+    }
     settle_agy_holder_refusal(state, app, now);
     for cmd in &cmds {
         if let Cmd::OpenEmbedded { key, target, .. } = cmd
@@ -15623,13 +15646,12 @@ impl EmporiumState {
 }
 
 /// A read of agy's index for the panes still waiting for their conversation
-/// ([`crate::agy_bind`]): every one it covered takes in what it saw, and those
-/// that are fixed and have exactly one row to themselves are bound, by the same
-/// move a discovered Codex session makes ([`update_discovery_result`]).
+/// ([`crate::agy_bind`]): every one it covered takes in what it saw, and the
+/// binders are settled on it ([`settle_agy_binders`]).
 fn update_agy_index_read(
     state: &mut EmporiumState,
     panes: &[SessionKey],
-    rows: &[crate::agy_bind::AgySeen],
+    rows: Vec<crate::agy_bind::AgySeen>,
     ids: &[String],
     now: Instant,
 ) -> Vec<Cmd> {
@@ -15638,9 +15660,17 @@ fn update_agy_index_read(
             binder.note_read(ids);
         }
     }
+    state.agy_last_read = rows;
+    settle_agy_binders(state, now)
+}
+
+/// Binds each pane that is fixed and has exactly one row of the last read to
+/// itself, by the same move a discovered Codex session makes
+/// ([`update_discovery_result`]).
+fn settle_agy_binders(state: &mut EmporiumState, now: Instant) -> Vec<Cmd> {
     let bound = crate::agy_bind::settle(
         &state.agy_binders,
-        rows,
+        &state.agy_last_read,
         |id| conversation_is_held(state, &SessionKey::from_id(id), false),
         // Any key or paste counts, whatever it was: a pane nobody typed into
         // cannot have made a conversation.
@@ -24825,7 +24855,7 @@ mod tests {
             update_agy_index_read(
                 &mut state,
                 &[member.clone(), solo.clone()],
-                &[row],
+                vec![row],
                 &[],
                 test_instant()
             )

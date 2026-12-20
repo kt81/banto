@@ -1,6 +1,7 @@
 //! A new agy conversation: the pane is started under a placeholder key and is
 //! moved onto the conversation it made once [`crate::agy_bind`] finds it
-//! ([`Event::AgyIndexRead`]). The rule itself is tested where it is
+//! ([`Event::AgyIndexRead`], or the pane's own prompt or done report decided on
+//! the last read). The rule itself is tested where it is
 //! ([`crate::agy_bind`]); this is what the engine does with it: when a pane starts
 //! waiting, when it is fixed, which key it ends under, and what it leaves behind.
 
