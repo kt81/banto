@@ -313,12 +313,12 @@ and on macOS with agy 1.6.1, and on Linux with agy 1.6.1 against a stand-in for 
   refused when the Goinkyo or the Planner is started.
 - **Share such a config only between builds that have this change.** An older build (0.8.x
   and similar) refuses the file at startup because it does not know the word.
-- **Model.** `[brigade.agy]` `goinkyo_model` and `planner_model`, built in as
+- **Model.** `[brigade.agy]` `worker_model` defaults to `gemini-helium-high`; an operator's
+  value takes precedence. `[brigade.agy]` `goinkyo_model` and `planner_model`, built in as
   `gemini-4-neon-high`, passed to a new conversation only; `""` passes no flag. banto does not
   check the value, and there is no effort key. The built-in is a request, not a guarantee: a
   slug agy does not know shows nothing on the screen, agy logs a warning and starts on its own
-  default model (measured twice). A slug outside the list `agy models` prints was not
-  measured. A resumed conversation carries no `--model`, so it runs on agy's default after a
+  default model (measured twice on Windows when creating a conversation). A resumed conversation carries no `--model`, so it runs on agy's default after a
   banto restart.
 - **Read-only is a deterrent, and the weakest of the three products.** banto passes
   `permissions.deny = ["write_file(*)"]` when it creates the conversation and on every
@@ -823,7 +823,7 @@ planner_model = "sol"            # a Codex Planner's model; "" = Codex's own def
 planner_effort = "xhigh"         # a Codex Planner's -c model_reasoning_effort; "" = none
 
 [brigade.agy]                    # an agy Worker, Goinkyo and Planner (Windows, macOS, Linux); passed as written, to a new conversation only
-worker_model = ""                # --model; "" = agy's own default
+worker_model = "gemini-helium-high" # --model; "" = agy's own default
 worker_effort = ""               # --effort; "" = none
 worker_mode = "auto"             # --mode; "" = none
 goinkyo_model = "gemini-4-neon-high"   # an agy Goinkyo's --model; "" = no flag

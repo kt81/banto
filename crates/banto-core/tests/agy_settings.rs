@@ -5,7 +5,10 @@ use banto_core::model::{AgentKind, AgySupport};
 fn agy_worker_settings_default_and_pass_values_through() {
     let defaults: Config = toml::from_str("").unwrap();
     assert_eq!(defaults.brigade.agy_worker_mode(), Some("auto"));
-    assert_eq!(defaults.brigade.worker_model_for(AgentKind::Agy), None);
+    assert_eq!(
+        defaults.brigade.worker_model_for(AgentKind::Agy),
+        Some("gemini-helium-high")
+    );
     assert_eq!(defaults.brigade.worker_effort_for(AgentKind::Agy), None);
     let parsed: Config = toml::from_str("[brigade.agy]\nworker_model = \"custom-model\"\nworker_effort = \"custom-effort\"\nworker_mode = \"experimental\"\n").unwrap();
     assert_eq!(
@@ -17,8 +20,10 @@ fn agy_worker_settings_default_and_pass_values_through() {
         Some("custom-effort")
     );
     assert_eq!(parsed.brigade.agy_worker_mode(), Some("experimental"));
-    let empty: Config = toml::from_str("[brigade.agy]\nworker_mode = \"\"\n").unwrap();
+    let empty: Config =
+        toml::from_str("[brigade.agy]\nworker_mode = \"\"\nworker_model = \"\"\n").unwrap();
     assert_eq!(empty.brigade.agy_worker_mode(), None);
+    assert_eq!(empty.brigade.worker_model_for(AgentKind::Agy), None);
 }
 
 #[test]
