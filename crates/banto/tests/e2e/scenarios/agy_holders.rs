@@ -19,6 +19,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use banto_core::model::{PtyExitReason, SessionId};
+use banto_io::agy_home::AgyHome;
+use banto_io::agy_presence::{FileLockPresence, read_presence};
 
 use crate::agy::{self, Trail};
 use crate::brigade::Brigade;
@@ -52,6 +54,19 @@ impl Drop for PanesTrail<'_> {
                 eprintln!("{line}");
             }
             eprintln!("--- end of panes.log ---");
+            let home = AgyHome::in_gemini_home(&self.0.home().join(".gemini"));
+            eprintln!("--- presence ---");
+            for entry in std::fs::read_dir(home.presence_dir())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let id = name.trim_end_matches(".lock");
+                let reading = read_presence(&home, id, &FileLockPresence);
+                eprintln!("{name}: {reading:?}");
+            }
+            eprintln!("--- end of presence ---");
         }
     }
 }
