@@ -489,6 +489,26 @@ mod tests {
         requests: Arc<Mutex<Vec<String>>>,
     }
 
+    /// How many wait requests the stand-in has read, once it has read `at_least` of
+    /// them or `within` has passed. The stand-in records a request on its own thread,
+    /// so a request the listener has written is not in the list yet when the listener
+    /// reports; a count taken at that moment is a race, one taken here is not.
+    fn waits_seen(requests: &Mutex<Vec<String>>, at_least: usize, within: Duration) -> usize {
+        let end = Instant::now() + within;
+        loop {
+            let count = requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|path| *path == "/api/wait-for-event")
+                .count();
+            if count >= at_least || Instant::now() >= end {
+                return count;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn daemon(mut serve: impl FnMut(&str, usize, TcpStream) + Send + 'static) -> Daemon {
         let listener = TcpListener::bind("localhost:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -578,19 +598,31 @@ mod tests {
             }
             _ => {}
         });
-        let (rx, cancel, handle) = run(daemon.port, quick());
+        // The observation is made on the listener's own thread, inside the report: a
+        // listener that reports before it has written the next request stays there
+        // for the whole wait and the stand-in never sees one. One that wrote it first
+        // is read by the stand-in within milliseconds.
+        let (tx, rx) = mpsc::channel();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let requests = Arc::clone(&daemon.requests);
+        let port = daemon.port;
+        let handle = std::thread::spawn(move || {
+            let mut status = move || DaemonState::Running(port);
+            listen(&mut status, &flag, quick(), &mut |heard| {
+                if matches!(heard, Listened::Heard(_)) {
+                    let _ = seen_tx.send(waits_seen(&requests, 2, Duration::from_secs(2)));
+                }
+                let _ = tx.send(heard);
+            });
+        });
         assert_eq!(next(&rx), Listened::Attached);
         assert_eq!(next(&rx), Listened::Heard(Verdict::Rejected));
-        let waits = daemon
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|path| *path == "/api/wait-for-event")
-            .count();
-        assert!(
-            waits >= 2,
-            "the request for the next Finish was made first: {waits}"
+        assert_eq!(
+            seen_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            2,
+            "the request for the next Finish was made before the first was reported"
         );
         assert_eq!(next(&rx), Listened::Heard(Verdict::Approved));
         cancel.store(true, Ordering::SeqCst);
@@ -629,15 +661,11 @@ mod tests {
         // Attached once the first request is held; 504 and the cut body are not
         // verdicts, so the third request is the one that is held for good.
         assert_eq!(next(&rx), Listened::Attached);
-        std::thread::sleep(Duration::from_millis(500));
-        let waits = daemon
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|path| *path == "/api/wait-for-event")
-            .count();
+        let waits = waits_seen(&daemon.requests, 3, Duration::from_secs(5));
         assert_eq!(waits, 3, "{:?}", daemon.requests.lock().unwrap());
+        // No fourth one comes while the third is held.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(waits_seen(&daemon.requests, 4, Duration::ZERO), 3);
         assert!(rx.try_recv().is_err(), "nothing was concluded from them");
         cancel.store(true, Ordering::SeqCst);
         handle.join().unwrap();
@@ -764,14 +792,11 @@ mod tests {
         assert_eq!(next(&rx), Listened::Attached);
         assert_eq!(next(&rx), Listened::Heard(Verdict::Rejected));
         assert!(started.elapsed() >= Duration::from_millis(1400));
-        let requests = daemon.requests.lock().unwrap().clone();
         assert_eq!(
-            requests
-                .iter()
-                .filter(|path| *path == "/api/wait-for-event")
-                .count(),
+            waits_seen(&daemon.requests, 2, Duration::from_secs(2)),
             2,
-            "the first request was never repeated, only the one after the Finish: {requests:?}"
+            "the first request was never repeated, only the one after the Finish: {:?}",
+            daemon.requests.lock().unwrap()
         );
         cancel.store(true, Ordering::SeqCst);
         handle.join().unwrap();
