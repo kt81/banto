@@ -40,6 +40,8 @@ const RENAMED: &str = "e2e-renamed-session";
 /// How long banto and agy are given for what takes a turn of agy's, an index row or
 /// a pane to start.
 const SLOW: Duration = Duration::from_secs(60);
+/// How many panes a scenario may start for one that reads agy's index cleanly.
+const START_ATTEMPTS: usize = 3;
 
 /// Prints banto's own record of its panes when the scenario fails, and only then:
 /// which pane was opened, joined to which conversation, ended or refused, and when.
@@ -157,20 +159,41 @@ fn wait_for_new_row(ui: &mut Ui, sandbox: &Sandbox, before: &[String]) -> Sessio
 /// `line`, until its `reply` is in the pane and the conversation is in the list.
 fn new_session(ui: &mut Ui, w: &World, rename: Option<&str>, line: &str, reply: &str) -> SessionId {
     let before = agy_ids(&w.sandbox);
-    ui.press(
-        Place::List,
-        Key::Char('n'),
-        "the new-session dialog",
-        |screen| screen.contains(" New Session "),
-    );
-    ui.type_line(&w.sandbox.work().display().to_string());
-    ui.wait_for_within(SLOW, "a pane with the keys", |screen| {
-        Place::Pane.shown(screen)
-    });
-    // Seconds after its first draw agy's input is still being set up, and
-    // characters typed into it are lost (measured with agy 1.6.1).
-    ui.pump_for(Duration::from_secs(8));
-    agy::refuse_approval(&ui.text(), "the new session started");
+    for attempt in 1..=START_ATTEMPTS {
+        let holes = panes::lines_of(&w.sandbox, "AgyIndexUnreadable").len();
+        ui.press(
+            Place::List,
+            Key::Char('n'),
+            "the new-session dialog",
+            |screen| screen.contains(" New Session "),
+        );
+        ui.type_line(&w.sandbox.work().display().to_string());
+        ui.wait_for_within(SLOW, "a pane with the keys", |screen| {
+            Place::Pane.shown(screen)
+        });
+        // Seconds after its first draw agy's input is still being set up, and
+        // characters typed into it are lost (measured with agy 1.6.1).
+        ui.pump_for(Duration::from_secs(8));
+        agy::refuse_approval(&ui.text(), "the new session started");
+        // A read of agy's index that failed while agy was still making it (seen on
+        // both runners about 0.3 s after the pane started) leaves the pane with a
+        // hole in what it knows of the index, and a pane with a hole binds nothing
+        // (`banto_core::agy_bind`, rule 2). A pane like that is not what these
+        // scenarios are about: end it before it has a conversation and start
+        // another.
+        if panes::lines_of(&w.sandbox, "AgyIndexUnreadable").len() == holes {
+            break;
+        }
+        assert!(
+            attempt < START_ATTEMPTS,
+            "{START_ATTEMPTS} new panes in a row read agy's index as unreadable at their start\n{}",
+            ui.text()
+        );
+        println!(
+            "attempt {attempt}: the pane's first read of agy's index failed; starting another"
+        );
+        end_pane(ui);
+    }
     if let Some(name) = rename {
         ui.type_line(&format!("/rename {name}"));
         ui.pump_for(Duration::from_secs(5));
@@ -181,6 +204,21 @@ fn new_session(ui: &mut Ui, w: &World, rename: Option<&str>, line: &str, reply: 
         screen.contains(reply)
     });
     wait_for_new_row(ui, &w.sandbox, &before)
+}
+
+/// The pane with the keys ended with the prefix and `x`, and the list back.
+fn end_pane(ui: &mut Ui) {
+    ui.tap(Key::Ctrl('b'));
+    ui.press_when(
+        "the pane's prefix",
+        |_| true,
+        Key::Char('x'),
+        "the question about ending the pane",
+        |screen| screen.contains("End Session") && screen.contains("Enter end"),
+    );
+    ui.tap(Key::Enter);
+    ui.wait_for_within(SLOW, "the pane gone", |screen| !Place::Pane.shown(screen));
+    ui.pump_for(Duration::from_secs(5));
 }
 
 /// Until banto has joined the pane to the conversation it made (a `RekeyPty` for it
@@ -583,17 +621,7 @@ fn agy_a_conversation_a_pane_switched_to_is_refused_until_that_pane_is_closed() 
     );
 
     // The refusal gave the pane the keys: end it with the prefix and x.
-    ui.tap(Key::Ctrl('b'));
-    ui.press_when(
-        "the pane's prefix",
-        |_| true,
-        Key::Char('x'),
-        "the question about ending the pane",
-        |screen| screen.contains("End Session") && screen.contains("Enter end"),
-    );
-    ui.tap(Key::Enter);
-    ui.wait_for_within(SLOW, "the pane gone", |screen| !Place::Pane.shown(screen));
-    ui.pump_for(Duration::from_secs(5));
+    end_pane(&mut ui);
 
     select_row(&mut ui, &w.sandbox, &second);
     ui.tap(Key::Enter);
