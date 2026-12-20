@@ -36,13 +36,13 @@ running anywhere else (another banto, a bare `claude`) is refused with a message
 never started twice, since resuming a running session forks its history (agy has one
 limit, below).
 
-agy (the Antigravity CLI) is listed too, as an **alpha**: on Windows and macOS, read from
+agy (the Antigravity CLI) is listed too, as a **beta**: on Windows and macOS, read from
 the conversation index agy keeps under `~/.gemini`. Its conversations are listed and
 resumed like the other two, and a new one can be started from the new-session dialog
 (which offers only the products `agents` enables). In a Brigade it can be the Director,
 a Worker, the Goinkyo or the Planner (Windows and macOS), once you have set it up
-([agy as a Director](#agy-as-a-director-alpha), [agy as a Worker](#agy-as-a-worker-alpha),
-[agy as a Goinkyo or a Planner](#agy-as-a-goinkyo-or-a-planner-alpha));
+([agy as a Director](#agy-as-a-director-beta), [agy as a Worker](#agy-as-a-worker-beta),
+[agy as a Goinkyo or a Planner](#agy-as-a-goinkyo-or-a-planner-beta));
 what was measured, and what was not,
 is in [agy data sources](docs/requirements/agy-data-sources-observed-2026-12-08.md)
 (Windows) and [on macOS](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md).
@@ -85,7 +85,7 @@ Director also gets:
 The Goinkyo is the advisor session a Director consults with `consult_goinkyo`. It runs
 as its Director's own product, so a Codex Director's Goinkyo is Codex by default
 (`goinkyo_agent`); `goinkyo_agent = "claude"` keeps it on Claude. On Windows and macOS an agy Director's
-Goinkyo is agy ([below](#agy-as-a-goinkyo-or-a-planner-alpha)). A Codex Goinkyo runs
+Goinkyo is agy ([below](#agy-as-a-goinkyo-or-a-planner-beta)). A Codex Goinkyo runs
 read-only with no approval prompts, so it cannot build or run tests. The first
 consultation in a directory Codex has not trusted waits at Codex's own trust question
 until you answer it in the Goinkyo's pane.
@@ -96,7 +96,7 @@ in your words. It works the Plan out with you in its own pane and writes each dr
 with `write_plan`. A Claude Planner reads the code with `Read`, `Grep` and `Glob` only.
 It runs as its Director's own product (`planner_agent`), fixed when the Planner is
 opened; `planner_agent = "claude"` keeps it on Claude, and on Windows and macOS an agy
-Director's Planner is agy ([below](#agy-as-a-goinkyo-or-a-planner-alpha)). A Codex Planner runs read-only
+Director's Planner is agy ([below](#agy-as-a-goinkyo-or-a-planner-beta)). A Codex Planner runs read-only
 with no approval prompts, like a Codex Goinkyo, and keeps Codex's shell, web search
 and apps, so it can still read through read-type app tools, other Codex threads and
 fetched web pages. Nothing is
@@ -144,11 +144,11 @@ Before the first Codex brigade forms, banto opens a one-time approval pane: Code
 reviews banto's hook for trust once, at its own startup, and later brigades find it
 trusted.
 
-### agy as a Director (alpha)
+### agy as a Director (beta)
 
 Windows and macOS only. An agy session can be a Brigade's **Director**, a
-**Worker** ([below](#agy-as-a-worker-alpha)), its **Goinkyo** or its **Planner**
-([below](#agy-as-a-goinkyo-or-a-planner-alpha)). agy reads MCP servers and hooks from its own home, so banto's side is put there
+**Worker** ([below](#agy-as-a-worker-beta)), its **Goinkyo** or its **Planner**
+([below](#agy-as-a-goinkyo-or-a-planner-beta)). agy reads MCP servers and hooks from its own home, so banto's side is put there
 once, by you:
 
 ```sh
@@ -187,7 +187,7 @@ What to know before you run it:
   opened, but its MCP server would serve banto's tools as the Director. Do not start
   agy from a Director's shell.
 - While banto's MCP server has to be installed in agy's global configuration, agy
-  support goes no further than beta. It is alpha now.
+  support stays at beta and goes no further.
 
 While a Director waits for its team (relay `auto`), banto holds agy's `Stop` hook open so
 that mail can wake it, for a limited time:
@@ -214,7 +214,7 @@ that mail can wake it, for a limited time:
 - A line that starts with `/` runs at once. banto ends the wait on any plain Enter, so
   this ends it too (read from the code; not run).
 
-### agy as a Worker (alpha)
+### agy as a Worker (beta)
 
 On Windows and macOS an agy session can also be a Brigade's **Worker**. `worker_agent = "agy"`, a
 profile's `agent = "agy"`, the picker and the Director's `add_workers` take it, and the
@@ -281,7 +281,7 @@ hooks on macOS"):
   Director with an agy Worker was used on Windows and macOS, and no written measurement
   record exists.
 
-### agy as a Goinkyo or a Planner (alpha)
+### agy as a Goinkyo or a Planner (beta)
 
 Windows and macOS only. `goinkyo_agent = "agy"` and `planner_agent = "agy"` put the Goinkyo
 and the Planner on agy. This was run live under an agy Director, on Windows 11 with agy 1.6.0
@@ -388,7 +388,8 @@ and banto does not. banto's subject is the session: it reads Claude Code's and
 Codex's own files read-only, so it knows sessions started before banto or outside it,
 and it will not resume one conversation twice. It also relays messages between
 Director/Worker sessions itself, where herdr hands scripts and agents a CLI and socket
-API. The trade: banto speaks two agents and has no server that outlives it.
+API. The trade: banto speaks Claude Code and Codex everywhere and agy on Windows and macOS
+only, and has no server that outlives it.
 
 ## Status & caveats
 
@@ -408,7 +409,7 @@ API. The trade: banto speaks two agents and has no server that outlives it.
 
 **banto never writes anything under `~/.claude`, `~/.codex` or `~/.gemini`,** except for two
 commands you run by hand, `banto agy install` and `banto agy uninstall` (see
-[agy as a Director](#agy-as-a-director-alpha)). Session files,
+[agy as a Director](#agy-as-a-director-beta)). Session files,
 live-state files, history, Codex's `threads` and `logs` sqlite databases, agy's
 conversation index and presence files, and, for an agy Worker, agy's `settings.json` trust
 list and the message and transcript files of its own conversation: all strictly read-only. banto's own files live under:

@@ -55,7 +55,7 @@ without its `-shm` (the instant of a normal agy exit), and reads it now, as Code
 does; the reason and the measurement are in "agy data sources".
 
 **agy.** Listed on Windows and macOS, and only as sessions: `agents` accepts the name on
-every platform, and elsewhere it finds nothing (`banto_io::agy_presence::READABLE_HERE`). It is an alpha. What banto does with
+every platform, and elsewhere it finds nothing (`banto_io::agy_presence::READABLE_HERE`). It is a beta. What banto does with
 it and what it does not:
 - A conversation is a row; it reads *alive* while agy holds its presence lock and is
   shown by age otherwise. It is never *busy* or *waiting* from the list's side; an
@@ -348,7 +348,7 @@ What an operator who sets agy up should be told, and where it is said (`README.m
    against the `conversationId` on its stdin). **The MCP server is not guarded the same
    way:** `banto _agy_mcp` takes its member identity from the environment alone, so such an
    agy would serve banto's tools as the Director.
-7. agy as a Director is an alpha. The install being global is a property of how agy
+7. agy as a Director is a beta. The install being global is a property of how agy
    registers servers, not a promise of more support.
 8. What the operator sees while an agy Director waits for its team ("Waking an agy
    Director" in `auto-relay.md` has the mechanism; the measurements are in "agy data
