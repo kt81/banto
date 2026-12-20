@@ -971,18 +971,32 @@ reading screen.**).
   tab they may be writing comments in stops taking them; the other reasons follow an action
   of the operator's own that says what happened. A banto that exits stops its reviews
   without a line.
-  Known limits of following: the tab is moved while the operator may be writing in it. A
-  half-written comment form is closed by the round ("Back to editing" is not offered), and
-  the draft of it that the page keeps in the browser's local storage returns when the tab is
-  reloaded. A comment saved within about 0.3 s before a round starts can be lost without a
-  word, because crit writes comments to its file 200 ms after the last keystroke and a
-  round that starts earlier discards the unwritten ones (measured: a flushed comment
-  survived every time; the case of a comment being typed at the moment of the start is
-  unmeasured). A page whose connection was cut (the machine slept, the network dropped) can
-  stay on the old round until the tab is reloaded or `o` is pressed. A Finish that lands in
-  the first 0.14 s of a round was, in 12 of 28 runs, taken by the old client while the new
-  one went on waiting. The case where a Finish overlaps the start of a round with a comment
-  still unwritten was not measured.
+  *Measured* (crit 0.25.1 on Windows, a throwaway home, real daemon and `crit plan`, a
+  headless Chrome of its own where a page is named): a round started with `crit plan
+  --no-open` in a live daemon sends `file-changed` on the event stream 0.11 to 0.19 s after
+  the start, and the page, driven by the DevTools protocol, has the new body by 0.18 s (28 runs with a Finish
+  given 0 to 0.6 s after the start: none approved the new round; 12 of them, a Finish in
+  the first 0.14 s, were taken by the old client while the new one went on waiting). A
+  comment POSTed to the daemon is acknowledged with 201 and written to `review.json`
+  208 to 217 ms later (8 posts: the 200 ms debounce), and a round that starts in that
+  gap drops it: of 38 posts sent around the start of a round, 19 were acknowledged and
+  then lost, every one of them acknowledged between 11 and 271 ms before the round's
+  `file-changed`.
+  Known limits of following: the tab is moved while the operator may be writing in it.
+  - A comment the operator saves ("Back to editing" and then the save) within about 0.3 s
+    before a followed round starts can be lost without a word (the window above: the 200 ms
+    debounce plus the time to reach the daemon). banto cannot guard it: the comment goes
+    from the browser to the daemon and banto sees no POST, only the daemon's Finish and the
+    store, so it cannot know a comment is in that gap. A followed round starts only when
+    the page waits for the agent, which is after a Finish, so the window is a comment saved
+    just before a Finish and a draft that arrives within the fraction of a second after it.
+    The overlap of a Finish and a start with a comment still unwritten was not measured.
+  - A half-written comment form is closed by the round ("Back to editing" is not offered),
+    and the draft of it that the page keeps in the browser's local storage returns when the
+    tab is reloaded.
+  - A page whose connection to the daemon was cut (the machine slept, the network dropped)
+    can stay on the old round: it missed the `file-changed` signal. `o` (which shows the
+    review in the browser again) or a reload of the tab shows the newest round.
   Known limits: why a tab opened on a review the operator had been reading once showed no text
   and took no comments is not confirmed: the likely cause, found by reading a trial store and
   by running crit as banto launches it, is that banto's own tick stopped the daemon under the
