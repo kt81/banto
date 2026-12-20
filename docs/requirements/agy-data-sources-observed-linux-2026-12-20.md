@@ -395,12 +395,208 @@ Linux. The numbers are runs, and every one of them passed.
   scenario, not in the daily run.
 
 What this does not show: a signed-in agy and a real model; an Esc, a Stop hook's
-`timeout`, a closed pane or a `kill -9` of agy while a hook waits (what each leaves
-behind was measured on Windows and macOS only; the scenarios here do not cause
-one); `trustedWorkspaces` on Linux (what agy does with a folder under a listed
-one); a Worker whose profile names a model slug agy does not know, and the Worker
+`timeout`, a closed pane or a `kill -9` of agy while a hook waits (the scenarios
+here do not cause one; what each leaves behind on Linux was measured apart, in the
+next section); a Worker whose profile names a model slug agy does not know, and the Worker
 banto starts with no model chosen (agy's built-in default), neither of which a
 scenario here ran.
+
+## An agy Brigade member's hooks, MCP server and settings on Linux
+
+Measured on 2026-12-20 with agy 1.6.1, in two places: a WSL2 Ubuntu 26.04.1 LTS
+(kernel 6.18, `/bin/sh` is dash) in a disposable `HOME` that held its own agy, and on
+GitHub's `ubuntu-latest` runner (image `ubuntu-26.04`, version 20261214.36.1; GitHub Actions
+runs 50577949077, 50579264836 and 50579811276 of one short-lived measurement branch,
+since deleted). The `HOME` and every `XDG_*` directory were disposable; agy was installed
+into it by its publisher's `install.sh`; agy ran **unauthenticated**, in API-key mode
+(`modelProvider: "gemini"` in `antigravity-cli/settings.json`, a dummy key, the model
+endpoint set to a stand-in on the loopback), and every other connection went to a proxy
+that refused it. **No real model, no account and no signed-in agy took part.** No
+conversation content is recorded: only key names, counts and booleans, and conversation
+ids are cut to 8 characters. Every plugin, hook and MCP server was a stand-in made for the
+measurement, except where a row says `banto agy install` wrote it (run against the real
+`~/.gemini` layout of the disposable home).
+
+"Verified" means seen in a run. "Reads as" is an inference. Where two numbers are given
+they are WSL and runner, in that order; a row with one number ran in one place.
+
+**Where it differs from the macOS rows (`agy-data-sources-observed-macos-2026-12-10.md`), in one list.**
+(1) The hook's group is killed on Esc and on a `timeout` exactly as on macOS (no
+handler runs) — unlike Windows. (2) A child that left the hook's group with `setsid`
+survived the Esc kill (macOS: not tested). (3) A write to the hook's closed stdout after
+`kill -9` of agy raised `SIGPIPE` in a waiter that had a handler for it (macOS: `BrokenPipe`
+in a waiter that did not; not shown to be a platform difference). (4) **No `blocked`
+report with `kind=auth` came at the start** (macOS: 22 of 22 starts); `idle` was the only
+report. Both ran unauthenticated here and signed in there, so the cause may be the
+auth mode and not the OS. (5) The presence lock is a `flock(2)` visible in `/proc/locks`;
+agy alone holds it. (6) A fresh `HOME` with `GEMINI_API_KEY` set and no `modelProvider`
+shows agy's sign-in screen, not API-key mode.
+
+### What was run
+
+- WSL: `boot` once; hooks and MCP shape 2 runs; hold scenarios (below) 1 run each, with the
+  Stop `kill -9` run twice; settings 1 valid run (a first one reused the stand-in model's
+  call ids and was discarded); OSC 2 (the first could not show the approval screen for the
+  same reason); trust 1; symbols 1; `banto agy install`, `check` and `uninstall` 1.
+- Runner: the same experiments, 1 run each, and the four holds with 304 s waits.
+  The first runner run had two flaws in the stand-in, not in agy (the stand-in MCP server had no
+  execute bit after the checkout; the hold runs had no `settings.json`, so agy showed its
+  sign-in screen and no hook fired). Those rows were discarded and re-run
+  (runs 50579264836 and 50579811276); only the re-run values are given.
+- Against the real `~/.gemini` and the rest of the WSL home: names, sizes and mtimes of
+  108 380 entries were compared before and after every run: unchanged in all runs but one,
+  in which one new top-level directory appeared that another process on the machine had
+  created (agy had no path to it; it ran in the disposable home).
+
+### MCP registration
+
+- `agy mcp add banto /bin/sh -c 'if [ -n "${BANTO_AGY_MCP-}" ]; then exec "$BANTO_AGY_MCP" _agy_mcp; fi'`
+  was accepted and stored in `~/.gemini/config/mcp_config.json` (mode 0600) as
+  `{"mcpServers":{"banto":{"args":["-c","if [ -n …"],"command":"/bin/sh","disabled":false}}}`.
+  With `--` before the command it was stored identically (2 runs, WSL; 2, runner). **The same
+  as on macOS.** `banto agy install` wrote the same entry (1 run, WSL) and prints that it ran
+  `agy mcp add banto /bin/sh -c …`. `agy mcp list` shows `banto stdio enabled /bin/sh -c …`.
+- The variable set: the server started once at launch (3 of 3 valid runs) and again when `/mcp`
+  was opened (2 runs looked); its parent is agy, its process group is agy's own, its working
+  directory is the workspace, and the environment passed. A tool call reached it in 2 of 3 runs
+  (in the third the stand-in model made no call). With the variable unset `/mcp` shows
+  `✗ banto error: connection closed: calling "initialize": EOF` and the server never starts
+  (4 of 4). A path with a space, `$`, a backtick and quotes in it started once per run (4 of 4).
+  **As on macOS.**
+
+### Hooks
+
+- A hook command ran under `sh -c` from the plugin's folder. All of `scripts/hook.sh` (mode
+  0755), `./scripts/hook.sh` (0755), an absolute path (0755), `sh scripts/hook.sh` (0644) and
+  `/bin/sh scripts/hook.sh` (0644) ran, in both places. A bare `scripts/hook.sh` at mode
+  0644 did not run: agy's log has `sh: 1: scripts/hook.sh: Permission denied` and
+  `command failed: exit status 126`; the turn went on. **As on macOS** (there the message
+  read `sh: scripts/hook.sh: …`, from another `sh`). The files `banto agy install` wrote
+  are mode 0644 and use the `/bin/sh scripts/hook.sh` form, so they ran without the bit.
+- Events and stdin keys: `SessionStart` 9, `PreInvocation` 11, `PostInvocation` 11, `Stop` 14
+  keys, **the same counts as macOS**; the names are the macOS list. First input of a new
+  conversation: `SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`, in that order.
+  A resume (`--conversation <id>`) fired nothing in 15 s with no input and no `SessionStart`
+  after it, and `PreInvocation`, `PostInvocation`, `Stop` at the first input. **As on macOS.**
+- The hook's process: its parent is agy, the `sh` is its own process group leader (the
+  waiter and a `sleep` are in that group), stdin and stdout are pipes, and the working
+  directory is the plugin folder. `ANTIGRAVITY_CONVERSATION_ID` is in its environment and equals
+  `conversationId` in stdin. **As on macOS.**
+
+### `--settings`
+
+`--settings '{"permissions":{"allow":["mcp(banto/*)"]}}'` (the shape banto passes a Worker)
+and the same with `"deny":["write_file(*)"]` (the shape of the Goinkyo and the Planner), the MCP server registered
+as `banto`; the stand-in model called one tool per run, never the shell.
+
+- **An MCP call to `banto/ping` showed no approval screen with either rule** (1 run of each,
+  per place) and reached the server. Without `--settings` the same call showed the
+  per-call screen: "Allow calling this tool?" with six choices (1 run per place). **As on
+  macOS.**
+- **A `write_file` call** with only the allow rule showed "Allow creation of this file?" (so the
+  allow rule does not cover a write: 1 run per place); with `deny write_file(*)` it showed
+  **no approval screen and the file was not created**, while the screen read "Edited 1 file (…)"
+  (1 run per place). Without `--settings` the same approval appeared. macOS rows do not cover
+  a write.
+
+### A hook that waits
+
+Waiter: `agy → sh → a Python waiter → sleep`, the hook and the `sleep` in the `sh`'s group,
+the MCP server in agy's. `timeout` was 86400 unless a row says otherwise. Each scenario ran
+for `Stop` and for `PostInvocation`, 1 run each in both places, the `kill -9` ones twice on WSL.
+
+- **A long wait is not cut:** 304.2 s with a beat every 30 s, for `Stop` and for `PostInvocation`,
+  in both places (4 runs). Text typed meanwhile was queued: 0 model requests while the hook
+  waited, 1 right after the release.
+- **Esc during the wait killed the whole group** (the `sh`, the waiter, the `sleep`, a subshell with
+  traps for HUP INT QUIT ABRT USR1 USR2 PIPE ALRM TERM): all gone at the first sample, 0.5 s
+  later, and **no trap line was written**. The MCP server stayed (WSL, where it was registered).
+  The next input ran normally. **As on macOS.** A child the waiter had moved out of the group
+  with `setsid` **survived Esc** (and `kill -9`) and went on, parent init, in its own group (2 of
+  2 per place). So a hold that must end with the hook has to keep every child in the hook's
+  own group.
+- **The `timeout` running out** (25 s): the group was gone by the sample at 30 s (present at 20 s),
+  no trap line; for `PostInvocation` the turn went on to `Stop`. **As on macOS.**
+- **Closing the pane:** agy exited 0, the `sh`, waiter and MCP server were gone and the
+  presence lock was free at the first sample, 1 s later (no later change by 8 s). A resume
+  of the same conversation worked and its first input gave the three hooks. **As on macOS.**
+- **`kill -9` of agy:** the lock was free at the sample 1 s later, with no holder in
+  `/proc/locks`, while the hook's group (the `sh` now with parent init, the waiter, the
+  `sleep`) **lived on as an orphan and finished its 60 s wait**; its later writes to stdout
+  raised `SIGPIPE` in the waiter (3 writes, 3 signals; the waiter had a handler for it).
+  **As on macOS** apart from the signal. The MCP server was gone at that sample (WSL, where it
+  was registered).
+- **After a hook's normal exit** a background child it had started (a `sleep` in the `sh`'s
+  group) was still running 20 s after the release, with parent init: agy did not kill the group of a
+  hook that ended by itself (4 of 4 long runs). A `hook.sh` that starts background work leaves
+  it behind.
+- **Who holds the presence lock:** `/proc/locks` showed one row for the open conversation's
+  `presence/<id>.lock`, whose holder was a single pid (the row's kind was not stored by the
+  driver; earlier work measured the lock as `flock(2)`, not visible to `fcntl` `F_GETLK`, and
+  this reads as the same). The hook and its children did not hold it: after `kill -9` the
+  row was gone at +1 s while the group lived.
+- Not tested: a hook with no `timeout` in `hooks.json` (every run set one, except
+  `PreInvocation` of banto's file, which only ran with agy's default and was not timed);
+  a `setsid` child at pane close; a double-forked daemon.
+
+### What the pane reports (OSC 7501)
+
+With `AGY_CLI_OSC7501=on` and `AGY_CLI_OSC7501_MESSAGES=brief`:
+
+- At launch: `idle` only (4 of 4 runs), **no `blocked kind=auth`** (macOS: 22 of 22). On a plain turn:
+  `working`, then `done` (with a `msg`). On the approval screen: `working`, then
+  `blocked kind=permission`. **During a 12 s hold only `working`**; on Esc `done`. All as on macOS
+  apart from the first.
+- With neither variable set: agy wrote `ESC ] 7501 ; ?` and nothing else (4 of 4). **As on macOS.**
+- Whether a signed-in agy sends `blocked kind=auth` here was not measured.
+
+### Trust (`trustedWorkspaces`)
+
+11 starts in each place, with `trustedWorkspaces` and `PWD` set as listed; "asks" means the
+"Do you trust" screen came. All 11 gave the same answer in both places.
+
+| cwd | `PWD` | listed | asks |
+|---|---|---|---|
+| plain folder | its own | nothing | yes |
+| plain folder | its own | the folder | no |
+| `parent/child` | its own | `parent` | yes (a listed parent does not cover a child) |
+| plain folder | its own | the folder with a trailing `/` | yes |
+| symlink to a folder | the symlink | the symlink | no |
+| symlink to a folder | the symlink | the real folder | yes |
+| symlink to a folder | unset | the symlink | yes |
+| symlink to a folder | unset | the real folder | no |
+| a folder | another folder | the real folder | no |
+| a folder | another folder | the other folder | yes |
+| a folder | `.` | the real folder | no |
+
+**Reads as the macOS rule:** agy compares one whole path, the spelling `PWD` gives when it
+names the same folder, else the real path of the working directory; no prefix and no trailing
+`/`. agy's log names the spelling it used. Case-insensitivity was not tested (the file
+system is case-sensitive).
+
+### Symbols and paste
+
+`✗ × ・ — 🍎 € →`: a line typed in one write, the same pasted between `ESC [ 200 ~` and
+`ESC [ 201 ~`, and each symbol typed alone 0.3 s apart. **All three reached the model request intact**
+(checked as the exact line, 1 run per place; no body is stored) and showed intact on the
+screen; agy asked for bracketed paste (`CSI ? 2004 h`). Nothing was dropped, unlike
+the Windows rows.
+
+### banto's scenarios with the Linux gates opened (measurement branch)
+
+On the same runner, with the Linux refusals in `agy_shell_here`, `agy_support_here` and
+`READABLE_HERE` opened on the measurement branch only, the stand-in model and the real agy:
+`agy_goinkyo_against_the_stub` (15 of 15 items pass), `agy_planner_against_the_stub` (19 of
+19), `agy_director_quiet_approval` and `agy_director_held_ctrl_c` (both pass; the second also in
+the re-run) passed. `READABLE_HERE = true` was set without a Linux presence reader (the
+reader still returns `Undeterminable`), so no row here says banto reads a Linux presence lock.
+
+### Not measured
+
+A signed-in agy or a real model (so the auth report above and any plan-bound behaviour);
+Windows (agy was not run there); a `setsid` child at pane close; the default hook `timeout`;
+case sensitivity of trust paths; `--settings` with a shell command; macOS and Windows
+behaviours not listed.
 
 ## Not measured
 
