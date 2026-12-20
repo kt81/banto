@@ -24,8 +24,13 @@ ALL_IDS = [k[0] for k in keyprobe.KEYS] + [keyprobe.FINAL_ID]
 
 
 def namespace(**over):
-    base = dict(layout="ansi", phases="baseline", keys="all", kitty_flags=1, key_timeout=0.4, iterm_profile="",
-                ime_toggle="cmd-space", retries=0, key_delay=0.0, settle_timeout=1.0)
+    # The timeouts are keydrive's own defaults, since the whole runs time a real keyprobe.py
+    # against a driver that polls for `ready`. A key that arrives after --key-timeout is
+    # recorded as "none", and an Esc sent after --settle-timeout can be taken for the next
+    # key. At 0.4 s a macOS runner once recorded Shift+Enter as "none". A key meant to send
+    # nothing waits the whole timeout out.
+    base = dict(layout="ansi", phases="baseline", keys="all", kitty_flags=1, key_timeout=3.0, iterm_profile="",
+                ime_toggle="cmd-space", retries=0, key_delay=0.0, settle_timeout=6.0)
     base.update(over)
     return types.SimpleNamespace(**base)
 
@@ -176,6 +181,11 @@ class Launcher(unittest.TestCase):
 class WholeRuns(unittest.TestCase):
     """run_app against the fake backend: the real handshake with a real keyprobe.py."""
 
+    # For a run the driver stops before sending any key, where nothing is timed. If keyprobe.py
+    # has already asked for its first key, it waits out that key and the cleanup after it, and
+    # only then reads the abort file: 9 s at keydrive's defaults on a macOS runner.
+    SENDS_NOTHING = dict(key_timeout=0.4, settle_timeout=1.0)
+
     def run_app(self, app, backend, **over):
         for name in ("IME_WAIT_S", "IME_RESTORE_WAIT_S"):
             patcher = mock.patch.object(keydrive, name, 0.3)
@@ -237,7 +247,10 @@ class WholeRuns(unittest.TestCase):
 
     def test_a_refusal_stops_the_run_and_no_later_key_is_sent(self):
         backend = FakeBackend(refuse_after="ctrl-b")
-        ok, message, doc, reason, _ = self.run_app("terminal", backend, keys="shift-enter,ctrl-b,esc,tab")
+        # keyprobe.py reads the abort file only at its next key, so it waits out the refused key
+        # and then a cleanup the stopped driver never sends: that second wait times nothing.
+        ok, message, doc, reason, _ = self.run_app("terminal", backend, keys="shift-enter,ctrl-b,esc,tab",
+                                                   settle_timeout=1.0)
         self.assertFalse(ok)
         self.assertTrue(message.startswith("ABORTED"), message)
         self.assertIn("refused", reason)
@@ -263,7 +276,8 @@ class WholeRuns(unittest.TestCase):
 
     def test_ghostty_with_no_probe_pass_sends_nothing(self):
         backend = FakeBackend(probe_refused=True)
-        ok, message, _, reason, _ = self.run_app("ghostty", backend, keys="shift-enter", ime_toggle="none")
+        ok, message, _, reason, _ = self.run_app("ghostty", backend, keys="shift-enter", ime_toggle="none",
+                                                 **self.SENDS_NOTHING)
         self.assertFalse(ok)
         self.assertIn("nothing was sent", message)
         self.assertIn("refused", message)
@@ -272,7 +286,8 @@ class WholeRuns(unittest.TestCase):
     def test_ghostty_without_a_process_to_check_sends_nothing(self):
         backend = FakeBackend()
         backend.chain = lambda kp: {kp: (900, "python keyprobe.py"), 900: (1, "launchd")}
-        ok, message, _, _, _ = self.run_app("ghostty", backend, keys="shift-enter", ime_toggle="none")
+        ok, message, _, _, _ = self.run_app("ghostty", backend, keys="shift-enter", ime_toggle="none",
+                                            **self.SENDS_NOTHING)
         self.assertFalse(ok)
         self.assertIn("could not find the Ghostty process", message)
         self.assertEqual(backend.log, [])
