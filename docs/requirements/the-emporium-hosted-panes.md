@@ -886,7 +886,44 @@ reading screen.**).
   logged.
   `o` on the version crit shows only opens the browser; on a newer draft it starts a client
   in the same daemon, which adds the draft as the next round in the same tab and cancels the
-  listener without stopping anything. Before a daemon's first Finish the opposite holds:
+  listener without stopping anything.
+  *Following a newer draft.* Once a review is past its first Finish, nobody has to press `o`
+  for the next draft: the tab the operator has open is moved on by banto, because that is
+  what crit does for its own reviews when a new version arrives. The rule is on what banto
+  knows the page is doing. Only when the ear is the listener (the page is waiting for the
+  agent, not for a Finish), the comments of the last rejection have been read and sent, and
+  no approval is being asked of the store, does a tick whose glance shows a draft newer than
+  the version banto last gave crit ask the store for that draft, body and version in one
+  read (`ReadCritDraft`), and when the answer returns the conditions are judged again (a
+  review that has ended, been rejected or approved since, a read that failed, a draft no
+  newer than the shown one, another Plan: the answer is dropped, and a failed read is said
+  on the status line and not asked again for the same draft). Then `crit plan --name <slug>
+  --no-open <file>` is started in the same daemon, with no `stop` before it and no delay to
+  batch drafts: the shell cancels the listener and starts the client, in that order, as `o`
+  does. `--no-open` is what keeps it from opening a second tab in the operator's browser;
+  without it each followed round would be a new window. banto never opens a tab on its own:
+  with no review open, one that cannot be listened to, or a Plan with no review recorded,
+  nothing is started. A round that still waits for its first Finish is not moved, and the
+  page stays as the operator reads it: the reading screen says "crit is version N, the draft
+  is version M" and what a Finish does there, and `panes.log` counts it once per draft
+  (`CritSuperseded`). Rejecting that round reads the comments and sends them to the Planner
+  with a note that they were written on version N while the newest draft is version M, and
+  then the same tab is moved on to M as above; approving it is refused as before, since a
+  Finish is for the version the page showed. The order of rejection is always: read the
+  comments, send them, then start the next round, never the reverse, because a round started
+  first drops comments the operator saved within the last moment (below).
+  *The approval guard.* A round started in a daemon that already lives is shown to the page
+  by crit's own signal, which takes 0.11 to 0.19 s to reach it. An approval heard within
+  2 seconds of such a round starting (`APPROVAL_GUARD`) is not taken to be that round's,
+  since the operator cannot have read the new text in that time and a Finish given on the
+  page that was being replaced is the likelier source: the review is ended, nothing is
+  approved, and the note says `o` opens the draft again in a new tab. The number is a margin
+  over measurement, not a measured limit: in 28 runs with a Finish given 0 to 0.6 s after
+  `crit plan --no-open` started, none approved the new round, the file-changed signal came
+  0.11 to 0.19 s after the start and the new body was in the page by 0.18 s, so 2 seconds
+  is over ten times what the signal needs. The cost is a new tab after the refusal, met only
+  by an operator who approves within 2 seconds of a round appearing. It applies to rounds
+  that joined a live daemon, a hand `o` included, and not to the first round of a daemon. Before a daemon's first Finish the opposite holds:
   `o` on another version stops the daemon and starts a new one (`reason=
   replaced_before_finish`), because a second `crit plan` there is not signalled to the page,
   which keeps the old text behind a "files changed" toast, while its Finish approves the new
@@ -919,7 +956,10 @@ reading screen.**).
   `disbanded`, `left_behind`, `cannot_listen`, `replaced_before_finish`), each start of a
   listener (`CritListen`), each report of one (`CritListening` when the first wait request
   is held, `CritFinishHeard via=listener approved=yes|no`, `CritCannotListen why=<word>`,
-  `CritDaemonSilent why=<word>`, `CritDaemonGone`, each with brigade and generation, never the event's text) and each
+  `CritDaemonSilent why=<word>`, `CritDaemonGone`, each with brigade and generation, never the event's text), a round
+  started by banto itself (`CritStart` carries `follow=yes`, and the cause is the `CritDraftRead` event),
+  a round that a newer draft overtook while it waited (`CritSuperseded`: brigade, Plan, shown
+  and draft versions, once per draft) and each
   client end (`CritClientEnded`: `exit=code code=<n>`,
   `exit=no_code` for an end with no exit code (a signal, or banto's own stop), or `exit=error`
   when crit could not be started or waited for, and `verdict=approved|rejected|none`, the
@@ -930,6 +970,18 @@ reading screen.**).
   tab they may be writing comments in stops taking them; the other reasons follow an action
   of the operator's own that says what happened. A banto that exits stops its reviews
   without a line.
+  Known limits of following: the tab is moved while the operator may be writing in it. A
+  half-written comment form is closed by the round ("Back to editing" is not offered), and
+  the draft of it that the page keeps in the browser's local storage returns when the tab is
+  reloaded. A comment saved within about 0.3 s before a round starts can be lost without a
+  word, because crit writes comments to its file 200 ms after the last keystroke and a
+  round that starts earlier discards the unwritten ones (measured: a flushed comment
+  survived every time; the case of a comment being typed at the moment of the start is
+  unmeasured). A page whose connection was cut (the machine slept, the network dropped) can
+  stay on the old round until the tab is reloaded or `o` is pressed. A Finish that lands in
+  the first 0.14 s of a round was, in 12 of 28 runs, taken by the old client while the new
+  one went on waiting. The case where a Finish overlaps the start of a round with a comment
+  still unwritten was not measured.
   Known limits: why a tab opened on a review the operator had been reading once showed no text
   and took no comments is not confirmed: the likely cause, found by reading a trial store and
   by running crit as banto launches it, is that banto's own tick stopped the daemon under the

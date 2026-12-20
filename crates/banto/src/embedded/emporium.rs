@@ -19525,6 +19525,55 @@ mod tests {
     }
 
     #[test]
+    fn the_draft_crit_follows_is_read_whole_with_its_version_and_only_while_one_is_pending() {
+        let (store, _state, _app) = staged_planner(Some("p1"));
+        let read = |generation| {
+            execute_store_intent(
+                StoreIntent::ReadCritDraft {
+                    brigade_id: 1,
+                    generation,
+                },
+                &store,
+            )
+        };
+        let events = read(4);
+        assert!(
+            matches!(
+                &events[..],
+                [Event::CritDraftRead {
+                    brigade_id: 1,
+                    generation: 4,
+                    result: Ok(None),
+                }]
+            ),
+            "{events:?}"
+        );
+
+        store
+            .borrow_mut()
+            .write_plan(1, "planner", "a body", "a summary", None)
+            .unwrap();
+        store
+            .borrow_mut()
+            .write_plan(1, "planner", "a newer body", "a summary", None)
+            .unwrap();
+        let events = read(5);
+        let [
+            Event::CritDraftRead {
+                generation: 5,
+                result: Ok(Some(draft)),
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(draft.version, 2, "the newest draft, not the first");
+        assert_eq!(draft.body, "a newer body", "the body of that same version");
+        assert_eq!(draft.number, 1);
+    }
+
+    #[test]
     fn the_approval_and_the_operators_close_notices_reach_the_message_log_when_it_is_on() {
         let (store, _state, _app) = staged_planner(Some("p1"));
         store

@@ -83,6 +83,17 @@ files each item points at.
      meets the old one's review.
 6. **`A` on the reading screen is unchanged, and the routes are not ranked.** The first to put a version in force wins, and a second
    attempt on the same version is "nothing to approve" and changes no column.
+7. **(2026-12-20) A newer draft is followed by banto in the tab that is open, never in a
+   new one.** The operator's expectation, quoted by the Director, is crit's own: a new version
+   shows in the tab they have. banto does this only where the page is waiting for the agent
+   (the listener is the ear, the comments are read), starts `crit plan --no-open` in the
+   daemon that lives, and leaves a round that waits for a Finish as it is, because moving a
+   page under a reader loses the form they are writing in. Rejected: moving it in both cases
+   (loses the form), stopping the daemon first (a new tab), a delay to batch drafts (the
+   Planner writes one draft at a time; nothing measured asks for it). Accepted costs and
+   their numbers are in the emporium document, "Following a newer draft" and its known
+   limits; the guard against an approval within 2 seconds of a round is the one thing that
+   can turn a real approval into a refusal.
 
 *The briefing.* The new tool's name costs 28 bytes in the Codex Director's briefing, which a
 test holds under 9,900. The longest briefing is 4 bytes under it, so the next tool added

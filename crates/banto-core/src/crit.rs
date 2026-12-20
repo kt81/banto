@@ -1173,11 +1173,10 @@ impl CritReviews {
             return FollowAnswer::Ignore;
         }
         let (number, shown) = (client.number, client.version);
-        let asked = self.following.get_mut(&brigade_id);
-        if let Some(asked) = asked {
-            if asked.generation == generation {
-                asked.in_flight = false;
-            }
+        if let Some(asked) = self.following.get_mut(&brigade_id)
+            && asked.generation == generation
+        {
+            asked.in_flight = false;
         }
         let draft = match result {
             Err(why) => {
@@ -1273,6 +1272,7 @@ mod tests {
 
     /// A fixed starting point for the tests' clock, so that two readings of it
     /// differ only by what a test adds.
+    #[allow(clippy::disallowed_methods)]
     fn at(millis: u64) -> Instant {
         static BASE: OnceLock<Instant> = OnceLock::new();
         *BASE.get_or_init(Instant::now) + Duration::from_millis(millis)

@@ -1241,7 +1241,7 @@ fn o_starts_crit_again_when_the_client_is_on_another_version_or_has_ended() {
     // Another version of the same Plan is open in crit: the screen's version
     // replaces it.
     let (mut state, mut app) = crit_open();
-    state.crit.start(1, 3, 1, true, Instant::now());
+    state.crit.start(1, 3, 1, true, now());
     let cmds = press_o(&mut state, &mut app, &crit_config());
     assert_eq!(starts(&cmds).len(), 1, "{cmds:?}");
     assert!(
@@ -1844,7 +1844,7 @@ fn a_second_version_before_the_first_finish_replaces_the_daemon_instead_of_joini
     // Version 1 is open in a client that has not ended: a client for version 2 in
     // the same daemon would be shown the old text. The daemon is stopped first.
     let (mut state, mut app) = crit_open();
-    state.crit.start(1, 3, 1, true, Instant::now());
+    state.crit.start(1, 3, 1, true, now());
     let cmds = press_o(&mut state, &mut app, &crit_config());
     assert_eq!(
         stop_reasons(&cmds),
@@ -2251,7 +2251,7 @@ fn the_screen_says_what_o_does_by_whether_it_shows_the_version_crit_is_open_on()
     // A client on version 1 of Plan 3 while the screen shows the draft, version 2:
     // `o` replaces that review with this one and adds a version.
     let (mut state, mut app) = crit_open();
-    state.crit.start(1, 3, 1, true, Instant::now());
+    state.crit.start(1, 3, 1, true, now());
     crit_send(
         &mut state,
         &mut app,
@@ -2266,7 +2266,7 @@ fn the_screen_says_what_o_does_by_whether_it_shows_the_version_crit_is_open_on()
     assert!(!other.contains("adds no version"), "{other}");
     // The same version of another Plan is no more the one that is open.
     let (mut state, mut app) = crit_open();
-    state.crit.start(1, 9, 2, true, Instant::now());
+    state.crit.start(1, 9, 2, true, now());
     crit_send(
         &mut state,
         &mut app,
