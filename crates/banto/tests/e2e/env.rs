@@ -206,10 +206,19 @@ pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     plain.unwrap_or(path)
 }
 
+/// Whether the world's `HOME` is where agy keeps its state. agy has no variable
+/// of its own that moves its home (`~/.gemini`): it takes the user's home, which
+/// on macOS and Linux is `HOME`, and on Windows is read from the system, where
+/// no variable set here reaches it. So agy runs in a world only where `HOME`
+/// is enough (measured on macOS with agy 1.6.1: nothing under the runner's own
+/// home changed; Linux is measured by the scenarios' first runs there).
+pub const AGY_FOLLOWS_HOME: bool = cfg!(not(windows));
+
 /// The agents a scenario's config file names ([`Sandbox::set_agents`]).
 pub struct Agents {
-    /// `agents`: the products banto lists and may start. Never agy: it has no
-    /// variable that moves its home, so it would read the operator's own.
+    /// `agents`: the products banto lists and may start. agy only where
+    /// [`AGY_FOLLOWS_HOME`], and from an executable inside the world: listed
+    /// anywhere else it would read the operator's own home.
     pub listed: &'static str,
     /// The products started from a real executable. Every other product's
     /// `[agent_binaries]` entry is a path with nothing at it, so that banto
@@ -364,10 +373,27 @@ impl Sandbox {
 
     /// Sets `agents` and `[agent_binaries]` in the config file, leaving the rest.
     pub fn set_agents(&self, agents: &Agents) {
-        assert!(
-            !agents.listed.contains("agy"),
-            "agy would read the operator's own home"
-        );
+        if agents
+            .listed
+            .split(',')
+            .any(|product| product.trim() == "agy")
+        {
+            if !AGY_FOLLOWS_HOME {
+                panic!(
+                    "agy would read the operator's own home: nothing set here moves it on this OS"
+                );
+            }
+            let (_, exe) = agents
+                .binaries
+                .iter()
+                .find(|(name, _)| *name == "agy")
+                .expect("agy is listed with the executable it is started from");
+            assert!(
+                exe.starts_with(self.root()),
+                "agy starts from {}, which is not inside the world: it writes next to its executable",
+                exe.display()
+            );
+        }
         let mut binaries = toml::Table::new();
         for product in ["claude", "codex", "agy"] {
             let path = agents

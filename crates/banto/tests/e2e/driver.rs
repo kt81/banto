@@ -183,6 +183,28 @@ impl Ui {
             .join("\n")
     }
 
+    /// Read what arrives for `span`, whatever it is.
+    pub fn pump_for(&mut self, span: Duration) {
+        let until = Instant::now() + span;
+        while Instant::now() < until {
+            self.pump(Duration::from_millis(50));
+        }
+    }
+
+    /// `line` and Enter as keys, the way a person types into an agent's input box:
+    /// a character at a time, a pause before Enter. agy's input takes characters
+    /// sent faster than it reads them as a paste, and an Enter right behind a
+    /// paste is part of it and starts no turn (measured with agy 1.6.1 by typing
+    /// at 40 ms a character and pausing 600 ms before Enter).
+    pub fn type_line(&mut self, line: &str) {
+        for c in line.chars() {
+            self.send(Key::Char(c));
+            self.pump_for(Duration::from_millis(40));
+        }
+        self.pump_for(Duration::from_millis(600));
+        self.send(Key::Enter);
+    }
+
     /// Read what has arrived, waiting at most `wait` for the first chunk, and note an
     /// exit. A failed wait is reported as `Unknown` and is not an exit.
     fn pump(&mut self, wait: Duration) {
@@ -223,18 +245,29 @@ impl Ui {
 
     /// Wait until `done` holds for the screen's text. Fails with the screen at the
     /// limit, or as soon as banto exits.
-    pub fn wait_for(&mut self, what: &str, mut done: impl FnMut(&str) -> bool) {
-        let deadline = Instant::now() + LIMIT;
+    pub fn wait_for(&mut self, what: &str, done: impl FnMut(&str) -> bool) {
+        self.wait_for_within(LIMIT, what, done);
+    }
+
+    /// [`Ui::wait_for`] with a limit of the caller's, for a program that takes
+    /// longer than banto to show what is waited for (agy's first screen).
+    pub fn wait_for_within(
+        &mut self,
+        limit: Duration,
+        what: &str,
+        mut done: impl FnMut(&str) -> bool,
+    ) {
+        let deadline = Instant::now() + limit;
         loop {
             if done(&self.text()) {
                 return;
             }
             if self.exit.is_some() {
-                self.fail(&format!("banto exited while waiting for {what}"));
+                self.fail(&format!("the program exited while waiting for {what}"));
             }
             let now = Instant::now();
             if now >= deadline {
-                self.fail(&format!("not on screen after {LIMIT:?}: {what}"));
+                self.fail(&format!("not on screen after {limit:?}: {what}"));
             }
             self.pump((deadline - now).min(Duration::from_millis(50)));
         }

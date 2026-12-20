@@ -585,3 +585,227 @@ fn dropping_the_stub_closes_its_listeners_promptly() {
     drop(stub);
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+// ---- Gemini (agy) ----------------------------------------------------------
+
+fn gemini_request(system: &str, contents: Vec<Value>, tools: Value) -> Value {
+    json!({"systemInstruction": {"parts": [{"text": system}]},
+           "contents": contents, "tools": tools})
+}
+
+fn gemini_user(text: &str) -> Value {
+    json!({"role": "user", "parts": [{"text": text}]})
+}
+
+fn gemini_declarations(declarations: Value) -> Value {
+    json!([{"functionDeclarations": declarations}])
+}
+
+fn gemini_main() -> When {
+    When::default().api(Api::Gemini)
+}
+
+const STREAM_PATH: &str = "/v1beta/models/gemini-test:streamGenerateContent";
+
+#[test]
+fn gemini_stream_with_alt_sse_is_one_data_event_ending_with_a_blank_line() {
+    let stub = Stub::start().unwrap();
+    stub.add_rule(Rule::new(
+        gemini_main(),
+        Reply::text("hello from the script"),
+    ));
+    let tools = gemini_declarations(json!([{"name": "run_command"}]));
+    let a = post(
+        &stub,
+        &format!("{STREAM_PATH}?alt=sse"),
+        &gemini_request("sys", vec![gemini_user("hi")], tools),
+    );
+    assert_eq!(a.status, 200);
+    assert_eq!(a.content_type, "text/event-stream");
+    let data = a.body.strip_prefix("data: ").expect("a data line");
+    assert!(a.body.ends_with("\r\n\r\n"));
+    let answer: Value = serde_json::from_str(data.trim()).unwrap();
+    assert_eq!(
+        answer["candidates"][0]["content"]["parts"][0]["text"],
+        "hello from the script"
+    );
+    assert_eq!(answer["candidates"][0]["finishReason"], "STOP");
+    assert_eq!(answer["modelVersion"], "gemini-test");
+    let record = &stub.records()[0];
+    assert_eq!(record.api, Some(Api::Gemini));
+    assert_eq!(record.model.as_deref(), Some("gemini-test"));
+    assert!(record.stream);
+    assert_eq!(record.tools, ["run_command"]);
+}
+
+#[test]
+fn gemini_stream_without_alt_is_a_json_array_and_the_plain_method_one_object() {
+    let stub = Stub::start().unwrap();
+    stub.add_rule(Rule::new(gemini_main(), Reply::text("x")));
+    let tools = gemini_declarations(json!([{"name": "run_command"}]));
+    let body = gemini_request("sys", vec![gemini_user("hi")], tools);
+    let a = post(&stub, STREAM_PATH, &body);
+    let parsed: Value = serde_json::from_str(&a.body).unwrap();
+    assert_eq!(
+        parsed[0]["candidates"][0]["content"]["parts"][0]["text"],
+        "x"
+    );
+    let a = post(&stub, "/v1beta/models/gemini-test:generateContent", &body);
+    let parsed: Value = serde_json::from_str(&a.body).unwrap();
+    assert_eq!(parsed["candidates"][0]["content"]["parts"][0]["text"], "x");
+    assert!(!stub.records()[1].stream);
+}
+
+#[test]
+fn gemini_fresh_text_starts_after_the_models_last_step_and_a_tool_answer_is_never_a_step() {
+    let stub = Stub::start().unwrap();
+    stub.watch_marker("nudge", "Call the check_messages tool now");
+    stub.watch_marker("old", "an earlier prompt");
+    let tools = gemini_declarations(json!([{"name": "run_command"}]));
+    let contents = vec![
+        gemini_user("an earlier prompt"),
+        json!({"role": "model", "parts": [
+            {"text": "thinking", "thought": true},
+            {"functionCall": {"name": "run_command", "args": {}}},
+        ]}),
+        // The entry that carries a tool's answer was `model` under one model of
+        // agy's: the answer is not a step, and what follows it is fresh.
+        json!({"role": "model", "parts": [
+            {"functionResponse": {"name": "run_command", "response": {"output": "tool said so"}}},
+        ]}),
+        gemini_user("Call the check_messages tool now"),
+    ];
+    stub.add_rule(Rule::new(
+        gemini_main()
+            .fresh_contains("Call the check_messages tool now")
+            .fresh_contains("tool said so")
+            .fresh_tool_result(true),
+        Reply::text("seen"),
+    ));
+    let a = post(
+        &stub,
+        &format!("{STREAM_PATH}?alt=sse"),
+        &gemini_request("sys", contents, tools),
+    );
+    assert!(a.body.contains("seen"), "{}", a.body);
+    let record = &stub.records()[0];
+    assert_eq!(record.fresh_markers, ["nudge"]);
+    // The earlier prompt precedes the model's step: seen in the request, not fresh.
+    assert_eq!(record.any_markers, ["nudge", "old"]);
+    assert!(record.fresh_has_tool_result);
+}
+
+#[test]
+fn a_request_to_a_flash_lite_model_is_a_side_request_whatever_it_offers() {
+    let stub = Stub::start().unwrap();
+    stub.add_rule(Rule::new(gemini_main(), Reply::text("main")));
+    let tools = gemini_declarations(json!([{"name": "run_command"}]));
+    let body = gemini_request("sys", vec![gemini_user("hi")], tools);
+    let a = post(
+        &stub,
+        "/v1beta/models/gemini-3-flash-lite:generateContent",
+        &body,
+    );
+    assert!(a.body.contains(FALLBACK_TEXT), "{}", a.body);
+    assert_eq!(stub.records()[0].kind, RequestKind::Auxiliary);
+    assert_eq!(stub.unscripted().len(), 1);
+}
+
+#[test]
+fn an_mcp_call_is_worded_in_the_form_the_request_declared() {
+    let stub = Stub::start().unwrap();
+    stub.add_rule(Rule::new(
+        gemini_main(),
+        Reply::mcp_tool("banto", "check_messages", json!({})),
+    ));
+    let call_of = |declarations: Value| -> Value {
+        let a = post(
+            &stub,
+            &format!("{STREAM_PATH}?alt=sse"),
+            &gemini_request(
+                "sys",
+                vec![gemini_user("hi")],
+                gemini_declarations(declarations),
+            ),
+        );
+        let data = a.body.strip_prefix("data: ").unwrap();
+        let answer: Value = serde_json::from_str(data.trim()).unwrap();
+        answer["candidates"][0]["content"]["parts"][0].clone()
+    };
+    // Behind one tool: the server and the tool are arguments.
+    let part = call_of(json!([{"name": "call_mcp_tool"}]));
+    assert_eq!(part["functionCall"]["name"], "call_mcp_tool");
+    assert_eq!(
+        part["functionCall"]["args"],
+        json!({"ServerName": "banto", "ToolName": "check_messages", "Arguments": {}})
+    );
+    assert!(part["functionCall"]["id"].as_str().is_some());
+    // As its own tool, with the extra required argument of agy's filled in.
+    let part = call_of(json!([{
+        "name": "mcp_banto_check_messages",
+        "parametersJsonSchema": {
+            "type": "object",
+            "properties": {"toolSummary": {"type": "string"}, "depth": {"type": ["null", "integer"]}},
+            "required": ["toolSummary", "depth"],
+        },
+    }]));
+    assert_eq!(part["functionCall"]["name"], "mcp_banto_check_messages");
+    assert_eq!(
+        part["functionCall"]["args"],
+        json!({"toolSummary": "e2e", "depth": 0})
+    );
+}
+
+#[test]
+fn an_mcp_call_to_claude_and_to_codex_names_the_server_the_way_each_agent_does() {
+    let stub = Stub::start().unwrap();
+    stub.add_rule(Rule::new(
+        When::default().api(Api::Messages),
+        Reply::mcp_tool("banto", "check_messages", json!({})),
+    ));
+    stub.add_rule(Rule::new(
+        When::default().api(Api::Responses),
+        Reply::mcp_tool("banto", "check_messages", json!({})),
+    ));
+    let a = post(
+        &stub,
+        "/v1/messages",
+        &messages_request("sys", vec![user("hi")], &["Bash"], false),
+    );
+    let message: Value = serde_json::from_str(&a.body).unwrap();
+    assert_eq!(message["content"][0]["name"], "mcp__banto__check_messages");
+    let a = post(
+        &stub,
+        "/v1/responses",
+        &responses_request(vec![resp_user("hi")], json!([{"name": "shell"}])),
+    );
+    assert!(
+        a.body.contains("\"namespace\":\"mcp__banto\""),
+        "{}",
+        a.body
+    );
+}
+
+#[test]
+fn gemini_model_list_and_token_count_are_answered_and_recorded() {
+    let stub = Stub::start().unwrap();
+    let a = post(
+        &stub,
+        "/v1beta/models/gemini-test:countTokens",
+        &json!({"contents": []}),
+    );
+    assert_eq!(a.status, 200);
+    assert!(a.body.contains("totalTokens"));
+    let mut s = TcpStream::connect(("127.0.0.1", stub.port)).unwrap();
+    write!(
+        s,
+        "GET /v1beta/models?pageSize=1000 HTTP/1.1\r\nHost: stub\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let a = read_answer(&mut s);
+    assert_eq!(a.status, 200);
+    assert!(a.body.contains("streamGenerateContent"));
+    let answered: Vec<_> = stub.records().iter().map(|r| r.answered.clone()).collect();
+    assert_eq!(answered, ["count_tokens", "models"]);
+    assert!(stub.unscripted().is_empty());
+}

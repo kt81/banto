@@ -28,6 +28,13 @@ They print
 `skipped: <agent>: <reason>` when an agent is not installed;
 `BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
 
+`scenarios::agy_forming`, `scenarios::agy_relay_round_trip`,
+`scenarios::agy_plan_approval_after_quiet` (a Plan approved after the brigade went quiet is
+read by the held agy Director with no input) and `scenarios::agy_planner` (an agy Director's
+`open_planner` to the agy Planner's `write_plan`) do the same on a real
+agy (`agy.rs`), on macOS and Linux only, and only when `BANTO_E2E_AGY` names an agy
+executable; `BANTO_E2E_REQUIRE=agy` turns a missing one into a failure. See "agy" below.
+
 The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
 to be on `PATH` (or named in `RUSTC`).
 
@@ -120,8 +127,9 @@ person, because a scenario cannot judge it:
 - `crit` itself: the scenarios put a stand-in first on `PATH`, so the browser never
   opens and the operator's `~/.crit` is never written;
 - tool calls under Claude's auto mode;
-- agy. It is outside this end-to-end check: no scenario starts it, and the workflow
-  never installs it.
+- agy on Windows, and agy signed in. The agy scenarios run on macOS only for now, against
+  the stand-in and with the first-run pages skipped by a seeded file, so they say nothing
+  of the terms screen, of an account, or of what a real model does (see "agy").
 
 Before asking anyone to check one of these by hand, say so, and say which scenarios
 passed (`AGENTS.md`, Conventions).
@@ -210,7 +218,10 @@ The stand-in's `plan` client ends by itself after two minutes.
 - **Never write outside the world.** `Sandbox::new` refuses a directory inside an
   agent's home, banto's default data directory, `~/.crit` or this repository.
   `[agent_binaries]` names all three products at paths that do not exist unless a
-  scenario means to start one, and `agents` leaves agy out.
+  scenario means to start one, and `agents` leaves agy out unless the scenario lists it.
+  agy is listed only on an OS where the world's `HOME` moves its home (macOS, Linux:
+  `env::AGY_FOLLOWS_HOME`), and only from an executable inside the world; on Windows no
+  variable moves agy's home, so `set_agents` refuses it and the scenarios skip, saying why.
 - **Synthetic data only.** Nothing from a real session, and no screen dump or stub
   log goes into the repository. The stub's requests are reported by kind, size and
   banto's markers, never by body: they carry the agent's own instructions and CI
@@ -315,6 +326,73 @@ end of this section rests on it:
 5. **Write one line** for the Director, who keeps the tally: the run's URL, the OS, the
    product, the cause, and one clause for why. One line per red job; a red that hit
    several OSes for the same reason is one line for each OS.
+
+## agy
+
+The agy scenarios are their own job in `e2e.yml`, `e2e-agy`, so the matrix above stays a
+check of Claude Code and Codex. What differs:
+
+- **How agy is found.** From `BANTO_E2E_AGY`, a path, and never from `PATH` (`agy.find`).
+  The job downloads the day's newest agy from the manifest its own installer reads,
+  checks the SHA-512, and prints `agy --version` first in the log. Each world gets a copy
+  of the executable (`agy.prepare`): agy writes next to its executable, and that must be
+  a place only that scenario sees. Locally, point the variable at an agy you are willing
+  to have run in a throwaway home (macOS and Linux only; `Sandbox::set_agents` refuses it
+  elsewhere).
+- **What is seeded.** `cache/onboarding.json` in the world's `~/.gemini/antigravity-cli`
+  skips the first-run pages (measured with agy 1.6.1 on macOS, 3 of 3), and `settings.json`
+  names the Gemini provider and trusts the work folder. The key is a dummy and the base
+  URL is the stand-in's; everything else agy reaches for goes to the refusing proxy,
+  among them its auto-updater, which must fail.
+- **What `banto agy install` does here.** The scenarios run it, and `banto agy check`,
+  inside the world before banto starts, as the operator would. That is the one write
+  banto makes under `~/.gemini`, and the world's is not the operator's
+  (`AGENTS.md`, invariant 1(b)).
+- **Approval screens are never answered.** Nothing scripts a tool that makes agy ask
+  (the stand-in never calls the shell), and a screen that shows `> 1. Yes` fails the
+  scenario with the screen (`agy::refuse_approval`).
+- **What green says.** The promises between banto and agy hold: the plugin and the MCP
+  registration `install` makes are the ones agy loads, a conversation agy made is listed,
+  banto's launch of a Worker reaches a briefed turn, the relay wakes a member out of
+  the hook that holds its turn (a Worker's, and a Director's after the brigade has sat
+  quiet and the operator's key approves a Plan), and an agy Planner opened by
+  `open_planner` writes a draft into the store. It is not a check of a signed-in agy, and agy's terms
+  screen is not passed each day: the seeded file skips it (measured with agy 1.6.1 on
+  macOS only, so a release that shows it again turns the run red in the one turn that makes the
+  conversation, which no longer reaches its reply).
+
+### When an agy run goes red
+
+The same three causes as above, sorted the same way, with these differences:
+
+1. The failing step "Install agy" is the runner, or the distribution when the manifest has
+   no `version`, `url` or `sha512`, or the digest differs (count it as drift of the
+   distribution and fix the step). A new `agy --version` and the first-run pages back on
+   the screen is drift in what the seed skips.
+2. The screen of an agy pane is in the failure (`--- screen ---`), and the stub's whole
+   request list follows it (`--- the stub's requests ---`): per request the method, the
+   path, the kind, the size, the tools offered, whether the fresh part held a tool
+   result, which rule answered and what it answered, and the watched markers it carried.
+   No request text is printed: the log is public. What an agy request looks like is
+   therefore read from those lines, and from the version.
+   - A request no rule answered (`rule=None`) from a member that should have been woken
+     is drift in how agy words the turn (the stub reads the part after the model's last
+     step, and a hold's nudge arrives as one), or a hold that did not answer.
+   - `fresh_tool_result=true` with no later request means agy took the tool call and
+     did not send the result back: the stand-in's tool name or arguments no longer fit
+     (`stub/reply.rs`, `gemini_call`).
+   - A screen with `> 1. Yes` is a scenario that reached for a tool agy asks about.
+   - `--- the members' rows ---` follows the screen: per member, banto's own record of
+     its hold (`hold_armed`), of whether its turn is open, and of mail it has not read.
+     A Director with `hold_armed: false` and `unseen_mail: true` is a hold banto ended
+     before the mail came. The brigade going quiet no longer does that (every member
+     idle for five seconds, `BRIGADE_QUIET_SETTLE`; `docs/notes/agy-director-hold-2026-12-20.md`),
+     so the pane stopped saying it was working, or the turn ended without reaching the
+     hold: look at agy's own report of its turn before the scenario.
+3. Settle it by running the scenario on a Mac with the agy of the red run and then the
+   last green one; agy publishes no way to fetch an older version (only the day's newest),
+   so the last green one is the url in that run's log (`Install agy` prints it), when it
+   still answers.
 
 ### The count after two weeks
 

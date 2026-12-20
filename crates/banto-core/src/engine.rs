@@ -4047,25 +4047,19 @@ impl EmporiumState {
         ))
     }
 
-    /// Whether an agy Worker's, Goinkyo's or Planner's pane has no turn open: it
-    /// has reported that its turn is over (`idle`, `done` or `error`) and no hook
-    /// is held for mail. Nothing from outside the pane starts it: a message queued
-    /// for it waits until the operator types a line there, and `interrupt_worker`
-    /// has nothing to interrupt. The state of a member that was resumed and not
-    /// yet typed into, after an Esc, after an empty Enter, and after a limit or a
-    /// deadline. `None` when that is not known: not an agy member that waits in the
-    /// hook ([`BrigadeRole::waits_in_agy_hook`]; a Director's own state is
-    /// [`Self::agy_turn_open`]'s), or its pane has said nothing yet. A pane
-    /// blocked on a question or a permission has a turn open.
+    /// Whether a hosted agy member's pane (a Director, a Worker, a Goinkyo or a
+    /// Planner) has no turn open: it has reported that its turn is over (`idle`,
+    /// `done` or `error`) and no hook is held for mail. Nothing from outside the
+    /// pane starts it: a message queued for it waits until the operator types a
+    /// line there, and `interrupt_worker` has nothing to interrupt. The state of a
+    /// member that was opened or resumed and not yet typed into, after an Esc or a
+    /// Ctrl+C, after an empty Enter, and after a limit or a deadline. The Director
+    /// is asked too: an Esc or a Ctrl+C that ends its hold says so nowhere else,
+    /// and the tile's `no turn` is where the operator learns that mail now waits
+    /// for a line. `None` when that is not known: not an agy member, or its pane
+    /// has said nothing yet. A pane blocked on a question or a permission has a
+    /// turn open.
     pub fn agy_no_open_turn(&self, app: &App, key: &SessionKey) -> Option<bool> {
-        if !self
-            .member_tokens
-            .get(key)
-            .and_then(|token| BrigadeRole::of_member_token(token))
-            .is_some_and(BrigadeRole::waits_in_agy_hook)
-        {
-            return None;
-        }
         self.agy_turn_open(app, key).map(|open| !open)
     }
 
@@ -7465,8 +7459,7 @@ fn end_hold_cmd(state: &EmporiumState, key: &SessionKey) -> Option<Cmd> {
     }))
 }
 
-/// The holds that end by a rule and not by the brigade's going quiet
-/// ([`update_brigade_quiet`], which ends a Director's only): the hold is armed and
+/// The holds that end by a rule, for every agy member that holds a hook: the hold is armed and
 /// the pane no longer reports working (the turn ended another way, and nobody is
 /// waiting on the hook), the relay is not automatic (nothing would wake it), or the
 /// brigade is being closed. Asked every tick, so a release that was lost is asked
@@ -7580,10 +7573,16 @@ struct QuietWatch {
 /// tell them again.
 ///
 /// An agy Worker under the notice is not unknown: its turn is over and nothing
-/// will start it, so the brigade settles around it as around any idle member,
-/// and the Director's held `Stop` hook ends on that settle. Only the ring is
-/// withheld, for the same reason as the Director's. Reading it as unknown
-/// would keep a held Director waiting for as long as the notice stood.
+/// will start it, so the brigade settles around it as around any idle member.
+/// Only the ring is withheld, for the same reason as the Director's: the
+/// settle spends the armed watch in silence.
+///
+/// Going quiet ends nobody's hold, a Director's included. Mail can still come
+/// after the team has settled (the operator approving a Plan, a reply that took
+/// its time), and only a held agy is woken by it: a Director whose hold ended on
+/// the settle read that mail only when the operator typed a line (measured with
+/// agy 1.6.1 on macOS and Windows), and its tile said `waiting` meanwhile. Held
+/// through the quiet, it reads `idle` and the bell still rings on the stretch.
 ///
 /// A member whose first prompt is not yet confirmed as a turn
 /// ([`EmporiumState::first_turn_owed`]) reads as unknown while it sits idle: the
@@ -7640,8 +7639,7 @@ fn update_brigade_quiet(
             // agy_notice`]) has already told the operator, so the quiet
             // bell would ring a second time about the same thing. A Worker
             // under the notice is idle for the settle and silent for the ring
-            // ([`Hosted::notice_told`]): as unknown it would keep the
-            // Director's held hook from ever ending.
+            // ([`Hosted::notice_told`]).
             brigade.notice_told |= under_notice && !is_director;
             brigade.readings.members.push(
                 if sampled == Quiescence::Idle
@@ -7710,7 +7708,6 @@ fn update_brigade_quiet(
 
     let mut fired: Vec<(BrigadeId, SessionKey)> = Vec::new();
     let mut swallowed: Vec<BrigadeId> = Vec::new();
-    let mut cmds_end_hold: Vec<BrigadeId> = Vec::new();
     state
         .brigade_quiet
         .retain(|id, _| hosted.get(id).is_some_and(|b| b.director.is_some()));
@@ -7749,34 +7746,18 @@ fn update_brigade_quiet(
         let spent = state.request_spent.contains(&brigade_id);
         let watch = state.brigade_quiet.entry(brigade_id).or_default();
         let notice_told = brigade.notice_told;
-        let verdict = judge_quiet(watch, now, brigade.readings, spent);
-        // The others have settled with the Director's hold open for mail: nothing
-        // is coming for it, so the hold ends and its turn with it. Judged by the
-        // same stretch the bell is, the held Director reading as idle in it
-        // ([`EmporiumState::quiescence_of`]), and whether or not the bell was due.
-        if !matches!(verdict, QuietVerdict::Nothing) && state.agy_waits(app, &director) {
-            cmds_end_hold.push(brigade_id);
-        }
-        match verdict {
+        match judge_quiet(watch, now, brigade.readings, spent) {
             // The settle is spent without a ring: a Worker's notice told it.
             QuietVerdict::Fired if notice_told => {}
             QuietVerdict::Fired => fired.push((brigade_id, director)),
             QuietVerdict::Swallowed => swallowed.push(brigade_id),
-            QuietVerdict::Settled | QuietVerdict::Nothing => {}
+            QuietVerdict::Nothing => {}
         }
     }
     for brigade_id in swallowed {
         state.request_spent.remove(&brigade_id);
     }
-    let mut cmds: Vec<Cmd> = cmds_end_hold
-        .into_iter()
-        .map(|brigade_id| {
-            Cmd::Store(StoreIntent::EndHold {
-                brigade_id,
-                token: DIRECTOR_TOKEN.to_string(),
-            })
-        })
-        .collect();
+    let mut cmds: Vec<Cmd> = Vec::new();
     for (brigade_id, director) in fired {
         if effective_focused_pane(state).as_ref() != Some(&director) {
             // The brigade's record, not a latch on the pane: it marks the
@@ -7826,7 +7807,9 @@ struct QuietReadings {
 
 /// What [`judge_quiet`] decided for one group in this tick.
 enum QuietVerdict {
-    /// Nothing to say: working, unknown, not settled yet, or never armed.
+    /// Nothing to say: working, unknown, not settled yet, or settled with
+    /// nothing to tell (no work since the last time, and no request's point to
+    /// spend).
     Nothing,
     /// Idle for the settle after real work, and armed: it went quiet. The
     /// group's armed state is spent.
@@ -7834,10 +7817,6 @@ enum QuietVerdict {
     /// The same moment, with a request's spent quiet point standing
     /// ([`EmporiumState::request_spent`]): it passes in silence.
     Swallowed,
-    /// Idle for the settle but with nothing to tell: no work since the last
-    /// time, and no request's point to spend. The brigade is quiet all the same,
-    /// which the hold of an agy Director's `Stop` hook ends on.
-    Settled,
 }
 
 /// The stretch, the arming and the settle over one group's readings: the part of
@@ -7877,7 +7856,6 @@ fn judge_quiet(
                 watch.active = false;
                 return QuietVerdict::Fired;
             }
-            return QuietVerdict::Settled;
         }
     }
     QuietVerdict::Nothing

@@ -232,6 +232,20 @@ the real agents are the oracle. Three checks, with different jobs:
    stays green. What a red run means and how to sort it:
    `crates/banto/tests/e2e/README.md`, "When a run goes red".
 
+   agy is run by a job of its own in the same workflow (`e2e-agy`, macOS only
+   for now): the day's newest agy, fetched from its installer's manifest and
+   checked against the manifest's digest, started from a copy inside the world
+   and never from `PATH`, against a stand-in for Google's Gemini API. agy has no
+   variable that moves its home, so it runs only on OSes where the world's `HOME`
+   does (macOS and Linux), and the harness refuses to list it anywhere else. Its
+   scenarios (`agy_forming`, `agy_relay_round_trip`) check the promises between
+   banto and agy: what `banto agy install` registers, the hooks that hold a
+   member's turn, the relay waking a member out of the hold. A green run does
+   not say that a signed-in agy works, and agy's terms screen is not passed
+   each day: the world seeds the file that skips it (measured with agy 1.6.1
+   on macOS only). A red one is sorted by
+   `crates/banto/tests/e2e/README.md`, "When an agy run goes red".
+
    Only the model's API is replaced, by a stand-in on 127.0.0.1 (Claude's
    Messages API, Codex's Responses API), with no login and no secrets. What
    it sees is what banto depends on, as far as the scenarios reach: an agent
@@ -248,8 +262,9 @@ the real agents are the oracle. Three checks, with different jobs:
      agent that adds a side request does not turn the run red by itself.
    - **Anything behind a login:** accounts, plans, features that depend on
      them.
-   - **agy.** No scenario starts it; a change in agy's files, hook or MCP
-     behavior shows only to someone who runs it.
+   - **agy on Windows and Linux.** The agy scenarios run on macOS only (Linux
+     is to follow); a change in agy's files, hook or MCP behavior that shows
+     only on Windows shows only to someone who runs it there.
    - **Long or varied sessions.** A scenario takes a few scripted turns, so
      what appears only after compaction, in a long history, with many tools,
      or on resuming an old session is not exercised.
@@ -457,8 +472,11 @@ agy Worker" in `docs/requirements/auto-relay.md`):
   promises none of it. Nothing is written to them.
 The second exception to "an agent's home is read-only" (invariant 1 in `AGENTS.md`;
 added on 2026-12-10; the first is the `-shm` write named above): `banto agy install`
-and `banto agy uninstall`, which the
-operator runs by hand, write inside `~/.gemini`, through `banto_io::agy_install`.
+and `banto agy uninstall` write inside `~/.gemini`, through `banto_io::agy_install`.
+No banto process runs them on its own: an operator runs them by hand, and an E2E
+scenario or a measurement runs them inside a throwaway home, never the real one
+(the world's `HOME` moves agy's home on macOS and Linux, and the scenarios start
+agy only from a copy inside the world, `crates/banto/tests/e2e/agy.rs`).
 No other banto process writes there beyond the `-shm` of the index read (the agy
 that banto starts writes there as it always
 does): not the UI, `_mcp`, `_hook`, `_agy_hook`, `_agy_mcp`,

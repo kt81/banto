@@ -1,7 +1,7 @@
 //! A stand-in for the model API, in the test process.
 //!
 //! Real agents run against it (Claude over the Messages API, Codex over the
-//! Responses API) so a scenario controls what the "model" says and the agent
+//! Responses API, agy over the Gemini API) so a scenario controls what the "model" says and the agent
 //! under test is the real one. It listens on a free 127.0.0.1 port.
 //!
 //! A scenario hands it rules: "to a request like this, answer like that". A
@@ -31,7 +31,8 @@ use std::time::{Duration, Instant};
 pub use reply::{FALLBACK_TEXT, Reply};
 pub use request::{Api, RequestKind};
 
-use request::Digest;
+use reply::GeminiWire;
+use request::{Digest, Target};
 
 /// Which requests a rule answers. Every condition set must hold.
 #[derive(Clone, Debug)]
@@ -258,6 +259,11 @@ impl Stub {
         format!("http://127.0.0.1:{}", self.port)
     }
 
+    /// `GOOGLE_GEMINI_BASE_URL` for agy.
+    pub fn gemini_base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
     /// `base_url` of Codex's `[model_providers.<id>]`.
     pub fn openai_base_url(&self) -> String {
         format!("http://127.0.0.1:{}/v1", self.port)
@@ -424,8 +430,33 @@ fn route(req: &http::HttpRequest) -> Option<Api> {
         Some(Api::Messages)
     } else if path.ends_with("/responses") {
         Some(Api::Responses)
+    } else if path.ends_with(":streamGenerateContent") || path.ends_with(":generateContent") {
+        Some(Api::Gemini)
     } else {
         None
+    }
+}
+
+/// What a Gemini request's URL says: `.../models/<model>:<method>?alt=sse`.
+fn gemini_target(req: &http::HttpRequest) -> Target {
+    let path = req.path();
+    let method = path.rsplit_once(':').map_or("", |(_, method)| method);
+    let model = path
+        .rsplit_once("/models/")
+        .and_then(|(_, rest)| rest.split_once(':'))
+        .map(|(model, _)| model.to_string());
+    Target {
+        model,
+        stream: method == "streamGenerateContent",
+        sse: req.query().split('&').any(|pair| pair == "alt=sse"),
+    }
+}
+
+fn gemini_wire(digest: &Digest) -> GeminiWire {
+    match (digest.stream, digest.sse) {
+        (true, true) => GeminiWire::Sse,
+        (true, false) => GeminiWire::Array,
+        (false, _) => GeminiWire::Single,
     }
 }
 
@@ -438,7 +469,12 @@ fn answer_api(
     let Some(api) = route(req) else {
         return answer_other(stream, shared, req, close);
     };
-    let digest = request::digest(api, &req.body);
+    let target = if api == Api::Gemini {
+        gemini_target(req)
+    } else {
+        Target::default()
+    };
+    let digest = request::digest(api, &req.body, &target);
 
     let (reply, delay) = {
         let mut inner = shared.lock();
@@ -499,16 +535,17 @@ fn answer_api(
     let (content_type, body) = match api {
         Api::Messages => reply::messages_body(&reply, model, digest.stream),
         Api::Responses => reply::responses_body(&reply, digest.stream),
+        Api::Gemini => reply::gemini_body(&reply, model, gemini_wire(&digest), &digest.declared),
     };
     let extra: &[(&str, &str)] = match api {
         Api::Messages => &[("request-id", "req_stub"), ("Cache-Control", "no-cache")],
-        Api::Responses => &[("Cache-Control", "no-cache")],
+        Api::Responses | Api::Gemini => &[("Cache-Control", "no-cache")],
     };
     http::write_response(stream, 200, content_type, extra, &body, close)
 }
 
-/// A request that is not a model call: `count_tokens` gets a number, anything
-/// else a 404. Recorded either way, so a new endpoint an agent starts using
+/// A request that is not a model call: `count_tokens` gets a number, the Gemini
+/// model list and token count their own answers, anything else a 404. Recorded either way, so a new endpoint an agent starts using
 /// shows in the records.
 fn answer_other(
     stream: &mut TcpStream,
@@ -517,6 +554,11 @@ fn answer_other(
     close: bool,
 ) -> io::Result<()> {
     let counting = req.method == "POST" && req.path().ends_with("/count_tokens");
+    // agy lists the models it may use before it sends a prompt, and counts a
+    // request's tokens through the Gemini API's own method.
+    let gemini_counting = req.method == "POST" && req.path().ends_with(":countTokens");
+    let gemini_models =
+        req.method == "GET" && req.path().trim_end_matches('/').ends_with("/models");
     {
         let mut inner = shared.lock();
         let n = inner.records.len() + 1;
@@ -535,11 +577,36 @@ fn answer_other(
             any_markers: Vec::new(),
             fresh_has_tool_result: false,
             rule: None,
-            answered: if counting { "count_tokens" } else { "404" }.to_string(),
+            answered: if counting || gemini_counting {
+                "count_tokens"
+            } else if gemini_models {
+                "models"
+            } else {
+                "404"
+            }
+            .to_string(),
         });
         shared.changed.notify_all();
     }
-    if counting {
+    if gemini_counting {
+        http::write_response(
+            stream,
+            200,
+            "application/json",
+            &[],
+            br#"{"totalTokens":5}"#,
+            close,
+        )
+    } else if gemini_models {
+        http::write_response(
+            stream,
+            200,
+            "application/json",
+            &[],
+            GEMINI_MODELS.as_bytes(),
+            close,
+        )
+    } else if counting {
         http::write_response(
             stream,
             200,
@@ -559,6 +626,10 @@ fn answer_other(
         )
     }
 }
+
+/// The one model the stand-in lists. What agy picks does not depend on it: the
+/// model it asks for is the one in its own settings.
+const GEMINI_MODELS: &str = r#"{"models":[{"name":"models/stub-model","supportedGenerationMethods":["generateContent","streamGenerateContent","countTokens"]}]}"#;
 
 // ---- the refusing proxy ----------------------------------------------------
 

@@ -1075,7 +1075,9 @@ Worker"). What belongs to this file:
   the Director's `send_to_peer` reply carries a note naming each such Worker; and
   `interrupt_worker` answers that nothing is interrupted and the message waits ("Waking an
   agy Worker", `auto-relay.md`). Only the Director replaces (`add_workers` and
-  `remove_workers`) or the operator types.
+  `remove_workers`) or the operator types. An agy Director's tile takes the same mark
+  (after an Esc or a Ctrl+C in its wait, and until its first line), "Waking an agy
+  Director" in `auto-relay.md`.
 
 The flat spellings are still read. `worker_model`,
 `worker_effort`, `worker_permission_mode`, `goinkyo_model`, `goinkyo_effort`,

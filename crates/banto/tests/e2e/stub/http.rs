@@ -37,6 +37,11 @@ impl HttpRequest {
         self.target.split('?').next().unwrap_or("")
     }
 
+    /// What follows the `?` of the target, or nothing.
+    pub fn query(&self) -> &str {
+        self.target.split_once('?').map_or("", |(_, query)| query)
+    }
+
     pub fn wants_close(&self) -> bool {
         self.header("connection")
             .is_some_and(|v| v.eq_ignore_ascii_case("close"))

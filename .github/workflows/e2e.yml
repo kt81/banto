@@ -6,6 +6,10 @@ name: E2E
 # change upstream turns THIS red (the 0.175.0 Codex refusing `timeout_sec` would have) while
 # the CI of main stays green.
 #
+# agy has a job of its own, `e2e-agy`, on macOS only: it is not in the matrix above because
+# agy has no variable that moves its home, so it runs only where the scenarios' `HOME` does
+# (macOS and Linux), and because it is fetched and judged differently (below).
+#
 # No login, no secrets, no token: the agents are given a dummy credential and a base URL
 # that points at the stand-in, and both are downloaded from their publishers' own hosts
 # without authentication. A red run reaches the maintainer as GitHub's "workflow run failed"
@@ -159,3 +163,74 @@ jobs:
 
       - name: E2E
         run: cargo test -p banto --test e2e
+
+  # The real agy, against the same stand-in, in a world of its own (`agy.rs`). A separate job
+  # because `BANTO_E2E_REQUIRE` is another word here, because the job runs the agy scenarios
+  # alone, and because a red one has other causes to sort (crates/banto/tests/e2e/README.md,
+  # "When an agy run goes red"). Linux joins this job later.
+  #
+  # What a green run says: the promises between banto and agy hold (what `banto agy install`
+  # registers, what the hooks answer, what the relay does with them) against the newest agy.
+  # It does not say that a signed-in agy works, and it does not pass agy's terms screen: the
+  # files the scenarios seed skip it (measured with agy 1.6.1 on macOS only).
+  e2e-agy:
+    name: e2e-agy (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      BANTO_E2E_REQUIRE: agy
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # First, so the version is at the top of the log. The day's newest agy, fetched from the
+      # manifest agy's own installer reads (no install.sh: it ends in `agy install`, which
+      # edits the shell's start-up files) and checked against the manifest's SHA-512. The
+      # manifest carries no signature, so nothing besides TLS and that digest vouches for the
+      # archive. agy is not put on PATH: the scenarios start it from `BANTO_E2E_AGY`, a copy
+      # of which they place inside each world. The archive holds one executable, `antigravity`;
+      # the installer names it `agy`.
+      - name: Install agy
+        run: |
+          set -euo pipefail
+          retry="--retry 4 --retry-all-errors --retry-delay 5"
+          case "$RUNNER_ARCH" in
+            ARM64) platform=darwin_arm64 ;;
+            X64)   platform=darwin_x64 ;;
+            *) echo "::error::no agy build for macOS-$RUNNER_ARCH"; exit 1 ;;
+          esac
+          manifest=$(curl -fsS $retry "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/$platform.json")
+          version=$(echo "$manifest" | jq -r '.version // empty')
+          url=$(echo "$manifest" | jq -r '.url // empty')
+          want=$(echo "$manifest" | jq -r '.sha512 // empty')
+          case "$url" in https://storage.googleapis.com/antigravity-public/*.tar.gz) ;; *) echo "::error::unexpected agy url: $url"; exit 1 ;; esac
+          case "$want" in *[!0-9a-f]*|"") echo "::error::no sha512 in the agy manifest"; exit 1 ;; esac
+          dir="$RUNNER_TEMP/agy"
+          mkdir -p "$dir/dl"
+          curl -fsSL $retry -o "$dir/dl/agy.tar.gz" "$url"
+          got=$(shasum -a 512 < "$dir/dl/agy.tar.gz" | cut -d' ' -f1)
+          if [ "$got" != "$want" ]; then echo "::error::agy $version: sha512 $got, manifest says $want"; exit 1; fi
+          tar -xzf "$dir/dl/agy.tar.gz" -C "$dir/dl"
+          mv "$dir/dl/antigravity" "$dir/agy"
+          chmod +x "$dir/agy"
+          rm -rf "$dir/dl"
+          echo "BANTO_E2E_AGY=$dir/agy" >> "$GITHUB_ENV"
+          echo "== agy $version, from $url =="
+          # Its own home for this one call: agy writes under the home it is run in.
+          HOME="$(mktemp -d)" "$dir/agy" --version
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      # The same cache as the job above, for the reasons given there.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: e2e
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: E2E (agy)
+        run: cargo test -p banto --test e2e scenarios::agy_

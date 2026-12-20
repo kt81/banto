@@ -816,12 +816,12 @@ pub fn newest_worker_product_here(
 }
 
 impl BrigadeRole {
-    /// Whether an agy member of this role is held open for mail by its hook and
-    /// woken from there: a Worker, a Goinkyo and a Planner are, a Director is
-    /// not (its hold is the Director's own, ended by member and not by launch,
-    /// and a quiet Brigade is the operator's to be told about). The one place
+    /// Whether an agy member of this role is held open for mail by the hooks a
+    /// Worker is (`PostInvocation` and `Stop`, under a hold named by launch and
+    /// generation): a Worker, a Goinkyo and a Planner are, a Director is not (it
+    /// waits in its `Stop` hook alone, under a hold kept by member). The one place
     /// that says so: every site that decides "does this agy pane wait in a
-    /// hook" reads it, so the three roles cannot drift apart.
+    /// Worker's hook" reads it, so the three roles cannot drift apart.
     pub fn waits_in_agy_hook(self) -> bool {
         matches!(
             self,

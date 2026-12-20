@@ -194,13 +194,23 @@ that mail can wake it, for a limited time:
 
 - The agy pane keeps showing "Generating…" and its tile says `idle`.
 - When a message arrives, the wait ends and agy starts a turn that reads it. That happens
-  up to 10 times in one turn of yours. When the 10 are used up, or the wait ended in
-  another way (its time limit, Esc, relay not `auto`), the Director does not wake itself
-  again, and unread mail shows as `waiting` on its tile. When the rest of the team has
-  gone quiet the wait ends too, and banto rings as it does for any quiet Brigade.
+  up to 10 times for each line you type, and one wait lasts at most 24 hours. When the 10
+  are used up, or the wait ended in another way (its time limit, Esc, Ctrl+C, relay not
+  `auto`), the Director does not wake itself again, and unread mail shows as `waiting` on
+  its tile.
+- The wait goes on when the rest of the team has gone quiet. banto rings as it does for
+  any quiet Brigade, and a message that comes later (a Plan you approve, a late reply)
+  still wakes the Director.
+- **Esc or Ctrl+C in a waiting Director cancels the wait.** The Director wakes again only
+  after you type a line, and its tile says `no turn` until then, as it does after the
+  Director opens or resumes until your first line. agy's Ctrl+C does not clear your draft,
+  at the ordinary prompt or in a wait. It exits agy on the second press at the ordinary
+  prompt and on the third in a wait, and a Director that exits closes its Brigade
+  (measured with agy 1.6.1 in banto's pane, on Windows and macOS).
 - A line you type meanwhile is queued by agy (`▸ <line> (alt+m to send immediately)`).
-  Pressing Enter ends the wait, and the line becomes the next turn (measured only in
-  the first wait of a turn). alt+m does not send it and does not end the wait: use Enter.
+  Pressing Enter ends the wait, and the line becomes the next turn (measured in a turn's
+  first wait and in a wait after three wakes, with agy 1.6.1 on Windows and macOS). alt+m
+  does not send it and does not end the wait: use Enter.
 - A line that starts with `/` runs at once. banto ends the wait on any plain Enter, so
   this ends it too (read from the code; not run).
 

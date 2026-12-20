@@ -158,6 +158,61 @@ fn a_scenario_names_its_agents_and_only_the_binaries_it_runs_are_real() {
     assert_eq!(binary("agy"), sandbox.absent_binary("agy"));
 }
 
+/// agy is listed only from a copy inside the world, where `HOME` moves its home.
+#[cfg(not(windows))]
+#[test]
+fn agy_is_listed_from_an_executable_inside_the_world() {
+    let sandbox = Sandbox::new();
+    let inside = sandbox.root().join("agy-bin").join("agy");
+    sandbox.set_agents(&Agents {
+        listed: "agy",
+        binaries: vec![("agy", inside.clone())],
+    });
+    let text = std::fs::read_to_string(sandbox.config()).unwrap();
+    let config: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(config["agents"].as_str(), Some("agy"));
+    assert_eq!(
+        config["agent_binaries"]["agy"].as_str().map(PathBuf::from),
+        Some(inside)
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+#[should_panic(expected = "not inside the world")]
+fn agy_is_refused_from_an_executable_outside_the_world() {
+    let sandbox = Sandbox::new();
+    sandbox.set_agents(&Agents {
+        listed: "claude,agy",
+        binaries: vec![("agy", std::env::temp_dir().join("agy-elsewhere"))],
+    });
+}
+
+#[cfg(not(windows))]
+#[test]
+#[should_panic(expected = "the executable it is started from")]
+fn agy_is_refused_without_an_executable() {
+    let sandbox = Sandbox::new();
+    sandbox.set_agents(&Agents {
+        listed: "agy",
+        binaries: Vec::new(),
+    });
+}
+
+/// On Windows no variable set in a world moves agy's home, so listing it would
+/// have it read the operator's own.
+#[cfg(windows)]
+#[test]
+#[should_panic(expected = "operator's own home")]
+fn agy_is_refused_where_the_worlds_home_does_not_move_it() {
+    let sandbox = Sandbox::new();
+    let inside = sandbox.root().join("agy-bin").join("agy.exe");
+    sandbox.set_agents(&Agents {
+        listed: "agy",
+        binaries: vec![("agy", inside)],
+    });
+}
+
 #[test]
 fn an_added_variable_replaces_the_worlds_own_of_that_name() {
     let mut sandbox = Sandbox::new();

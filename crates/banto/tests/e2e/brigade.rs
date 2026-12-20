@@ -103,12 +103,42 @@ impl Brigade {
         let member = self
             .member(token)
             .unwrap_or_else(|| panic!("no member {token} in brigade {}", self.id));
-        if member.agent == Some(AgentKind::Codex) {
+        // Codex and agy members have no config file of their own: their agent starts
+        // the server from an override of the launch (Codex) or a registration (agy).
+        if matches!(member.agent, Some(AgentKind::Codex | AgentKind::Agy)) {
             let server = mcp::codex_member_server(sandbox, self.id, token, member.role);
             return mcp::call_server(sandbox, server, tool, arguments);
         }
         let config = mcp::member_config(sandbox, self.id, token);
         mcp::call_tool(sandbox, &config, tool, arguments)
+    }
+
+    /// Whether an agy member's hook holds its turn waiting for mail: the `Stop`
+    /// hold of a Director, the `PostInvocation` hold of a Worker. banto's own
+    /// record of it (the member row), which is what wakes the member.
+    pub fn agy_hold_armed(&self, token: &str) -> bool {
+        self.store
+            .agy_director_view(self.id, token)
+            .expect("read the hold")
+            .is_some_and(|view| view.hold_armed)
+    }
+
+    /// One line per member of what banto's own rows say of an agy member's hold and
+    /// turn, and whether it has mail it has not read: what a red scenario prints, as
+    /// the screen cannot tell a hold nobody woke from a wake agy did not take.
+    pub fn describe_agy_members(&self) -> String {
+        self.tokens()
+            .iter()
+            .map(|token| {
+                let role = BrigadeRole::of_member_token(token).expect("a member token");
+                format!(
+                    "{token}: view={:?} unseen_mail={:?}",
+                    self.store.agy_director_view(self.id, token),
+                    self.store.has_unseen_brigade_messages(self.id, token, role),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The value `token`'s MCP server is started with for `flag`, as banto
