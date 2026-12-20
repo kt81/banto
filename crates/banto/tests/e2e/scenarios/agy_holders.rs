@@ -39,6 +39,23 @@ const RENAMED: &str = "e2e-renamed-session";
 /// a pane to start.
 const SLOW: Duration = Duration::from_secs(60);
 
+/// Prints banto's own record of its panes when the scenario fails, and only then:
+/// which pane was opened, joined to which conversation, ended or refused, and when.
+/// What the screen cannot say of a pane that never got its conversation.
+struct PanesTrail<'a>(&'a Sandbox);
+
+impl Drop for PanesTrail<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("--- panes.log ---");
+            for line in panes::lines(self.0) {
+                eprintln!("{line}");
+            }
+            eprintln!("--- end of panes.log ---");
+        }
+    }
+}
+
 /// One scenario's world: the sandbox with agy installed in it, and agy's copy.
 struct World {
     sandbox: Sandbox,
@@ -291,6 +308,11 @@ fn form_brigade(ui: &mut Ui, w: &World, director: &SessionId, model: Option<&str
             found.is_some()
         },
     );
+    // The keys move to a pane once the formation has put its panes up; a key sent
+    // before would still reach the list (`Brigade::form` waits for the same).
+    ui.wait_for("the keys moved to a pane", |screen| {
+        Place::Pane.shown(screen)
+    });
     found.expect("the wait ends only with a Brigade")
 }
 
@@ -404,6 +426,7 @@ fn agy_a_pane_renamed_before_its_first_line_forms_a_brigade_and_its_director_ope
     let _trail = Trail(&stub);
     script(&stub, &[(FIRST_LINE, FIRST_REPLY)]);
     let w = world(&stub, &exe, false);
+    let _panes = PanesTrail(&w.sandbox);
 
     let mut ui = Ui::start(&w.sandbox);
     ui.wait_for("the list", |screen| Place::List.shown(screen));
@@ -436,6 +459,7 @@ fn agy_an_unknown_worker_model_leaves_the_directors_conversation_openable() {
     let _trail = Trail(&stub);
     script(&stub, &[(FIRST_LINE, FIRST_REPLY)]);
     let w = world(&stub, &exe, true);
+    let _panes = PanesTrail(&w.sandbox);
 
     let mut ui = Ui::start(&w.sandbox);
     ui.wait_for("the list", |screen| Place::List.shown(screen));
@@ -463,6 +487,7 @@ fn agy_a_brigade_refused_for_an_untrusted_folder_leaves_the_directors_pane_runni
     let _trail = Trail(&stub);
     script(&stub, &[(FIRST_LINE, FIRST_REPLY)]);
     let w = world(&stub, &exe, false);
+    let _panes = PanesTrail(&w.sandbox);
 
     let mut ui = Ui::start(&w.sandbox);
     ui.wait_for("the list", |screen| Place::List.shown(screen));
@@ -509,6 +534,7 @@ fn agy_a_conversation_a_pane_switched_to_is_refused_until_that_pane_is_closed() 
         &[(FIRST_LINE, FIRST_REPLY), (SECOND_LINE, SECOND_REPLY)],
     );
     let w = world(&stub, &exe, false);
+    let _panes = PanesTrail(&w.sandbox);
 
     let mut ui = Ui::start(&w.sandbox);
     ui.wait_for("the list", |screen| Place::List.shown(screen));
@@ -588,6 +614,7 @@ fn agy_a_conversation_resumed_in_a_pane_from_another_folder_is_refused() {
         ],
     );
     let w = world(&stub, &exe, false);
+    let _panes = PanesTrail(&w.sandbox);
     let elsewhere = w.sandbox.root().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).expect("create the other folder");
     agy::set_trusted(&w.sandbox, &[&w.sandbox.work(), &elsewhere]);
