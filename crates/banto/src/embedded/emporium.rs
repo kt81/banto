@@ -2412,9 +2412,12 @@ fn execute_open_embedded(
                         });
                     }
                     *director = Some(wiring);
-                    // A process that held this Director's `Stop` open belonged to
-                    // an agy this one replaces (closed and resumed in the middle of
-                    // a wait: its mark outlives it). The new pane must not start
+                    // Every agy role, not only the Director: a process that held
+                    // this member's `Stop` open belonged to an agy this one replaces
+                    // (closed and resumed in the middle of a wait: its mark outlives
+                    // it). A Worker, a Goinkyo and a Planner arm the same generation
+                    // columns the Director does, only fenced by launch, and this
+                    // ends whichever is armed, by member. The new pane must not start
                     // out reading as waiting.
                     let _ = deps.store.borrow().end_hold(*brigade_id, token);
                     // And what the last pane said of its turn is not this one's.
