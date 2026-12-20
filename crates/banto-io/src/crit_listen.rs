@@ -53,6 +53,14 @@ pub struct Timing {
     pub poll: Duration,
     /// The pause between two attempts that ended with no verdict.
     pub retry_pause: Duration,
+    /// How long `crit status` is asked, again and again, before a daemon is
+    /// connected to after a client's end or a request that ended with no verdict.
+    /// A daemon `crit stop` is ending says it runs for up to 0.08 s and not any more
+    /// at 0.24 s (measured), while it still accepts connections and answers none:
+    /// one `running` proves nothing, one `not running` proves the daemon is gone.
+    pub settle: Duration,
+    /// The pause between two of those questions.
+    pub status_every: Duration,
     /// An attempt that ended with no verdict sooner than this after it was made counts
     /// toward [`Timing::max_quick_failures`]; one that held longer proves the daemon
     /// is listenable and clears the count.
@@ -69,6 +77,8 @@ impl Default for Timing {
             health: Duration::from_secs(2),
             poll: Duration::from_millis(100),
             retry_pause: Duration::from_millis(250),
+            settle: Duration::from_secs(1),
+            status_every: Duration::from_millis(100),
             quick: Duration::from_secs(5),
             max_quick_failures: 5,
         }
@@ -79,7 +89,8 @@ impl Default for Timing {
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Listens until `cancel` is set (nothing is reported then) or the daemon cannot be
-/// listened to any more (`Gone` or `CannotListen`, once, and then it returns).
+/// listened to any more (`Gone`, `CannotListen` or `Silent`, once, and then it
+/// returns).
 ///
 /// `ask_status` runs `crit status --json` in the Plan's directory and reads its
 /// answer. `report` is called from this thread, in order: `Attached` once, as soon
@@ -92,6 +103,10 @@ pub fn listen(
     report: &mut dyn FnMut(Listened),
 ) {
     let mut first = true;
+    // Before a daemon is connected to the first time and after a request that ended
+    // with no verdict, `status` is asked for `timing.settle`; after a Finish the
+    // next request is made at once, since a daemon that just answered lives.
+    let mut settle = true;
     let mut pending: Option<Verdict> = None;
     let mut quick_failures = 0u32;
     let flush = |report: &mut dyn FnMut(Listened), pending: &mut Option<Verdict>| {
@@ -103,7 +118,15 @@ pub fn listen(
         if cancel.load(Ordering::SeqCst) {
             return;
         }
-        let port = match ask_status() {
+        let state = if settle {
+            settled_status(ask_status, cancel, timing)
+        } else {
+            ask_status()
+        };
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let port = match state {
             DaemonState::Running(port) => port,
             DaemonState::Stopped => {
                 flush(report, &mut pending);
@@ -114,7 +137,7 @@ pub fn listen(
                 quick_failures += 1;
                 if quick_failures >= timing.max_quick_failures {
                     flush(report, &mut pending);
-                    report(Listened::CannotListen("status_unreadable".to_string()));
+                    report(Listened::Silent("status_unreadable".to_string()));
                     return;
                 }
                 pause(cancel, timing.retry_pause);
@@ -133,9 +156,10 @@ pub fn listen(
             Connected::NoAnswer => {
                 quick_failures += 1;
                 if quick_failures >= timing.max_quick_failures {
-                    // `status` says it runs and it answers nothing, again and again.
+                    // `status` says it runs and it answers nothing, again and again:
+                    // that proves neither that it lives nor that it is gone.
                     flush(report, &mut pending);
-                    report(Listened::CannotListen("no_answer".to_string()));
+                    report(Listened::Silent("no_answer".to_string()));
                     return;
                 }
                 pause(cancel, timing.retry_pause);
@@ -151,6 +175,7 @@ pub fn listen(
             Event::Cancelled => return,
             Event::Verdict(verdict) => {
                 quick_failures = 0;
+                settle = false;
                 pending = Some(verdict);
             }
             Event::Unreadable(why) => {
@@ -158,18 +183,43 @@ pub fn listen(
                 return;
             }
             Event::NoVerdict => {
+                settle = true;
                 if attempted.elapsed() >= timing.quick {
                     quick_failures = 0;
                 } else {
                     quick_failures += 1;
                     if quick_failures >= timing.max_quick_failures {
-                        report(Listened::CannotListen("no_answer".to_string()));
+                        report(Listened::Silent("no_answer".to_string()));
                         return;
                     }
                 }
                 pause(cancel, timing.retry_pause);
             }
         }
+    }
+}
+
+/// Asks `status` for `timing.settle`, and returns at once when it says the daemon is
+/// stopped: that is the only proof of it, while `running` proves nothing for as long
+/// as a daemon that is being stopped keeps saying so. `Unreadable` when no answer
+/// could be read.
+fn settled_status(
+    ask_status: &mut dyn FnMut() -> DaemonState,
+    cancel: &AtomicBool,
+    timing: Timing,
+) -> DaemonState {
+    let end = Instant::now() + timing.settle;
+    let mut last = DaemonState::Unreadable;
+    loop {
+        match ask_status() {
+            DaemonState::Stopped => return DaemonState::Stopped,
+            DaemonState::Running(port) => last = DaemonState::Running(port),
+            DaemonState::Unreadable => {}
+        }
+        if cancel.load(Ordering::SeqCst) || Instant::now() >= end {
+            return last;
+        }
+        pause(cancel, timing.status_every);
     }
 }
 
@@ -408,6 +458,8 @@ mod tests {
             health: Duration::from_millis(400),
             poll: Duration::from_millis(20),
             retry_pause: Duration::from_millis(10),
+            settle: Duration::from_millis(60),
+            status_every: Duration::from_millis(10),
             quick: Duration::from_secs(5),
             max_quick_failures: 3,
         }
@@ -644,7 +696,84 @@ mod tests {
             .unwrap()
             .port();
         let (rx, _cancel, handle) = run(port, quick());
-        assert_eq!(next(&rx), Listened::CannotListen("no_answer".to_string()));
+        assert_eq!(next(&rx), Listened::Silent("no_answer".to_string()));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn status_is_asked_again_before_a_daemon_is_connected_to_and_one_not_running_is_gone() {
+        // A daemon that is being stopped says `running` at first and `stopped` a
+        // little later, and a connection to it would be accepted and not answered.
+        let held = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+        let keep = Arc::clone(&held);
+        let daemon = daemon(move |_path, _n, stream| keep.lock().unwrap().push(stream));
+        let port = daemon.port;
+        let mut asked = 0;
+        let timing = Timing {
+            settle: Duration::from_millis(400),
+            ..quick()
+        };
+        let (rx, _cancel, handle) = run_with(
+            Box::new(move || {
+                asked += 1;
+                if asked <= 4 {
+                    DaemonState::Running(port)
+                } else {
+                    DaemonState::Stopped
+                }
+            }),
+            timing,
+        );
+        assert_eq!(next(&rx), Listened::Gone);
+        handle.join().unwrap();
+        assert!(
+            daemon.requests.lock().unwrap().is_empty(),
+            "nothing was asked of it: {:?}",
+            daemon.requests.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_wait_that_is_answered_long_after_every_deadline_is_answered_to_the_first_request() {
+        // The daemon answers the wait only after 1.5 s: longer than the connect, health
+        // and quick figures of `quick()`. A listener that gave up on its request would
+        // ask again, and a Finish that came in the gap is dropped by crit.
+        let finish_false = finish(false);
+        let held = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+        let keep = Arc::clone(&held);
+        let mut waits = 0;
+        let daemon = daemon(move |path, _n, mut stream| match path {
+            "/api/health" => {
+                let _ = stream.write_all(response("200 OK", HEALTH_OK).as_bytes());
+            }
+            _ => {
+                waits += 1;
+                if waits == 1 {
+                    let answer = response("200 OK", &finish_false);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        let _ = stream.write_all(answer.as_bytes());
+                    });
+                } else {
+                    keep.lock().unwrap().push(stream);
+                }
+            }
+        });
+        let started = Instant::now();
+        let (rx, cancel, handle) = run(daemon.port, quick());
+        assert_eq!(next(&rx), Listened::Attached);
+        assert_eq!(next(&rx), Listened::Heard(Verdict::Rejected));
+        assert!(started.elapsed() >= Duration::from_millis(1400));
+        let requests = daemon.requests.lock().unwrap().clone();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|path| *path == "/api/wait-for-event")
+                .count(),
+            2,
+            "the first request was never repeated, only the one after the Finish: {requests:?}"
+        );
+        cancel.store(true, Ordering::SeqCst);
         handle.join().unwrap();
     }
 
@@ -726,10 +855,7 @@ mod tests {
     #[test]
     fn a_status_that_cannot_be_read_is_retried_and_then_given_up_on() {
         let (rx, _cancel, handle) = run_with(Box::new(|| DaemonState::Unreadable), quick());
-        assert_eq!(
-            next(&rx),
-            Listened::CannotListen("status_unreadable".to_string())
-        );
+        assert_eq!(next(&rx), Listened::Silent("status_unreadable".to_string()));
         handle.join().unwrap();
     }
 

@@ -825,7 +825,7 @@ reading screen.**).
   operator is in the browser when that answer comes, so a refusal is kept on the reading
   screen as a note ("crit: approved version V in crit, but banto did not approve it: …") as
   well as in the status line. Exit 0 with `approved: false` is believed only once the daemon
-  is seen to be running (*the listener*, below); then it runs `crit comments --plan <slug>
+  has answered (*the listener*, below); then it runs `crit comments --plan <slug>
   --json` in the same directory and writes the comments to `comments-v<version>.json` there,
   then a message from banto goes to the Planner with the file's path: the comments are the
   operator's own words, `carried_forward: true` marks one left unresolved from an earlier
@@ -837,33 +837,53 @@ reading screen.**).
   next `o`. A client stopped from outside is not "anything else": measured with crit 0.25.1
   on Windows, three times, it exits 0 with `approved: false` on stderr and `crit daemon shut
   down before review was finished.` on stdout, the same verdict line as an operator's
-  rejection, which is why the listener asks `crit status` first.
+  rejection, which is why the listener does not take it for one until the daemon answers.
   *The listener.* A daemon banto started lives only while banto hears its Finish. A `crit
   plan` client is the ear for the first Finish of a review, the only one that opens a round
   in the page; after a rejection the client has exited and the daemon stays, and the ear
   becomes a listener: `GET /api/wait-for-event` on the daemon, which answers the next Finish
   of whoever asks and starts no round (measured: it answers only `finish` events, two
   waiters both get the same one, and a wait request stays silent for as long as the
-  operator takes). The sequence after `approved: false`, before any comment is read, is
-  `crit status --json` in the Plan's directory for the port (asked at every connect and
-  never remembered), `GET /api/health` on a connection of its own (`api_version` 1, the
-  only one this build was written for), then the wait request; and then: listening, so the
-  comments are read and sent as above and the review stays open, the next Finish being
-  handled as the client's would have been (an approval is asked of the store for the version
-  banto last gave the daemon, never for "the newest draft", so a page that still shows an
-  older version is answered "newer draft", and the note says that `o` shows the draft in the
-  same tab); the daemon runs and cannot be listened to (an `api_version` that is not 1, no
-  such endpoint, a 200 that is no `finish` with a JSON boolean `approved`, no answer after
-  several tries), so the rejection was real: the comments are sent, then crit is stopped
-  (`reason=cannot_listen`) and the next `o` opens a new tab; or `crit status` names no
-  running daemon, so it was an outside stop: nothing is read or sent, the record is dropped
-  and the note says "crit was stopped before a verdict; o opens the draft again". "Gone" has
-  that one meaning everywhere: only `crit status --json` saying `running: false` says it. A
-  refused or timed-out connection never does, because a daemon that `crit stop` is ending
-  still accepts for about two seconds and then answers nothing (measured: a new
-  `/api/health` right after `crit stop` timed out in 5 of 6 trials and was reset in one),
-  and a reset, a 504 and the end of a stream are no verdict. The event holds the operator's
-  comment text and is read for `type` and `approved` only; nothing of it is kept or logged.
+  operator takes). What proves what: only `crit status --json` saying `running: false`
+  proves a daemon gone; only an answer from the daemon (a 200 on `/api/health`, a `finish`
+  on the wait) proves it alive; `status` saying `running`, and a refused, timed-out, reset
+  or ended connection, prove nothing. Measured three times with crit 0.25.1 on Windows,
+  `crit stop` from outside: it returns 0.16 to 0.20 s after it started, the waiting client
+  ends at the same moment, `crit status` says `running` for the first 0.08 s and `running:
+  false` by 0.24 s, and a new connection to the stopping daemon is not refused for about
+  two seconds: it is accepted and answered with nothing (5 of 6 attempts) or reset (1 of
+  6). The order after `approved: false`, before any comment is read: `crit status --json` in
+  the Plan's directory is asked again and again for one second (the port is read from it
+  at every connect and never remembered) and a single `running: false` ends it as *gone*;
+  then `GET /api/health` on a connection of its own; then the wait request, held on another
+  and never given a deadline (its read timeout only gives the cancel flag a look, so a
+  request answered after minutes is the first one, and a listener that gave up and asked
+  again would leave moments in which crit drops a Finish nobody waits for). Then:
+  - *Listening*: `/api/health` answered 200 with `api_version` 1 and the wait is held. The
+    comments are read and sent as above, and only now; the review stays open. The next
+    Finish is handled as the client's would have been, and the request for the one after
+    it is made before it is reported (an approval is asked of the store for the version
+    banto last gave the daemon, never for "the newest draft", so a page that still shows
+    an older version is answered "newer draft", and the note says that `o` shows the draft
+    in the same tab).
+  - *Cannot listen*: the daemon answered and it is not one this build reads (an
+    `api_version` that is not 1, no such endpoint, a 200 on the wait that is no `finish`
+    with a JSON boolean `approved`). It lives, so the rejection was real: the comments are
+    sent, then crit is stopped (`reason=cannot_listen`), the note says each round now
+    opens in a new tab, and the next `o` opens one.
+  - *Gone*: `status` named no running daemon. It was an outside stop: nothing is read or
+    sent, the record is dropped and the note says "crit was stopped before a verdict; o
+    opens the draft again".
+  - *Silent*: `status` says it runs and, tried five times, it answers nothing (or `status`
+    cannot be read). Neither proof holds, so no rejection is believed: nothing is read or
+    sent, `crit stop` is run in the Plan's directory, and the note says crit did not
+    answer and that the comments stay in crit for the next `o` (they do: measured, they
+    survive a stop).
+  A request that ends with no verdict (a reset, a 504, the end of the stream) is read the
+  same way: `status` for one second, `health`, the wait again. After a Finish there is
+  nothing to settle and the request is made at once. The event holds the operator's
+  comment text and is read for `type` and `approved` only; nothing of it is kept or
+  logged.
   `o` on the version crit shows only opens the browser; on a newer draft it starts a client
   in the same daemon, which adds the draft as the next round in the same tab and cancels the
   listener without stopping anything. Before a daemon's first Finish the opposite holds:
@@ -899,7 +919,7 @@ reading screen.**).
   `disbanded`, `left_behind`, `cannot_listen`, `replaced_before_finish`), each start of a
   listener (`CritListen`), each report of one (`CritListening` when the first wait request
   is held, `CritFinishHeard via=listener approved=yes|no`, `CritCannotListen why=<word>`,
-  `CritDaemonGone`, each with brigade and generation, never the event's text) and each
+  `CritDaemonSilent why=<word>`, `CritDaemonGone`, each with brigade and generation, never the event's text) and each
   client end (`CritClientEnded`: `exit=code code=<n>`,
   `exit=no_code` for an end with no exit code (a signal, or banto's own stop), or `exit=error`
   when crit could not be started or waited for, and `verdict=approved|rejected|none`, the
@@ -925,8 +945,10 @@ reading screen.**).
   records them, so the next banto does not know them and no ear is on them: a Finish given
   there is heard by nobody (crit drops an event no subscriber waits for), `o` on the same
   Plan starts a client in the one in its directory as a round after a Finish, and otherwise
-  `crit stop` run by hand in that Plan's directory stops it. A listener that fails to
-  reconnect five times in a row, each in under five seconds, gives up as `no_answer`.
+  `crit stop` run by hand in that Plan's directory stops it. For the second after a client
+  reports a rejection, and again after a request that ended with no verdict, nobody holds
+  a wait request, and a Finish given then is dropped by crit; the operator would have to
+  finish a review within that second of the rejection.
   `crit plan`'s Finish has no authentication (a loopback Host and a Sec-Fetch-Site check
   only; the port is in crit's session file in plain text), so any process on the same machine
   can finish a review, and with it approve, an agent inside a pane included; the operator

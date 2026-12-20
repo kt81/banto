@@ -545,6 +545,7 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
                     .word("via", "listener")
                     .flag("approved", *verdict == crit::Verdict::Approved),
                 crit::Listened::CannotListen(why) => line("CritCannotListen").token("why", why),
+                crit::Listened::Silent(why) => line("CritDaemonSilent").token("why", why),
                 crit::Listened::Gone => line("CritDaemonGone"),
             }]
         }

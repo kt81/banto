@@ -516,6 +516,10 @@ fn a_crit_review_leaves_its_start_reopen_stop_and_how_the_client_ended_and_an_ig
         "a reason that is not a plain word is not written"
     );
     assert_eq!(
+        heard(Listened::Silent("no_answer".to_string())),
+        ["CritDaemonSilent brigade=1 generation=5 why=no_answer"]
+    );
+    assert_eq!(
         heard(Listened::Gone),
         ["CritDaemonGone brigade=1 generation=5"]
     );

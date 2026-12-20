@@ -387,7 +387,7 @@ impl CritHost for CritWorker {
                 vec![Event::CritListened {
                     brigade_id,
                     generation,
-                    heard: Listened::CannotListen("no_thread".to_string()),
+                    heard: Listened::Silent("no_thread".to_string()),
                 }]
             }
         }

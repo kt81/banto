@@ -74,7 +74,7 @@ pub trait Crit: Send + Sync {
 
     /// Hear the daemon of `dir` until `cancel` is set (nothing more is reported) or
     /// it cannot be heard any more: `Attached` once the first wait request is held,
-    /// `Heard` for each Finish, then at most one of `Gone` and `CannotListen`
+    /// `Heard` for each Finish, then at most one of `Gone`, `CannotListen` and `Silent`
     /// ([`crate::crit_listen`]). Blocks; the caller gives it a thread.
     fn listen(&self, dir: &Path, cancel: &AtomicBool, report: &mut dyn FnMut(Listened));
 
