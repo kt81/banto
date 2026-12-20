@@ -244,8 +244,8 @@ What to do or know:
   under a listed one. On Windows the folder itself has to be listed too: agy 1.6.0 asked
   about a folder under a listed one, in two cases. banto ignores capitals and the `\\?\`
   prefix there; whether agy ignores capitals on Windows was not measured. On Linux banto
-  compares the folder exactly, as on macOS; what agy does with a folder under a listed one
-  on Linux was not measured. A file banto
+  compares the folder exactly, as on macOS: agy 1.6.1 asked about a folder under a listed
+  one there too (11 starts in each of two places). A file banto
   cannot read as expected does not stop the Worker.
 - **An agy Worker can have no open turn.** A resumed one has none after a banto restart, and
   an Esc leaves the same state, whether it comes while the Worker waits, while a tool runs or
@@ -288,8 +288,11 @@ hooks on macOS"):
   signed in): an agy Director's message reached an agy Worker held in `PostInvocation`, the
   Worker's answer woke the Director out of its own hold, and the Worker was briefed and held
   after its first turn (each on 2 runner runs, all passed; [details](docs/requirements/agy-data-sources-observed-linux-2026-12-20.md)).
-  What an Esc, a `timeout`, a closed pane or a `kill -9` does to the hook on Linux was not
-  measured.
+  Measured apart on Linux, in the same setup: an Esc and a `timeout` kill the hook's whole
+  process group, as on macOS, so no handler runs; closing the pane leaves nothing of it; after
+  a `kill -9` of agy the hook lives on as an orphan until its own wait ends, and a child that
+  left the hook's group with `setsid` survives an Esc as well. A background child of a hook
+  that ended by itself is left running too.
 - Not measured: a hold of the full 24 hours, or on macOS longer than 600 s; thousands of
   continuations in one run; whether the briefing survives agy's compaction; a sub-agent that
   finishes during a hold; whether agy on Windows ignores the case of a listed folder.

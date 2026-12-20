@@ -299,11 +299,16 @@ pub(crate) fn fire(
     // moving the generation ends a waiter this call did not wait for. That is one
     // of an agy that was interrupted and whose hook process outlived the turn: on
     // Windows an Esc or a `timeout` leaves the waiter running until agy exits. On
-    // macOS the same two kill the hook's whole process group with SIGKILL (no trap
-    // runs), so the waiter is gone and what stays is the armed mark; only a
+    // macOS and Linux the same two kill the hook's whole process group with SIGKILL
+    // (no trap runs), so the waiter is gone and what stays is the armed mark; only a
     // `kill -9` of agy leaves a live orphan there
     // (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`, "A Stop
-    // hook that waits"). Either way this is what ends the mark.
+    // hook that waits", and the same section of
+    // `docs/requirements/agy-data-sources-observed-linux-2026-12-20.md`, which also
+    // found that a child that left the group with `setsid` survives an Esc). banto's
+    // hook (`hook.sh` and the `_agy_hook` it runs) starts nothing but that one
+    // process, in the `sh`'s own group, and calls no `setsid`, so that case does not
+    // arise here. Either way this is what ends the mark.
     if outcome.end_hold {
         let _ = store.end_hold(brigade_id, token);
     }

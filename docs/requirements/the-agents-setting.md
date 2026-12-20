@@ -163,9 +163,11 @@ not measured there, so that part is the reading banto started with. On macOS the
 is compared, case-sensitively, with a trailing `/` removed on both sides and no
 inheritance: agy 1.5.32 was measured to show its trust screen for a folder under a listed
 one, so a listed parent does not cover a child there either (whether agy drops a trailing
-`/` was not measured). On Linux the rule is the macOS one (`TrustRule::Exact`), taken
-from the macOS measurement and not repeated there: what agy does with a folder under a
-listed one on Linux was not measured. Only "read, and not listed" refuses, with
+`/` was not measured). On Linux the rule is the macOS one (`TrustRule::Exact`), and
+agy 1.6.1 was measured to follow it (11 starts in each of two places, a folder under a
+listed one asks; one whole path is compared, in the spelling `PWD` gives when it names
+the same folder, else the real path; no trailing `/`; capitals were not tried on a
+case-sensitive file system; `docs/requirements/agy-data-sources-observed-linux-2026-12-20.md`, "Trust"). Only "read", and not listed" refuses, with
 `agy has not trusted this workspace; trust it in agy and try again`, and nothing is
 written. "Read" means valid JSON with the
 key, an array, every element a string; any other outcome (no file, a different shape) is
@@ -384,7 +386,7 @@ What an operator who sets agy up should be told, and where it is said (`README.m
    - A line typed while it waits is queued by agy. A plain Enter forwarded to the pane
      ends the hold (Shift+Enter and other keys do not), so the line then runs as the next
      turn, in the first wait of a turn and in the wait after three continuations alike
-     (2026-12-20, agy 1.6.1, Windows and macOS; on Linux not measured). alt+m, which agy offers for sending a
+     (2026-12-20, agy 1.6.1, Windows and macOS; the Linux hold was measured for Esc, a `timeout`, a closed pane and `kill -9` but not for this key). alt+m, which agy offers for sending a
      queued line at once, did not skip the wait when measured, and banto does not treat it
      as a release; Enter is the key.
    - A line that starts with `/` runs at once in agy (measured with `/mcp`, the wait

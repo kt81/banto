@@ -48,7 +48,7 @@ other keys do not). **The Brigade going quiet does not end it.** Mail can still 
 after the team has settled (the operator approving a Plan, a reply that took its time),
 and only a held Director is woken by it: one whose hold ended on the quiet read such mail
 only when the operator typed a line, while its tile said `waiting` (measured 2026-12-20,
-agy 1.6.1, Windows and macOS; on Linux not measured; `docs/notes/agy-director-hold-2026-12-20.md`). A held Director reads idle, so the quiet bell rings on the
+agy 1.6.1, Windows and macOS; `docs/notes/agy-director-hold-2026-12-20.md`; the Linux hold is in `docs/requirements/agy-data-sources-observed-linux-2026-12-20.md`, "A hook that waits"). A held Director reads idle, so the quiet bell rings on the
 stretch all the same, once.
 The last resort is the waiter's own deadline, measured on a clock from the hook's start
 and set a minute short of the Stop hook's `timeout` in the plugin (`STOP_TIMEOUT_SECS`); there is no check on the parent
@@ -56,7 +56,7 @@ process and no detection of Esc, because the generation rules make what an Esc l
 harmless. On Windows an Esc (and a `timeout`) leaves the hook child running until agy
 exits; on macOS both kill the hook's whole process group with SIGKILL (no trap runs), so
 no waiter is left and the armed mark is, and a `kill -9` of agy leaves a live orphan
-(`agy-data-sources-observed-macos-2026-12-10.md`, "A Stop hook that waits"); on Linux what an Esc, a `timeout`, a closed pane or a `kill -9` leaves was not measured. After any end (deadline, Esc, the cap of
+(`agy-data-sources-observed-macos-2026-12-10.md`, "A Stop hook that waits"); on Linux the same two kill the group exactly as on macOS and `kill -9` leaves the same orphan (`docs/requirements/agy-data-sources-observed-linux-2026-12-20.md`, "A hook that waits"; one more difference: a child that left the group with `setsid` survives both). After any end (deadline, Esc, the cap of
 10, manual relay) the Director falls back to the notice above. A stale armed mark left by
 a crash is cleared when the Director's pane is next spawned.
 
@@ -71,7 +71,7 @@ Director's opening or resume until the operator's first line, which is so. agy's
 does not clear the draft, at the ordinary input or in a wait; agy exits on the second
 press at the ordinary input and on the third in a wait, the first in a wait being the one
 that cancels; and a Director that exits closes its Brigade (measured 2026-12-20, agy 1.6.1,
-in banto's pane, Windows and macOS; on Linux not measured; `docs/notes/agy-director-hold-2026-12-20.md`).
+in banto's pane, Windows and macOS; how many Ctrl+C presses agy takes to clear the draft and to exit was not counted on Linux; `docs/notes/agy-director-hold-2026-12-20.md`).
 
 ## Waking an agy Worker
 
