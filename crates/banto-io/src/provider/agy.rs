@@ -160,6 +160,14 @@ mod tests {
     }
 
     #[test]
+    fn an_index_agy_has_not_made_its_schema_in_yet_lists_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = AgyHome::new(dir.path().to_path_buf());
+        std::fs::write(home.index_db_path(), b"").unwrap();
+        assert!(AgyProvider::new(home).discover().unwrap().is_empty());
+    }
+
+    #[test]
     fn an_index_that_is_not_a_database_is_an_error_naming_the_cause() {
         let dir = tempfile::tempdir().unwrap();
         let home = AgyHome::new(dir.path().to_path_buf());

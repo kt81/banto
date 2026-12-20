@@ -119,6 +119,8 @@ pub enum AgyIndexStage {
     /// The file's `stat`, for a reason other than its absence.
     Metadata,
     Open,
+    /// Reading `sqlite_master` for the table.
+    Schema,
     /// Preparing or starting the query.
     Query,
     /// Stepping through its rows.
@@ -130,6 +132,7 @@ impl AgyIndexStage {
         match self {
             Self::Metadata => "metadata",
             Self::Open => "open",
+            Self::Schema => "schema",
             Self::Query => "query",
             Self::Row => "row",
         }

@@ -654,9 +654,9 @@ mod tests {
     }
 
     #[test]
-    fn a_file_agy_has_not_made_its_table_in_yet_has_no_table_at_the_query() {
-        // What a new world's first agy was seen to leave on a Linux runner a
-        // moment after launch: the file, 0 or 4096 bytes, and no table in it.
+    fn a_file_agy_has_not_made_its_schema_in_yet_is_an_empty_index() {
+        // What a new home's first agy leaves a moment after it starts: the file,
+        // empty or one page, and nothing in `sqlite_master`.
         let empty = Fixture::new();
         std::fs::write(empty.db(), b"").unwrap();
         let header = Fixture::new();
@@ -665,15 +665,38 @@ mod tests {
         drop(conn);
         assert_eq!(std::fs::metadata(header.db()).unwrap().len(), 4096);
         for fx in [&empty, &header] {
-            assert_eq!(
-                failure_of(read_index_at(&fx.db())),
-                AgyIndexFailure {
-                    stage: AgyIndexStage::Query,
-                    class: AgyIndexClass::NoTable,
-                    code: Some(1),
-                }
-            );
+            assert_eq!(read_index_at(&fx.db()).unwrap(), Vec::new());
+            let home = AgyHome::new(fx.dir.path().to_path_buf());
+            assert_eq!(read_index(&home).unwrap(), Vec::new());
         }
+    }
+
+    #[test]
+    fn the_table_with_no_row_yet_is_an_empty_index() {
+        let fx = Fixture::new();
+        fx.cold(&[]);
+        assert_eq!(read_index_at(&fx.db()).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_database_with_other_tables_and_not_this_one_is_unreadable_at_the_schema() {
+        // agy makes this table first, so this is not a schema still being made:
+        // the table was renamed or dropped, and that must be heard.
+        let fx = Fixture::new();
+        let conn = Connection::open(fx.db()).unwrap();
+        conn.execute_batch("CREATE TABLE conversations (conversation_id text)")
+            .unwrap();
+        drop(conn);
+        let error = read_index_at(&fx.db()).unwrap_err();
+        assert!(error.to_string().contains("could not be read"), "{error}");
+        assert_eq!(
+            failure_of(Err(error)),
+            AgyIndexFailure {
+                stage: AgyIndexStage::Schema,
+                class: AgyIndexClass::NoTable,
+                code: None,
+            }
+        );
     }
 
     #[test]
@@ -685,7 +708,7 @@ mod tests {
         assert_eq!(
             failure_of(Err(error)),
             AgyIndexFailure {
-                stage: AgyIndexStage::Query,
+                stage: AgyIndexStage::Schema,
                 class: AgyIndexClass::NotADb,
                 code: Some(26),
             }
