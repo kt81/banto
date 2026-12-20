@@ -85,6 +85,9 @@ pub struct PaneModes {
     /// a chunk, so a pane that said `working` and `idle` in one read shows `idle`
     /// and nothing of the first.
     prompt_taken: bool,
+    /// A `done` report arrived since this was last taken, latched for the same
+    /// reason as [`Self::prompt_taken`].
+    turn_done: bool,
     /// An OSC 52 copy the child staged, as `(selection, base64)`, until taken.
     /// A later copy replaces one nobody took.
     clipboard: Option<(Vec<u8>, Vec<u8>)>,
@@ -115,6 +118,7 @@ impl vt100::Callbacks for PaneModes {
                 report: StateReport::State(state),
             }) => {
                 self.prompt_taken |= crate::agy_bind::prompt_was_taken(state);
+                self.turn_done |= state == ReportedState::Done;
                 self.reported = Some(state);
             }
             Some(Report {
@@ -265,6 +269,12 @@ impl Screen {
     /// the pane's state is judged by.
     pub fn take_prompt_taken(&mut self) -> bool {
         std::mem::take(&mut self.parser.callbacks_mut().prompt_taken)
+    }
+
+    /// Take whether a `done` report arrived since the previous call, one-shot
+    /// like [`Self::take_prompt_taken`] and read by the same binding.
+    pub fn take_turn_done(&mut self) -> bool {
+        std::mem::take(&mut self.parser.callbacks_mut().turn_done)
     }
 
     /// Whether the child is part-way through a frame it asked not to be shown
@@ -1611,6 +1621,25 @@ mod floor_tests {
         // A sub-record's report says nothing of the pane's own.
         screen.process(b"\x1b]7501;id=sub:state=working:app=antigravity\x07");
         assert!(!screen.take_prompt_taken());
+    }
+
+    #[test]
+    fn a_done_report_is_latched_until_taken_whatever_follows_it() {
+        let mut screen = Screen::new(24, 80);
+        for state in ["idle", "working", "blocked", "error"] {
+            screen.process(format!("\x1b]7501;state={state}:app=antigravity\x07").as_bytes());
+            assert!(!screen.take_turn_done(), "{state}");
+        }
+        screen.process(
+            b"\x1b]7501;state=done:app=antigravity\x07\x1b]7501;state=idle:app=antigravity\x07",
+        );
+        assert!(screen.take_turn_done());
+        assert!(!screen.take_turn_done(), "one-shot");
+        screen.process(b"\x1b]7501;id=sub:state=done:app=antigravity\x07");
+        assert!(
+            !screen.take_turn_done(),
+            "a sub-record's done is not the pane's"
+        );
     }
 }
 

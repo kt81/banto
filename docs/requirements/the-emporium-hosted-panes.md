@@ -461,8 +461,9 @@ be typed in either spelling there.
   where agy cannot be listed) Claude Code and Codex are offered ("The `agents` setting").
 - **agy.** A new agy session starts as the bare `agy` in the directory chosen, with the
   same environment as a resumed one, and does not start when that directory is gone. agy
-  makes no conversation until its first prompt and does not report its id, so the pane
-  stays a "new session" tile until banto finds the conversation ("The `agents` setting",
+  chooses its own conversation id and does not report it. A `/rename` can create a
+  conversation before the first prompt, and the pane stays a "new session" tile until
+  banto finds the conversation ("The `agents` setting",
   "agy").
 
 The box is at most 20 rows by 80 columns, and the list scrolls to keep the

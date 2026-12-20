@@ -17,6 +17,7 @@ use super::*;
 
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=antigravity\x07";
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=antigravity\x07";
+const DONE: &[u8] = b"\x1b]7501;state=done:app=antigravity\x07";
 /// What agy 1.5.28 on macOS says at every start, 0.13 to 0.47 s after launch, with
 /// `IDLE` after it (usually 50 ms later, twice 1.5 and 2.5 s) and no prompt taken.
 const BLOCKED_AUTH: &[u8] = b"\x1b]7501;state=blocked:app=antigravity:kind=auth\x07";
@@ -123,6 +124,25 @@ fn unreadable(state: &mut EmporiumState, app: &mut App, panes: &[&SessionKey], a
 /// The operator types a key into `pane`.
 fn typed(state: &mut EmporiumState, pane: &SessionKey, at: Instant) {
     state.last_given_input.insert(pane.clone(), at);
+}
+
+/// The operator presses `code` with the keys on `pane`, through the engine.
+fn pressed(
+    state: &mut EmporiumState,
+    app: &mut App,
+    pane: &SessionKey,
+    code: KeyCode,
+    at: Instant,
+) {
+    state.stage = Stage::Solo(pane.clone());
+    state.focus = Focus::Pane;
+    let key = KeyEvent::new(code, Modifiers::NONE);
+    let cmds = feed(state, app, Event::Input(InputEvent::Key(key)), at);
+    assert!(
+        cmds.iter()
+            .any(|cmd| matches!(cmd, Cmd::WritePty { key, .. } if key == pane)),
+        "{cmds:?}"
+    );
 }
 
 fn rekeys(cmds: &[Cmd]) -> Vec<(String, String)> {
@@ -586,6 +606,90 @@ fn a_pane_nobody_typed_into_does_not_keep_the_one_beside_it_from_its_row() {
         &mut app,
         &[&a, &b],
         vec![seen("made", true, &[&a, &b])],
+        at,
+    );
+    assert_eq!(rekeys(&cmds).len(), 1);
+}
+
+#[test]
+fn a_conversation_renamed_before_its_first_prompt_is_bound_once_its_turn_reports_done() {
+    let (mut state, mut app, at) = fixture();
+    let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    let older = || seen("older", false, &[&pane]);
+    read(&mut state, &mut app, &[&pane], vec![older()], at);
+    // `/rename` sent: agy writes the conversation's row at once, with no step.
+    pressed(&mut state, &mut app, &pane, KeyCode::Char('/'), at);
+    pressed(&mut state, &mut app, &pane, KeyCode::Enter, at);
+    let renamed = vec![older(), seen("mine", false, &[&pane])];
+    read(&mut state, &mut app, &[&pane], renamed, at);
+    // The first prompt: its turn opens the conversation's lock.
+    pressed(&mut state, &mut app, &pane, KeyCode::Enter, at);
+    said(&mut state, &mut app, &pane, WORKING, at);
+    let open = || vec![older(), seen("mine", true, &[&pane])];
+    let cmds = read(&mut state, &mut app, &[&pane], open(), at);
+    assert!(
+        rekeys(&cmds).is_empty(),
+        "a row seen before the prompt waits for done"
+    );
+    said(&mut state, &mut app, &pane, DONE, at);
+    let cmds = read(&mut state, &mut app, &[&pane], open(), at);
+    assert_eq!(
+        rekeys(&cmds),
+        [(pane.as_str().to_string(), "mine".to_string())]
+    );
+}
+
+#[test]
+fn keys_that_send_no_line_leave_a_row_seen_before_the_prompt_untaken() {
+    let (mut state, mut app, at) = fixture();
+    let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    read(&mut state, &mut app, &[&pane], Vec::new(), at);
+    pressed(&mut state, &mut app, &pane, KeyCode::Char('/'), at);
+    read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![seen("made", false, &[&pane])],
+        at,
+    );
+    said(&mut state, &mut app, &pane, WORKING, at);
+    said(&mut state, &mut app, &pane, DONE, at);
+    let cmds = read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![seen("made", true, &[&pane])],
+        at,
+    );
+    assert!(rekeys(&cmds).is_empty());
+}
+
+#[test]
+fn a_paste_counts_as_a_sent_line() {
+    let (mut state, mut app, at) = fixture();
+    let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    read(&mut state, &mut app, &[&pane], Vec::new(), at);
+    state.stage = Stage::Solo(pane.clone());
+    state.focus = Focus::Pane;
+    feed(
+        &mut state,
+        &mut app,
+        Event::Input(InputEvent::Paste("/rename mine\n".to_string())),
+        at,
+    );
+    read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![seen("mine", false, &[&pane])],
+        at,
+    );
+    said(&mut state, &mut app, &pane, DONE, at);
+    let cmds = read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![seen("mine", true, &[&pane])],
         at,
     );
     assert_eq!(rekeys(&cmds).len(), 1);

@@ -239,7 +239,7 @@ fn reopening_an_agy_director_that_is_not_installed_leaves_its_pane_running() {
     // A confirmation that is already open and then finds agy gone does not kill
     // the pane either.
     app.open_confirm_director_reopen_modal("dir".to_string(), "dir".to_string());
-    let cmds = confirm_director_reopen_modal(&mut state, &mut app, now());
+    let cmds = confirm_director_reopen_modal(&mut state, &mut app, &config(), now());
     assert!(cmds.is_empty(), "{cmds:?}");
     assert!(state.pending_director_reopen.is_none());
 }

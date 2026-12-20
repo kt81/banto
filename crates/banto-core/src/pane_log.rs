@@ -223,6 +223,7 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::CodexTrustChecked { .. } => "CodexTrustChecked",
         Event::CodexCatalogRead { .. } => "CodexCatalogRead",
         Event::AgyInstallRead { .. } => "AgyInstallRead",
+        Event::AgyPresenceRead { .. } => "AgyPresenceRead",
         Event::AgyWorkspaceTrustRead { .. } => "AgyWorkspaceTrustRead",
         Event::AgyLaunchStamped { .. } => "AgyLaunchStamped",
         Event::AgyWorkerBindingRead { .. } => "AgyWorkerBindingRead",
@@ -287,6 +288,7 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::CodexTrustChecked { .. }
         | Event::CodexCatalogRead { .. }
         | Event::AgyInstallRead { .. }
+        | Event::AgyPresenceRead { .. }
         | Event::AgyWorkspaceTrustRead { .. }
         | Event::AgyLaunchStamped { .. }
         | Event::AgyWorkerBindingRead { .. }
@@ -544,6 +546,7 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::CodexTrustChecked { .. }
         | Event::CodexCatalogRead { .. }
         | Event::AgyInstallRead { .. }
+        | Event::AgyPresenceRead { .. }
         | Event::AgyWorkspaceTrustRead { .. }
         | Event::AgyLaunchStamped { .. }
         | Event::CodexMessageQueued { .. }
@@ -583,6 +586,7 @@ pub fn cmd_handle_key(cmd: &Cmd) -> Option<&SessionKey> {
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::ReadAgyInstall
+        | Cmd::ReadAgyPresence { .. }
         | Cmd::ReadAgyWorkspaceTrust { .. }
         | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }
@@ -622,6 +626,7 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::ReadAgyInstall
+        | Cmd::ReadAgyPresence { .. }
         | Cmd::ReadAgyWorkspaceTrust { .. }
         | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }
@@ -721,6 +726,7 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
         | Cmd::CheckCodexTrust
         | Cmd::ReadCodexCatalog { .. }
         | Cmd::ReadAgyInstall
+        | Cmd::ReadAgyPresence { .. }
         | Cmd::ReadAgyWorkspaceTrust { .. }
         | Cmd::ReadAgyWorkerBinding { .. }
         | Cmd::QueueCodexMessage { .. }

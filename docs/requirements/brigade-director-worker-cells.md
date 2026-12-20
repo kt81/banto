@@ -389,15 +389,24 @@ them:
    config for Claude, `-c mcp_servers.banto.*`/hook overrides for Codex — see
    "MCP mediation server" below) only ever travels through that launch's own
    argv, so a pane opened before formation can't carry it.
-   `Modal::ConfirmDirectorReopen` — Enter kills that pane and re-issues
-   formation only once the process is confirmed gone by `Event::PtyExited`.
+   `Modal::ConfirmDirectorReopen` — Enter answers the question and nothing
+   more: the formation is decided with the pane still open, through the
+   other two gates and every check that needs no answer (a Worker product
+   that cannot run in this folder, agy's workspace trust), and the pane is
+   killed only once the formation is ready to be written, so a formation
+   turned away on the way, or cancelled at the picker, leaves the
+   conversation running. The formation is written only once the process is
+   confirmed gone by `Event::PtyExited`.
    Lost output alone does not confirm that the process exited; banto waits
    for the wait thread before reopening it. Esc cancels the whole
-   attempt. Placed first, ahead of the other two, because it is both the
-   most disruptive of the three (running work in that pane is lost) and the
-   cheapest to abort (nothing has been picked or written yet) — asking the
-   operator to pick a Worker product first, only to then say the pane is
-   about to restart anyway, would be backwards.
+   attempt. The question is placed first, ahead of the other two, because
+   it is both the most disruptive of the three (running work in that pane
+   is lost) and the cheapest to abort (nothing has been picked or written
+   yet) — asking the operator to pick a Worker product first, only to then
+   say the pane is about to restart anyway, would be backwards.
+   Decision (2026-12-20): the kill moved after the gates and checks. When
+   it came first, a formation then turned away by gate 3, the Workers'
+   product or agy's trust had already closed the Director's conversation.
 2. **`[brigade] worker_agent = "select"`.** `Modal::WorkerAgentPicker` asks, before
    there is anything to form or add, which product the Workers about to be created
    run as, and which model and effort they are created with; both `B` (forming) and
@@ -817,8 +826,13 @@ closes those panes too. Staging a brigade does not put a new pane in that positi
 created, once the Director's pane has started, the order a formation has. Enter a
 second time while the Director's open is still out opens nobody. A Director refused
 at staging therefore has nobody opened beside it: nothing is ended, the status gives
-the failure, and the brigade leaves the stage with the keys back on the list. A
-member whose pane was already hosted is shown at once, and is closed with the
+the failure, and the brigade leaves the stage with the keys back on the list. If
+the shell refuses an agy Director's open as already running and a hosted agy pane
+may hold it, that pane instead comes forward as a solo pane with the keys; the
+explanation is on the status line only, with no ended panel behind the pane ("The
+`agents` setting", "A pane whose current conversation is not known"). This also
+covers a lock taken after staging checked it but before the shell tried to resume.
+A member whose pane was already hosted is shown at once, and is closed with the
 brigade if the Director's open then fails (that hang-up, like any other, waits
 until the pane is a second old). *Why:* opened in one batch, each of the
 others was hung up about a millisecond after it started when the Director was

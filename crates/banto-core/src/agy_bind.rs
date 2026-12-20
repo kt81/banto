@@ -1,11 +1,26 @@
 //! Finding which agy conversation a new pane made.
 //!
-//! agy makes no conversation until the first prompt is submitted, takes no id to
-//! make one under, and says nothing of its own id: no file ties its process to
-//! it, and its presence lock is named by the conversation, not by the process
+//! agy takes no id to make a conversation under and says nothing of the one it
+//! made: no file ties its process to it, and its presence lock is named by the
+//! conversation, not by the process
 //! (`docs/requirements/agy-data-sources-observed-2026-12-08.md`). So a pane that
 //! was started with no conversation is matched to one afterwards, by what is
-//! seen of agy's index and presence files around the first prompt.
+//! seen of agy's index and presence files around the first line the operator
+//! sends into it.
+//!
+//! That line is not always a prompt. `/rename` sent before any prompt makes the
+//! conversation too: its row is in the index at once, with no step and no time
+//! (agy 1.6.1, Windows and macOS, against the stand-in model), so a read can see
+//! it before the pane first reports a prompt, and rule 1 then counts it as known.
+//! Rule 4 is what lets such a row be taken, and only once a turn has ended.
+//!
+//! agy also moves to another conversation inside one pane (`/new`, `/resume <id>`
+//! even of another folder's, `/clear`, `/fork`; agy 1.6.1, Windows and macOS,
+//! against the stand-in model), and holds that one's presence lock instead: one
+//! agy holds the lock of the conversation it is in and no other
+//! (`docs/requirements/agy-data-sources-observed-macos-2026-12-10.md`, "Presence").
+//! A pane is bound once and not followed after: it keeps the id it was bound to,
+//! whatever it holds later.
 //!
 //! A pane is bound to a conversation when all of these hold:
 //!
@@ -14,30 +29,46 @@
 //!    says its conversation is and whether or not the row says at all, hidden
 //!    rows included (a sub-agent, or a conversation with no step yet), and
 //!    nothing is ever taken out. A conversation that was elsewhere and moves
-//!    into the pane's folder later is still one it saw.
+//!    into the pane's folder later is still one it saw. The ids first seen after
+//!    the operator sent a line into the pane (a plain Enter, or a paste, which may
+//!    carry one) are also put in `late`: that line may have made them.
 //! 2. From the first report that a prompt was taken, `known` is fixed. A pane
 //!    that could not read the index at some point before that, or at all, is
 //!    fixed on a `known` with a hole in it and binds nothing.
 //! 3. A row can then be the pane's if it is in the pane's folder, is open, is not
 //!    in `known`, and is not held by another pane.
-//! 4. It is bound only when nothing else could be that row's owner: the pane has
-//!    that one candidate, and no other pane in the row's folder could have made
-//!    it. Another pane could have if it is fixed on a `known` without the row, or
-//!    on one with a hole in it, or has not taken a prompt yet but the operator
-//!    has typed into it (its prompt may be on its way, and its row may show
-//!    before the report of it does).
+//! 4. When no row fits 3 and the pane has reported `done`, a row in `late` can be
+//!    the pane's instead, if it is in the pane's folder, is open, and is not held
+//!    by another pane. This is the renamed conversation's case: its row is in the
+//!    index from the `/rename` on, so it is in `known`, and it read open once its
+//!    first turn had run (banto's list showed it alive some 6 seconds after the
+//!    reply; the list hides a row until its step count is written, which agy does
+//!    after `done`). Whether agy holds the lock between the `/rename` and the first
+//!    prompt was not measured, and nothing here rests on it: rule 4 waits for
+//!    `done`, and a row that does not read open yet is simply not taken yet. A
+//!    `late` row that is the only open one is taken; with two, the other may be
+//!    another agy's, made while the line was on its way. No timer stands in for
+//!    `done`. A row that fits 3 is never passed over for one that fits 4.
+//! 5. It is bound only when nothing else could be that row's owner: the pane has
+//!    exactly one candidate (by 3, or else by 4), and no other pane in the row's
+//!    folder could have made it. Another pane could have if it is fixed on a
+//!    `known` without the row, or on one with a hole in it, or has the row in its
+//!    `late`, or has not taken a prompt yet but the operator has typed into it
+//!    (its prompt may be on its way, and its row may show before the report of
+//!    it does).
 //!    Two panes in one folder that have both taken a prompt before either row is
 //!    seen, or two candidates, bind nothing and never do, which costs a
 //!    placeholder tile and cannot cross two panes.
 //!
-//! A pane that could not read the index before it was fixed has no `known` to
-//! trust, and binds nothing either.
-//!
 //! What this cannot tell: an agy the operator starts by hand in the same folder,
 //! makes a conversation in, and holds open before this pane's own row appears is
-//! a second candidate, or, if the pane's own never shows, the only one. The cost
-//! is the wrong id on a tile, not a double resume: the resume of a conversation
-//! checks that it is not open at the moment it is made (`launch::is_live`).
+//! a second candidate, or, if the pane's own never shows, the only one. The same
+//! holds for 4 while the pane's own row does not read open yet and that other
+//! agy's does. When the row of a conversation that was not renamed first appears
+//! in the index was not measured either: seen before the prompt report it is in
+//! `known` and `late` and 4 takes it, seen after it 3 does. The cost is the
+//! wrong id on a tile, not a double resume: the resume of a conversation checks
+//! that it is not open at the moment it is made (`launch::is_live`).
 //!
 //! Pure: the folder comparison and the presence read are the shell's, and arrive
 //! as [`AgySeen`]. A decision is a function of the rows and the state, so a
@@ -70,8 +101,9 @@ enum Phase {
     /// read at least once in this phase.
     Collecting { read: bool, gap: bool },
     /// From the first prompt. `complete` is whether `known` rests on at least
-    /// one read and no failed one.
-    Fixed { complete: bool },
+    /// one read and no failed one; `done` is whether the pane has reported a
+    /// turn done since (4 of the rule).
+    Fixed { complete: bool, done: bool },
 }
 
 /// Whether a pane's report says it has taken a prompt: it is working, waiting on
@@ -99,12 +131,16 @@ pub fn prompt_was_taken(report: ReportedState) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgyBinder {
     known: BTreeSet<String>,
-    /// The part of `known` first seen after the operator had typed into the pane:
-    /// the conversation the prompt makes can show in the index before the report
-    /// that the prompt was taken reaches the core, so these may be the pane's own.
-    /// It never binds to one (it cannot tell them from another agy's), but nobody
-    /// else may take one while it is only possibly this pane's.
+    /// The part of `known` first seen after the operator had sent a line into the
+    /// pane: the conversation that line makes can show in the index before the
+    /// report that a prompt was taken reaches the core (and `/rename` makes one with
+    /// no such report at all), so these may be the pane's own. Nobody else may take
+    /// one while it is possibly this pane's, and the pane itself takes one only by
+    /// 4 of the rule.
     late: BTreeSet<String>,
+    /// The operator has sent a line into the pane: from here, an id first seen is
+    /// `late`.
+    sent: bool,
     phase: Phase,
 }
 
@@ -113,6 +149,7 @@ impl Default for AgyBinder {
         Self {
             known: BTreeSet::new(),
             late: BTreeSet::new(),
+            sent: false,
             phase: Phase::Collecting {
                 read: false,
                 gap: false,
@@ -139,17 +176,27 @@ impl AgyBinder {
     /// the lock file of a conversation it already knows, once a second, for every
     /// old conversation in the folder.
     pub fn wants_presence(&self, id: &str) -> bool {
-        self.phase == (Phase::Fixed { complete: true }) && !self.known.contains(id)
+        self.trusted() && (!self.known.contains(id) || self.late.contains(id))
     }
 
-    /// One read of the index, which covered this pane, and every id it held;
-    /// `typed` is whether the operator had typed into the pane by then. Before the
-    /// pane is fixed it only collects; after, it changes nothing.
-    pub fn note_read(&mut self, ids: &[String], typed: bool) {
+    /// Fixed on a `known` that rests on a read and no failed one.
+    fn trusted(&self) -> bool {
+        matches!(self.phase, Phase::Fixed { complete: true, .. })
+    }
+
+    /// The operator sent a line into the pane: a plain Enter, or a paste, which
+    /// may carry one. Other keys make no conversation, so they open no window.
+    pub fn note_sent(&mut self) {
+        self.sent = true;
+    }
+
+    /// One read of the index, which covered this pane, and every id it held.
+    /// Before the pane is fixed it only collects; after, it changes nothing.
+    pub fn note_read(&mut self, ids: &[String]) {
         if let Phase::Collecting { read, .. } = &mut self.phase {
             *read = true;
             for id in ids {
-                if self.known.insert(id.clone()) && typed {
+                if self.known.insert(id.clone()) && self.sent {
                     self.late.insert(id.clone());
                 }
             }
@@ -172,7 +219,16 @@ impl AgyBinder {
         if let Phase::Collecting { read, gap } = self.phase {
             self.phase = Phase::Fixed {
                 complete: read && !gap,
+                done: false,
             };
+        }
+    }
+
+    /// The pane has reported a turn done, which is also a prompt taken.
+    pub fn note_done(&mut self) {
+        self.fix();
+        if let Phase::Fixed { done, .. } = &mut self.phase {
+            *done = true;
         }
     }
 
@@ -185,36 +241,51 @@ impl AgyBinder {
             // is not. A pane nobody typed into cannot have made anything.
             Phase::Collecting { .. } => typed,
             // Fixed on a `known` that cannot be trusted: anything could be its.
-            Phase::Fixed { complete: false } => true,
-            Phase::Fixed { complete: true } => !self.known.contains(id) || self.late.contains(id),
+            Phase::Fixed {
+                complete: false, ..
+            } => true,
+            Phase::Fixed { complete: true, .. } => {
+                !self.known.contains(id) || self.late.contains(id)
+            }
         }
     }
 
-    /// The rows that could be this pane's conversation, by 3 of the rule. None
-    /// for a pane that is not fixed or whose `known` rests on no read.
+    /// The rows that could be this pane's conversation, by 3 of the rule, or by 4
+    /// when none fits 3. None for a pane that is not fixed or whose `known` rests
+    /// on no read.
     fn candidates<'a>(
         &self,
         key: &SessionKey,
         rows: &'a [AgySeen],
         held: &impl Fn(&str) -> bool,
     ) -> Vec<&'a str> {
-        if self.phase != (Phase::Fixed { complete: true }) {
+        let Phase::Fixed {
+            complete: true,
+            done,
+        } = self.phase
+        else {
             return Vec::new();
+        };
+        let open_here = |row: &&AgySeen| row.open && row.panes.contains(key) && !held(&row.id);
+        let fresh: Vec<&str> = rows
+            .iter()
+            .filter(open_here)
+            .filter(|row| !self.known.contains(&row.id))
+            .map(|row| row.id.as_str())
+            .collect();
+        if !fresh.is_empty() || !done {
+            return fresh;
         }
         rows.iter()
-            .filter(|row| {
-                row.open
-                    && row.panes.contains(key)
-                    && !self.known.contains(&row.id)
-                    && !held(&row.id)
-            })
+            .filter(open_here)
+            .filter(|row| self.late.contains(&row.id))
             .map(|row| row.id.as_str())
             .collect()
     }
 }
 
 /// The panes to bind and the conversation each is bound to, from the latest read
-/// (3 and 4 of the rule), ordered by the pane's key. `held` says whether something
+/// (3 to 5 of the rule), ordered by the pane's key. `held` says whether something
 /// already has the conversation: a pane hosted under its id, or an open for it
 /// on the way. `typed` says whether the operator has typed into a pane.
 pub fn settle<'a>(
@@ -269,7 +340,7 @@ mod tests {
     /// A pane that read `before`, then took a prompt.
     fn fixed(_pane: &SessionKey, before: &[AgySeen]) -> AgyBinder {
         let mut binder = AgyBinder::new();
-        binder.note_read(&ids_of(before), false);
+        binder.note_read(&ids_of(before));
         binder.fix();
         binder
     }
@@ -297,7 +368,7 @@ mod tests {
     fn nothing_is_bound_before_the_pane_has_taken_a_prompt() {
         let pane = key("pane-a");
         let mut binder = AgyBinder::new();
-        binder.note_read(&ids_of(&[]), false);
+        binder.note_read(&ids_of(&[]));
         assert!(!binder.is_fixed());
         let rows = [seen("made", true, &[&pane])];
         assert!(settled(&[(&pane, &binder)], &rows).is_empty());
@@ -308,13 +379,13 @@ mod tests {
         let pane = key("pane-a");
         let mut binder = AgyBinder::new();
         // Another agy's conversation, not open yet, then the pane takes its prompt.
-        binder.note_read(&ids_of(&[seen("early", false, &[&pane])]), false);
+        binder.note_read(&ids_of(&[seen("early", false, &[&pane])]));
         binder.fix();
         // The same row, now open: still not a candidate.
         let rows = [seen("early", true, &[&pane])];
         assert!(settled(&[(&pane, &binder)], &rows).is_empty());
         // Nothing seen after the fix is added to what is known.
-        binder.note_read(&ids_of(&rows), false);
+        binder.note_read(&ids_of(&rows));
         assert!(settled(&[(&pane, &binder)], &rows).is_empty());
     }
 
@@ -384,14 +455,14 @@ mod tests {
         let b = key("pane-b");
         let binder_a = fixed(&a, &[]);
         let mut binder_b = AgyBinder::new();
-        binder_b.note_read(&[], false);
+        binder_b.note_read(&[]);
         let rows = [seen("made", true, &[&a, &b])];
         assert_eq!(
             settled(&[(&a, &binder_a), (&b, &binder_b)], &rows),
             [("pane-a".to_string(), "made".to_string())]
         );
         // And the row it saw before taking its prompt is in its known set.
-        binder_b.note_read(&ids_of(&rows), false);
+        binder_b.note_read(&ids_of(&rows));
         binder_b.fix();
         assert!(settled(&[(&b, &binder_b)], &rows).is_empty());
     }
@@ -404,7 +475,7 @@ mod tests {
         let b = key("pane-b");
         let binder_a = fixed(&a, &[]);
         let mut binder_b = AgyBinder::new();
-        binder_b.note_read(&[], false);
+        binder_b.note_read(&[]);
         let rows = [seen("b-made", true, &[&a, &b])];
         let typed_b = |pane: &SessionKey| *pane == b;
         let binders = [(&a, &binder_a), (&b, &binder_b)];
@@ -412,7 +483,8 @@ mod tests {
         // B's prompt is processed after a read that showed the row. B never takes
         // it (it was in the index before B's report), but it may be B's own, so A
         // still must not: neither binds, which is the safe side.
-        binder_b.note_read(&ids_of(&rows), true);
+        binder_b.note_sent();
+        binder_b.note_read(&ids_of(&rows));
         binder_b.fix();
         let binders = [(&a, &binder_a), (&b, &binder_b)];
         assert!(settle(binders, &rows, nobody, typed_b).is_empty());
@@ -423,7 +495,7 @@ mod tests {
         // A pane in another folder is no one's business.
         let c = key("pane-c");
         let mut binder_c = AgyBinder::new();
-        binder_c.note_read(&[], false);
+        binder_c.note_read(&[]);
         let binders = [(&a, &binder_a), (&c, &binder_c)];
         let only_c = |pane: &SessionKey| *pane == c;
         assert_eq!(settle(binders, &rows, nobody, only_c).len(), 1);
@@ -436,7 +508,7 @@ mod tests {
         let binder_a = fixed(&a, &[]);
         let rows = [seen("old", true, &[&a, &b])];
         let mut binder_b = AgyBinder::new();
-        binder_b.note_read(&ids_of(&rows), false);
+        binder_b.note_read(&ids_of(&rows));
         binder_b.fix();
         let binders = [(&a, &binder_a), (&b, &binder_b)];
         let typed_b = |pane: &SessionKey| *pane == b;
@@ -460,7 +532,7 @@ mod tests {
         // this pane's folder and open after the prompt.
         let pane = key("pane-a");
         let mut binder = AgyBinder::new();
-        binder.note_read(&["x".to_string()], false);
+        binder.note_read(&["x".to_string()]);
         binder.fix();
         let rows = [seen("x", true, &[&pane])];
         assert!(settled(&[(&pane, &binder)], &rows).is_empty());
@@ -476,7 +548,7 @@ mod tests {
         // is back with a conversation another agy made in between.
         let pane = key("pane-a");
         let mut binder = AgyBinder::new();
-        binder.note_read(&[], false);
+        binder.note_read(&[]);
         binder.note_unreadable();
         binder.fix();
         let rows = [seen("x", true, &[&pane])];
@@ -489,7 +561,7 @@ mod tests {
         // And one before the very first read is the same hole.
         let mut early = AgyBinder::new();
         early.note_unreadable();
-        early.note_read(&[], false);
+        early.note_read(&[]);
         early.fix();
         assert!(settled(&[(&pane, &early)], &rows).is_empty());
     }
@@ -556,7 +628,7 @@ mod tests {
         // Collecting: nothing can be bound yet, so nothing is worth asking.
         let mut binder = AgyBinder::new();
         assert!(!binder.wants_presence("new"));
-        binder.note_read(&ids_of(&before), false);
+        binder.note_read(&ids_of(&before));
         assert!(!binder.wants_presence("new"));
         binder.fix();
         assert!(binder.wants_presence("new"));
@@ -568,6 +640,127 @@ mod tests {
         let mut blind = AgyBinder::new();
         blind.fix();
         assert!(!blind.wants_presence("new"));
+    }
+
+    /// A pane that read `before`, had a line sent into it, then read `after` the
+    /// line and took a prompt: what `/rename` followed by a first prompt does.
+    fn sent_then_fixed(before: &[AgySeen], after: &[AgySeen]) -> AgyBinder {
+        let mut binder = AgyBinder::new();
+        binder.note_read(&ids_of(before));
+        binder.note_sent();
+        binder.note_read(&ids_of(after));
+        binder.fix();
+        binder
+    }
+
+    #[test]
+    fn a_conversation_renamed_before_its_first_prompt_binds_once_its_turn_is_done() {
+        // `/rename` makes the row before any prompt (step 0, no time), so the read
+        // after it sees the row before the pane is fixed.
+        let pane = key("pane-a");
+        let before = [seen("old", false, &[&pane])];
+        let renamed = [seen("old", false, &[&pane]), seen("mine", false, &[&pane])];
+        let mut binder = sent_then_fixed(&before, &renamed);
+        let open = [seen("old", false, &[&pane]), seen("mine", true, &[&pane])];
+        assert!(
+            settled(&[(&pane, &binder)], &open).is_empty(),
+            "before done"
+        );
+        binder.note_done();
+        assert_eq!(
+            settled(&[(&pane, &binder)], &open),
+            [("pane-a".to_string(), "mine".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_late_row_is_taken_only_after_the_first_done() {
+        let pane = key("pane-a");
+        let rows = [seen("mine", true, &[&pane])];
+        let mut binder = sent_then_fixed(&[], &rows);
+        assert!(settled(&[(&pane, &binder)], &rows).is_empty());
+        // Working, blocked and fixing again are not done.
+        binder.fix();
+        assert!(settled(&[(&pane, &binder)], &rows).is_empty());
+        binder.note_done();
+        assert_eq!(settled(&[(&pane, &binder)], &rows).len(), 1);
+    }
+
+    #[test]
+    fn a_row_seen_after_the_fix_comes_before_a_late_one() {
+        // Another agy made F in the folder while the pane's line was on its way;
+        // the pane's own row shows only after the fix.
+        let pane = key("pane-a");
+        let window = [seen("f", true, &[&pane])];
+        let mut binder = sent_then_fixed(&[], &window);
+        let after = [seen("f", true, &[&pane]), seen("mine", true, &[&pane])];
+        let mine = [("pane-a".to_string(), "mine".to_string())];
+        assert_eq!(settled(&[(&pane, &binder)], &after), mine);
+        binder.note_done();
+        assert_eq!(settled(&[(&pane, &binder)], &after), mine);
+    }
+
+    #[test]
+    fn two_open_late_rows_bind_nothing() {
+        let pane = key("pane-a");
+        let window = [seen("f", true, &[&pane]), seen("mine", true, &[&pane])];
+        let mut binder = sent_then_fixed(&[], &window);
+        binder.note_done();
+        assert!(settled(&[(&pane, &binder)], &window).is_empty());
+        // A late row that is closed, in another folder or held does not count.
+        let other = key("pane-b");
+        let closed = [seen("f", false, &[&pane]), seen("mine", true, &[&pane])];
+        assert_eq!(settled(&[(&pane, &binder)], &closed).len(), 1);
+        let elsewhere = [seen("f", true, &[&other]), seen("mine", true, &[&pane])];
+        assert_eq!(settled(&[(&pane, &binder)], &elsewhere).len(), 1);
+        let held = settle([(&pane, &binder)], &window, |id| id == "f", |_| false);
+        assert_eq!(held, [(pane.clone(), "mine".to_string())]);
+    }
+
+    #[test]
+    fn a_row_seen_before_the_first_sent_line_is_never_taken_as_late() {
+        // Keys that are not a sent line open no window: a row made while the
+        // operator was only typing is another agy's.
+        let pane = key("pane-a");
+        let rows = [seen("f", true, &[&pane])];
+        let mut binder = AgyBinder::new();
+        binder.note_read(&ids_of(&rows));
+        binder.note_sent();
+        binder.note_done();
+        assert!(settled(&[(&pane, &binder)], &rows).is_empty());
+    }
+
+    #[test]
+    fn a_late_row_another_pane_could_have_made_is_not_taken() {
+        let a = key("pane-a");
+        let b = key("pane-b");
+        let rows = [seen("mine", true, &[&a, &b])];
+        let mut binder_a = sent_then_fixed(&[], &rows);
+        binder_a.note_done();
+        let binder_b = fixed(&b, &[]);
+        assert!(settled(&[(&a, &binder_a), (&b, &binder_b)], &rows).is_empty());
+    }
+
+    #[test]
+    fn a_late_row_is_worth_its_presence_once_the_pane_is_fixed() {
+        let pane = key("pane-a");
+        let binder = sent_then_fixed(
+            &[seen("old", false, &[&pane])],
+            &[seen("mine", false, &[&pane])],
+        );
+        assert!(binder.wants_presence("mine"));
+        assert!(!binder.wants_presence("old"));
+    }
+
+    #[test]
+    fn done_fixes_a_pane_that_was_not_fixed() {
+        let mut binder = AgyBinder::new();
+        binder.note_read(&[]);
+        binder.note_done();
+        assert!(binder.is_fixed());
+        let once = binder.clone();
+        binder.note_done();
+        assert_eq!(binder, once);
     }
 
     #[test]
