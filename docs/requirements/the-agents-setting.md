@@ -421,11 +421,15 @@ and macOS, against a stand-in model). For each waiting pane:
   candidate instead. A fresh row takes precedence over a late row. The shell asks
   for presence of both kinds after the set is fixed, including rows hidden from
   the list. The index is read once a second while a pane waits, and just after a
-  spawn.
+  spawn. The shell passes a read on only when it differs from the last one, so a
+  pane's prompt or `done` report, which changes nothing in the index, is decided
+  again on the last read.
 - Exactly one candidate must fit, and no other pane in its folder may be able to
   own it. Another waiting pane can own a row when it was typed into and has not
-  fixed its set, when its fixed set is untrusted, or when that row is outside its
-  known set or in its late set. Two candidates or possible owners bind nothing.
+  fixed its set, when its fixed set is untrusted, when it took its prompt with no
+  Enter or paste seen sent (a member's first prompt, or a key such as Ctrl+M that
+  also sends a carriage return), or when that row is outside its known set or in
+  its late set. Two candidates or possible owners bind nothing.
 
 **A pane whose current conversation is not known.** agy can switch conversations
 inside a pane (`/new`, `/resume <id>`, `/clear`, `/fork`) and a bound pane keeps
@@ -438,7 +442,8 @@ not the displayed activity overlaid by a hosted pane. No folder comparison is ma
 When an agy row is open, no pane is hosted under that row's own id, and at least
 one agy pane is out of sight, banto brings a possible holder forward as a solo pane,
 marks its tile ` · unidentified`, and explains in the status line that it may hold
-the row and how to close it. Repeating the request cycles through possible holders.
+the row, that closing it frees the row, and that otherwise the row is open outside
+banto. Repeating the request cycles through possible holders.
 For `B` on an unassigned row and staging a saved Brigade whose Director has no pane,
 banto reads that row's presence again before deciding; the event waits for the
 answer. Enter attempts the resume and uses the shell's fresh `AlreadyRunning` answer;
@@ -451,8 +456,10 @@ Limits of the binding and guard:
 
 1. A different agy in the same folder can create an open row during the binding
    window; if it is the only candidate, banto can assign its id to the wrong pane.
-2. A pane bound before an internal conversation switch retains its original id;
-   banto cannot read which conversation it switched to, including across folders.
+2. A pane bound before an internal conversation switch retains its original id:
+   its tile name, the row it is shown as, and the Director record of a Brigade it
+   leads stay as they were when it was opened or joined. banto cannot read which
+   conversation it switched to, including across folders.
 3. The out-of-sight test uses the last list read for a pane's original lock: a stale
    or unreadable reading may name a pane unnecessarily or fail to notice a switch
    until a later reload. The target lock is read again for `B`, staging and resume.
@@ -460,6 +467,15 @@ Limits of the binding and guard:
    can hold the same conversation without its own lock (invariant 4). The guard
    cannot identify or refuse every open conversation. A double resume is separately
    refused when the pre-resume presence read is positive.
+5. A pane that moved away from its own conversation leaves the out-of-sight set when
+   another agy, outside banto, opens that conversation: its own lock then reads held
+   again.
+6. When the index row of a conversation that was not renamed first appears was not
+   measured: seen before the pane's first prompt report it is in `late` and binds at
+   `done`, seen after it binds as a fresh row. Whether agy holds the presence lock
+   between a `/rename` and the first prompt was not measured either; nothing rests
+   on it, since a late row is taken only after `done`, when the renamed row was seen
+   open.
 
 **The new-session dialog follows `agents`.** It offers only the products `agents`
 enables whose sessions this machine can list (Claude Code, Codex, agy, in that order;
