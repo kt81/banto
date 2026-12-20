@@ -41,10 +41,15 @@ a wait. The tile reads `idle` only on both.
 A hold ends, and the waiter answers `{}`, when its generation is no longer the newest.
 The generation is advanced by the same conversation's `PreInvocation` (written only when a
 hold is armed), by the UI, and by the waiter itself just before it answers. The UI ends
-the hold when the armed pane no longer reports `working` or is gone, when the other
-members have been quiet for the quiet-bell settle, when the relay is manual, when the
-Brigade is closing, when the Director's pane exits, and when the operator's Enter is
-forwarded to the armed pane (a plain Enter submits; Shift+Enter and other keys do not).
+the hold when the armed pane no longer reports `working` or is gone, when the relay is
+manual, when the Brigade is closing, when the Director's pane exits, and when the
+operator's Enter is forwarded to the armed pane (a plain Enter submits; Shift+Enter and
+other keys do not). **The Brigade going quiet does not end it.** Mail can still come
+after the team has settled (the operator approving a Plan, a reply that took its time),
+and only a held Director is woken by it: one whose hold ended on the quiet read such mail
+only when the operator typed a line, while its tile said `waiting` (measured 2026-12-20,
+agy 1.6.1, Windows and macOS; `docs/notes/agy-director-hold-2026-12-20.md`). A held Director reads idle, so the quiet bell rings on the
+stretch all the same, once.
 The last resort is the waiter's own deadline, measured on a clock from the hook's start
 and set a minute short of the Stop hook's `timeout` in the plugin (`STOP_TIMEOUT_SECS`); there is no check on the parent
 process and no detection of Esc, because the generation rules make what an Esc leaves
@@ -54,6 +59,19 @@ no waiter is left and the armed mark is, and a `kill -9` of agy leaves a live or
 (`agy-data-sources-observed-macos-2026-12-10.md`, "A Stop hook that waits"). After any end (deadline, Esc, the cap of
 10, manual relay) the Director falls back to the notice above. A stale armed mark left by
 a crash is cleared when the Director's pane is next spawned.
+
+The bounds, as the operator meets them: a Director is woken at most 10 times for each line
+the operator types (agy's cap on continuing one turn), and one wait lasts at most 24 hours.
+
+*Esc and Ctrl+C in a waiting Director.* Either cancels the turn the hook holds, so the
+wait is gone: mail does not wake the Director until the operator types a line. The tile
+says `no turn` (the reading of "A resumed Worker has no open turn" below), the one place
+that tells the operator, since banto does not see the key; the same mark stands from the
+Director's opening or resume until the operator's first line, which is so. agy's Ctrl+C
+does not clear the draft, at the ordinary input or in a wait; agy exits on the second
+press at the ordinary input and on the third in a wait, the first in a wait being the one
+that cancels; and a Director that exits closes its Brigade (measured 2026-12-20, agy 1.6.1,
+in banto's pane, Windows and macOS; `docs/notes/agy-director-hold-2026-12-20.md`).
 
 ## Waking an agy Worker
 
@@ -209,9 +227,8 @@ holds for every agy member, and the Worker's cases follow the same reading
 - A held agy Worker counts as quiet for the brigade's quiet bell. A Worker with unread mail
   that nothing will deliver is not counted as pending mail, because the notice has told
   the operator.
-- **A Worker's hold is never ended by the quiet rule.** The brigade going quiet ends a
-  Director's `Stop` hold (the rest of the team has nothing to report); a Worker is the
-  team, so its hold is ended only by (a)–(c).
+- **No hold is ended by the quiet rule**, a Worker's or a Director's. A Worker's hold is
+  ended only by (a)–(c), a Director's only by the ends in "Waking an agy Director".
 
 *A resumed Worker has no open turn.* A resume has no `-i` and sends nothing, so no turn
 starts and no hook is held: the Worker is not waiting for
@@ -223,6 +240,9 @@ it): the tile's `no turn` mark, `brigade_status`
 when there is one), the note on a Director's `send_to_peer` reply, and
 `interrupt_worker`'s answer below. The operator types one line into the pane, or the
 Director replaces the Worker; it is needed once per banto restart for every resumed Worker.
+An agy Director's tile takes the same `no turn` mark from the same reading; its
+`brigade_status` line is its own (`waiting for the operator — mail will not be read until a
+line is typed in its pane`).
 A pane that has said nothing yet is not read as having no
 turn. An Esc leaves the same state: the one that ends a hold (c), one while a tool or a
 background task ran, so that a task's own message waits for the typed line as well, and so

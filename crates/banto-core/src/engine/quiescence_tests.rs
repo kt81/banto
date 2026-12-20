@@ -13152,7 +13152,7 @@ fn a_hold_ends_when_the_relay_is_manual_or_the_brigade_is_closing() {
 }
 
 #[test]
-fn a_hold_ends_when_the_other_members_have_been_quiet_for_the_settle() {
+fn a_quiet_brigade_rings_once_and_keeps_the_directors_hold_for_mail_that_comes_after() {
     let (mut state, mut app, director, worker, at) = quiet_fixture();
     let auto = RelayMode::Auto;
     report_state(&mut state, &mut app, &director, "working", at);
@@ -13165,8 +13165,9 @@ fn a_hold_ends_when_the_other_members_have_been_quiet_for_the_settle() {
         held_observation(&director, None),
         at,
     );
-    let mut ended_at = None;
-    for second in 1..=(BRIGADE_QUIET_SETTLE.as_secs() + 3) {
+    let mut causes = Vec::new();
+    let settled = BRIGADE_QUIET_SETTLE.as_secs() + 3;
+    for second in 1..=settled {
         let cmds = agy_step(
             &mut state,
             &mut app,
@@ -13175,15 +13176,31 @@ fn a_hold_ends_when_the_other_members_have_been_quiet_for_the_settle() {
             held_observation(&director, None),
             at + Duration::from_secs(second),
         );
-        if end_holds(&cmds) == [1] && ended_at.is_none() {
-            ended_at = Some(second);
-        }
+        assert!(end_holds(&cmds).is_empty(), "{second}: {cmds:?}");
+        causes.extend(bell_causes(&cmds));
     }
-    let ended_at = ended_at.expect("the brigade went quiet, so the hold ends");
-    assert!(
-        ended_at > BRIGADE_QUIET_SETTLE.as_secs() - 1,
-        "not before the settle: {ended_at}"
+    // The held Director reads idle, so the stretch is the whole brigade's and
+    // the bell rings on it as it would around a Claude Director.
+    assert_eq!(
+        causes,
+        vec![BellCause::QuietRecorded {
+            brigade: 1,
+            director: director.clone()
+        }]
     );
+    assert!(state.agy_waits(&app, &director), "the hook is still held");
+    // Mail that comes after the quiet (a Plan approved, a late reply) wakes it.
+    let woken = (1..=4).any(|more| {
+        issues_wake_for_the_director(&agy_step(
+            &mut state,
+            &mut app,
+            auto,
+            &[(&worker, Idle)],
+            held_observation(&director, Some(7)),
+            at + Duration::from_secs(settled + more),
+        ))
+    });
+    assert!(woken, "the held Director is woken by the late mail");
 }
 
 #[test]
@@ -13740,12 +13757,12 @@ fn a_held_agy_worker_reads_idle_and_quiet_and_only_a_held_one_is_woken() {
 }
 
 #[test]
-fn the_quiet_rule_ends_a_directors_hold_and_never_a_workers() {
+fn the_quiet_rule_ends_no_hold_neither_a_directors_nor_a_workers() {
     let (mut state, mut app, director, worker, at) = quiet_fixture();
     let auto = RelayMode::Auto;
     report_state(&mut state, &mut app, &director, "working", at);
     report_state(&mut state, &mut app, &worker, "working", at);
-    let (mut director_ended, mut worker_ended) = (None, false);
+    let (mut director_ended, mut worker_ended) = (false, false);
     for second in 0..=(BRIGADE_QUIET_SETTLE.as_secs() + 5) {
         let cmds = agy_steps(
             &mut state,
@@ -13757,17 +13774,16 @@ fn the_quiet_rule_ends_a_directors_hold_and_never_a_workers() {
             ],
             at + Duration::from_secs(second),
         );
-        if end_holds(&cmds) == [1] && director_ended.is_none() {
-            director_ended = Some(second);
-        }
+        director_ended |= end_holds(&cmds) == [1];
         worker_ended |= !end_worker_holds(&cmds).is_empty();
     }
-    let director_ended = director_ended.expect("the brigade is quiet: the Director's hold ends");
-    assert!(director_ended >= BRIGADE_QUIET_SETTLE.as_secs() - 1);
     assert!(
-        !worker_ended,
-        "the Worker's hold is its own: only its turn, an Enter, the relay or the pane ends it"
+        !director_ended && !worker_ended,
+        "a hold is ended by its turn, an Enter, the relay or the pane, never by the quiet"
     );
+    assert!(state.agy_waits(&app, &director));
+    assert!(state.agy_waits(&app, &worker));
+    assert_eq!(state.quiescence_of(&app, &director), Idle);
     assert_eq!(state.quiescence_of(&app, &worker), Idle);
 }
 
@@ -13817,10 +13833,10 @@ fn a_held_agy_worker_does_not_keep_the_brigade_from_going_quiet() {
 }
 
 #[test]
-fn an_agy_worker_under_the_notice_lets_the_held_directors_hook_end_without_a_second_ring() {
+fn an_agy_worker_under_the_notice_lets_the_brigade_settle_without_a_second_ring() {
     // The Worker's turn is over and nothing will start it, so the brigade is as
-    // quiet as around any idle member and the Director's `Stop` hook has nothing
-    // left to wait for. Only the ring is withheld: the notice told the operator.
+    // quiet as around any idle member. Only the ring is withheld: the notice told
+    // the operator. The Director's `Stop` hook stays held through it.
     for (what, mail, stop) in [
         ("unread mail", Some(7), None),
         ("an abnormal stop", None, Some("ERROR".to_string())),
@@ -13881,7 +13897,11 @@ fn an_agy_worker_under_the_notice_lets_the_held_directors_hook_end_without_a_sec
                 )
             }));
         }
-        assert!(ended, "{what}: the Director's hold ends on the settle");
+        assert!(
+            !ended,
+            "{what}: the Director's hold is not ended by the settle"
+        );
+        assert!(state.agy_waits(&app, &director), "{what}: still held");
         assert!(
             quiet_rings.is_empty(),
             "{what}: no second ring: {quiet_rings:?}"
@@ -14069,13 +14089,14 @@ fn an_agy_worker_with_no_open_turn_stands_under_the_notice_and_says_so_to_the_st
 }
 
 #[test]
-fn only_a_hosted_agy_workers_pane_can_have_no_open_turn() {
+fn only_a_hosted_agy_members_pane_can_have_no_open_turn() {
     let (mut state, mut app, director, worker, at) = quiet_fixture();
     report_state(&mut state, &mut app, &worker, "idle", at);
     report_state(&mut state, &mut app, &director, "idle", at);
     // No observation says either is agy: no claim.
     assert_eq!(state.agy_no_open_turn(&app, &worker), None);
-    // A Director, even an agy one, is not a Worker: its behaviour is the notice's.
+    assert_eq!(state.agy_no_open_turn(&app, &director), None);
+    // An agy Director at its prompt has none either, and its tile says so.
     agy_steps(
         &mut state,
         &mut app,
@@ -14083,7 +14104,7 @@ fn only_a_hosted_agy_workers_pane_can_have_no_open_turn() {
         vec![director_observation(&director, AgentKind::Agy, None)],
         at + SECOND,
     );
-    assert_eq!(state.agy_no_open_turn(&app, &director), None);
+    assert_eq!(state.agy_no_open_turn(&app, &director), Some(true));
     // A Claude Worker with a report that says idle (the flag is nothing to it).
     agy_steps(
         &mut state,
@@ -14223,14 +14244,15 @@ fn a_hold_read_on_a_pane_that_is_not_agy_is_ignored() {
 }
 
 #[test]
-fn an_agy_director_tells_the_store_its_turn_state_without_taking_a_no_turn_mark() {
+fn an_agy_director_tells_the_store_its_turn_state_and_its_tile_takes_the_no_turn_mark() {
     let (mut state, mut app, director, _worker, at) = quiet_fixture();
     let dir_obs = |waiter_armed| RelayObservation {
         waiter_armed,
         ..director_observation(&director, AgentKind::Agy, None)
     };
 
-    // Resumed and idle at the prompt: turn is closed, tile keeps no Worker mark.
+    // Resumed and idle at the prompt: the turn is closed, and the tile says so
+    // until the operator's first line.
     report_state(&mut state, &mut app, &director, "idle", at);
     let cmds = agy_steps(
         &mut state,
@@ -14240,7 +14262,7 @@ fn an_agy_director_tells_the_store_its_turn_state_without_taking_a_no_turn_mark(
         at + SECOND,
     );
     assert_eq!(told_turns(&cmds), [("director".to_string(), Some(false))]);
-    assert_eq!(state.agy_no_open_turn(&app, &director), None);
+    assert_eq!(state.agy_no_open_turn(&app, &director), Some(true));
 
     // Unchanged on the next tick: nothing written again.
     let cmds = agy_steps(
@@ -14262,6 +14284,35 @@ fn an_agy_director_tells_the_store_its_turn_state_without_taking_a_no_turn_mark(
         at + 3 * SECOND,
     );
     assert_eq!(told_turns(&cmds), [("director".to_string(), Some(true))]);
+    assert_eq!(state.agy_no_open_turn(&app, &director), Some(false));
+
+    // Held for mail: a turn is open, and no mark.
+    agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![dir_obs(true)],
+        at + 3 * SECOND,
+    );
+    assert!(state.agy_waits(&app, &director));
+    assert_eq!(state.agy_no_open_turn(&app, &director), Some(false));
+
+    // An Esc or a Ctrl+C cancels the held turn: the pane says idle before the
+    // armed mark is gone (on Windows the waiter runs on until agy exits), and the
+    // mark is the one place the operator learns mail now waits for a line.
+    let cmds = report_state(&mut state, &mut app, &director, "idle", at + 3 * SECOND);
+    assert!(end_holds(&cmds).is_empty(), "the tick ends it: {cmds:?}");
+    assert_eq!(state.agy_no_open_turn(&app, &director), Some(true));
+    let cmds = agy_steps(
+        &mut state,
+        &mut app,
+        RelayMode::Auto,
+        vec![dir_obs(true)],
+        at + 3 * SECOND + SECOND / 2,
+    );
+    assert_eq!(end_holds(&cmds), [1], "nobody waits on the hook: {cmds:?}");
+    assert_eq!(told_turns(&cmds), [("director".to_string(), Some(false))]);
+    assert_eq!(state.agy_no_open_turn(&app, &director), Some(true));
 
     // Pane exits: stored turn word is taken back.
     let cmds = send(
@@ -14384,7 +14435,7 @@ fn the_quiet_rule_never_ends_the_hold_of_a_goinkyo_or_a_planner() {
             director_ended |= end_holds(&cmds) == [1];
             member_ended |= !end_worker_holds(&cmds).is_empty();
         }
-        assert!(director_ended, "{token}: the Director's hold still ends");
+        assert!(!director_ended, "{token}: nor the Director's");
         assert!(
             !member_ended,
             "{token}: its hold is its own: only its turn, an Enter, the relay or the pane ends it"

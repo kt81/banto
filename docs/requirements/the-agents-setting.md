@@ -357,18 +357,23 @@ What an operator who sets agy up should be told, and where it is said (`README.m
      its `Stop` hook is held; the tile says `idle` (the tile reads a held Director that
      way).
    - A wake ends the hold and starts a turn that reads the mail: up to 10 times in one
-     turn, the limit agy puts on continuing one. After those, or after the wait ended
-     another way (its time limit, Esc, relay not `auto`, the Brigade closing), nothing
-     wakes the Director and unread mail reads as `waiting` on its tile. When the rest of
-     the team goes quiet the hold ends and the quiet-Brigade bell rings. The time limit is
+     turn, the limit agy puts on continuing one, so up to 10 for each line the operator
+     types. After those, or after the wait ended another way (its time limit, Esc, Ctrl+C,
+     relay not `auto`, the Brigade closing), nothing wakes the Director and unread mail
+     reads as `waiting` on its tile; after an Esc or a Ctrl+C the tile also says `no turn`.
+     When the rest of the team goes quiet the quiet-Brigade bell rings and the hold stays,
+     so later mail still wakes the Director. The time limit is
      24 hours (`timeout` 86400 s in the plugin's `hooks.json`; the waiter ends itself a
      minute short of it). agy was measured to hold a wait for 2 h 52 min with that
-     setting; whether it holds one for the full 24 hours was not measured.
+     setting (Windows), and a Director's wait in banto's pane for 65 min on Windows and
+     macOS, the mail that came then waking it (2026-12-20, agy 1.6.1); whether it holds
+     one for the full 24 hours was not measured.
    - A line typed while it waits is queued by agy. A plain Enter forwarded to the pane
      ends the hold (Shift+Enter and other keys do not), so the line then runs as the next
-     turn; that was measured only in the first wait of a turn, not in the second and
-     later waits after a continuation. alt+m, which agy offers for sending a queued line at once, did not skip the
-     wait when measured, and banto does not treat it as a release; Enter is the key.
+     turn, in the first wait of a turn and in the wait after three continuations alike
+     (2026-12-20, agy 1.6.1, Windows and macOS). alt+m, which agy offers for sending a
+     queued line at once, did not skip the wait when measured, and banto does not treat it
+     as a release; Enter is the key.
    - A line that starts with `/` runs at once in agy (measured with `/mcp`, the wait
      continuing). With banto in front, the Enter that submits it also ends the hold,
      which was read from the code and not run; what a `/` command then does to the

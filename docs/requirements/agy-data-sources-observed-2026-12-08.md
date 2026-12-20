@@ -361,7 +361,9 @@ unless a count is given.
   Update restarted the machine: agy exited 3.4 s after the planned restart began, so
   it was not agy that ended the wait. Whether agy keeps a hook to the full 86400 s was
   not measured. banto asks for 86400 s (`STOP_TIMEOUT_SECS`) on the strength of those
-  2 h 52 min.
+  2 h 52 min. On 2026-12-20 (agy 1.6.1, Windows and macOS) a Director's wait in banto's
+  pane held for 65 min, and the mail that came then woke it
+  (`docs/notes/agy-director-hold-2026-12-20.md`).
 - **Esc during the wait** stopped it: `idle` 78 ms and `done` 1.0 s later, the input
   box came back, and a line typed after was handled (the tool called 9 s later).
 - **What is typed during the wait is queued, and runs afterwards.** Text and Enter
@@ -375,7 +377,9 @@ unless a count is given.
   watched every 20 ms) only; that the same release starts a queued line as a new turn
   in the second and later waits, after a continuation, was not measured (the one
   earlier run that released a second wait, 1.5.27, showed the queued line running as a
-  new turn but was not timed). Esc with a
+  new turn but was not timed). On 2026-12-20 (agy 1.6.1, Windows and macOS, a Director
+  in banto's pane) it did: a line typed into the wait after three continuations ran as
+  a new turn (`docs/notes/agy-director-hold-2026-12-20.md`). Esc with a
   queued text puts the text back in the input box. **alt+m** (ESC `m`) in the wait
   showed `⎿  Sending to agent...` and nothing else for about 65 s, the wait unchanged;
   the text ran after the release as above. A line that starts with `/` is not queued:

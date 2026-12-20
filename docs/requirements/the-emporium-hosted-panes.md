@@ -1443,8 +1443,9 @@ record of its own (see *Effect* below) rather than through a pane's latch.
   unknown here like a member with mail on the way, because the notice it stands under
   (**Attention**) has already told the operator, and the relay will not wake it.
   While its Stop hook is held open (armed in the store and the pane reporting `working`)
-  it reads idle instead, and the quiet-brigade judgement ends the hold once the other
-  members have been quiet for the settle, as it would ring for a Claude Director.
+  it reads idle instead, and the bell rings once the other members have been quiet for the
+  settle, as it would for a Claude Director. The ring does not end the hold: mail that
+  comes after it still wakes the Director (`auto-relay.md`, "Waking an agy Director").
 - *A first turn still expected:* only a freshly added Codex Worker and a freshly
   summoned Goinkyo are given a first prompt by banto, on their command line (see
   "Brigade"); a Claude Worker, the Director and a resumed member are not, and are
