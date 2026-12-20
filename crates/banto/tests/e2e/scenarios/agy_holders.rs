@@ -249,6 +249,18 @@ fn select_row(ui: &mut Ui, sandbox: &Sandbox, id: &SessionId) {
         .chars()
         .take(12)
         .collect();
+    // `list --json` is a separate process and shows the row as soon as agy has
+    // written it. The list on screen lags that: on macOS it reloads on the index
+    // stamp's one-second tick, so the row came up to about a second later (up to
+    // 1036 ms in 36 measurements; Linux up to 350 ms). The keys below count rows
+    // on the screen, so they wait for this row to be drawn in the list column. The
+    // title is looked for in the left of each line only: a pane beside the list
+    // can show the same words, for one that was just renamed.
+    ui.wait_for_within(SLOW, "the row in the list column", |screen| {
+        screen
+            .lines()
+            .any(|line| line.chars().take(36).collect::<String>().contains(&title))
+    });
     for _ in 0..rows.len() {
         ui.tap(Key::Char('k'));
         ui.pump_for(Duration::from_millis(150));
