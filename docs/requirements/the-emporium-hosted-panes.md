@@ -463,8 +463,8 @@ be typed in either spelling there.
   same environment as a resumed one, and does not start when that directory is gone. agy
   chooses its own conversation id and does not report it. A `/rename` can create a
   conversation before the first prompt, and the pane stays a "new session" tile until
-  banto finds the conversation ("The `agents` setting",
-  "agy").
+  banto finds the conversation ("The `agents` setting", "agy"). banto does not follow
+  the pane after that: agy can move to another conversation inside it.
 
 The box is at most 20 rows by 80 columns, and the list scrolls to keep the
 highlighted row visible.

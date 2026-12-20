@@ -1463,7 +1463,8 @@ struct PendingWorkerAddition {
 struct AgyHolderRefusal {
     /// The row the operator asked for.
     row_id: String,
-    /// The unbound agy panes that may hold it open.
+    /// The agy panes out of sight that may hold it open
+    /// ([`EmporiumState::agy_panes_out_of_sight`]).
     panes: Vec<SessionKey>,
     /// The operator asked, so a named pane comes forward. Not for a Worker's own
     /// relaunch, which no one asked for.
@@ -14319,7 +14320,9 @@ impl EmporiumState {
     /// the row; and if it is not that pane, the row is open outside banto. The
     /// panes are pointed at by the mark the refusal puts on their tiles
     /// ([`UNIDENTIFIED_MARK`]): a pane that moved still carries the name of the
-    /// conversation it was opened on.
+    /// conversation it was opened on. The reason comes last, so a narrow status
+    /// line cuts it before what to do: the first wording, with the reason second,
+    /// lost its last point on a 200-column screen.
     fn agy_holder_text(&self, app: &App, refusal: &AgyHolderRefusal) -> String {
         let row = app
             .row_for_id(&refusal.row_id)
@@ -14328,10 +14331,10 @@ impl EmporiumState {
         let prefix = self.prefix_label();
         match refusal.panes.len() {
             1 => format!(
-                "{row} is open in agy. The agy pane marked unidentified may have it, since agy can switch conversations inside one pane: close that pane with {prefix} x and the row is free. If it isn't that pane, {row} is open outside banto.",
+                "{row} is open in agy, perhaps in the pane marked unidentified: {prefix} x there frees the row, else it is open outside banto (agy can switch conversations inside one pane).",
             ),
             count => format!(
-                "{row} is open in agy. One of the {count} agy panes marked unidentified may have it, since agy can switch conversations inside one pane: close the one that has it with {prefix} x and the row is free (asking again shows the next). If it is none of them, {row} is open outside banto.",
+                "{row} is open in agy, perhaps in one of the {count} panes marked unidentified: {prefix} x on the one that has it frees the row, else it is open outside banto (agy can switch conversations inside one pane; asking again shows the next).",
             ),
         }
     }

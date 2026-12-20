@@ -395,8 +395,10 @@ them:
    that cannot run in this folder, agy's workspace trust), and the pane is
    killed only once the formation is ready to be written, so a formation
    turned away on the way, or cancelled at the picker, leaves the
-   conversation running. The formation is written only once the process is
-   confirmed gone by `Event::PtyExited`.
+   conversation running. The pane is killed only if it is still there when
+   the formation is ready (one that ended meanwhile is not waited for), and
+   the formation is written only once the process is confirmed gone by
+   `Event::PtyExited`.
    Lost output alone does not confirm that the process exited; banto waits
    for the wait thread before reopening it. Esc cancels the whole
    attempt. The question is placed first, ahead of the other two, because
