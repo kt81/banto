@@ -1,4 +1,6 @@
 pub mod agy_forming;
+pub mod agy_install_lifecycle;
+pub mod agy_list_resume;
 pub mod agy_plan_approval_after_quiet;
 pub mod agy_planner;
 pub mod agy_relay_round_trip;
@@ -8,6 +10,7 @@ pub mod codex_relay_round_trip;
 pub mod crit;
 pub mod crit_without_planner;
 pub mod forming;
+pub mod lab_agy_goinkyo;
 pub mod pane_last_words;
 pub mod reading;
 pub mod reading_versions;

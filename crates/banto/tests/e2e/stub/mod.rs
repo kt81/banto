@@ -169,6 +169,10 @@ pub struct RequestRecord {
     /// The offered tools' names, a namespace's own name and then its tools'
     /// (Codex), as the model would see them.
     pub tools: Vec<String>,
+    /// Each tool a Gemini request declared with the arguments its schema requires
+    /// and their types: what a lab prints to learn the name and the shape of a tool
+    /// agy offers, so that a scenario can call it. Empty for any other request.
+    pub declared: Vec<(String, Vec<(String, String)>)>,
     /// False when the body was not JSON.
     pub parsed: bool,
     /// Labels of watched markers found after the last assistant message.
@@ -512,6 +516,11 @@ fn answer_api(
             stream: digest.stream,
             model: digest.model.clone(),
             tools: digest.tools.clone(),
+            declared: digest
+                .declared
+                .iter()
+                .map(|d| (d.name.clone(), d.required.clone()))
+                .collect(),
             parsed: digest.parsed,
             fresh_markers: marker_hits(&digest.fresh_text),
             any_markers: marker_hits(&digest.all_text),
@@ -572,6 +581,7 @@ fn answer_other(
             stream: false,
             model: None,
             tools: Vec::new(),
+            declared: Vec::new(),
             parsed: false,
             fresh_markers: Vec::new(),
             any_markers: Vec::new(),

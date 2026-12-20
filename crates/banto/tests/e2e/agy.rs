@@ -48,6 +48,10 @@ pub const WORKER_FIRST_PROMPT: &str = "Check your banto briefing and wait for wo
 pub const PLANNER_FIRST_PROMPT: &str =
     "Read the request file named in your banto briefing, then start planning.";
 
+/// The first line of an agy Goinkyo (`launch::AGY_GOINKYO_FIRST_PROMPT`).
+pub const GOINKYO_FIRST_PROMPT: &str =
+    "Read the request file named in your banto briefing, then answer it.";
+
 /// What banto's own rows say of the members, printed when the scenario fails.
 pub struct MembersTrail<'a>(pub &'a crate::brigade::Brigade);
 
@@ -238,6 +242,72 @@ pub fn refuse_approval(screen: &str, what: &str) {
     );
 }
 
+/// What the operator does when they take agy away again: `banto agy uninstall`, and
+/// then `banto agy check`, which must say the install is gone and exit with a
+/// failure. The mirror of [`install`].
+pub fn uninstall(sandbox: &Sandbox) {
+    let (code, said) = banto_agy(sandbox, "uninstall");
+    println!("$ banto agy uninstall: exit {code:?}\n{said}");
+    assert_eq!(code, Some(0), "banto agy uninstall failed:\n{said}");
+    let (code, said) = banto_agy(sandbox, "check");
+    println!("$ banto agy check (after uninstall): exit {code:?}\n{said}");
+    assert_ne!(code, Some(0), "banto agy check still says ready:\n{said}");
+    assert!(
+        said.contains("Not ready"),
+        "banto agy check does not say what is missing:\n{said}"
+    );
+}
+
+/// `banto list --json` in the world, as a program reads it: the sessions' rows.
+pub fn listed(sandbox: &Sandbox) -> Vec<serde_json::Value> {
+    let output = Command::new(env!("CARGO_BIN_EXE_banto"))
+        .env_clear()
+        .envs(sandbox.vars())
+        .args(sandbox.banto_args())
+        .args(["list", "--json"])
+        .current_dir(sandbox.work())
+        .output()
+        .expect("run banto list --json");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|error| {
+        panic!(
+            "banto list --json: {error}\nexit {:?}\nstdout: {text}\nstderr: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    document["sessions"]
+        .as_array()
+        .expect("sessions is a list")
+        .clone()
+}
+
+/// The `activity` the list gives `session` now (`alive`, `busy`, `waiting`, `today`,
+/// `week`, `older`), or `None` while the list has no such row.
+pub fn activity_of(sandbox: &Sandbox, session: &SessionId) -> Option<String> {
+    listed(sandbox)
+        .into_iter()
+        .find(|row| row["id"] == session.0.as_str())
+        .and_then(|row| row["activity"].as_str().map(str::to_string))
+}
+
+/// Whether the list reads the conversation as open now: any activity of a process,
+/// as opposed to the ones that count the time since it was last touched.
+pub fn is_open(activity: &str) -> bool {
+    matches!(activity, "alive" | "busy" | "waiting")
+}
+
+/// `kill -9` of every process whose command line holds `agy`'s path: the copy a
+/// world owns is the only agy that has that path, so nothing else is reached.
+pub fn kill_9(agy: &Path) {
+    let status = Command::new("pkill")
+        .args(["-9", "-f"])
+        .arg(agy)
+        .status()
+        .expect("run pkill");
+    println!("pkill -9 -f {}: {status}", agy.display());
+}
+
 /// One turn of agy itself in the world's work folder: it is started in a PTY,
 /// `prompt` is typed into its input, and the turn must show `reply`. Returns the
 /// conversation it left, as banto's own reader of agy's index finds it.
@@ -248,6 +318,18 @@ pub fn session_from_one_turn(
     prompt: &str,
     reply: &str,
 ) -> SessionId {
+    open_conversation(sandbox, agy, stub, prompt, reply).1
+}
+
+/// [`session_from_one_turn`] that leaves agy open: the PTY it runs in, and the
+/// conversation. Dropping the PTY ends agy.
+pub fn open_conversation(
+    sandbox: &Sandbox,
+    agy: &Path,
+    stub: &Stub,
+    prompt: &str,
+    reply: &str,
+) -> (Ui, SessionId) {
     let env = sandbox.child_env();
     let argv = vec![agy.display().to_string()];
     let mut ui = Ui::start_with(&argv, &sandbox.work(), &env.set, &env.remove_refs());
@@ -270,7 +352,7 @@ pub fn session_from_one_turn(
     loop {
         let sessions = provider.discover().unwrap_or_default();
         match sessions.as_slice() {
-            [one] => return one.id.clone(),
+            [one] => return (ui, one.id.clone()),
             [] if Instant::now() < deadline => ui.pump_for(Duration::from_millis(500)),
             other => panic!(
                 "one turn left {} conversations in agy's index\n{}\nstub: {}",
