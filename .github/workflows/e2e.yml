@@ -6,9 +6,10 @@ name: E2E
 # change upstream turns THIS red (the 0.175.0 Codex refusing `timeout_sec` would have) while
 # the CI of main stays green.
 #
-# agy has a job of its own, `e2e-agy`, on macOS only: it is not in the matrix above because
-# agy has no variable that moves its home, so it runs only where the scenarios' `HOME` does
-# (macOS and Linux), and because it is fetched and judged differently (below).
+# agy has a job of its own, `e2e-agy`, on macOS and Linux: it is not in the matrix above
+# because agy has no variable that moves its home, so it runs only where the scenarios'
+# `HOME` does (macOS and Linux, not Windows), and because it is fetched and judged
+# differently (below).
 #
 # No login, no secrets, no token: the agents are given a dummy credential and a base URL
 # that points at the stand-in, and both are downloaded from their publishers' own hosts
@@ -167,15 +168,19 @@ jobs:
   # The real agy, against the same stand-in, in a world of its own (`agy.rs`). A separate job
   # because `BANTO_E2E_REQUIRE` is another word here, because the job runs the agy scenarios
   # alone, and because a red one has other causes to sort (crates/banto/tests/e2e/README.md,
-  # "When an agy run goes red"). Linux joins this job later.
+  # "When an agy run goes red").
   #
   # What a green run says: the promises between banto and agy hold (what `banto agy install`
   # registers, what the hooks answer, what the relay does with them) against the newest agy.
   # It does not say that a signed-in agy works, and it does not pass agy's terms screen: the
   # files the scenarios seed skip it (measured with agy 1.6.1 on macOS only).
   e2e-agy:
-    name: e2e-agy (macos-latest)
-    runs-on: macos-latest
+    name: e2e-agy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       BANTO_E2E_REQUIRE: agy
@@ -198,11 +203,17 @@ jobs:
         run: |
           set -euo pipefail
           retry="--retry 4 --retry-all-errors --retry-delay 5"
-          case "$RUNNER_ARCH" in
-            ARM64) platform=darwin_arm64 ;;
-            X64)   platform=darwin_x64 ;;
-            *) echo "::error::no agy build for macOS-$RUNNER_ARCH"; exit 1 ;;
+          # The manifest names are not the installer's own platform names: they are
+          # `linux_amd64` and `darwin_amd64` for x86-64 (`linux_x64` and `darwin_x64` are a
+          # 404; measured 2026-12-20).
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)   platform=linux_amd64 ;;
+            Linux-ARM64) platform=linux_arm64 ;;
+            macOS-ARM64) platform=darwin_arm64 ;;
+            macOS-X64)   platform=darwin_amd64 ;;
+            *) echo "::error::no agy build for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
           esac
+          sha512() { if command -v sha512sum >/dev/null; then sha512sum < "$1"; else shasum -a 512 < "$1"; fi | cut -d' ' -f1; }
           manifest=$(curl -fsS $retry "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/$platform.json")
           version=$(echo "$manifest" | jq -r '.version // empty')
           url=$(echo "$manifest" | jq -r '.url // empty')
@@ -212,7 +223,7 @@ jobs:
           dir="$RUNNER_TEMP/agy"
           mkdir -p "$dir/dl"
           curl -fsSL $retry -o "$dir/dl/agy.tar.gz" "$url"
-          got=$(shasum -a 512 < "$dir/dl/agy.tar.gz" | cut -d' ' -f1)
+          got=$(sha512 "$dir/dl/agy.tar.gz")
           if [ "$got" != "$want" ]; then echo "::error::agy $version: sha512 $got, manifest says $want"; exit 1; fi
           tar -xzf "$dir/dl/agy.tar.gz" -C "$dir/dl"
           mv "$dir/dl/antigravity" "$dir/agy"
@@ -232,5 +243,41 @@ jobs:
           shared-key: e2e
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Built first so that what compiling writes into the home is not counted below.
+      - name: Build the scenarios
+        run: cargo test -p banto --test e2e --no-run
+
+      # A world sets `HOME` and nothing else that agy could read for its home: no `XDG_*`.
+      # On Linux agy might, as other programs do, put a file under the real
+      # `$XDG_CONFIG_HOME` or `$XDG_CACHE_HOME`, and measured with a throwaway home and with
+      # `XDG_*` set it did not (a local measurement). This is the same question asked of the
+      # world itself: the runner's real home, listed before the scenarios and after, must
+      # not differ outside what the toolchain and the checkout write.
+      - name: List the runner's home (before)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          list() {
+            find "$HOME" \( -path "$HOME/work" -o -path "$HOME/.cargo" -o -path "$HOME/.rustup" -o -path "$HOME/actions-runner" \) -prune -o \
+              \( -type f -printf 'f %p %s %T@\n' -o -type d -printf 'd %p\n' -o -printf 'o %p\n' \) | sort
+          }
+          list > "$RUNNER_TEMP/home-before.txt"
+          wc -l < "$RUNNER_TEMP/home-before.txt"
+
       - name: E2E (agy)
         run: cargo test -p banto --test e2e scenarios::agy_
+
+      - name: Compare the runner's home (after)
+        if: always() && runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          find "$HOME" \( -path "$HOME/work" -o -path "$HOME/.cargo" -o -path "$HOME/.rustup" -o -path "$HOME/actions-runner" \) -prune -o \
+            \( -type f -printf 'f %p %s %T@\n' -o -type d -printf 'd %p\n' -o -printf 'o %p\n' \) | sort > "$RUNNER_TEMP/home-after.txt"
+          wc -l < "$RUNNER_TEMP/home-after.txt"
+          if diff "$RUNNER_TEMP/home-before.txt" "$RUNNER_TEMP/home-after.txt" > "$RUNNER_TEMP/home.diff"; then
+            echo "the runner's home is the same before and after"
+          else
+            echo "::error::the scenarios changed the runner's own home"
+            cat "$RUNNER_TEMP/home.diff"
+            exit 1
+          fi
