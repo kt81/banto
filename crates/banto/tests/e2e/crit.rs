@@ -144,6 +144,17 @@ impl CritStandIn {
         self.queue("stop");
     }
 
+    /// The order measured with the real crit: the client ends first, and `status`
+    /// goes on saying a daemon runs for about 200ms before it says none.
+    pub fn stop_from_outside_late(&self) {
+        self.queue("stop-late");
+    }
+
+    /// From now on `/api/health` takes the connection and never answers.
+    pub fn silence_health(&self) {
+        std::fs::write(self.record.join("health-silent"), b"").expect("silence the health check");
+    }
+
     fn queue(&self, word: &str) {
         let queue = self.record.join("finish");
         let nanos = std::time::SystemTime::now()

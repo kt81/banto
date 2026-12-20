@@ -280,3 +280,62 @@ fn a_crit_stopped_from_outside_is_not_a_rejection() {
     crit.wait_for_client();
     leave(ui, &crit);
 }
+
+/// The same stop in the order the real crit was measured to have: the client ends
+/// first and `status` still says a daemon runs for about 200ms, with the health check
+/// taking the connection and not answering. banto settles on `status` for a second
+/// before it believes either, so the result is the one of a stop that was seen at once.
+#[test]
+fn a_crit_that_is_still_called_running_just_after_its_stop_is_waited_out() {
+    let (sandbox, crit, _) = world();
+    let mut ui = review_started(&sandbox, &crit);
+
+    crit.set_comments(&[COMMENT]);
+    crit.silence_health();
+    crit.stop_from_outside_late();
+    ui.wait_for("the note that crit was stopped", |screen| {
+        screen.contains("stopped before a verdict")
+    });
+    assert_eq!(crit.count("comments"), 0, "{:?}", crit.calls());
+    assert_eq!(
+        crit.count("stop"),
+        0,
+        "banto stopped a crit that was gone: {:?}",
+        crit.calls()
+    );
+    assert!(
+        seed::queued_messages(&sandbox)
+            .iter()
+            .all(|message| !message.contains("did not approve")),
+        "the Planner was told of a rejection: {:?}",
+        seed::queued_messages(&sandbox)
+    );
+    leave(ui, &crit);
+}
+
+/// A daemon that stays running and does not answer is neither proven alive nor gone:
+/// nothing it holds is believed, nothing is sent to the Planner, and it is stopped.
+#[test]
+fn a_daemon_that_does_not_answer_is_stopped_and_believed_in_nothing() {
+    let (sandbox, crit, _) = world();
+    let mut ui = review_started(&sandbox, &crit);
+
+    crit.set_comments(&[COMMENT]);
+    crit.silence_health();
+    crit.finish(false);
+    ui.wait_for("the note that crit did not answer", |screen| {
+        screen.contains("crit did not answer")
+    });
+    // The note is on screen when banto decides; the `stop` it asks for follows.
+    ui.wait_for("crit stopped", |_| crit.count("stop") >= 1);
+    assert_eq!(crit.count("comments"), 0, "{:?}", crit.calls());
+    assert_eq!(crit.count("stop"), 1, "{:?}", crit.calls());
+    assert!(
+        seed::queued_messages(&sandbox)
+            .iter()
+            .all(|message| !message.contains("did not approve")),
+        "the Planner was told of a rejection: {:?}",
+        seed::queued_messages(&sandbox)
+    );
+    leave(ui, &crit);
+}

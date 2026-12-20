@@ -291,15 +291,24 @@ fn daemon(record: &Path) -> ! {
         for path in queued {
             let word = std::fs::read_to_string(&path).unwrap_or_default();
             let _ = std::fs::remove_file(&path);
-            if word.trim() == "stop" {
+            if word.trim() == "stop" || word.trim() == "stop-late" {
                 // `crit stop` run from outside while a client waits: the client
                 // ends with exit 0 and `approved: false` and no word of comments
                 // (measured with crit 0.25.1), and the daemon is gone.
                 // The daemon is gone before the client says so: banto asks `status`
                 // the moment the client ends.
-                let _ = std::fs::remove_file(record.join("daemon"));
+                // `stop-late` is the order measured with the real one (crit 0.25.1,
+                // three runs): the client ends first and `status` still says running
+                // for about 200ms.
+                let late = word.trim() == "stop-late";
+                if !late {
+                    let _ = std::fs::remove_file(record.join("daemon"));
+                }
                 let clients = tell_clients(record, false);
                 event(record, &format!("stopped from outside plan_clients={clients}"));
+                if late {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
                 break 'serving;
             }
             let approved = word.trim() == "true";
@@ -397,6 +406,12 @@ fn serve(mut stream: TcpStream, record: &Path, held: &Mutex<Vec<Sender<String>>>
     let (status, body) = match (method, path) {
         ("GET", "/api/health") => {
             event(record, &format!("health api_version={api_version}"));
+            if record.join("health-silent").exists() {
+                // Takes the connection and never answers, as the real daemon did
+                // in five of six measured stops. The caller's own timeout ends it.
+                std::thread::sleep(Duration::from_secs(20));
+                return;
+            }
             (
                 "200 OK",
                 format!(
