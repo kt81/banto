@@ -12,6 +12,15 @@
 //! macOS measurements showed the residue agy leaves has both sidecars, and that
 //! reading it writes the `-shm` all the same.
 //!
+//! A file whose schema is empty is read as an index with no conversation, not as
+//! one that cannot be read: a new home's first agy leaves the file at 0 bytes or
+//! one page, with nothing in `sqlite_master`, for a moment after it starts, and
+//! then makes `conversation_summaries` before any other table
+//! (`docs/requirements/the-agents-setting.md`, "Starting a new agy session").
+//! So `sqlite_master` is read first, and one that holds other objects and not
+//! this table is unreadable, at the schema step: a renamed table is heard, not
+//! read as no conversations.
+//!
 //! No row is filtered. Sub-agent rows (a parent or a nesting depth) and rows
 //! with no step are returned like the rest: the caller that needs "every id agy
 //! knows" gets them all, and the caller that lists sessions applies its own
@@ -114,7 +123,41 @@ pub fn read_index_at(db_path: &Path) -> Result<Vec<AgyIndexRow>, AgyIndexError> 
         }
     }
     let conn = open_read_only(db_path).map_err(|e| unreadable(AgyIndexStage::Open, e))?;
-    query_rows(&conn)
+    match schema_of(&conn).map_err(|e| unreadable(AgyIndexStage::Schema, e))? {
+        Schema::Empty => Ok(Vec::new()),
+        Schema::WithTable => query_rows(&conn),
+        Schema::WithoutTable => Err(AgyIndexError::Unreadable {
+            failure: AgyIndexFailure {
+                stage: AgyIndexStage::Schema,
+                class: AgyIndexClass::NoTable,
+                code: None,
+            },
+            message: "it holds other tables and no conversation_summaries".to_owned(),
+        }),
+    }
+}
+
+/// What `sqlite_master` holds, as far as this reader cares.
+enum Schema {
+    /// Nothing: agy has made the file and not yet its schema.
+    Empty,
+    WithTable,
+    /// Other objects and not `conversation_summaries`, which agy makes first.
+    WithoutTable,
+}
+
+fn schema_of(conn: &Connection) -> rusqlite::Result<Schema> {
+    let (objects, with_table): (i64, bool) = conn.query_row(
+        "SELECT count(*), coalesce(max(type = 'table' AND \
+         name = 'conversation_summaries' COLLATE NOCASE), 0) FROM sqlite_master",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(match (objects, with_table) {
+        (_, true) => Schema::WithTable,
+        (0, false) => Schema::Empty,
+        (_, false) => Schema::WithoutTable,
+    })
 }
 
 /// What one file of the index's set looked like at a `stat`: its size and its
@@ -181,9 +224,9 @@ fn unreadable(stage: AgyIndexStage, error: rusqlite::Error) -> AgyIndexError {
     }
 }
 
-/// SQLite's message is read only to tell apart the plain errors that say the
-/// schema is not the one this reader asks for: they share one code. It goes no
-/// further than here.
+/// SQLite's message is read only for the word the pane log gives a plain error:
+/// a missing column and a missing table share one code. Nothing is decided on
+/// it, and it goes no further than here.
 fn sqlite_class(code: ErrorCode, message: Option<&str>) -> AgyIndexClass {
     match code {
         ErrorCode::DatabaseBusy => AgyIndexClass::Busy,

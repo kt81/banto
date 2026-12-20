@@ -142,8 +142,8 @@ impl AgyIndexStage {
 /// What kind of failure a read of the index met.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgyIndexClass {
-    /// No `conversation_summaries` table. A new world's first agy was seen on a
-    /// Linux runner with the file there, 0 or 4096 bytes, and no table in it yet.
+    /// No `conversation_summaries` table in a schema that holds other objects.
+    /// A schema with nothing in it is a new index, read as one with no rows.
     NoTable,
     /// A column the reader asks for is missing.
     NoColumn,

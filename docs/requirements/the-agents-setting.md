@@ -420,10 +420,19 @@ and macOS, against a stand-in model). For each waiting pane:
   every read holds every id, unless an Enter or paste was sent while the reads were
   failing: an id first seen after that line may be another agy's, made before it,
   or the line's own. A read that fails after such a line costs nothing, since what
-  it missed enters `late`. (A new world's first agy was seen on a Linux CI runner
-  to fail one read about 300 ms after launch, with the index there and no table in
-  it yet, and to read it a second later.)
+  it missed enters `late`.
   A `done` report is latched even if another report follows in the same output.
+- An index whose schema is empty is read as one with no conversation, not as a
+  failed read; one whose schema holds other tables and not `conversation_summaries`
+  is a failed read, so that a renamed table is heard. Measured with agy 1.6.1 on
+  Linux and macOS CI runners (Windows not measured): of 72 new agy panes, 6 met a
+  read that failed, all on Linux and all with `no such table:
+  conversation_summaries`. The file was 0 bytes (5 of them) or 4096 bytes (1), and
+  `sqlite_master`, read on the same connection, held no table and no index. No read
+  found another table made first: the schema went from empty, to
+  `conversation_summaries` alone with its three indexes, to the whole of it. A
+  second agy started while a first pane waited made none of that pane's reads fail
+  (0 in 72 pairs).
 - A candidate is an open, unclaimed row in the pane's folder outside `known`.
   If none fits, once the pane has reported `done`, a row in `late` can be a
   candidate instead. A fresh row takes precedence over a late row. The shell asks
