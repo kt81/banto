@@ -1241,7 +1241,7 @@ fn o_starts_crit_again_when_the_client_is_on_another_version_or_has_ended() {
     // Another version of the same Plan is open in crit: the screen's version
     // replaces it.
     let (mut state, mut app) = crit_open();
-    state.crit.start(1, 3, 1, true);
+    state.crit.start(1, 3, 1, true, now());
     let cmds = press_o(&mut state, &mut app, &crit_config());
     assert_eq!(starts(&cmds).len(), 1, "{cmds:?}");
     assert!(
@@ -1844,7 +1844,7 @@ fn a_second_version_before_the_first_finish_replaces_the_daemon_instead_of_joini
     // Version 1 is open in a client that has not ended: a client for version 2 in
     // the same daemon would be shown the old text. The daemon is stopped first.
     let (mut state, mut app) = crit_open();
-    state.crit.start(1, 3, 1, true);
+    state.crit.start(1, 3, 1, true, now());
     let cmds = press_o(&mut state, &mut app, &crit_config());
     assert_eq!(
         stop_reasons(&cmds),
@@ -2251,7 +2251,7 @@ fn the_screen_says_what_o_does_by_whether_it_shows_the_version_crit_is_open_on()
     // A client on version 1 of Plan 3 while the screen shows the draft, version 2:
     // `o` replaces that review with this one and adds a version.
     let (mut state, mut app) = crit_open();
-    state.crit.start(1, 3, 1, true);
+    state.crit.start(1, 3, 1, true, now());
     crit_send(
         &mut state,
         &mut app,
@@ -2266,7 +2266,7 @@ fn the_screen_says_what_o_does_by_whether_it_shows_the_version_crit_is_open_on()
     assert!(!other.contains("adds no version"), "{other}");
     // The same version of another Plan is no more the one that is open.
     let (mut state, mut app) = crit_open();
-    state.crit.start(1, 9, 2, true);
+    state.crit.start(1, 9, 2, true, now());
     crit_send(
         &mut state,
         &mut app,
@@ -2320,4 +2320,304 @@ fn the_screen_draws_the_wait_and_the_note_only_when_crit_is_configured() {
         now(),
     );
     assert!(!text(&app).contains("crit:"));
+}
+
+// ---- the review follows the Planner's newer draft -------------------------------
+
+/// A tick that reads the open Plan of brigade 1 as `glance(latest, pending)`.
+fn plan_tick(
+    state: &mut EmporiumState,
+    app: &mut App,
+    latest: i64,
+    pending: bool,
+    at: Instant,
+) -> Vec<Cmd> {
+    let mut brigade = facts(1, "dir", Some(1));
+    brigade.plan = Some(glance(latest, pending));
+    update(
+        state,
+        app,
+        &crit_config(),
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: vec![brigade],
+        },
+        at,
+    )
+}
+
+fn draft_read(generation: u64, version: i64) -> Event {
+    Event::CritDraftRead {
+        brigade_id: 1,
+        generation,
+        result: Ok(Some(crate::crit::CritDraft {
+            number: 3,
+            version,
+            body: format!("the draft {version}"),
+        })),
+    }
+}
+
+/// What a tick asked for about crit: the reading screen's own re-read is not it.
+fn crit_cmds(cmds: Vec<Cmd>) -> Vec<Cmd> {
+    cmds.into_iter()
+        .filter(|cmd| !matches!(cmd, Cmd::Store(StoreIntent::ReadBrigadeReading { .. })))
+        .collect()
+}
+
+fn draft_reads(cmds: &[Cmd]) -> Vec<u64> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::Store(StoreIntent::ReadCritDraft { generation, .. }) => Some(*generation),
+            _ => None,
+        })
+        .collect()
+}
+
+fn follow_starts(cmds: &[Cmd]) -> Vec<(i64, i64, u64, bool)> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::StartCrit {
+                number,
+                version,
+                generation,
+                no_open,
+                ..
+            } => Some((*number, *version, *generation, *no_open)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_newer_draft_is_followed_in_the_open_tab_with_no_key_and_no_stop() {
+    let (mut state, mut app) = crit_listening();
+    crit_send(&mut state, &mut app, comments_read(2, 1));
+    let cmds = plan_tick(&mut state, &mut app, 3, true, now());
+    assert_eq!(draft_reads(&cmds), vec![2], "{cmds:?}");
+    assert!(follow_starts(&cmds).is_empty(), "the body is read first");
+    // The same glance again, with the read out: nothing more is asked.
+    let cmds = plan_tick(&mut state, &mut app, 3, true, now());
+    assert!(draft_reads(&cmds).is_empty(), "{cmds:?}");
+    let cmds = crit_send(&mut state, &mut app, draft_read(2, 3));
+    assert_eq!(follow_starts(&cmds), vec![(3, 3, 3, true)], "{cmds:?}");
+    assert_eq!(
+        cmds.len(),
+        1,
+        "no stop comes first, nothing else is sent: {cmds:?}"
+    );
+    assert_eq!(crit_view(&app).waiting_on, Some(3));
+    assert!(
+        starts(&cmds)[0].3.contains("the draft 3"),
+        "the body is the one read with the version"
+    );
+}
+
+#[test]
+fn a_newer_draft_waits_while_the_comments_of_a_rejection_are_being_read() {
+    // Rejected again: the comments are read and sent before the round starts.
+    let (mut state, mut app) = crit_listening();
+    crit_send(&mut state, &mut app, comments_read(2, 1));
+    crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Heard(Verdict::Rejected)),
+    );
+    let cmds = plan_tick(&mut state, &mut app, 3, true, now());
+    assert!(draft_reads(&cmds).is_empty(), "{cmds:?}");
+    let cmds = crit_send(&mut state, &mut app, comments_read(2, 2));
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::Store(StoreIntent::SendPlanReview { .. })]
+        ),
+        "{cmds:?}"
+    );
+    let cmds = plan_tick(&mut state, &mut app, 3, true, now());
+    assert_eq!(draft_reads(&cmds), vec![2], "{cmds:?}");
+}
+
+#[test]
+fn an_answer_that_came_after_a_rejection_is_dropped() {
+    let (mut state, mut app) = crit_listening();
+    crit_send(&mut state, &mut app, comments_read(2, 1));
+    let cmds = plan_tick(&mut state, &mut app, 3, true, now());
+    assert_eq!(draft_reads(&cmds), vec![2]);
+    crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Heard(Verdict::Rejected)),
+    );
+    let cmds = crit_send(&mut state, &mut app, draft_read(2, 3));
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert_eq!(crit_view(&app).waiting_on, Some(2));
+}
+
+#[test]
+fn a_round_that_waits_for_its_finish_is_not_moved_and_the_screen_says_what_a_finish_does() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    let cmds = crit_cmds(plan_tick(&mut state, &mut app, 3, true, now()));
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::NoteCritSuperseded {
+                brigade_id: 1,
+                number: 3,
+                shown: 2,
+                draft: 3
+            }]
+        ),
+        "{cmds:?}"
+    );
+    // Said once.
+    let cmds = crit_cmds(plan_tick(&mut state, &mut app, 3, true, now()));
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert_eq!(crit_view(&app).newer_draft, Some(3));
+    assert_eq!(crit_view(&app).waiting_on, Some(2));
+
+    // A rejection: the comments are read, sent with a note that they are the
+    // older version's, and the same tab moves on.
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    assert_eq!(listens(&cmds), vec![(3, 2, 2)]);
+    let cmds = crit_send(&mut state, &mut app, listened(2, Listened::Attached));
+    assert!(matches!(cmds.as_slice(), [Cmd::ReadCritComments { .. }]));
+    let cmds = crit_send(&mut state, &mut app, comments_read(2, 2));
+    let [Cmd::Store(StoreIntent::SendPlanReview { body, .. })] = cmds.as_slice() else {
+        panic!("{cmds:?}");
+    };
+    assert!(
+        body.contains("written on version 2") && body.contains("newest draft is already version 3"),
+        "{body}"
+    );
+    let cmds = plan_tick(&mut state, &mut app, 3, true, now());
+    assert_eq!(draft_reads(&cmds), vec![2]);
+    let cmds = crit_send(&mut state, &mut app, draft_read(2, 3));
+    assert_eq!(follow_starts(&cmds), vec![(3, 3, 3, true)]);
+    assert!(stops(&cmds).is_empty());
+}
+
+#[test]
+fn the_reading_screen_says_what_crit_and_the_draft_are_and_what_a_finish_does() {
+    let text = |app: &App| -> String {
+        crate::reading::reading_lines(app.reading().unwrap(), now(), 160)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    plan_tick(&mut state, &mut app, 3, true, now());
+    let line = text(&app);
+    assert!(
+        line.contains("crit is version 2, the draft is version 3")
+            && line.contains("moves crit to version 3 in the same tab")
+            && line.contains("o then opens version 3 in a new tab"),
+        "{line}"
+    );
+    // Once the round ends, the line is gone with the round.
+    crit_send(&mut state, &mut app, client_ended(1, Some(1), "Error: x\n"));
+    assert!(!text(&app).contains("the draft is version 3"));
+}
+
+#[test]
+fn an_approval_of_the_round_that_a_newer_draft_overtook_is_refused_not_followed() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    plan_tick(&mut state, &mut app, 3, true, now());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: true\n"),
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::Store(StoreIntent::ApprovePlan {
+            brigade_id: 1,
+            number: 3,
+            version: 2,
+            approval: Approval::Crit,
+        })],
+        "for the version it showed: the store refuses it as stale"
+    );
+    assert!(follow_starts(&cmds).is_empty());
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlanApprovalAnswered {
+            brigade_id: 1,
+            result: Ok(PlanApprovalReport::Stale { latest: 3 }),
+        },
+    );
+    assert!(follow_starts(&cmds).is_empty() && draft_reads(&cmds).is_empty());
+    assert!(crit_view(&app).note.is_some());
+}
+
+#[test]
+fn nothing_follows_where_crit_is_not_open() {
+    // No review at all.
+    let (mut state, mut app) = crit_open();
+    let cmds = plan_tick(&mut state, &mut app, 3, true, now());
+    assert!(draft_reads(&cmds).is_empty() && follow_starts(&cmds).is_empty());
+    // A review that cannot be listened to: it ended when its comments were in.
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::CannotListen("api_version_2".to_string())),
+    );
+    crit_send(&mut state, &mut app, comments_read(2, 1));
+    let cmds = plan_tick(&mut state, &mut app, 3, true, now());
+    assert!(draft_reads(&cmds).is_empty() && follow_starts(&cmds).is_empty());
+}
+
+#[test]
+fn an_approval_just_after_a_followed_round_started_is_not_taken() {
+    let t = now();
+    let (mut state, mut app) = crit_listening();
+    crit_send(&mut state, &mut app, comments_read(2, 1));
+    plan_tick(&mut state, &mut app, 3, true, t);
+    let cmds = update(
+        &mut state,
+        &mut app,
+        &crit_config(),
+        draft_read(2, 3),
+        t + Duration::from_secs(5),
+    );
+    assert_eq!(follow_starts(&cmds), vec![(3, 3, 3, true)]);
+    let cmds = update(
+        &mut state,
+        &mut app,
+        &crit_config(),
+        client_ended(3, Some(0), "approved: true\n"),
+        t + Duration::from_secs(5) + Duration::from_millis(900),
+    );
+    assert!(
+        !cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::Store(StoreIntent::ApprovePlan { .. }))),
+        "{cmds:?}"
+    );
+    assert_eq!(stop_reasons(&cmds), vec!["client_ended"]);
+    assert!(
+        state
+            .displayed_status()
+            .is_some_and(|status| status.contains("nothing was approved"))
+    );
 }

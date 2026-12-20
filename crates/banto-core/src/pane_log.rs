@@ -249,6 +249,7 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::CritListened { .. } => "CritListened",
         Event::CritBrowserOpened { .. } => "CritBrowserOpened",
         Event::CritCommentsRead { .. } => "CritCommentsRead",
+        Event::CritDraftRead { .. } => "CritDraftRead",
         Event::PlanReviewSent { .. } => "PlanReviewSent",
         Event::WindowFocusChanged { .. } => "WindowFocusChanged",
     }
@@ -315,6 +316,7 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::CritListened { .. }
         | Event::CritBrowserOpened { .. }
         | Event::CritCommentsRead { .. }
+        | Event::CritDraftRead { .. }
         | Event::PlanReviewSent { .. }
         | Event::WindowFocusChanged { .. } => None,
     }
@@ -588,6 +590,7 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
         | Event::PlanApprovalAnswered { .. }
         | Event::CritBrowserOpened { .. }
         | Event::CritCommentsRead { .. }
+        | Event::CritDraftRead { .. }
         | Event::PlanReviewSent { .. }
         | Event::WindowFocusChanged { .. } => Vec::new(),
     }
@@ -622,6 +625,7 @@ pub fn cmd_handle_key(cmd: &Cmd) -> Option<&SessionKey> {
         | Cmd::StopCrit { .. }
         | Cmd::OpenCritBrowser { .. }
         | Cmd::NoteCritKeyIgnored { .. }
+        | Cmd::NoteCritSuperseded { .. }
         | Cmd::ReadCritComments { .. }
         | Cmd::ForwardClipboardToHost { .. }
         | Cmd::RingHostBell { .. }
@@ -645,7 +649,8 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         | Cmd::ListenCrit { .. }
         | Cmd::StopCrit { .. }
         | Cmd::OpenCritBrowser { .. }
-        | Cmd::NoteCritKeyIgnored { .. } => true,
+        | Cmd::NoteCritKeyIgnored { .. }
+        | Cmd::NoteCritSuperseded { .. } => true,
         Cmd::Store(intent) => store_line(intent, "").is_some(),
         Cmd::WritePty { .. }
         | Cmd::ResizePty { .. }
@@ -723,13 +728,35 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
             number,
             version,
             generation,
+            no_open,
             ..
-        } => Line::new("CritStart")
+        } => {
+            let line = Line::new("CritStart")
+                .word("by", by)
+                .num("brigade", brigade_id)
+                .num("plan", number)
+                .num("version", version)
+                .num("generation", generation);
+            // Only the rounds banto starts itself carry the word: they are the
+            // ones that move a tab the operator did not ask to be moved.
+            if *no_open {
+                line.word("follow", "yes")
+            } else {
+                line
+            }
+        }
+        // The count of rounds a newer draft overtook before their Finish.
+        Cmd::NoteCritSuperseded {
+            brigade_id,
+            number,
+            shown,
+            draft,
+        } => Line::new("CritSuperseded")
             .word("by", by)
             .num("brigade", brigade_id)
             .num("plan", number)
-            .num("version", version)
-            .num("generation", generation),
+            .num("shown", shown)
+            .num("draft", draft),
         Cmd::ListenCrit {
             brigade_id,
             number,
@@ -898,6 +925,7 @@ fn store_line(intent: &StoreIntent, by: &'static str) -> Option<Line> {
         | StoreIntent::SaveBellWhenFocused { .. }
         | StoreIntent::ClearRequest { .. }
         | StoreIntent::ReadBrigadeReading { .. }
+        | StoreIntent::ReadCritDraft { .. }
         | StoreIntent::SaveLastWorkerAgent { .. } => return None,
     };
     Some(line)

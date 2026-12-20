@@ -1772,12 +1772,14 @@ fn execute_cmd(
             version,
             generation,
             body,
+            no_open,
         } => deps.crit.start(CritStart {
             brigade_id,
             number,
             version,
             generation,
             body,
+            no_open,
             dir: plan_review_dir(deps, brigade_id, number),
         }),
         Cmd::ListenCrit {
@@ -1795,7 +1797,7 @@ fn execute_cmd(
             brigade_id,
             dir: plan_review_dir(deps, brigade_id, number),
         }),
-        Cmd::NoteCritKeyIgnored { .. } => Vec::new(),
+        Cmd::NoteCritKeyIgnored { .. } | Cmd::NoteCritSuperseded { .. } => Vec::new(),
         Cmd::StopCrit {
             brigade_id, number, ..
         } => {
@@ -3004,6 +3006,31 @@ fn execute_store_intent_with(
             vec![Event::BrigadeReadingRead {
                 brigade_id,
                 result: result.map_err(|err| err.to_string()),
+            }]
+        }
+        // The newest draft of the open Plan, whole: the version a round is started on
+        // and the text it shows are read together, so they cannot be two drafts.
+        StoreIntent::ReadCritDraft {
+            brigade_id,
+            generation,
+        } => {
+            let result = store
+                .borrow()
+                .open_plan_view(brigade_id)
+                .map(|view| {
+                    view.and_then(|view| {
+                        view.pending.map(|draft| banto_core::crit::CritDraft {
+                            number: view.plan.number,
+                            version: draft.version,
+                            body: draft.body,
+                        })
+                    })
+                })
+                .map_err(|err| err.to_string());
+            vec![Event::CritDraftRead {
+                brigade_id,
+                generation,
+                result,
             }]
         }
         StoreIntent::ClearRequest { brigade_id, seq } => {
@@ -19507,6 +19534,55 @@ mod tests {
                 .map(|g| (g.latest_version, g.pending)),
             Some((1, true))
         );
+    }
+
+    #[test]
+    fn the_draft_crit_follows_is_read_whole_with_its_version_and_only_while_one_is_pending() {
+        let (store, _state, _app) = staged_planner(Some("p1"));
+        let read = |generation| {
+            execute_store_intent(
+                StoreIntent::ReadCritDraft {
+                    brigade_id: 1,
+                    generation,
+                },
+                &store,
+            )
+        };
+        let events = read(4);
+        assert!(
+            matches!(
+                &events[..],
+                [Event::CritDraftRead {
+                    brigade_id: 1,
+                    generation: 4,
+                    result: Ok(None),
+                }]
+            ),
+            "{events:?}"
+        );
+
+        store
+            .borrow_mut()
+            .write_plan(1, "planner", "a body", "a summary", None)
+            .unwrap();
+        store
+            .borrow_mut()
+            .write_plan(1, "planner", "a newer body", "a summary", None)
+            .unwrap();
+        let events = read(5);
+        let [
+            Event::CritDraftRead {
+                generation: 5,
+                result: Ok(Some(draft)),
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(draft.version, 2, "the newest draft, not the first");
+        assert_eq!(draft.body, "a newer body", "the body of that same version");
+        assert_eq!(draft.number, 1);
     }
 
     #[test]

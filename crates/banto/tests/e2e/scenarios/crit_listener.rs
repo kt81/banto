@@ -144,13 +144,13 @@ fn an_approval_after_a_rejection_in_the_same_tab_approves_the_plan() {
     leave(ui, &crit);
 }
 
-/// Reject; the Planner writes version 2; the operator approves in the same tab, and
-/// the tab is still on version 1. banto approves what the tab shows and not the
-/// newest draft, which the operator has not seen, so nothing is approved and the
-/// screen says what crit shows. `o` then shows version 2 in the same tab: one more
-/// `plan`, and no `stop` before it.
+/// Reject; the Planner writes version 2. Nothing waits for the operator's Finish and
+/// the comments are read, so banto moves the open tab on by itself: one more `plan`,
+/// with `--no-open` (a second tab would be a new window in the operator's browser),
+/// on the file of version 2, and no `stop` between the two. No key is pressed.
+/// What the operator then approves is version 2.
 #[test]
-fn an_approval_of_the_old_version_approves_nothing_and_o_goes_on_in_the_same_tab() {
+fn a_new_draft_after_a_rejection_moves_the_open_tab_on_without_a_key() {
     let (sandbox, crit, brigade) = world();
     let mut ui = review_started(&sandbox, &crit);
     rejected(&mut ui, &sandbox, &crit);
@@ -158,14 +158,93 @@ fn an_approval_of_the_old_version_approves_nothing_and_o_goes_on_in_the_same_tab
     let mut store = seed::store(&sandbox);
     let two = plans::draft(&mut store, brigade, BODY_TWO, "e2e listener summary two");
     assert_eq!(two, 2);
-    ui.wait_for("version 2 as the draft on the reading screen", |screen| {
-        screen.contains("Draft, version 2")
+    ui.wait_for("a second `plan` with no key pressed", |_| {
+        crit.count("plan") == 2
     });
+    let calls = crit.calls();
+    let plans_called: Vec<&Call> = calls.iter().filter(|call| call.sub == "plan").collect();
+    assert!(
+        !plans_called[0].args.iter().any(|arg| arg == "--no-open"),
+        "the first round is the operator's own `o`: {:?}",
+        plans_called[0].args
+    );
+    let second = plans_called[1];
+    assert_eq!(
+        second.args,
+        [
+            "plan",
+            "--name",
+            second.args[2].as_str(),
+            "--no-open",
+            "v2.md"
+        ],
+        "the followed round opens no tab, on the file of version 2"
+    );
+    assert!(
+        crit.plan_file_of(second.pid).contains(BODY_TWO),
+        "crit was given a file without the new draft"
+    );
+    assert_eq!(
+        crit.count("stop"),
+        0,
+        "the daemon was stopped, so the tab is a new one: {:?}",
+        crit.calls()
+    );
+    crit.wait_for_client();
+    let starts = panes::lines_of(&sandbox, "CritStart");
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(
+        starts[1].contains("version=2") && starts[1].contains("follow=yes"),
+        "{starts:?}"
+    );
+    assert!(!starts[0].contains("follow=yes"), "{starts:?}");
+    // The same draft asks for nothing more, however long banto looks at it.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(crit.count("plan"), 2, "{:?}", crit.calls());
 
-    heard_by_banto(&crit, true);
-    ui.wait_for("what crit shows, and the way to the draft", |screen| {
-        screen.contains("crit shows version 1; o shows version 2 in the same tab")
-            && screen.contains("is the draft now")
+    // An approval some time into the round is for version 2, the version the tab shows.
+    crit.finish(true);
+    ui.wait_for("version 2 in force, approved in crit", |screen| {
+        screen.contains("In force, version 2")
+    });
+    let view = store
+        .open_plan_view(brigade)
+        .expect("read the Plan")
+        .expect("the Plan is open");
+    assert_eq!(view.in_force.map(|version| version.version), Some(2));
+    leave(ui, &crit);
+}
+
+/// A new draft before the operator's first Finish does not move the tab: the page
+/// stays as the operator reads it, banto says what crit and the draft are, and the
+/// Finish that comes is for the version crit showed. Approved, it approves nothing
+/// (the draft is newer), and `o` then starts crit on version 2.
+#[test]
+fn a_new_draft_before_the_first_finish_leaves_the_tab_and_an_approval_approves_nothing() {
+    let (sandbox, crit, brigade) = world();
+    let mut ui = review_started(&sandbox, &crit);
+
+    let mut store = seed::store(&sandbox);
+    let two = plans::draft(&mut store, brigade, BODY_TWO, "e2e listener summary two");
+    assert_eq!(two, 2);
+    ui.wait_for("what crit shows and what the draft is", |screen| {
+        screen.contains("crit is version 1, the draft is version 2")
+    });
+    // Long enough for several ticks, each of which would have moved a tab that may
+    // be moved.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(
+        crit.count("plan"),
+        1,
+        "banto moved a tab the operator is reading: {:?}",
+        crit.calls()
+    );
+    assert_eq!(crit.count("stop"), 0, "{:?}", crit.calls());
+    assert_eq!(panes::lines_of(&sandbox, "CritSuperseded").len(), 1);
+
+    crit.finish(true);
+    ui.wait_for("the refusal of the old version", |screen| {
+        screen.contains("approved version 1 in crit, but banto did not approve it")
     });
     let view = store
         .open_plan_view(brigade)
@@ -177,12 +256,6 @@ fn an_approval_of_the_old_version_approves_nothing_and_o_goes_on_in_the_same_tab
         view.in_force
     );
     assert_eq!(view.pending.map(|version| version.version), Some(2));
-    assert_eq!(
-        crit.count("stop"),
-        0,
-        "the daemon was stopped: {:?}",
-        crit.calls()
-    );
 
     ui.press(
         Place::Reading,
@@ -196,16 +269,15 @@ fn an_approval_of_the_old_version_approves_nothing_and_o_goes_on_in_the_same_tab
         .filter(|call| call.sub == "plan")
         .nth(1)
         .expect("the second plan call");
-    assert_eq!(second.args[3], "v2.md", "{:?}", second.args);
+    assert_eq!(
+        second.args.last().map(String::as_str),
+        Some("v2.md"),
+        "{:?}",
+        second.args
+    );
     assert!(
         crit.plan_file_of(second.pid).contains(BODY_TWO),
         "crit was given a file without the new draft"
-    );
-    assert_eq!(
-        subs(&crit).iter().filter(|sub| *sub == "stop").count(),
-        0,
-        "`o` stopped the daemon, so the tab is a new one: {:?}",
-        crit.calls()
     );
     assert_eq!(panes::lines_of(&sandbox, "CritStart").len(), 2);
     leave(ui, &crit);

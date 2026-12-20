@@ -34,6 +34,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -78,14 +79,17 @@ pub fn comments_file_name(version: i64) -> String {
 }
 
 /// The arguments of the blocking client: `crit plan --name <slug> <file>`. The
-/// browser is left to open itself: it is what the operator asked for.
-pub fn plan_args(slug: &str, file: &Path) -> Vec<String> {
-    vec![
-        "plan".to_string(),
-        "--name".to_string(),
-        slug.to_string(),
-        file.display().to_string(),
-    ]
+/// browser is left to open itself when the operator asked for the review (`o`);
+/// `no_open` is for a round banto starts by itself in a tab that is already
+/// showing the review, where a second tab would be the one thing the operator
+/// did not ask for.
+pub fn plan_args(slug: &str, file: &Path, no_open: bool) -> Vec<String> {
+    let mut args = vec!["plan".to_string(), "--name".to_string(), slug.to_string()];
+    if no_open {
+        args.push("--no-open".to_string());
+    }
+    args.push(file.display().to_string());
+    args
 }
 
 /// The arguments that read the operator's comments on a Plan back as JSON.
@@ -463,16 +467,34 @@ pub fn count_comments(json: &str) -> Result<usize, String> {
 /// What the Planner is told when the operator did not approve a version in crit.
 /// The comments are in a file, not in the message: their text is the operator's
 /// and can be long, and the Planner reads a file by its path.
-pub fn rejection_message(number: i64, version: i64, count: usize, comments: &Path) -> String {
+///
+/// `newer_draft` is the draft the Planner has written since: the comments were
+/// written on `version`, and the operator's tab moves to the draft next, so the
+/// Planner must not read them as comments on the text it wrote last.
+pub fn rejection_message(
+    number: i64,
+    version: i64,
+    count: usize,
+    comments: &Path,
+    newer_draft: Option<i64>,
+) -> String {
     let comments = comments.display();
-    format!(
+    let mut message = format!(
         "The operator read version {version} of Plan {number} in crit and did not approve it. \
          Their {count} comment(s) are in {comments} as a JSON array: they are the operator's \
          own words. A comment with \"carried_forward\": true was left unresolved from an \
          earlier round. You cannot reply to a comment or resolve it: resolving is the \
          operator's, in crit. Address what they wrote in the next version you write with \
          write_plan."
-    )
+    );
+    if let Some(draft) = newer_draft {
+        message.push_str(&format!(
+            " These comments were written on version {version}; the newest draft is already \
+             version {draft}, which the operator's crit tab shows next: some of the comments \
+             may be met there already."
+        ));
+    }
+    message
 }
 
 /// Who hears the daemon's next Finish for a brigade's Plan.
@@ -507,7 +529,22 @@ struct Client {
     started_on_draft: bool,
     reading_comments: bool,
     ear: Ear,
+    /// When the client was started, by the caller's clock.
+    started_at: Instant,
+    /// The client joined a daemon that had already had a Finish: a page in that
+    /// daemon may still hold an old round's Finish button (see [`APPROVAL_GUARD`]).
+    joined: bool,
 }
+
+/// How long after a round started in a daemon that had already had a Finish an
+/// approval is not believed to be that round's. A Finish the operator pressed on the
+/// round before can reach the new client (measured: one sent 0 to 0.14 s after the
+/// start was consumed by the old round and answered `approved: false`, so the
+/// reverse is not ruled out), and an approval of text the operator was never shown
+/// is the one outcome here that cannot be undone. The page has the new text 0.18 s
+/// after the start at the latest (measured, 10 runs), so a real approval of it takes
+/// longer than this to arrive.
+pub const APPROVAL_GUARD: Duration = Duration::from_secs(2);
 
 /// What a start decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -580,6 +617,8 @@ pub enum CommentsAnswered {
     Send {
         number: i64,
         version: i64,
+        /// The newest draft the tick has seen that is newer than `version`.
+        newer_draft: Option<i64>,
     },
     /// The client said not approved and there is nothing to send.
     Mismatch,
@@ -606,6 +645,9 @@ pub struct CritView {
     /// The review is past its first Finish: the daemon is alive with no client, and
     /// `o` on a newer version shows it in the same tab as a new round.
     pub listening: bool,
+    /// While a round waits for its Finish: the version of a newer draft the Planner
+    /// has written. The page is not moved to it until the round ends.
+    pub newer_draft: Option<i64>,
     /// What the last client ended in, when it was not an approval or a delivered
     /// set of comments.
     pub note: Option<String>,
@@ -629,6 +671,69 @@ pub struct CritReviews {
     /// somewhere on the reading screen when they come back, not only in a status
     /// line that has gone.
     approving: HashMap<BrigadeId, i64>,
+    /// The newest draft the tick saw for the brigade's Plan: its number and version.
+    draft_seen: HashMap<BrigadeId, (i64, i64)>,
+    /// The read of the newest draft that a listened-to review asked for, per
+    /// brigade. It stays after a read that failed, so that the same draft is not
+    /// asked for on every tick.
+    following: HashMap<BrigadeId, Following>,
+    /// The round and the draft a [`FollowTick::Overtaken`] was last said for.
+    overtaken: HashMap<BrigadeId, (u64, i64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Following {
+    /// The listener's generation the read was asked for.
+    generation: u64,
+    /// The newest version the tick saw when it asked.
+    latest: i64,
+    in_flight: bool,
+}
+
+/// A draft as the store holds it: the one text and version a round is started on,
+/// read together so that the version named and the body shown cannot differ.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CritDraft {
+    pub number: i64,
+    pub version: i64,
+    pub body: String,
+}
+
+/// What the tick's glance of the Plan calls for in a review that crit shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FollowTick {
+    Nothing,
+    /// The daemon waits for the operator and a newer draft exists: read it from the
+    /// store ([`CritReviews::follow_read`] takes the answer).
+    Read {
+        number: i64,
+        generation: u64,
+    },
+    /// A round waits for its Finish and a newer draft exists: nothing moves, the
+    /// round is only counted as overtaken (once per round and draft).
+    Overtaken {
+        number: i64,
+        shown: i64,
+        draft: i64,
+    },
+}
+
+/// What the answer of the store's read of the newest draft calls for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FollowAnswer {
+    /// Not this ear's, or the conditions no longer hold: nothing.
+    Ignore,
+    /// The read failed; the reading screen says so.
+    Failed,
+    /// Start a round on the draft, in the tab that is open: no `crit stop`, no new
+    /// tab.
+    Start {
+        number: i64,
+        version: i64,
+        shown: i64,
+        body: String,
+        started: Started,
+    },
 }
 
 impl CritReviews {
@@ -644,6 +749,7 @@ impl CritReviews {
         number: i64,
         version: i64,
         started_on_draft: bool,
+        now: Instant,
     ) -> Started {
         // A version joins a live daemon only as a round after a Finish: before the
         // first one, a second client is not signalled to the page (measured), which
@@ -653,6 +759,9 @@ impl CritReviews {
             .clients
             .get(&brigade_id)
             .is_some_and(|old| old.ear == Ear::Round && old.number == number);
+        let joined = self.clients.get(&brigade_id).is_some_and(|old| {
+            matches!(old.ear, Ear::Joining | Ear::Listening) && old.number == number
+        });
         let generation = self.issue_generation();
         self.clients.insert(
             brigade_id,
@@ -663,6 +772,8 @@ impl CritReviews {
                 started_on_draft,
                 reading_comments: false,
                 ear: Ear::Round,
+                started_at: now,
+                joined,
             },
         );
         let left_behind = self
@@ -678,7 +789,13 @@ impl CritReviews {
     }
 
     /// A client ended. Only the round's own client counts, once.
-    pub fn ended(&mut self, brigade_id: BrigadeId, generation: u64, end: ClientEnd) -> Ended {
+    pub fn ended(
+        &mut self,
+        brigade_id: BrigadeId,
+        generation: u64,
+        end: ClientEnd,
+        now: Instant,
+    ) -> Ended {
         let Some(client) = self.clients.get(&brigade_id) else {
             return Ended::Ignore;
         };
@@ -688,7 +805,24 @@ impl CritReviews {
         let (number, version) = (client.number, client.version);
         match end {
             ClientEnd::Approved => {
+                let too_soon = client.joined
+                    && now.saturating_duration_since(client.started_at) < APPROVAL_GUARD;
                 self.clients.remove(&brigade_id);
+                if too_soon {
+                    // Not the operator's approval of what this round showed: the
+                    // client has ended and with it the daemon, so the caller stops
+                    // what is left and the next `o` opens the draft in a new tab.
+                    self.daemons.remove(&brigade_id);
+                    self.notes.insert(
+                        brigade_id,
+                        format!(
+                            "crit said approved at the very moment version {version} was \
+                             shown, so it may be the answer to the version before: nothing was \
+                             approved. o opens the draft again, in a new tab"
+                        ),
+                    );
+                    return Ended::Undecided { number };
+                }
                 self.approving.insert(brigade_id, version);
                 Ended::Approve { number, version }
             }
@@ -862,7 +996,15 @@ impl CritReviews {
                 );
                 CommentsAnswered::Mismatch
             }
-            Ok(_) => CommentsAnswered::Send { number, version },
+            Ok(_) => CommentsAnswered::Send {
+                number,
+                version,
+                newer_draft: self
+                    .draft_seen
+                    .get(&brigade_id)
+                    .filter(|(draft_plan, draft)| *draft_plan == number && *draft > version)
+                    .map(|(_, draft)| *draft),
+            },
             Err(why) => {
                 self.notes.insert(
                     brigade_id,
@@ -912,6 +1054,8 @@ impl CritReviews {
     pub fn forget(&mut self, brigade_id: BrigadeId) -> Option<i64> {
         self.notes.remove(&brigade_id);
         self.approving.remove(&brigade_id);
+        self.following.remove(&brigade_id);
+        self.overtaken.remove(&brigade_id);
         let client = self.clients.remove(&brigade_id).map(|client| client.number);
         self.daemons.remove(&brigade_id).or(client)
     }
@@ -940,6 +1084,133 @@ impl CritReviews {
         (other_plan || draft_gone)
             .then(|| self.forget(brigade_id))
             .flatten()
+    }
+
+    /// What the tick's glance of the brigade's open Plan calls for in the review
+    /// crit shows (see [`FollowTick`]).
+    ///
+    /// The page is moved only when it is waiting for the agent: the daemon is
+    /// listened to, no round waits for a Finish, no comments are being read and no
+    /// approval is out. A round that waits is left as it is, because the operator
+    /// may be in the middle of reading it and a draft that replaces the text under
+    /// their cursor is worse than one that waits (the tab moves when that round
+    /// ends in a rejection). A glance that could not be read (`None`) says
+    /// nothing, as in [`Self::sync_glance`].
+    pub fn follow(&mut self, brigade_id: BrigadeId, glance: Option<&PlanGlance>) -> FollowTick {
+        let Some(glance) = glance else {
+            return FollowTick::Nothing;
+        };
+        if glance.pending {
+            self.draft_seen
+                .insert(brigade_id, (glance.number, glance.latest_version));
+        } else {
+            self.draft_seen.remove(&brigade_id);
+        }
+        let Some(client) = self.clients.get(&brigade_id) else {
+            return FollowTick::Nothing;
+        };
+        let newer = glance.pending
+            && glance.number == client.number
+            && glance.latest_version > client.version;
+        if !newer {
+            return FollowTick::Nothing;
+        }
+        match client.ear {
+            Ear::Round => {
+                let said = (client.generation, glance.latest_version);
+                if self.overtaken.get(&brigade_id) == Some(&said) {
+                    return FollowTick::Nothing;
+                }
+                self.overtaken.insert(brigade_id, said);
+                FollowTick::Overtaken {
+                    number: client.number,
+                    shown: client.version,
+                    draft: glance.latest_version,
+                }
+            }
+            Ear::Listening
+                if !client.reading_comments && !self.approving.contains_key(&brigade_id) =>
+            {
+                let asked = self.following.get(&brigade_id).is_some_and(|asked| {
+                    asked.generation == client.generation
+                        && (asked.in_flight || asked.latest == glance.latest_version)
+                });
+                if asked {
+                    return FollowTick::Nothing;
+                }
+                self.following.insert(
+                    brigade_id,
+                    Following {
+                        generation: client.generation,
+                        latest: glance.latest_version,
+                        in_flight: true,
+                    },
+                );
+                FollowTick::Read {
+                    number: client.number,
+                    generation: client.generation,
+                }
+            }
+            // Joining and GivingUp are on their way to being heard, or gone; a
+            // listener that is reading comments or has an approval out is not
+            // waiting for the agent.
+            Ear::Listening | Ear::Joining | Ear::GivingUp => FollowTick::Nothing,
+        }
+    }
+
+    /// The store's answer to the read a [`FollowTick::Read`] asked for.
+    pub fn follow_read(
+        &mut self,
+        brigade_id: BrigadeId,
+        generation: u64,
+        result: Result<Option<CritDraft>, String>,
+        now: Instant,
+    ) -> FollowAnswer {
+        let Some(client) = self.clients.get(&brigade_id) else {
+            return FollowAnswer::Ignore;
+        };
+        if client.generation != generation {
+            return FollowAnswer::Ignore;
+        }
+        let (number, shown) = (client.number, client.version);
+        if let Some(asked) = self.following.get_mut(&brigade_id)
+            && asked.generation == generation
+        {
+            asked.in_flight = false;
+        }
+        let draft = match result {
+            Err(why) => {
+                self.notes.insert(
+                    brigade_id,
+                    format!("could not read the newer draft: {why}; crit stays on version {shown}"),
+                );
+                return FollowAnswer::Failed;
+            }
+            Ok(draft) => draft,
+        };
+        // Judged again on the answer: the read took a moment, and a Finish, an `o`
+        // or a newer glance may have come in it. What no longer holds is forgotten,
+        // so that the next tick asks again if it still should.
+        let moves = self.clients.get(&brigade_id).is_some_and(|client| {
+            client.ear == Ear::Listening
+                && !client.reading_comments
+                && !self.approving.contains_key(&brigade_id)
+        });
+        let Some(draft) =
+            draft.filter(|draft| moves && draft.number == number && draft.version > shown)
+        else {
+            self.following.remove(&brigade_id);
+            return FollowAnswer::Ignore;
+        };
+        self.following.remove(&brigade_id);
+        let started = self.start(brigade_id, number, draft.version, true, now);
+        FollowAnswer::Start {
+            number,
+            version: draft.version,
+            shown,
+            body: draft.body,
+            started,
+        }
     }
 
     /// Whether the brigade's review is open on this very version of Plan `number`
@@ -973,6 +1244,16 @@ impl CritReviews {
             waiting_on: client.map(|client| client.version),
             waiting_plan: client.map(|client| client.number),
             listening: self.is_listening(brigade_id),
+            newer_draft: client
+                .filter(|client| client.ear == Ear::Round)
+                .and_then(|client| {
+                    self.draft_seen
+                        .get(&brigade_id)
+                        .filter(|(number, version)| {
+                            *number == client.number && *version > client.version
+                        })
+                        .map(|(_, version)| *version)
+                }),
             note: self.notes.get(&brigade_id).cloned(),
         }
     }
@@ -987,13 +1268,30 @@ impl CritReviews {
 mod tests {
     use super::*;
     use crate::plan::PlanState;
+    use std::sync::OnceLock;
+
+    /// A fixed starting point for the tests' clock, so that two readings of it
+    /// differ only by what a test adds.
+    #[allow(clippy::disallowed_methods)]
+    fn at(millis: u64) -> Instant {
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        *BASE.get_or_init(Instant::now) + Duration::from_millis(millis)
+    }
+
+    fn t0() -> Instant {
+        at(0)
+    }
 
     #[test]
     fn the_slug_and_the_arguments_are_the_ones_crit_was_measured_with() {
         assert_eq!(slug("0badcafe", 3, 2), "banto-0badcafe-3-2");
         assert_eq!(
-            plan_args("banto-3-2", Path::new("dir/v4.md")),
+            plan_args("banto-3-2", Path::new("dir/v4.md"), false),
             ["plan", "--name", "banto-3-2", "dir/v4.md"]
+        );
+        assert_eq!(
+            plan_args("banto-3-2", Path::new("dir/v4.md"), true),
+            ["plan", "--name", "banto-3-2", "--no-open", "dir/v4.md"]
         );
         assert_eq!(
             comments_args("banto-3-2"),
@@ -1033,7 +1331,7 @@ mod tests {
     fn only_a_client_waiting_on_the_same_plan_and_version_is_waiting_on_it() {
         let mut reviews = CritReviews::default();
         assert!(!reviews.is_waiting_on(1, 2, 3), "no client");
-        let started = reviews.start(1, 2, 3, true);
+        let started = reviews.start(1, 2, 3, true, t0());
         assert!(reviews.is_waiting_on(1, 2, 3));
         assert!(!reviews.is_waiting_on(1, 2, 4), "another version");
         assert!(!reviews.is_waiting_on(1, 9, 3), "another Plan");
@@ -1041,7 +1339,7 @@ mod tests {
         // A rejection: the client is gone, but the daemon is heard, and the tab it
         // serves is still the one that shows this version.
         let Ended::Listen { generation, .. } =
-            reviews.ended(1, started.generation, ClientEnd::Rejected)
+            reviews.ended(1, started.generation, ClientEnd::Rejected, t0())
         else {
             panic!("a rejection attaches a listener");
         };
@@ -1090,7 +1388,7 @@ mod tests {
 
     #[test]
     fn the_rejection_message_names_the_file_and_what_the_planner_cannot_do() {
-        let text = rejection_message(2, 3, 4, Path::new("/d/plans/1-2/comments-v3.json"));
+        let text = rejection_message(2, 3, 4, Path::new("/d/plans/1-2/comments-v3.json"), None);
         assert!(text.contains("version 3 of Plan 2"), "{text}");
         assert!(text.contains("4 comment(s)"), "{text}");
         assert!(text.contains("/d/plans/1-2/comments-v3.json"), "{text}");
@@ -1101,18 +1399,18 @@ mod tests {
     #[test]
     fn a_second_start_replaces_the_first_and_the_first_one_s_exit_is_dropped() {
         let mut crit = CritReviews::default();
-        let first = crit.start(1, 1, 2, true);
-        let second = crit.start(1, 1, 3, true);
+        let first = crit.start(1, 1, 2, true, t0());
+        let second = crit.start(1, 1, 3, true, t0());
         assert_ne!(first.generation, second.generation);
         assert_eq!(second.left_behind, None, "the same Plan's directory");
         assert_eq!(crit.waiting_on(1), Some(3));
         assert_eq!(
-            crit.ended(1, first.generation, ClientEnd::Approved),
+            crit.ended(1, first.generation, ClientEnd::Approved, t0()),
             Ended::Ignore,
             "the replaced client's exit decides nothing"
         );
         assert_eq!(
-            crit.ended(1, second.generation, ClientEnd::Approved),
+            crit.ended(1, second.generation, ClientEnd::Approved, t0()),
             Ended::Approve {
                 number: 1,
                 version: 3
@@ -1124,13 +1422,13 @@ mod tests {
     #[test]
     fn a_start_for_another_plan_says_which_directory_was_left() {
         let mut crit = CritReviews::default();
-        crit.start(1, 1, 2, true);
-        assert_eq!(crit.start(1, 2, 1, true).left_behind, Some(1));
+        crit.start(1, 1, 2, true, t0());
+        assert_eq!(crit.start(1, 2, 1, true, t0()).left_behind, Some(1));
     }
 
     /// The rejected client's listener is attached before anything is read.
     fn rejected_and_attached(crit: &mut CritReviews, generation: u64) -> u64 {
-        let Ended::Listen { generation, .. } = crit.ended(1, generation, ClientEnd::Rejected)
+        let Ended::Listen { generation, .. } = crit.ended(1, generation, ClientEnd::Rejected, t0())
         else {
             panic!("a rejection attaches a listener");
         };
@@ -1148,12 +1446,12 @@ mod tests {
     #[test]
     fn a_rejection_attaches_the_listener_then_reads_the_comments() {
         let mut crit = CritReviews::default();
-        let started = crit.start(1, 1, 2, true);
+        let started = crit.start(1, 1, 2, true, t0());
         let Ended::Listen {
             number,
             version,
             generation,
-        } = crit.ended(1, started.generation, ClientEnd::Rejected)
+        } = crit.ended(1, started.generation, ClientEnd::Rejected, t0())
         else {
             panic!("a rejection attaches a listener");
         };
@@ -1166,7 +1464,7 @@ mod tests {
         );
         assert!(crit.is_waiting_on(1, 1, 2));
         assert_eq!(
-            crit.ended(1, started.generation, ClientEnd::Rejected),
+            crit.ended(1, started.generation, ClientEnd::Rejected, t0()),
             Ended::Ignore,
             "the client's own end is handled once"
         );
@@ -1183,7 +1481,7 @@ mod tests {
     #[test]
     fn a_mismatch_sends_nothing_and_a_start_clears_the_note() {
         let mut crit = CritReviews::default();
-        let started = crit.start(1, 1, 2, true);
+        let started = crit.start(1, 1, 2, true, t0());
         let generation = rejected_and_attached(&mut crit, started.generation);
         assert_eq!(
             crit.comments_read(1, generation + 1, Ok(1)).answer,
@@ -1200,14 +1498,15 @@ mod tests {
                 .contains("holds no comments")
         );
 
-        let again = crit.start(1, 1, 2, true);
+        let again = crit.start(1, 1, 2, true, t0());
         assert_eq!(crit.view(1, true).note, None, "a new start clears the note");
         let generation = rejected_and_attached(&mut crit, again.generation);
         assert_eq!(
             crit.comments_read(1, generation, Ok(3)).answer,
             CommentsAnswered::Send {
                 number: 1,
-                version: 2
+                version: 2,
+                newer_draft: None
             }
         );
     }
@@ -1215,9 +1514,14 @@ mod tests {
     #[test]
     fn an_undecided_exit_leaves_a_note_and_approves_nothing() {
         let mut crit = CritReviews::default();
-        let started = crit.start(1, 1, 2, true);
+        let started = crit.start(1, 1, 2, true, t0());
         assert_eq!(
-            crit.ended(1, started.generation, ClientEnd::Unknown("why".to_string())),
+            crit.ended(
+                1,
+                started.generation,
+                ClientEnd::Unknown("why".to_string()),
+                t0()
+            ),
             Ended::Undecided { number: 1 }
         );
         assert_eq!(crit.view(1, true).note.as_deref(), Some("why"));
@@ -1240,7 +1544,7 @@ mod tests {
     #[test]
     fn a_draft_approved_elsewhere_or_a_plan_that_moved_on_makes_the_client_moot() {
         let mut crit = CritReviews::default();
-        crit.start(1, 1, 2, true);
+        crit.start(1, 1, 2, true, t0());
         assert_eq!(crit.sync_glance(1, Some(&glance(1, 2, true))), None);
         assert_eq!(
             crit.sync_glance(1, Some(&glance(1, 3, true))),
@@ -1258,7 +1562,7 @@ mod tests {
         // A newer draft came while the client waited (above, not moot), and it
         // was then approved or released by another route: the version the client
         // is open on is no longer the one to decide.
-        crit.start(1, 1, 2, true);
+        crit.start(1, 1, 2, true, t0());
         assert_eq!(crit.sync_glance(1, Some(&glance(1, 3, true))), None);
         assert_eq!(
             crit.sync_glance(1, Some(&glance(1, 3, false))),
@@ -1267,11 +1571,11 @@ mod tests {
         );
         assert_eq!(crit.waiting_on(1), None);
 
-        crit.start(1, 1, 2, true);
+        crit.start(1, 1, 2, true, t0());
         assert_eq!(crit.sync_glance(1, Some(&glance(2, 1, true))), Some(1));
 
         // Opened on the version in force: it was never a draft to be approved.
-        crit.start(1, 1, 2, false);
+        crit.start(1, 1, 2, false, t0());
         assert_eq!(crit.sync_glance(1, Some(&glance(1, 2, false))), None);
         assert_eq!(crit.waiting_on(1), Some(2));
     }
@@ -1280,10 +1584,10 @@ mod tests {
     fn forgetting_names_the_plan_and_clears_the_note() {
         let mut crit = CritReviews::default();
         assert_eq!(crit.forget(1), None);
-        let started = crit.start(1, 4, 2, true);
+        let started = crit.start(1, 4, 2, true, t0());
         assert_eq!(crit.forget(1), Some(4));
         assert_eq!(
-            crit.ended(1, started.generation, ClientEnd::Approved),
+            crit.ended(1, started.generation, ClientEnd::Approved, t0()),
             Ended::Ignore,
             "what was forgotten approves nothing"
         );
@@ -1373,6 +1677,548 @@ mod tests {
         assert!(!why.contains(secret), "{why}");
     }
 
+    // ---- following the Planner's newer draft -------------------------------
+
+    fn draft(version: i64) -> CritDraft {
+        CritDraft {
+            number: 1,
+            version,
+            body: format!("text of {version}"),
+        }
+    }
+
+    /// A review of version `version` whose first round was rejected, whose
+    /// comments were read and whose daemon is heard by the listener: the ear's
+    /// generation.
+    fn listening_on(crit: &mut CritReviews, version: i64) -> u64 {
+        let started = crit.start(1, 1, version, true, t0());
+        let generation = rejected_and_attached(crit, started.generation);
+        assert!(matches!(
+            crit.comments_read(1, generation, Ok(1)).answer,
+            CommentsAnswered::Send { .. }
+        ));
+        generation
+    }
+
+    #[test]
+    fn a_listened_review_follows_a_newer_draft_with_one_read_and_no_stop() {
+        let mut crit = CritReviews::default();
+        let listener = listening_on(&mut crit, 2);
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 3, true))),
+            FollowTick::Read {
+                number: 1,
+                generation: listener
+            }
+        );
+        // Asked once while the answer is out.
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 3, true))),
+            FollowTick::Nothing
+        );
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 4, true))),
+            FollowTick::Nothing
+        );
+        let FollowAnswer::Start {
+            number,
+            version,
+            shown,
+            body,
+            started,
+        } = crit.follow_read(1, listener, Ok(Some(draft(4))), at(10))
+        else {
+            panic!("the answer starts the round");
+        };
+        assert_eq!((number, version, shown), (1, 4, 2));
+        assert_eq!(
+            body, "text of 4",
+            "the body comes with the version it names"
+        );
+        assert!(
+            !started.replaced_before_finish && started.left_behind.is_none(),
+            "the tab that is open is joined: nothing is stopped"
+        );
+        assert_eq!(crit.waiting_on(1), Some(4));
+        assert!(!crit.is_listening(1), "a round waits for its Finish now");
+        // The new client is the ear: the listener's late report is not.
+        assert_eq!(
+            crit.listened(1, listener, Listened::Heard(Verdict::Approved)),
+            ListenAnswer::Ignore
+        );
+    }
+
+    #[test]
+    fn a_round_waiting_for_its_finish_is_not_moved_and_is_counted_once() {
+        let mut crit = CritReviews::default();
+        crit.start(1, 1, 2, true, t0());
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 3, true))),
+            FollowTick::Overtaken {
+                number: 1,
+                shown: 2,
+                draft: 3
+            }
+        );
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 3, true))),
+            FollowTick::Nothing
+        );
+        assert_eq!(crit.waiting_on(1), Some(2), "the page stays on version 2");
+        let view = crit.view(1, true);
+        assert_eq!(view.newer_draft, Some(3));
+        assert!(!view.listening);
+        // Another draft is another overtaking.
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 4, true))),
+            FollowTick::Overtaken {
+                number: 1,
+                shown: 2,
+                draft: 4
+            }
+        );
+        assert_eq!(crit.view(1, true).newer_draft, Some(4));
+        // A draft that was decided is not newer than anything to read.
+        crit.follow(1, Some(&glance(1, 4, false)));
+        assert_eq!(crit.view(1, true).newer_draft, None);
+    }
+
+    #[test]
+    fn a_rejection_of_the_overtaken_round_tells_the_planner_and_then_follows() {
+        let mut crit = CritReviews::default();
+        let started = crit.start(1, 1, 2, true, t0());
+        crit.follow(1, Some(&glance(1, 3, true)));
+        let Ended::Listen { generation, .. } =
+            crit.ended(1, started.generation, ClientEnd::Rejected, t0())
+        else {
+            panic!("a rejection attaches a listener");
+        };
+        // Until the comments are read and sent, nothing moves.
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 3, true))),
+            FollowTick::Nothing
+        );
+        assert!(matches!(
+            crit.listened(1, generation, Listened::Attached),
+            ListenAnswer::ReadComments { .. }
+        ));
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 3, true))),
+            FollowTick::Nothing
+        );
+        assert_eq!(
+            crit.comments_read(1, generation, Ok(2)).answer,
+            CommentsAnswered::Send {
+                number: 1,
+                version: 2,
+                newer_draft: Some(3)
+            },
+            "the comments are told to be those of version 2"
+        );
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 3, true))),
+            FollowTick::Read {
+                number: 1,
+                generation
+            }
+        );
+    }
+
+    #[test]
+    fn an_approval_of_the_overtaken_round_is_for_the_version_it_showed() {
+        let mut crit = CritReviews::default();
+        let started = crit.start(1, 1, 2, true, t0());
+        crit.follow(1, Some(&glance(1, 3, true)));
+        assert_eq!(
+            crit.ended(1, started.generation, ClientEnd::Approved, at(60_000)),
+            Ended::Approve {
+                number: 1,
+                version: 2
+            },
+            "the store answers it as stale; banto never approves version 3 by it"
+        );
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_the_conditions_changed_is_dropped() {
+        let ask = |crit: &mut CritReviews| {
+            let listener = listening_on(crit, 2);
+            assert!(matches!(
+                crit.follow(1, Some(&glance(1, 3, true))),
+                FollowTick::Read { .. }
+            ));
+            listener
+        };
+        // A rejection came while the read was out: its comments go first.
+        let mut crit = CritReviews::default();
+        let listener = ask(&mut crit);
+        assert_eq!(
+            crit.listened(1, listener, Listened::Heard(Verdict::Rejected)),
+            ListenAnswer::ReadComments {
+                number: 1,
+                version: 2,
+                generation: listener
+            }
+        );
+        assert_eq!(
+            crit.follow_read(1, listener, Ok(Some(draft(3))), at(5)),
+            FollowAnswer::Ignore
+        );
+        assert_eq!(crit.waiting_on(1), Some(2));
+        crit.comments_read(1, listener, Ok(1));
+        assert!(
+            matches!(
+                crit.follow(1, Some(&glance(1, 3, true))),
+                FollowTick::Read { .. }
+            ),
+            "once the comments are in, the draft is asked for again"
+        );
+        // An approval came while the read was out.
+        let mut crit = CritReviews::default();
+        let listener = ask(&mut crit);
+        assert!(matches!(
+            crit.listened(1, listener, Listened::Heard(Verdict::Approved)),
+            ListenAnswer::Approve { .. }
+        ));
+        assert_eq!(
+            crit.follow_read(1, listener, Ok(Some(draft(3))), at(5)),
+            FollowAnswer::Ignore
+        );
+        // `o` replaced the ear.
+        let mut crit = CritReviews::default();
+        let listener = ask(&mut crit);
+        let by_hand = crit.start(1, 1, 3, true, at(1));
+        assert_eq!(
+            crit.follow_read(1, listener, Ok(Some(draft(3))), at(5)),
+            FollowAnswer::Ignore
+        );
+        assert_eq!(crit.waiting_on(1), Some(3));
+        assert!(crit.is_waiting_on(1, 1, 3));
+        assert_ne!(by_hand.generation, listener);
+        // The review ended.
+        let mut crit = CritReviews::default();
+        let listener = ask(&mut crit);
+        crit.forget(1);
+        assert_eq!(
+            crit.follow_read(1, listener, Ok(Some(draft(3))), at(5)),
+            FollowAnswer::Ignore
+        );
+        assert!(!crit.has_review(1));
+        // What came back is no newer draft of this Plan.
+        for answer in [
+            Ok(None),
+            Ok(Some(draft(2))),
+            Ok(Some(draft(1))),
+            Ok(Some(CritDraft {
+                number: 2,
+                ..draft(3)
+            })),
+        ] {
+            let mut crit = CritReviews::default();
+            let listener = ask(&mut crit);
+            assert_eq!(
+                crit.follow_read(1, listener, answer.clone(), at(5)),
+                FollowAnswer::Ignore,
+                "{answer:?}"
+            );
+            assert_eq!(crit.waiting_on(1), Some(2));
+            assert!(
+                matches!(
+                    crit.follow(1, Some(&glance(1, 3, true))),
+                    FollowTick::Read { .. }
+                ),
+                "a read that found nothing to follow is asked again: {answer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_that_failed_is_not_asked_again_for_the_same_draft() {
+        let mut crit = CritReviews::default();
+        let listener = listening_on(&mut crit, 2);
+        crit.follow(1, Some(&glance(1, 3, true)));
+        assert_eq!(
+            crit.follow_read(1, listener, Err("locked".to_string()), at(5)),
+            FollowAnswer::Failed
+        );
+        assert!(
+            crit.view(1, true)
+                .note
+                .is_some_and(|note| note.contains("locked"))
+        );
+        assert_eq!(
+            crit.follow(1, Some(&glance(1, 3, true))),
+            FollowTick::Nothing
+        );
+        assert!(
+            matches!(
+                crit.follow(1, Some(&glance(1, 4, true))),
+                FollowTick::Read { .. }
+            ),
+            "another draft is another try"
+        );
+    }
+
+    #[test]
+    fn nothing_is_started_without_a_review_that_is_listened_to() {
+        let newer = glance(1, 3, true);
+        // No record at all.
+        let mut crit = CritReviews::default();
+        assert_eq!(crit.follow(1, Some(&newer)), FollowTick::Nothing);
+        // The first round's client has not ended: it is the overtaken-round case.
+        // A rejection whose listener is not attached yet.
+        let mut crit = CritReviews::default();
+        let started = crit.start(1, 1, 2, false, t0());
+        let Ended::Listen { generation, .. } =
+            crit.ended(1, started.generation, ClientEnd::Rejected, t0())
+        else {
+            panic!("listen");
+        };
+        assert_eq!(crit.follow(1, Some(&newer)), FollowTick::Nothing);
+        // A review that cannot be listened to: its comments are delivered and it
+        // ends, so the next round opens in a new tab by the operator's own `o`.
+        assert!(matches!(
+            crit.listened(1, generation, Listened::CannotListen("x".to_string())),
+            ListenAnswer::ReadComments { .. }
+        ));
+        assert_eq!(crit.follow(1, Some(&newer)), FollowTick::Nothing);
+        let read = crit.comments_read(1, generation, Ok(1));
+        assert_eq!(read.stop, Some(1));
+        assert_eq!(crit.follow(1, Some(&newer)), FollowTick::Nothing);
+        // A review that ended with no verdict leaves no record to follow.
+        let mut crit = CritReviews::default();
+        let listener = listening_on(&mut crit, 2);
+        crit.listened(1, listener, Listened::Gone);
+        assert_eq!(crit.follow(1, Some(&newer)), FollowTick::Nothing);
+        // Not newer, not a draft, not this Plan, or not read at all.
+        let mut crit = CritReviews::default();
+        listening_on(&mut crit, 2);
+        for glance in [
+            Some(glance(1, 2, true)),
+            Some(glance(1, 3, false)),
+            Some(glance(2, 9, true)),
+            None,
+        ] {
+            assert_eq!(
+                crit.follow(1, glance.as_ref()),
+                FollowTick::Nothing,
+                "{glance:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_approval_right_after_a_round_joined_a_live_daemon_is_not_believed() {
+        let follow = |crit: &mut CritReviews, at_ms: u64| {
+            let listener = listening_on(crit, 2);
+            crit.follow(1, Some(&glance(1, 3, true)));
+            let FollowAnswer::Start { started, .. } =
+                crit.follow_read(1, listener, Ok(Some(draft(3))), at(at_ms))
+            else {
+                panic!("started");
+            };
+            started.generation
+        };
+        // Just inside the guard: the Finish may be the round before's.
+        let mut crit = CritReviews::default();
+        let generation = follow(&mut crit, 10_000);
+        let guard = APPROVAL_GUARD.as_millis() as u64;
+        assert_eq!(
+            crit.ended(1, generation, ClientEnd::Approved, at(10_000 + guard - 1)),
+            Ended::Undecided { number: 1 }
+        );
+        assert!(
+            crit.view(1, true)
+                .note
+                .is_some_and(|note| note.contains("version 3"))
+        );
+        assert!(!crit.has_review(1), "the daemon is stopped by the caller");
+        // At the guard's end it is the operator's.
+        let mut crit = CritReviews::default();
+        let generation = follow(&mut crit, 10_000);
+        assert_eq!(
+            crit.ended(1, generation, ClientEnd::Approved, at(10_000 + guard)),
+            Ended::Approve {
+                number: 1,
+                version: 3
+            }
+        );
+        // A rejection is believed at once: it only sends comments.
+        let mut crit = CritReviews::default();
+        let generation = follow(&mut crit, 10_000);
+        assert!(matches!(
+            crit.ended(1, generation, ClientEnd::Rejected, at(10_001)),
+            Ended::Listen { .. }
+        ));
+        // `o` on a live daemon is a joined round as well.
+        let mut crit = CritReviews::default();
+        listening_on(&mut crit, 2);
+        let by_hand = crit.start(1, 1, 3, true, at(20_000));
+        assert_eq!(
+            crit.ended(1, by_hand.generation, ClientEnd::Approved, at(20_100)),
+            Ended::Undecided { number: 1 }
+        );
+        // A daemon's first round has no round before it.
+        let mut crit = CritReviews::default();
+        let first = crit.start(1, 1, 2, true, at(30_000));
+        assert_eq!(
+            crit.ended(1, first.generation, ClientEnd::Approved, at(30_010)),
+            Ended::Approve {
+                number: 1,
+                version: 2
+            }
+        );
+    }
+
+    /// Whatever the order of what happens, a round is started by the tick's own
+    /// reading only from a daemon that is listened to with no comments being read
+    /// and no approval pending, and only on a newer draft of the same Plan.
+    #[test]
+    fn whatever_the_order_an_automatic_start_comes_only_from_a_listened_review() {
+        let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut crit = CritReviews::default();
+        let mut clock = 0u64;
+        let mut started_by_follow = 0;
+        for step in 0..30_000 {
+            clock += 1 + next(400);
+            let brigade = 1 + next(2) as BrigadeId;
+            let client = crit.clients.get(&brigade).cloned();
+            let generation = client.as_ref().map_or(9_999, |c| c.generation);
+            match next(16) {
+                0 => {
+                    crit.start(brigade, 1, 1 + next(4) as i64, true, at(clock));
+                }
+                1 | 8 => {
+                    crit.ended(
+                        brigade,
+                        generation,
+                        match next(3) {
+                            0 => ClientEnd::Approved,
+                            1 => ClientEnd::Rejected,
+                            _ => ClientEnd::Unknown("x".to_string()),
+                        },
+                        at(clock),
+                    );
+                }
+                2 | 9 | 10 => {
+                    crit.listened(
+                        brigade,
+                        generation,
+                        match next(5) {
+                            0 | 1 => Listened::Attached,
+                            2 => Listened::Heard(Verdict::Rejected),
+                            3 => Listened::Heard(Verdict::Approved),
+                            _ => Listened::Gone,
+                        },
+                    );
+                }
+                3 | 11 => {
+                    crit.comments_read(brigade, generation, Ok(next(3) as usize));
+                }
+                4 => {
+                    if next(6) == 0 {
+                        crit.forget(brigade);
+                    }
+                }
+                12..=14 => {
+                    // Whatever step the review is at, the way on: what a quiet
+                    // operator and a busy Planner do. Left to chance the walk
+                    // seldom gets as far as a start.
+                    let Some(client) = client else { continue };
+                    match client.ear {
+                        Ear::Round => {
+                            crit.ended(brigade, generation, ClientEnd::Rejected, at(clock));
+                        }
+                        Ear::Joining => {
+                            crit.listened(brigade, generation, Listened::Attached);
+                        }
+                        Ear::GivingUp => {
+                            crit.comments_read(brigade, generation, Ok(1));
+                        }
+                        Ear::Listening if client.reading_comments => {
+                            crit.comments_read(brigade, generation, Ok(1));
+                        }
+                        Ear::Listening => {
+                            let newest = client.version + 1 + next(2) as i64;
+                            if let FollowTick::Read { generation, .. } =
+                                crit.follow(brigade, Some(&glance(1, newest, true)))
+                            {
+                                assert_eq!(generation, client.generation, "step {step}");
+                                if let FollowAnswer::Start { version, .. } = crit.follow_read(
+                                    brigade,
+                                    generation,
+                                    Ok(Some(draft(newest))),
+                                    at(clock),
+                                ) {
+                                    started_by_follow += 1;
+                                    assert_eq!(version, newest, "step {step}");
+                                    assert_eq!(
+                                        crit.clients[&brigade].ear,
+                                        Ear::Round,
+                                        "step {step}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                5 | 6 | 15 => {
+                    let latest = 1 + next(6) as i64;
+                    let tick = crit.follow(brigade, Some(&glance(1, latest, next(4) != 0)));
+                    if let FollowTick::Read { generation, .. } = tick {
+                        let client = crit.clients.get(&brigade).expect("a read needs a client");
+                        assert_eq!(client.ear, Ear::Listening, "step {step}");
+                        assert!(!client.reading_comments, "step {step}");
+                        assert!(!crit.approving.contains_key(&brigade), "step {step}");
+                        assert_eq!(client.generation, generation, "step {step}");
+                    }
+                }
+                _ => {
+                    let version = 1 + next(6) as i64;
+                    let answer = match next(4) {
+                        0 => Ok(None),
+                        1 => Err("x".to_string()),
+                        _ => Ok(Some(draft(version))),
+                    };
+                    let before = crit.clients.get(&brigade).cloned();
+                    let was_approving = crit.approving.contains_key(&brigade);
+                    if let FollowAnswer::Start {
+                        version,
+                        shown,
+                        started,
+                        ..
+                    } = crit.follow_read(brigade, generation, answer, at(clock))
+                    {
+                        started_by_follow += 1;
+                        let before = before.expect("a start needs the client it replaces");
+                        assert_eq!(before.ear, Ear::Listening, "step {step}");
+                        assert!(!before.reading_comments, "step {step}");
+                        assert!(!was_approving, "step {step}");
+                        assert!(version > before.version, "step {step}");
+                        assert_eq!(shown, before.version, "step {step}");
+                        assert!(
+                            !started.replaced_before_finish && started.left_behind.is_none(),
+                            "step {step}"
+                        );
+                        let now = &crit.clients[&brigade];
+                        assert_eq!(now.ear, Ear::Round, "step {step}");
+                        assert_eq!(now.version, version, "step {step}");
+                    }
+                }
+            }
+        }
+        assert!(
+            started_by_follow > 50,
+            "the walk reaches the start often enough to mean something: {started_by_follow}"
+        );
+    }
+
     /// Any order of starts, ends, reports, comments and stops, on two brigades:
     /// a record has exactly the one ear the last start or rejection gave it, any
     /// other ear's report changes nothing, and what is asked of the store as an
@@ -1411,7 +2257,7 @@ mod tests {
             match op {
                 0 | 1 => {
                     let version = 1 + next(4) as i64;
-                    let started = crit.start(brigade, 1, version, next(2) == 0);
+                    let started = crit.start(brigade, 1, version, next(2) == 0, t0());
                     shown.insert(brigade, version);
                     current.insert(brigade, started.generation);
                     past.entry(brigade).or_default().push(started.generation);
@@ -1422,7 +2268,7 @@ mod tests {
                         1 => ClientEnd::Rejected,
                         _ => ClientEnd::Unknown("x".to_string()),
                     };
-                    match crit.ended(brigade, ear, end) {
+                    match crit.ended(brigade, ear, end, t0()) {
                         Ended::Approve { version, .. } => {
                             assert_eq!(Some(&version), shown.get(&brigade), "step {step}");
                             current.remove(&brigade);
@@ -1489,7 +2335,7 @@ mod tests {
                     // Every other ear's report: nothing happens.
                     let state = format!("{:?}", crit.view(brigade, true));
                     assert_eq!(
-                        crit.ended(brigade, stale, ClientEnd::Approved),
+                        crit.ended(brigade, stale, ClientEnd::Approved, t0()),
                         Ended::Ignore,
                         "step {step}"
                     );

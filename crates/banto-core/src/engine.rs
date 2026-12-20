@@ -32,8 +32,8 @@ use crate::config::{
     AgyInstall, BrigadeConfig, RelayMode, WorkerAgentSetting, resolve_goinkyo_agent,
 };
 use crate::crit::{
-    self, ClientEnd, CommentsAnswered, CritComments, CritExit, CritReviews, Ended, ListenAnswer,
-    Listened, ReviewDelivery,
+    self, ClientEnd, CommentsAnswered, CritComments, CritExit, CritReviews, Ended, FollowAnswer,
+    ListenAnswer, Listened, ReviewDelivery,
 };
 use crate::display_text::{display_name, shorten_to_columns};
 use crate::input::{
@@ -5293,6 +5293,14 @@ pub enum StoreIntent {
     ReadBrigadeReading {
         brigade_id: BrigadeId,
     },
+    /// Read the open Plan's newest draft, number, version and body in one read, for
+    /// the review crit shows to be moved to it. Answered by
+    /// [`Event::CritDraftRead`] carrying `generation`, the listener's the tick saw
+    /// the draft from: an answer for an ear that has gone is dropped.
+    ReadCritDraft {
+        brigade_id: BrigadeId,
+        generation: u64,
+    },
     /// Persist the agent the Worker picker was last confirmed with
     /// (`Store::set_last_worker_agent`).
     SaveLastWorkerAgent {
@@ -5640,6 +5648,10 @@ pub enum Cmd {
         version: i64,
         generation: u64,
         body: String,
+        /// Start the client with `--no-open`: banto itself moves the review that is
+        /// open in the operator's tab to a newer draft, and a second tab is the one
+        /// thing that must not follow. The key (`o`) leaves it off.
+        no_open: bool,
     },
     /// Attach a listener to the daemon of Plan `number`'s directory, which a client
     /// of this brigade rejected a version in: `crit status --json` for its port, a
@@ -5662,6 +5674,16 @@ pub enum Cmd {
     OpenCritBrowser {
         brigade_id: BrigadeId,
         number: i64,
+    },
+    /// A round waits for its Finish and the Planner has written a newer draft: it is
+    /// counted in `panes.log` and nothing else happens (the page stays as it is
+    /// until the round ends). Nothing is executed; like [`Self::NoteCritKeyIgnored`]
+    /// the Cmd only exists so that the dispatch loop writes the line.
+    NoteCritSuperseded {
+        brigade_id: BrigadeId,
+        number: i64,
+        shown: i64,
+        draft: i64,
     },
     /// The reviewer key did nothing. Nothing is executed: the Cmd exists so that the
     /// dispatch loop writes the press and its reason to `panes.log` (an Event
@@ -6411,6 +6433,14 @@ pub enum Event {
         brigade_id: BrigadeId,
         generation: u64,
         result: Result<CritComments, String>,
+    },
+    /// The answer to [`StoreIntent::ReadCritDraft`]: the newest draft of the open
+    /// Plan, or `None` when there is no open Plan or its newest version is not a
+    /// draft.
+    CritDraftRead {
+        brigade_id: BrigadeId,
+        generation: u64,
+        result: Result<Option<crit::CritDraft>, String>,
     },
     /// The answer to [`StoreIntent::SendPlanReview`].
     PlanReviewSent {
@@ -7196,6 +7226,11 @@ fn update_event(
             generation,
             result,
         } => update_crit_comments_read(state, brigade_id, generation, result, now),
+        Event::CritDraftRead {
+            brigade_id,
+            generation,
+            result,
+        } => update_crit_draft_read(state, brigade_id, generation, result, now),
         Event::PlanReviewSent { brigade_id, result } => {
             update_plan_review_sent(state, app, brigade_id, result, now)
         }
@@ -8588,9 +8623,13 @@ fn open_in_crit(state: &mut EmporiumState, app: &mut App, now: Instant) -> Vec<C
         format!("Starting crit for version {}…", version.version),
         now,
     );
-    let started = state
-        .crit
-        .start(brigade_id, version.number, version.version, version.draft);
+    let started = state.crit.start(
+        brigade_id,
+        version.number,
+        version.version,
+        version.draft,
+        now,
+    );
     // An earlier client of another Plan of this brigade (one that closed unseen):
     // its directory still holds a daemon.
     let mut cmds: Vec<Cmd> = started
@@ -8618,6 +8657,7 @@ fn open_in_crit(state: &mut EmporiumState, app: &mut App, now: Instant) -> Vec<C
         version: version.version,
         generation: started.generation,
         body: version.body,
+        no_open: false,
     });
     cmds
 }
@@ -8636,7 +8676,7 @@ fn update_crit_client_ended(
         Ok(exit) => crit::read_client_end(exit.code, &exit.stderr),
         Err(why) => ClientEnd::Unknown(why),
     };
-    match state.crit.ended(brigade_id, generation, end) {
+    match state.crit.ended(brigade_id, generation, end, now) {
         Ended::Ignore => Vec::new(),
         Ended::Undecided { number } => {
             if let Some(note) = state.crit.view(brigade_id, true).note {
@@ -8747,14 +8787,18 @@ fn update_crit_comments_read(
             }
             Vec::new()
         }
-        CommentsAnswered::Send { number, version } => match comments {
+        CommentsAnswered::Send {
+            number,
+            version,
+            newer_draft,
+        } => match comments {
             Some(CritComments {
                 count,
                 path: Some(path),
             }) => vec![Cmd::Store(StoreIntent::SendPlanReview {
                 brigade_id,
                 number,
-                body: crit::rejection_message(number, version, count, &path),
+                body: crit::rejection_message(number, version, count, &path, newer_draft),
             })],
             _ => {
                 state.crit.set_note(
@@ -8774,6 +8818,43 @@ fn update_crit_comments_read(
         });
     }
     cmds
+}
+
+/// Answers [`Event::CritDraftRead`]: the review that crit shows, with no round
+/// waiting for a Finish, moves to the newest draft in the tab that is open. The
+/// conditions are judged again here, on the answer: the read took a moment, and a
+/// rejection, an approval or an `o` may have come meanwhile.
+fn update_crit_draft_read(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    generation: u64,
+    result: Result<Option<crit::CritDraft>, String>,
+    now: Instant,
+) -> Vec<Cmd> {
+    match state.crit.follow_read(brigade_id, generation, result, now) {
+        FollowAnswer::Ignore => Vec::new(),
+        FollowAnswer::Failed => {
+            if let Some(note) = state.crit.view(brigade_id, true).note {
+                state.set_status(format!("crit: {note}"), now);
+            }
+            Vec::new()
+        }
+        // The tab that is open is joined, not replaced: no stop comes first.
+        FollowAnswer::Start {
+            number,
+            version,
+            body,
+            started,
+            ..
+        } => vec![Cmd::StartCrit {
+            brigade_id,
+            number,
+            version,
+            generation: started.generation,
+            body,
+            no_open: true,
+        }],
+    }
 }
 
 /// What the status line says once the comments are queued for a Planner whose
@@ -16946,6 +17027,26 @@ fn update_tick(
                 crit::CritStopReason::PlanGone,
                 now,
             ));
+        } else {
+            match state.crit.follow(brigade_id, facts.plan.as_ref()) {
+                crit::FollowTick::Nothing => {}
+                crit::FollowTick::Read { generation, .. } => {
+                    cmds.push(Cmd::Store(StoreIntent::ReadCritDraft {
+                        brigade_id,
+                        generation,
+                    }));
+                }
+                crit::FollowTick::Overtaken {
+                    number,
+                    shown,
+                    draft,
+                } => cmds.push(Cmd::NoteCritSuperseded {
+                    brigade_id,
+                    number,
+                    shown,
+                    draft,
+                }),
+            }
         }
         state.brigade_names.insert(brigade_id, facts);
         cmds.extend(apply_request_fact(
