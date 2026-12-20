@@ -431,6 +431,41 @@ mod tests {
     }
 
     #[test]
+    fn the_read_after_a_failed_one_is_sent_even_when_it_holds_what_the_last_read_did() {
+        // The core counts a failed read as mended only by a read it is told of.
+        let f = folder("/work/a");
+        let k = key(1);
+        let panes = [WaitingPane {
+            key: &k,
+            folder: &f,
+        }];
+        let mut watch = AgyIndexWatch::default();
+        let rows = || Ok(vec![row("x", "work/a")]);
+        assert!(
+            watch
+                .settle(rows(), &panes, |_| false, |_, _| true)
+                .is_some()
+        );
+        assert!(
+            watch
+                .settle(
+                    Err(AgyIndexError::Unreadable("a".into())),
+                    &panes,
+                    |_| false,
+                    |_, _| true
+                )
+                .is_some()
+        );
+        match watch.settle(rows(), &panes, |_| false, |_, _| true) {
+            Some(Event::AgyIndexRead { panes, ids, .. }) => {
+                assert_eq!(panes, std::slice::from_ref(&k));
+                assert_eq!(ids, ["x"]);
+            }
+            other => panic!("expected an AgyIndexRead, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn every_id_is_sent_whatever_its_folder_or_whether_it_has_one() {
         let f = folder("/work/a");
         let k = key(1);

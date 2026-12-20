@@ -573,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_that_could_not_be_made_before_the_prompt_leaves_the_pane_binding_nothing() {
+    fn a_read_that_failed_last_before_the_prompt_leaves_the_pane_binding_nothing() {
         // Baseline read, then a read that fails, then the prompt, then the index
         // is back with a conversation another agy made in between.
         let pane = key("pane-a");
@@ -584,16 +584,92 @@ mod tests {
         let rows = [seen("x", true, &[&pane])];
         assert!(settled(&[(&pane, &binder)], &rows).is_empty());
         assert!(!binder.wants_presence("x"));
+        // A read that works in between does not help when the last one failed.
+        let mut again = AgyBinder::new();
+        again.note_unreadable();
+        again.note_read(&[]);
+        again.note_unreadable();
+        again.fix();
+        assert!(settled(&[(&pane, &again)], &rows).is_empty());
         // A failed read after the prompt changes nothing.
         let mut after = fixed(&pane, &[]);
         after.note_unreadable();
         assert_eq!(settled(&[(&pane, &after)], &rows).len(), 1);
-        // And one before the very first read is the same hole.
+    }
+
+    #[test]
+    fn a_read_that_works_after_a_failed_one_before_the_prompt_mends_the_hole() {
+        // A new world's first agy: its index read as absent, then failed once, then
+        // was read, all before the prompt. The read after the failure holds every id
+        // the failed one would have.
+        let pane = key("pane-a");
+        let mut binder = AgyBinder::new();
+        binder.note_read(&[]);
+        binder.note_unreadable();
+        binder.note_read(&["other".to_string()]);
+        binder.fix();
+        let rows = [seen("other", true, &[&pane]), seen("x", true, &[&pane])];
+        assert_eq!(
+            settled(&[(&pane, &binder)], &rows),
+            [("pane-a".to_string(), "x".to_string())],
+            "what another agy made during the failure is known"
+        );
+        assert!(binder.wants_presence("x"));
+        // The same when the failure came before any read.
         let mut early = AgyBinder::new();
         early.note_unreadable();
         early.note_read(&[]);
         early.fix();
-        assert!(settled(&[(&pane, &early)], &rows).is_empty());
+        assert_eq!(settled(&[(&pane, &early)], &rows[1..]).len(), 1);
+    }
+
+    #[test]
+    fn a_line_sent_while_the_index_cannot_be_read_leaves_a_hole_no_later_read_mends() {
+        // The read after the line sees `x` for the first time: another agy may have
+        // made it before the line, or the line may have, and nothing tells which.
+        let pane = key("pane-a");
+        let mut binder = AgyBinder::new();
+        binder.note_read(&[]);
+        binder.note_unreadable();
+        binder.note_sent();
+        binder.note_read(&["x".to_string()]);
+        binder.note_read(&["x".to_string()]);
+        binder.note_done();
+        let rows = [seen("x", true, &[&pane]), seen("y", true, &[&pane])];
+        assert!(settled(&[(&pane, &binder)], &rows).is_empty());
+        assert!(settled(&[(&pane, &binder)], &rows[..1]).is_empty());
+        assert!(!binder.wants_presence("x") && !binder.wants_presence("y"));
+    }
+
+    #[test]
+    fn a_read_that_fails_after_a_line_was_sent_leaves_what_it_missed_in_late() {
+        // Every id first seen after the line is in `late` whether or not a read
+        // failed in between, so the failure costs nothing: `mine` is taken by 4 of
+        // the rule, and only as 4 allows.
+        let pane = key("pane-a");
+        let mut binder = AgyBinder::new();
+        binder.note_read(&["old".to_string()]);
+        binder.note_sent();
+        binder.note_unreadable();
+        binder.note_read(&["old".to_string(), "mine".to_string()]);
+        binder.fix();
+        let rows = [seen("old", true, &[&pane]), seen("mine", true, &[&pane])];
+        assert!(
+            settled(&[(&pane, &binder)], &rows).is_empty(),
+            "a late row waits for done"
+        );
+        assert!(binder.wants_presence("mine") && !binder.wants_presence("old"));
+        binder.note_done();
+        assert_eq!(
+            settled(&[(&pane, &binder)], &rows),
+            [("pane-a".to_string(), "mine".to_string())]
+        );
+        // A row first seen after the fix still comes first.
+        let fresh = [seen("mine", true, &[&pane]), seen("new", true, &[&pane])];
+        assert_eq!(
+            settled(&[(&pane, &binder)], &fresh),
+            [("pane-a".to_string(), "new".to_string())]
+        );
     }
 
     #[test]

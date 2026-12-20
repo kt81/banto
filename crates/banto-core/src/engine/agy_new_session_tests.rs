@@ -558,6 +558,30 @@ fn an_index_that_could_not_be_read_before_the_prompt_leaves_the_pane_unbound() {
 }
 
 #[test]
+fn an_index_that_could_not_be_read_once_and_was_read_before_the_prompt_binds() {
+    // What a new world's first agy did on a runner: the index read as absent, then
+    // failed once, then was read, before the operator's first prompt.
+    let (mut state, mut app, at) = fixture();
+    let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
+    read(&mut state, &mut app, &[&pane], Vec::new(), at);
+    unreadable(&mut state, &mut app, &[&pane], at);
+    read(&mut state, &mut app, &[&pane], Vec::new(), at);
+    pressed(&mut state, &mut app, &pane, KeyCode::Enter, at);
+    said(&mut state, &mut app, &pane, WORKING, at);
+    let cmds = read(
+        &mut state,
+        &mut app,
+        &[&pane],
+        vec![seen("made", true, &[&pane])],
+        at,
+    );
+    assert_eq!(
+        rekeys(&cmds),
+        [(pane.as_str().to_string(), "made".to_string())]
+    );
+}
+
+#[test]
 fn an_index_that_could_not_be_read_after_the_prompt_changes_nothing() {
     let (mut state, mut app, at) = fixture();
     let pane = new_pane(&mut state, &mut app, AgentKind::Agy, "/work/a", at);
