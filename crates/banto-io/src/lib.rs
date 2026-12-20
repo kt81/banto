@@ -22,6 +22,7 @@
 //!   requests and message logs live, and the sweep of working files nobody owns any more
 //! - [`browser`] showing an address in the operator's browser (the one address banto opens: crit's review page)
 //! - [`crit`] running `crit`, the Plan reviewer the operator may configure
+//! - [`crit_listen`] the ear on a crit daemon after its first Finish (`GET /api/wait-for-event`)
 //! - [`config`]  loading `banto_core::config`'s types from disk
 //! - [`dir_listing`] the subdirectories of one directory, for the new-session dialog's Tab
 //! - [`directory_trust`] advisory-only read of whether Claude Code has trusted a given cwd (feeds one status notice, gates nothing)
@@ -54,6 +55,7 @@ pub mod codex_queue;
 pub mod codex_trust;
 pub mod config;
 pub mod crit;
+pub mod crit_listen;
 pub mod data_dir;
 pub mod dir_listing;
 pub mod directory_trust;

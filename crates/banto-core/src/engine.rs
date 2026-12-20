@@ -32,7 +32,8 @@ use crate::config::{
     AgyInstall, BrigadeConfig, RelayMode, WorkerAgentSetting, resolve_goinkyo_agent,
 };
 use crate::crit::{
-    self, ClientEnd, CommentsAnswered, CritComments, CritExit, CritReviews, Ended, ReviewDelivery,
+    self, ClientEnd, CommentsAnswered, CritComments, CritExit, CritReviews, Ended, ListenAnswer,
+    Listened, ReviewDelivery,
 };
 use crate::display_text::{display_name, shorten_to_columns};
 use crate::input::{
@@ -5632,6 +5633,20 @@ pub enum Cmd {
         generation: u64,
         body: String,
     },
+    /// Attach a listener to the daemon of Plan `number`'s directory, which a client
+    /// of this brigade rejected a version in: `crit status --json` for its port, a
+    /// new connection to `/api/health`, then `GET /api/wait-for-event` held open for
+    /// every Finish after the first (banto starts no round by it). Answered by
+    /// [`Event::CritListened`] carrying `generation`: once with `Attached`,
+    /// `CannotListen` or `Gone`, and then for as long as it is heard, with each Finish
+    /// (`Heard`), or once more with `CannotListen` or `Gone`. Replaces the brigade's
+    /// earlier client or listener, as a start does.
+    ListenCrit {
+        brigade_id: BrigadeId,
+        number: i64,
+        version: i64,
+        generation: u64,
+    },
     /// Open the review the brigade's client of Plan `number` is waiting on in the
     /// operator's browser, without starting anything: ask crit in the Plan's
     /// directory where its daemon listens (`crit status --json`) and hand that
@@ -6369,6 +6384,13 @@ pub enum Event {
         brigade_id: BrigadeId,
         generation: u64,
         result: Result<CritExit, String>,
+    },
+    /// What the listener of [`Cmd::ListenCrit`] reports. `generation` is the
+    /// listen's: a report from one that was replaced or stopped is dropped.
+    CritListened {
+        brigade_id: BrigadeId,
+        generation: u64,
+        heard: Listened,
     },
     /// The answer to [`Cmd::OpenCritBrowser`]: the address was handed to the
     /// opener, or why it was not.
@@ -7137,6 +7159,11 @@ fn update_event(
             generation,
             result,
         } => update_crit_client_ended(state, brigade_id, generation, result, now),
+        Event::CritListened {
+            brigade_id,
+            generation,
+            heard,
+        } => update_crit_listened(state, brigade_id, generation, heard, now),
         Event::CritBrowserOpened { result, .. } => {
             if let Err(why) = result {
                 state.set_status(format!("crit: could not open the review: {why}"), now);
@@ -8407,10 +8434,16 @@ fn update_plan_approval_answered(
                 PlanApprovalReport::Approved { .. } => {
                     cmds.extend(crit_stop(state, brigade_id, crit::CritStopReason::Approved))
                 }
-                PlanApprovalReport::Stale { latest } => state.crit.approval_declined(
-                    brigade_id,
-                    &format!("version {latest} is newer; open it with o"),
-                ),
+                PlanApprovalReport::Stale { latest } => {
+                    // A daemon that is being listened to keeps its tab: `o` shows the
+                    // newer draft there, as the next round.
+                    let way_on = if state.crit.is_listening(brigade_id) {
+                        format!("version {latest} is the draft now: o shows it in the same tab")
+                    } else {
+                        format!("version {latest} is newer; open it with o")
+                    };
+                    state.crit.approval_declined(brigade_id, &way_on)
+                }
                 PlanApprovalReport::NothingToApprove => state
                     .crit
                     .approval_declined(brigade_id, "the newest version is not a draft"),
@@ -8545,6 +8578,16 @@ fn open_in_crit(state: &mut EmporiumState, app: &mut App, now: Instant) -> Vec<C
         })
         .into_iter()
         .collect();
+    // Before the daemon's first Finish a new version is not joined to it: the page
+    // would keep the old text (see `CritStopReason::ReplacedBeforeFinish`). The shell
+    // finishes this stop before the client below starts.
+    if started.replaced_before_finish {
+        cmds.push(Cmd::StopCrit {
+            brigade_id,
+            number: version.number,
+            reason: crit::CritStopReason::ReplacedBeforeFinish,
+        });
+    }
     cmds.push(Cmd::StartCrit {
         brigade_id,
         number: version.number,
@@ -8590,7 +8633,36 @@ fn update_crit_client_ended(
                 approval: Approval::Crit,
             })]
         }
-        Ended::ReadComments {
+        // Not read yet: a client that a `crit stop` from outside ended also says
+        // `approved: false`, and the comments are read only once a daemon is seen
+        // to be running ([`update_crit_listened`]).
+        Ended::Listen {
+            number,
+            version,
+            generation,
+        } => vec![Cmd::ListenCrit {
+            brigade_id,
+            number,
+            version,
+            generation,
+        }],
+    }
+}
+
+/// Answers [`Event::CritListened`]: what the daemon's listener reports. A Finish it
+/// hears is handled as the client's end is: an approval goes to the store as the
+/// operator's, for the version banto last gave the daemon, and a rejection has its
+/// comments read and sent.
+fn update_crit_listened(
+    state: &mut EmporiumState,
+    brigade_id: BrigadeId,
+    generation: u64,
+    heard: Listened,
+    now: Instant,
+) -> Vec<Cmd> {
+    match state.crit.listened(brigade_id, generation, heard) {
+        ListenAnswer::Ignore => Vec::new(),
+        ListenAnswer::ReadComments {
             number,
             version,
             generation,
@@ -8600,6 +8672,30 @@ fn update_crit_client_ended(
             version,
             generation,
         }],
+        ListenAnswer::Approve { number, version } => {
+            vec![Cmd::Store(StoreIntent::ApprovePlan {
+                brigade_id,
+                number,
+                version,
+                approval: Approval::Crit,
+            })]
+        }
+        ListenAnswer::StopNow { number } => {
+            if let Some(note) = state.crit.view(brigade_id, true).note {
+                state.set_status(format!("crit: {note}"), now);
+            }
+            vec![Cmd::StopCrit {
+                brigade_id,
+                number,
+                reason: crit::CritStopReason::CannotListen,
+            }]
+        }
+        ListenAnswer::Gone { .. } => {
+            if let Some(note) = state.crit.view(brigade_id, true).note {
+                state.set_status(format!("crit: {note}"), now);
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -8617,33 +8713,43 @@ fn update_crit_comments_read(
         Ok(comments) => (Ok(comments.count), Some(comments)),
         Err(why) => (Err(why), None),
     };
-    match state.crit.comments_read(brigade_id, generation, counted) {
-        CommentsAnswered::Ignore => Vec::new(),
+    let crit::CommentsRead { answer, stop } =
+        state.crit.comments_read(brigade_id, generation, counted);
+    let mut cmds = match answer {
+        CommentsAnswered::Ignore => return Vec::new(),
         CommentsAnswered::Mismatch | CommentsAnswered::Failed => {
             if let Some(note) = state.crit.view(brigade_id, true).note {
                 state.set_status(format!("crit: {note}"), now);
             }
             Vec::new()
         }
-        CommentsAnswered::Send { number, version } => {
-            let Some(CritComments {
+        CommentsAnswered::Send { number, version } => match comments {
+            Some(CritComments {
                 count,
                 path: Some(path),
-            }) = comments
-            else {
+            }) => vec![Cmd::Store(StoreIntent::SendPlanReview {
+                brigade_id,
+                number,
+                body: crit::rejection_message(number, version, count, &path),
+            })],
+            _ => {
                 state.crit.set_note(
                     brigade_id,
                     "crit's comments were read but not saved; nothing was sent".to_string(),
                 );
-                return Vec::new();
-            };
-            vec![Cmd::Store(StoreIntent::SendPlanReview {
-                brigade_id,
-                number,
-                body: crit::rejection_message(number, version, count, &path),
-            })]
-        }
+                Vec::new()
+            }
+        },
+    };
+    // A review that could not be listened to ends once its comments are in.
+    if let Some(number) = stop {
+        cmds.push(Cmd::StopCrit {
+            brigade_id,
+            number,
+            reason: crit::CritStopReason::CannotListen,
+        });
     }
+    cmds
 }
 
 /// What the status line says once the comments are queued for a Planner whose

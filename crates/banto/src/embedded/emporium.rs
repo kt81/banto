@@ -112,7 +112,9 @@ use super::agy_index_stat_watch;
 use super::agy_presence_watch;
 use super::agy_watch;
 use super::convert;
-use super::crit_worker::{CritCommentsRequest, CritHost, CritOpen, CritStart, CritWorker};
+use super::crit_worker::{
+    CritCommentsRequest, CritHost, CritListen, CritOpen, CritStart, CritWorker,
+};
 use super::link_merge::LinkMergeBackend;
 use super::paste_accum::{PASTE_GAP, PasteAccumulator, is_in_scope};
 use super::queue_worker::{CodexQueue, CodexQueueWorker, QueueRequest};
@@ -1776,6 +1778,17 @@ fn execute_cmd(
             version,
             generation,
             body,
+            dir: plan_review_dir(deps, brigade_id, number),
+        }),
+        Cmd::ListenCrit {
+            brigade_id,
+            number,
+            version: _,
+            generation,
+        } => deps.crit.listen(CritListen {
+            brigade_id,
+            number,
+            generation,
             dir: plan_review_dir(deps, brigade_id, number),
         }),
         Cmd::OpenCritBrowser { brigade_id, number } => deps.crit.open_browser(CritOpen {

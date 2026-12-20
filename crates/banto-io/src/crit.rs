@@ -31,7 +31,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use banto_core::crit::{
-    CritComments, CritExit, comments_args, daemon_url, plan_args, status_args, stop_args,
+    CritComments, CritExit, DaemonState, Listened, comments_args, daemon_url, plan_args,
+    read_daemon_state, status_args, stop_args,
 };
 
 use crate::codex_catalog::resolve_program;
@@ -70,6 +71,12 @@ pub trait Crit: Send + Sync {
 
     /// `crit stop` with no argument, in `dir`: the daemon of that directory only.
     fn stop_daemon(&self, dir: &Path);
+
+    /// Hear the daemon of `dir` until `cancel` is set (nothing more is reported) or
+    /// it cannot be heard any more: `Attached` once the first wait request is held,
+    /// `Heard` for each Finish, then at most one of `Gone`, `CannotListen` and `Silent`
+    /// ([`crate::crit_listen`]). Blocks; the caller gives it a thread.
+    fn listen(&self, dir: &Path, cancel: &AtomicBool, report: &mut dyn FnMut(Listened));
 
     /// Where the daemon of `dir` serves its review (`crit status --json` there),
     /// as an address a browser can be given. An `Err` is a crit that could not be
@@ -171,6 +178,28 @@ impl Crit for CritCli {
             return;
         }
         let _ = run_for_stdout(&self.resolved(), dir, &self.with_leading(stop_args()));
+    }
+
+    fn listen(&self, dir: &Path, cancel: &AtomicBool, report: &mut dyn FnMut(Listened)) {
+        let program = self.resolved();
+        let args = self.with_leading(status_args());
+        // The port is asked for at every connect and never remembered: another
+        // daemon may hold the one a stopped daemon had.
+        let mut ask_status = || {
+            if !dir.is_dir() {
+                return DaemonState::Stopped;
+            }
+            match run_for_stdout(&program, dir, &args) {
+                Ok(stdout) => read_daemon_state(&stdout),
+                Err(_) => DaemonState::Unreadable,
+            }
+        };
+        crate::crit_listen::listen(
+            &mut ask_status,
+            cancel,
+            crate::crit_listen::Timing::default(),
+            report,
+        );
     }
 
     fn daemon_url(&self, dir: &Path) -> Result<String, String> {

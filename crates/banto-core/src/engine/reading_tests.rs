@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::{App, Modal};
 use crate::config::{BrigadeConfig, PlanReviewerSetting};
-use crate::crit::{CritComments, CritExit, ReviewDelivery};
+use crate::crit::{CritComments, CritExit, Listened, ReviewDelivery, Verdict};
 use crate::input::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::model::{Activity, AgentKind, SessionRow};
 use crate::plan::{
@@ -1341,8 +1341,64 @@ fn an_approved_verdict_approves_the_launched_version_as_crits() {
     assert_eq!(crit_view(&app).waiting_on, None);
 }
 
+fn listens(cmds: &[Cmd]) -> Vec<(i64, i64, u64)> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::ListenCrit {
+                number,
+                version,
+                generation,
+                ..
+            } => Some((*number, *version, *generation)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn listened(generation: u64, heard: Listened) -> Event {
+    Event::CritListened {
+        brigade_id: 1,
+        generation,
+        heard,
+    }
+}
+
+fn comments_read(generation: u64, count: usize) -> Event {
+    Event::CritCommentsRead {
+        brigade_id: 1,
+        generation,
+        result: Ok(CritComments {
+            count,
+            path: (count > 0).then(|| PathBuf::from("/data/plans/1-3/comments-v2.json")),
+        }),
+    }
+}
+
+fn stop_reasons(cmds: &[Cmd]) -> Vec<&'static str> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            Cmd::StopCrit { reason, .. } => Some(reason.as_word()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `o` on the draft, a rejection, and the listener attached: the review is past its
+/// first Finish and the daemon is heard by generation 2 (the client was 1).
+fn crit_listening() -> (EmporiumState, App) {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    crit_send(&mut state, &mut app, listened(2, Listened::Attached));
+    (state, app)
+}
+
 #[test]
-fn a_rejected_verdict_reads_the_comments_and_sends_them_to_the_planner_by_file_name() {
+fn a_rejected_verdict_attaches_the_listener_before_anything_is_read() {
     let (mut state, mut app) = crit_open();
     press_o(&mut state, &mut app, &crit_config());
     let cmds = crit_send(
@@ -1350,28 +1406,35 @@ fn a_rejected_verdict_reads_the_comments_and_sends_them_to_the_planner_by_file_n
         &mut app,
         client_ended(1, Some(0), "approved: false\n"),
     );
+    assert_eq!(listens(&cmds), vec![(3, 2, 2)], "{cmds:?}");
+    assert_eq!(cmds.len(), 1, "nothing is read or sent yet: {cmds:?}");
+    assert_eq!(
+        crit_view(&app).waiting_on,
+        Some(2),
+        "the daemon is heard: the screen still says crit is open on version 2"
+    );
+}
+
+#[test]
+fn a_listening_daemon_hands_its_comments_to_the_planner_by_file_name() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    let cmds = crit_send(&mut state, &mut app, listened(2, Listened::Attached));
     assert_eq!(
         cmds,
         vec![Cmd::ReadCritComments {
             brigade_id: 1,
             number: 3,
             version: 2,
-            generation: 1,
+            generation: 2,
         }]
     );
-    assert_eq!(crit_view(&app).waiting_on, None, "nothing waits any more");
-    let cmds = crit_send(
-        &mut state,
-        &mut app,
-        Event::CritCommentsRead {
-            brigade_id: 1,
-            generation: 1,
-            result: Ok(CritComments {
-                count: 2,
-                path: Some(PathBuf::from("/data/plans/1-3/comments-v2.json")),
-            }),
-        },
-    );
+    let cmds = crit_send(&mut state, &mut app, comments_read(2, 2));
     let [
         Cmd::Store(StoreIntent::SendPlanReview {
             brigade_id: 1,
@@ -1383,6 +1446,10 @@ fn a_rejected_verdict_reads_the_comments_and_sends_them_to_the_planner_by_file_n
         panic!("{cmds:?}");
     };
     assert!(body.contains("comments-v2.json") && body.contains("version 2"));
+    assert!(
+        stops(&cmds).is_empty(),
+        "the daemon stays: the next round opens in the same tab"
+    );
     // A delivery that failed is shown, and does not pretend to have told anyone.
     crit_send(
         &mut state,
@@ -1401,6 +1468,45 @@ fn a_rejected_verdict_reads_the_comments_and_sends_them_to_the_planner_by_file_n
 
 #[test]
 fn a_rejection_with_no_comments_sends_nothing_and_says_why() {
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(&mut state, &mut app, comments_read(2, 0));
+    assert!(cmds.is_empty());
+    assert!(
+        crit_view(&app)
+            .note
+            .is_some_and(|note| note.contains("no comments"))
+    );
+}
+
+#[test]
+fn a_rejection_when_no_daemon_runs_is_an_outside_stop_and_reads_and_sends_nothing() {
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    let cmds = crit_send(&mut state, &mut app, listened(2, Listened::Gone));
+    assert!(cmds.is_empty(), "{cmds:?}");
+    assert_eq!(crit_view(&app).waiting_on, None);
+    assert!(
+        crit_view(&app)
+            .note
+            .is_some_and(|note| note.contains("stopped before a verdict")),
+        "{:?}",
+        crit_view(&app).note
+    );
+    // The late answer of the comments read that never started is not taken.
+    assert!(crit_send(&mut state, &mut app, comments_read(2, 1)).is_empty());
+    // `o` then starts a client again.
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert_eq!(starts(&cmds).len(), 1, "{cmds:?}");
+    assert!(stops(&cmds).is_empty(), "{cmds:?}");
+}
+
+#[test]
+fn a_rejection_that_cannot_be_listened_to_sends_its_comments_and_then_stops_crit() {
     let (mut state, mut app) = crit_open();
     press_o(&mut state, &mut app, &crit_config());
     crit_send(
@@ -1411,21 +1517,349 @@ fn a_rejection_with_no_comments_sends_nothing_and_says_why() {
     let cmds = crit_send(
         &mut state,
         &mut app,
-        Event::CritCommentsRead {
-            brigade_id: 1,
-            generation: 1,
-            result: Ok(CritComments {
-                count: 0,
-                path: None,
-            }),
-        },
+        listened(2, Listened::CannotListen("api_version_2".to_string())),
     );
-    assert!(cmds.is_empty());
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::ReadCritComments { generation: 2, .. }]
+        ),
+        "the rejection was real: {cmds:?}"
+    );
+    assert!(stops(&cmds).is_empty(), "stopped only after the comments");
+    let cmds = crit_send(&mut state, &mut app, comments_read(2, 1));
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [
+                Cmd::Store(StoreIntent::SendPlanReview { .. }),
+                Cmd::StopCrit {
+                    brigade_id: 1,
+                    number: 3,
+                    reason: crate::crit::CritStopReason::CannotListen,
+                },
+            ]
+        ),
+        "{cmds:?}"
+    );
+    assert_eq!(crit_view(&app).waiting_on, None);
     assert!(
         crit_view(&app)
             .note
-            .is_some_and(|note| note.contains("no comments"))
+            .is_some_and(|note| note.contains("api_version_2")),
+        "the version is in the note"
     );
+}
+
+#[test]
+fn a_daemon_that_says_nothing_proves_no_rejection_so_nothing_is_read_or_sent() {
+    // `status` says it runs and it never answers: not a rejection, not a stop.
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Silent("no_answer".to_string())),
+    );
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::StopCrit {
+                brigade_id: 1,
+                number: 3,
+                reason: crate::crit::CritStopReason::CannotListen,
+            }]
+        ),
+        "crit is stopped and nothing is read: {cmds:?}"
+    );
+    assert_eq!(crit_view(&app).waiting_on, None);
+    let note = crit_view(&app).note.expect("the screen says why");
+    assert!(
+        note.contains("did not answer") && note.contains("next o"),
+        "{note}"
+    );
+    // The late answer of a read that never started is not taken.
+    assert!(crit_send(&mut state, &mut app, comments_read(2, 1)).is_empty());
+
+    // Heard first and silent afterwards: the same end, and nothing is sent twice.
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Silent("status_unreadable".to_string())),
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    assert!(
+        !cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::Store(_) | Cmd::ReadCritComments { .. })),
+        "{cmds:?}"
+    );
+    assert_eq!(crit_view(&app).waiting_on, None);
+}
+
+#[test]
+fn a_finish_the_listener_hears_is_handled_as_the_clients_would_have_been() {
+    // Rejected again, in the tab that was kept: the comments are read and sent.
+    let (mut state, mut app) = crit_listening();
+    crit_send(&mut state, &mut app, comments_read(2, 1));
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Heard(Verdict::Rejected)),
+    );
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::ReadCritComments {
+                generation: 2,
+                version: 2,
+                ..
+            }]
+        ),
+        "{cmds:?}"
+    );
+
+    // Approved: for the version banto last gave the daemon, as crit's own approval;
+    // then the daemon is stopped, as when the client approves.
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Heard(Verdict::Approved)),
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::Store(StoreIntent::ApprovePlan {
+            brigade_id: 1,
+            number: 3,
+            version: 2,
+            approval: Approval::Crit,
+        })]
+    );
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlanApprovalAnswered {
+            brigade_id: 1,
+            result: Ok(PlanApprovalReport::Approved {
+                number: 3,
+                version: 2,
+                export: Ok("/data/plans/1-3.md".to_string()),
+            }),
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    assert_eq!(stop_reasons(&cmds), vec!["approved"]);
+    assert_eq!(crit_view(&app).waiting_on, None);
+}
+
+#[test]
+fn an_approval_heard_while_a_newer_draft_is_on_screen_is_for_the_version_the_daemon_shows() {
+    let (mut state, mut app) = crit_listening();
+    // Version 3 is written while crit shows version 2.
+    loaded(
+        &mut state,
+        &mut app,
+        1,
+        BrigadeReading {
+            decision: None,
+            progress: None,
+            plan: Some(Box::new(plan_reading(
+                Some(plan_version(3, VersionKind::Draft, "the third draft")),
+                None,
+            ))),
+        },
+        now(),
+    );
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Heard(Verdict::Approved)),
+    );
+    assert_eq!(
+        cmds,
+        vec![Cmd::Store(StoreIntent::ApprovePlan {
+            brigade_id: 1,
+            number: 3,
+            version: 2,
+            approval: Approval::Crit,
+        })],
+        "version 2, which was shown, not version 3, which was the newest"
+    );
+    // The store answers that version 3 is the draft now: the note says where it is,
+    // and the daemon and its listener stay.
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlanApprovalAnswered {
+            brigade_id: 1,
+            result: Ok(PlanApprovalReport::Stale { latest: 3 }),
+        },
+    );
+    assert!(stops(&cmds).is_empty(), "{cmds:?}");
+    let note = crit_view(&app).note.expect("the refusal is on the screen");
+    assert!(
+        note.contains("version 3 is the draft now") && note.contains("same tab"),
+        "{note}"
+    );
+    assert_eq!(crit_view(&app).waiting_on, Some(2), "still listening");
+    // `o` then shows version 3 in the same tab: a new client on a new generation, no
+    // stop (the daemon is joined as the next round, not replaced).
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert_eq!(
+        starts(&cmds),
+        vec![(3, 3, 3, "the third draft".to_string())]
+    );
+    assert!(stops(&cmds).is_empty(), "{cmds:?}");
+    assert_eq!(crit_view(&app).waiting_on, Some(3));
+    // The listener of the old generation is cancelled by the start; what it still
+    // reports is dropped.
+    assert!(
+        crit_send(
+            &mut state,
+            &mut app,
+            listened(2, Listened::Heard(Verdict::Approved))
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn o_on_the_version_the_daemon_shows_only_opens_the_browser_while_it_is_listened_to() {
+    let (mut state, mut app) = crit_listening();
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::OpenCritBrowser {
+                brigade_id: 1,
+                number: 3
+            }]
+        ),
+        "{cmds:?}"
+    );
+}
+
+#[test]
+fn a_report_of_an_old_generation_is_dropped() {
+    let (mut state, mut app) = crit_listening();
+    for heard in [
+        Listened::Heard(Verdict::Approved),
+        Listened::Heard(Verdict::Rejected),
+        Listened::Gone,
+        Listened::CannotListen("x".to_string()),
+        Listened::Attached,
+    ] {
+        for generation in [1, 3] {
+            assert!(
+                crit_send(&mut state, &mut app, listened(generation, heard.clone())).is_empty(),
+                "{heard:?} of generation {generation}"
+            );
+        }
+    }
+    assert_eq!(crit_view(&app).waiting_on, Some(2));
+}
+
+#[test]
+fn a_listener_that_loses_the_daemon_ends_the_review_and_one_that_cannot_go_on_stops_it() {
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(&mut state, &mut app, listened(2, Listened::Gone));
+    assert!(cmds.is_empty(), "nothing to stop: {cmds:?}");
+    assert_eq!(crit_view(&app).waiting_on, None);
+
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::CannotListen("unreadable_reply".to_string())),
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    assert_eq!(stop_reasons(&cmds), vec!["cannot_listen"]);
+    assert_eq!(crit_view(&app).waiting_on, None);
+}
+
+#[test]
+fn every_way_a_review_stops_stops_a_listened_daemon_as_well() {
+    // Another route approves the version (the key, approve_plan).
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlanApprovalAnswered {
+            brigade_id: 1,
+            result: Ok(PlanApprovalReport::Approved {
+                number: 3,
+                version: 2,
+                export: Ok("/data/plans/1-3.md".to_string()),
+            }),
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    // The Plan closes elsewhere.
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::PlannerClosed {
+            brigade_id: 1,
+            result: Ok(None),
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    // The brigade is disbanded.
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::Disbanded {
+            brigade_id: 1,
+            result: Ok((HashSet::new(), HashSet::new())),
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    // The glance shows the draft decided another way.
+    let (mut state, mut app) = crit_listening();
+    let mut brigade = facts(1, "dir", None);
+    brigade.plan = Some(glance(2, false));
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        Event::Tick {
+            relay: Vec::new(),
+            brigades: vec![brigade],
+        },
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    assert_eq!(crit_view(&app).waiting_on, None);
+}
+
+#[test]
+fn a_second_version_before_the_first_finish_replaces_the_daemon_instead_of_joining_it() {
+    // Version 1 is open in a client that has not ended: a client for version 2 in
+    // the same daemon would be shown the old text. The daemon is stopped first.
+    let (mut state, mut app) = crit_open();
+    state.crit.start(1, 3, 1, true);
+    let cmds = press_o(&mut state, &mut app, &crit_config());
+    assert_eq!(
+        stop_reasons(&cmds),
+        vec!["replaced_before_finish"],
+        "{cmds:?}"
+    );
+    let stop_at = cmds
+        .iter()
+        .position(|cmd| matches!(cmd, Cmd::StopCrit { .. }))
+        .unwrap();
+    let start_at = cmds
+        .iter()
+        .position(|cmd| matches!(cmd, Cmd::StartCrit { .. }))
+        .unwrap();
+    assert!(stop_at < start_at, "the stop comes first: {cmds:?}");
 }
 
 #[test]

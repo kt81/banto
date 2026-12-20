@@ -35,6 +35,11 @@ read by the held agy Director with no input) and `scenarios::agy_planner` (an ag
 agy (`agy.rs`), on macOS and Linux only, and only when `BANTO_E2E_AGY` names an agy
 executable; `BANTO_E2E_REQUIRE=agy` turns a missing one into a failure. See "agy" below.
 
+`scenarios::crit` and `scenarios::crit_listener` put a Plan under review in a stand-in `crit`.
+The second one asks for the stand-in's daemon part, which outlives `crit plan` as the real
+daemon does, so that the operator's Finish after a rejection in the same tab can be sent and
+banto's hearing of it judged.
+
 The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
 to be on `PATH` (or named in `RUSTC`).
 
@@ -143,6 +148,10 @@ undoing the thing it guards, by hand and never committed:
   `CritReviews::is_waiting_on` (`banto-core/src/crit.rs`) made to answer `false`, the
   stand-in `crit` saw two `plan` starts for one version and the scenario failed on
   "crit was started again for the same version" (2 against 1).
+- `crit_listener`: at 2bd81bf, before banto listened to crit's daemon after a rejection, the
+  first two scenarios went red on "the operator's second Finish was heard by nobody" (the
+  daemon logged `plan_clients=0 listeners=0`; the calls were `plan` then `comments`), and the
+  third on "crit stopped" (no `stop` call while banto ran).
 - `crit_without_planner::a_plan_with_no_planner_keeps_the_review_o_started`: with
   `plan_gone` pinned to true in `update_planner_observed`, it failed on
   `CritStop by=PlannerObserved brigade=1 plan=1 reason=plan_gone` (the commit that added
@@ -254,8 +263,10 @@ The stand-in's `plan` client ends by itself after two minutes.
   scenario checking up to the bug, say why in a comment, and put the regression test
   in the core where it can live.
 - **A review that touches a browser uses the stand-in `crit`**, whose `status` never
-  says a daemon is running: with a real one banto would open the operator's browser
-  and the real `crit` would write to the operator's `~/.crit`.
+  says a daemon is running unless the scenario asked for the daemon part: with a real
+  one banto would open the operator's browser and the real `crit` would write to the
+  operator's `~/.crit`. A scenario with the daemon part never presses `o` on a version
+  crit is already waiting on, since banto would then open the daemon's address.
 
 ## When a run goes red
 

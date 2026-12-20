@@ -6,6 +6,13 @@
 //! (`banto_io::crit`). The real `crit` would open the operator's browser and write
 //! into `~/.crit`; this one answers and records, and says no daemon is running, so
 //! banto never has an address to open.
+//!
+//! A scenario about what banto does between rounds asks for the daemon part
+//! ([`CritStandIn::install_with_daemon`]): a program on a loopback port that outlives
+//! `plan`, as the real crit's does, and that the scenario's Finishes
+//! ([`CritStandIn::finish`]) go through. The one thing banto then must not do is
+//! press `o` on a version crit is already waiting on: `status` names a running
+//! daemon, and the address would be opened in the real browser.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -94,6 +101,118 @@ impl CritStandIn {
         }
     }
 
+    /// [`CritStandIn::install`] with the daemon part: `plan` starts a daemon that
+    /// outlives it, and `status --json` names it with its port.
+    pub fn install_with_daemon(sandbox: &mut Sandbox) -> CritStandIn {
+        let standin = Self::install(sandbox);
+        std::fs::create_dir_all(standin.record.join("finish")).expect("create the Finish queue");
+        std::fs::write(standin.record.join("daemon-mode"), b"").expect("turn the daemon on");
+        standin
+    }
+
+    /// The `api_version` the daemon's `/api/health` says (1 when never set).
+    pub fn set_api_version(&self, version: u32) {
+        std::fs::write(self.record.join("api-version"), version.to_string())
+            .expect("write the api version");
+    }
+
+    /// What `crit comments` prints, and what a Finish carries as `comments`: one
+    /// comment each, as crit writes them (`body` and the line it is on).
+    pub fn set_comments(&self, bodies: &[&str]) {
+        let comments: Vec<serde_json::Value> = bodies
+            .iter()
+            .map(|body| serde_json::json!({ "body": body, "start_line": 1, "end_line": 1 }))
+            .collect();
+        std::fs::write(
+            self.record.join("comments.json"),
+            serde_json::to_string(&comments).expect("comments as JSON"),
+        )
+        .expect("write the comments");
+    }
+
+    /// The operator presses Finish in the browser: `approved` is what the page says.
+    /// Every `plan` client waiting at that moment, and every request held on
+    /// `/api/wait-for-event`, is told; with nobody waiting it is lost, as in the
+    /// real daemon. The scenario judges who heard it from [`CritStandIn::events`].
+    pub fn finish(&self, approved: bool) {
+        self.queue(&approved.to_string());
+    }
+
+    /// Someone runs `crit stop` from outside while a client waits: the client ends
+    /// as it would for a rejection, and there is no daemon any more.
+    pub fn stop_from_outside(&self) {
+        self.queue("stop");
+    }
+
+    /// The order measured with the real crit: the client ends first, and `status`
+    /// goes on saying a daemon runs for about 200ms before it says none.
+    pub fn stop_from_outside_late(&self) {
+        self.queue("stop-late");
+    }
+
+    /// From now on `/api/health` takes the connection and never answers.
+    pub fn silence_health(&self) {
+        std::fs::write(self.record.join("health-silent"), b"").expect("silence the health check");
+    }
+
+    fn queue(&self, word: &str) {
+        let queue = self.record.join("finish");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_nanos();
+        let pending = queue.join(format!("{nanos:040}.tmp"));
+        std::fs::write(&pending, word).expect("write the Finish");
+        std::fs::rename(&pending, queue.join(format!("{nanos:040}.json")))
+            .expect("queue the Finish");
+    }
+
+    /// Waits until a `plan` client is in the state a Finish reaches it in. The call
+    /// is recorded before the daemon is up, and a Finish sent between the two is
+    /// lost, as the real daemon loses one nobody waits for: a scenario that sends
+    /// one right after seeing the `plan` call would race the stand-in's start.
+    pub fn wait_for_client(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let waiting = std::fs::read_dir(&self.record)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("waiting-"))
+                .filter_map(|entry| std::fs::metadata(entry.path()).ok()?.modified().ok())
+                .any(|modified| {
+                    std::time::SystemTime::now()
+                        .duration_since(modified)
+                        .is_ok_and(|age| age < Duration::from_millis(300))
+                });
+            if waiting {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no `plan` client is waiting for a Finish: {:?}",
+                self.calls()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// What the daemon saw, in order: `health api_version=N`, `listener connected`,
+    /// `finish approved=B plan_clients=N listeners=N`.
+    pub fn events(&self) -> Vec<String> {
+        std::fs::read_to_string(self.record.join("events.log"))
+            .map(|text| text.lines().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    /// The Finish lines of [`CritStandIn::events`].
+    pub fn finishes(&self) -> Vec<String> {
+        self.events()
+            .into_iter()
+            .filter(|line| line.starts_with("finish "))
+            .collect()
+    }
+
     /// Lets a `plan` client the world's banto started go on after this is gone.
     /// A world left for someone to start by hand has nobody to ask the clients to
     /// end but banto's own exit.
@@ -149,6 +268,11 @@ impl CritStandIn {
             std::thread::sleep(Duration::from_millis(50));
             clients = self.clients();
         }
+        let daemon = self.record.join("daemon");
+        while daemon.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let daemon_left = daemon.exists();
         self.halt();
         for call in &clients.recycled {
             eprintln!(
@@ -171,6 +295,11 @@ impl CritStandIn {
                 })
                 .collect::<Vec<_>>()
                 .join(", "),
+            self.count("stop"),
+        );
+        assert!(
+            !daemon_left,
+            "banto exited and left crit's daemon running; the stand-in recorded {} `stop` call(s)",
             self.count("stop"),
         );
     }
@@ -208,11 +337,21 @@ mod tests {
     use std::process::Stdio;
 
     /// A real `plan` client, started the way banto starts one, in a folder of its own.
+    /// Its stderr is a pipe nobody reads unless the test does: it prints nothing
+    /// until it is told a verdict.
     fn start_client(root: &Path) -> (CritStandIn, std::process::Child) {
+        start_client_with(root, false)
+    }
+
+    fn start_client_with(root: &Path, daemon: bool) -> (CritStandIn, std::process::Child) {
         let bin = root.join("bin");
         let work = root.join("work");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&work).unwrap();
+        if daemon {
+            std::fs::create_dir_all(bin.join("record").join("finish")).unwrap();
+            std::fs::write(bin.join("record").join("daemon-mode"), b"").unwrap();
+        }
         std::fs::write(work.join("plan.md"), "# plan\n").unwrap();
         std::fs::copy(built(), bin.join(PROGRAM)).unwrap();
         // Another test's copy of the stand-in, written in parallel, can hold its file
@@ -225,7 +364,7 @@ mod tests {
                 .current_dir(&work)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn();
             match started {
                 Err(error)
@@ -289,6 +428,160 @@ mod tests {
             now.left.is_empty() && now.recycled.is_empty(),
             "a client that ended is neither"
         );
+    }
+
+    /// One request to the daemon, answered whole: the status line and the body.
+    fn get(port: u16, path: &str) -> (String, String) {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes(),
+            )
+            .unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").expect("a head and a body");
+        (head.lines().next().unwrap().to_string(), body.to_string())
+    }
+
+    /// The daemon part does what banto's listener leans on: it outlives the client
+    /// that started it, the first Finish goes to that client and a later one to the
+    /// held `wait-for-event` request, `status` names the daemon as crit does, and
+    /// `stop` ends it. Another `api_version` is answered, and refuses the request.
+    #[test]
+    fn the_daemon_outlives_its_client_and_hands_each_finish_to_who_waits() {
+        use std::io::Read;
+        let root = tempfile::tempdir().unwrap();
+        let (standin, mut child) = start_client_with(root.path(), true);
+        let daemon_file = standin.record.join("daemon");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !daemon_file.exists() {
+            assert!(Instant::now() < deadline, "no daemon came up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let port: u16 = std::fs::read_to_string(&daemon_file)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let work = root.path().join("work");
+        let status = Command::new(root.path().join("bin").join(PROGRAM))
+            .args(["status", "--json"])
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(status["daemon"]["running"], true);
+        assert_eq!(status["daemon"]["port"], port);
+
+        let (line, body) = get(port, "/api/health");
+        assert!(line.ends_with("200 OK"), "{line}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"api_version": 1, "browser_clients": false, "status": "ok"})
+        );
+
+        // The first Finish: the client prints the verdict and ends, the daemon stays.
+        standin.wait_for_client();
+        standin.set_comments(&["a comment"]);
+        standin.finish(false);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let files: Vec<_> = std::fs::read_dir(&standin.record)
+                    .unwrap()
+                    .flatten()
+                    .map(|entry| entry.file_name())
+                    .collect();
+                panic!(
+                    "the client never heard the Finish: events {:?}, files {files:?}",
+                    standin.events()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut said = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut said)
+            .unwrap();
+        assert!(
+            status.success() && said.trim() == "approved: false",
+            "{status:?} {said:?}"
+        );
+        assert!(daemon_file.exists(), "the daemon went with the client");
+
+        // The next one answers the held request.
+        let held = std::thread::spawn(move || get(port, "/api/wait-for-event"));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !standin
+            .events()
+            .iter()
+            .any(|line| line == "listener connected")
+        {
+            assert!(Instant::now() < deadline, "the request was never held");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        standin.finish(true);
+        let (line, body) = held.join().unwrap();
+        assert!(line.ends_with("200 OK"), "{line}");
+        let event: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(event["type"], "finish");
+        let content: serde_json::Value =
+            serde_json::from_str(event["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["approved"], true);
+        assert_eq!(content["comments"][0]["body"], "a comment");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while standin.finishes().len() < 2 {
+            assert!(Instant::now() < deadline, "{:?}", standin.events());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            standin.finishes(),
+            [
+                "finish approved=false plan_clients=1 listeners=0",
+                "finish approved=true plan_clients=0 listeners=1"
+            ]
+        );
+
+        // A Finish nobody waits for is lost.
+        standin.finish(true);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while standin.finishes().len() < 3 {
+            assert!(Instant::now() < deadline, "{:?}", standin.events());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            standin.finishes()[2],
+            "finish approved=true plan_clients=0 listeners=0"
+        );
+
+        // Another api version is said, and the wait is refused.
+        standin.set_api_version(2);
+        assert!(get(port, "/api/health").1.contains("\"api_version\":2"));
+        assert!(
+            get(port, "/api/wait-for-event")
+                .0
+                .ends_with("404 Not Found")
+        );
+
+        let stop = Command::new(root.path().join("bin").join(PROGRAM))
+            .arg("stop")
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(stop.status.success());
+        assert!(!daemon_file.exists(), "`stop` left the daemon");
+        assert_eq!(standin.count("stop"), 1);
     }
 
     /// The failure says which client was left and when it started, and whether the
