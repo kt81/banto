@@ -59,6 +59,24 @@ impl Brigade {
         }
     }
 
+    /// The brigade `director` leads, if banto has written one by now. Presses
+    /// nothing: for a scenario that answers banto's dialogs itself between `B` and
+    /// the brigade (`formed_at` is when it pressed `B`).
+    pub fn find(sandbox: &Sandbox, director: &SessionId, formed_at: Instant) -> Option<Brigade> {
+        let store = Store::open_current(&sandbox.db())
+            .unwrap_or_else(|error| panic!("cannot read the UI's database: {error}"));
+        match store.brigade_of_session(director) {
+            Ok(Some((id, _, BrigadeRole::Director))) => Some(Brigade {
+                id,
+                formed_at,
+                store,
+            }),
+            Ok(Some((_, _, role))) => panic!("the session joined as a {role:?}"),
+            Ok(None) => None,
+            Err(error) => panic!("cannot read the brigade: {error}"),
+        }
+    }
+
     /// The tokens of the brigade's members, in the order they joined.
     pub fn tokens(&self) -> Vec<String> {
         self.store

@@ -193,6 +193,36 @@ pub fn prepare(sandbox: &mut Sandbox, stub: &Stub, exe: &Path) -> PathBuf {
     copy
 }
 
+/// The folders agy's `settings.json` trusts from now on, and no others, with the
+/// canonical spelling of each beside it (a temporary directory may be a link).
+/// agy reads the file when it starts, so a pane opened after this one sees it. The
+/// rest of the file is left as it is.
+pub fn set_trusted(sandbox: &Sandbox, folders: &[&Path]) {
+    let file = sandbox
+        .home()
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("settings.json");
+    let mut settings: serde_json::Value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    let mut trusted: Vec<String> = Vec::new();
+    for folder in folders {
+        let mut spellings = vec![folder.display().to_string()];
+        if let Ok(real) = folder.canonicalize() {
+            spellings.push(real.display().to_string());
+        }
+        for spelling in spellings {
+            if !trusted.contains(&spelling) {
+                trusted.push(spelling);
+            }
+        }
+    }
+    settings["trustedWorkspaces"] = json!(trusted);
+    write_json(&file, &settings);
+}
+
 fn write_json(path: &Path, value: &serde_json::Value) {
     std::fs::create_dir_all(path.parent().expect("a file has a folder"))
         .expect("create the folder of agy's file");
@@ -330,9 +360,23 @@ pub fn open_conversation(
     prompt: &str,
     reply: &str,
 ) -> (Ui, SessionId) {
+    open_conversation_in(sandbox, &sandbox.work(), agy, stub, prompt, reply)
+}
+
+/// [`open_conversation`] in `folder`, which agy must trust ([`set_trusted`]) or it
+/// asks about it before taking a line. The index must hold no other conversation
+/// yet: the one this leaves is found as the only one.
+pub fn open_conversation_in(
+    sandbox: &Sandbox,
+    folder: &Path,
+    agy: &Path,
+    stub: &Stub,
+    prompt: &str,
+    reply: &str,
+) -> (Ui, SessionId) {
     let env = sandbox.child_env();
     let argv = vec![agy.display().to_string()];
-    let mut ui = Ui::start_with(&argv, &sandbox.work(), &env.set, &env.remove_refs());
+    let mut ui = Ui::start_with(&argv, folder, &env.set, &env.remove_refs());
     ui.wait_for_within(START_LIMIT, "agy's input", |screen| {
         refuse_approval(screen, "starting");
         screen.contains('>')
