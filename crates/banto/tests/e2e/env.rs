@@ -210,8 +210,9 @@ pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 /// of its own that moves its home (`~/.gemini`): it takes the user's home, which
 /// on macOS and Linux is `HOME`, and on Windows is read from the system, where
 /// no variable set here reaches it. So agy runs in a world only where `HOME`
-/// is enough (measured on macOS with agy 1.6.1: nothing under the runner's own
-/// home changed; Linux is measured by the scenarios' first runs there).
+/// is enough (measured with agy 1.6.1: nothing under the runner's own home
+/// changed, on macOS and on a hosted Ubuntu runner; the Linux job compares the two
+/// listings on every run).
 pub const AGY_FOLLOWS_HOME: bool = cfg!(not(windows));
 
 /// The agents a scenario's config file names ([`Sandbox::set_agents`]).

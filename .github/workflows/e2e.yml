@@ -173,7 +173,7 @@ jobs:
   # What a green run says: the promises between banto and agy hold (what `banto agy install`
   # registers, what the hooks answer, what the relay does with them) against the newest agy.
   # It does not say that a signed-in agy works, and it does not pass agy's terms screen: the
-  # files the scenarios seed skip it (measured with agy 1.6.1 on macOS only).
+  # files the scenarios seed skip it (measured with agy 1.6.1 on macOS and Linux).
   e2e-agy:
     name: e2e-agy (${{ matrix.os }})
     strategy:

@@ -127,7 +127,7 @@ person, because a scenario cannot judge it:
 - `crit` itself: the scenarios put a stand-in first on `PATH`, so the browser never
   opens and the operator's `~/.crit` is never written;
 - tool calls under Claude's auto mode;
-- agy on Windows, and agy signed in. The agy scenarios run on macOS only for now, against
+- agy on Windows, and agy signed in. The agy scenarios run on macOS and Linux, against
   the stand-in and with the first-run pages skipped by a seeded file, so they say nothing
   of the terms screen, of an account, or of what a real model does (see "agy").
 
@@ -333,14 +333,16 @@ The agy scenarios are their own job in `e2e.yml`, `e2e-agy`, so the matrix above
 check of Claude Code and Codex. What differs:
 
 - **How agy is found.** From `BANTO_E2E_AGY`, a path, and never from `PATH` (`agy.find`).
-  The job downloads the day's newest agy from the manifest its own installer reads,
-  checks the SHA-512, and prints `agy --version` first in the log. Each world gets a copy
+  The job downloads the day's newest agy from the manifest its own installer reads
+  (platform names `linux_amd64`, `linux_arm64`, `darwin_arm64`, `darwin_amd64`; the
+  `x64` spellings are 404), checks the SHA-512, and prints `agy --version` first in the
+  log. On Linux the tarball is fetched directly; the installer script is not needed. Each world gets a copy
   of the executable (`agy.prepare`): agy writes next to its executable, and that must be
   a place only that scenario sees. Locally, point the variable at an agy you are willing
   to have run in a throwaway home (macOS and Linux only; `Sandbox::set_agents` refuses it
   elsewhere).
 - **What is seeded.** `cache/onboarding.json` in the world's `~/.gemini/antigravity-cli`
-  skips the first-run pages (measured with agy 1.6.1 on macOS, 3 of 3), and `settings.json`
+  skips the first-run pages (measured with agy 1.6.1 on macOS and on a Linux runner), and `settings.json`
   names the Gemini provider and trusts the work folder. The key is a dummy and the base
   URL is the stand-in's; everything else agy reaches for goes to the refusing proxy,
   among them its auto-updater, which must fail.
@@ -358,8 +360,19 @@ check of Claude Code and Codex. What differs:
   quiet and the operator's key approves a Plan), and an agy Planner opened by
   `open_planner` writes a draft into the store. It is not a check of a signed-in agy, and agy's terms
   screen is not passed each day: the seeded file skips it (measured with agy 1.6.1 on
-  macOS only, so a release that shows it again turns the run red in the one turn that makes the
+  macOS and Linux, so a release that shows it again turns the run red in the one turn that makes the
   conversation, which no longer reaches its reply).
+- **The runner's home is compared on Linux.** The job lists the runner's own home
+  (`find`, minus the checkout and the toolchains) before and after the scenarios and fails
+  if the two differ, since a world that sets only `HOME` relies on agy following it. With
+  agy 1.6.1 on a hosted Ubuntu runner the two lists were equal (528 entries each).
+- **What else is judged.** `scenarios::agy_list_resume` reads a conversation as open in
+  `banto list --json` while an agy holds it and not after `/exit` or `kill -9`, has a
+  second resume refused with the first still open, and resumes it in banto's pane once
+  agy has gone. `scenarios::agy_install_lifecycle` has `banto agy uninstall` take away
+  what `install` made. `scenarios::lab_agy_goinkyo` is a lab, not a daily scenario (its
+  name does not start with `agy_`): an agy Goinkyo's first turn tries a write, which its
+  settings deny, and answers the Director. It prints the tools agy offered the Goinkyo.
 
 ### When an agy run goes red
 
