@@ -8,10 +8,10 @@
 //! An agy Director is given no first line, so the scenario types one into its pane:
 //! an agy turn that is not held in a hook cannot be woken from outside, and that
 //! first turn is what ends in the hold. It is the Director's own turn that sends
-//! the message: a message put in from outside would leave the whole brigade idle
-//! while the Worker is being woken, and banto ends a Director's hold when its
-//! brigade has been idle for a few seconds (`BRIGADE_QUIET_SETTLE`). Nothing else
-//! is typed into an agent.
+//! the message, the road a Director's mail takes. (It was also the way round a
+//! hold banto ended when the brigade had been idle for a few seconds, which the
+//! quiet no longer does: `agy_plan_approval_after_quiet` is what keeps that.)
+//! Nothing else is typed into an agent.
 
 use std::time::Duration;
 

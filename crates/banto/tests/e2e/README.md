@@ -385,10 +385,10 @@ The same three causes as above, sorted the same way, with these differences:
    - `--- the members' rows ---` follows the screen: per member, banto's own record of
      its hold (`hold_armed`), of whether its turn is open, and of mail it has not read.
      A Director with `hold_armed: false` and `unseen_mail: true` is a hold banto ended
-     before the mail came: the brigade went quiet (every member idle for five seconds,
-     `BRIGADE_QUIET_SETTLE`), or the pane stopped saying it was working. That is the
-     scenario leaving a gap (the Director's own turn sends the message so that there is
-     none), not agy, unless agy's own report of its turn changed.
+     before the mail came. The brigade going quiet no longer does that (every member
+     idle for five seconds, `BRIGADE_QUIET_SETTLE`; `docs/notes/agy-director-hold-2026-12-20.md`),
+     so the pane stopped saying it was working, or the turn ended without reaching the
+     hold: look at agy's own report of its turn before the scenario.
 3. Settle it by running the scenario on a Mac with the agy of the red run and then the
    last green one; agy publishes no way to fetch an older version (only the day's newest),
    so the last green one is the url in that run's log (`Install agy` prints it), when it

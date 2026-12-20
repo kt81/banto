@@ -8,12 +8,13 @@
 //! idle for longer than banto's quiet settle (`BRIGADE_QUIET_SETTLE`, 5 s) with a
 //! Plan in draft on the reading screen, and presses the key that approves it.
 //!
-//! What it judges is the hold. banto once ended a Director's hold when its brigade
-//! had been idle for the settle, on the reasoning that nothing was coming for it; a
-//! Plan the operator approves some time later is mail that does come, and a Director
-//! whose turn had ended reads it only when someone types at it. The scenario fails
-//! at the step that says so (the hold is not armed when the quiet is over) and does
-//! not wait out a wake that cannot come.
+//! What it judges is the hold. banto ended a Director's hold when its brigade had
+//! been idle for the settle, on the reasoning that nothing was coming for it; a Plan
+//! the operator approves some time later is mail that does come, and a Director whose
+//! turn had ended reads it only when someone types at it
+//! (`docs/notes/agy-director-hold-2026-12-20.md`). The scenario fails at the step that
+//! says so (the hold is not armed when the quiet is over) and does not wait out a
+//! wake that cannot come.
 
 use std::time::Duration;
 
