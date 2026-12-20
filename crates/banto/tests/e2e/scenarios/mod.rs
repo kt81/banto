@@ -2,6 +2,7 @@ pub mod codex_esc;
 pub mod codex_first_launch;
 pub mod codex_relay_round_trip;
 pub mod crit;
+pub mod crit_listener;
 pub mod crit_without_planner;
 pub mod forming;
 pub mod pane_last_words;

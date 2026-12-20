@@ -74,3 +74,24 @@ pub fn plan_draft(store: &mut Store, brigade: BrigadeId, title: &str, body: &str
         "the draft was not written: {written:?}"
     );
 }
+
+/// The bodies of the messages waiting in the brigade's queue, oldest first: what
+/// banto and the members have written for each other, whether a pane has read it
+/// or not. A seeded brigade has no panes, so nothing here is ever taken from it.
+pub fn queued_messages(sandbox: &Sandbox) -> Vec<String> {
+    let db = rusqlite::Connection::open_with_flags(
+        sandbox.db(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open the UI's database");
+    db.busy_timeout(std::time::Duration::from_secs(5))
+        .expect("wait for the UI's writes");
+    let mut query = db
+        .prepare("SELECT body FROM brigade_messages ORDER BY rowid")
+        .expect("prepare the read");
+    query
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("read the messages")
+        .collect::<Result<_, _>>()
+        .expect("read a message")
+}
