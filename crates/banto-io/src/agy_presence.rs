@@ -463,21 +463,58 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_probe_observes_a_real_flock_without_taking_it() {
+    fn linux_flock_child() {
         use std::os::fd::AsRawFd;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("synthetic.lock");
-        let holder = std::fs::File::create(&path).unwrap();
-        assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
-        // SAFETY: the descriptor is valid throughout each call.
+        let Some(path) = std::env::var_os("BANTO_TEST_FLOCK_CHILD") else {
+            return;
+        };
+        let holder = std::fs::File::open(path).unwrap();
+        // SAFETY: the descriptor stays open until this test exits.
         assert_eq!(
             unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
             0
         );
+        println!("BANTO_FLOCK_READY");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_probe_observes_a_childs_real_flock_without_taking_it() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.lock");
+        std::fs::File::create(&path).unwrap();
+        assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agy_presence::tests::linux_flock_child",
+                "--nocapture",
+            ])
+            .env("BANTO_TEST_FLOCK_CHILD", &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        let ready = loop {
+            line.clear();
+            if stdout.read_line(&mut line).unwrap() == 0 {
+                break false;
+            }
+            if line.contains("BANTO_FLOCK_READY") {
+                break true;
+            }
+        };
+        assert!(ready, "child exited before taking the lock");
         assert_eq!(FileLockPresence.read(&path), PresenceReading::Open);
         assert_eq!(FileLockPresence.read(&path), PresenceReading::Open);
-        // SAFETY: the descriptor is valid throughout the call.
-        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_UN) }, 0);
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
         assert_eq!(FileLockPresence.read(&path), PresenceReading::NotOpen);
     }
 
