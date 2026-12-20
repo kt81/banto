@@ -65,13 +65,18 @@ files each item points at.
    - When another process closes the Plan and banto holds no Director for it, banto notices
      at the next glance of its tick or when it exits, not before.
    - A banto that is killed or crashes leaves its daemons running and does not know them
-     afterwards; `o` on the same Plan reuses the one in its directory, and `crit stop` run by
-     hand in that directory stops it.
+     afterwards, and no ear is on them: a Finish given in such a daemon is heard by nobody,
+     because crit drops an event no subscriber waits for. `o` on the same Plan starts a
+     client in the daemon in its directory, and `crit stop` run by hand in that directory
+     stops it. A banto that exits normally stops its client, daemon and listener, so the
+     first `o` after a restart opens a new tab at round 1.
    - `crit stop` with no argument works only from the working directory the Plan's review
      was started in; from any other it answers "no running daemon" (measured with crit
      0.25.1, once, on a plan review).
-   - Stopping a waiting client with `crit stop` ends it with exit 1 and no `approved:`
-     line, which banto reads as no approval (measured in the same run).
+   - Stopping a waiting client with `crit stop` ends it with exit 0, `approved: false` on
+     stderr and `crit daemon shut down before review was finished.` on stdout (measured with
+     crit 0.25.1 on Windows, three times). That is the verdict line of a rejection, so banto
+     believes a rejection only once `crit status` shows the daemon running.
    - A review is named `banto-<tag>-<brigade>-<number>`, the tag from the resolved path of
      the Plan's directory, because crit keeps a plan's review under its slug in one place
      for every data directory. A data directory deleted and made again at the same path

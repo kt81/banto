@@ -476,6 +476,80 @@ fn a_crit_review_leaves_its_start_reopen_stop_and_how_the_client_ended_and_an_ig
         ended(Err("could not run crit".to_string())),
         ["CritClientEnded brigade=1 generation=4 exit=error verdict=none"]
     );
+
+    // The listener's reports carry the verdict and a short word, never what crit sent.
+    let heard = |heard| {
+        event_lines(
+            &Event::CritListened {
+                brigade_id: 1,
+                generation: 5,
+                heard,
+            },
+            &PaneFacts::default(),
+        )
+        .iter()
+        .map(Line::body)
+        .collect::<Vec<_>>()
+    };
+    use crate::crit::{Listened, Verdict};
+    assert_eq!(
+        heard(Listened::Attached),
+        ["CritListening brigade=1 generation=5"]
+    );
+    assert_eq!(
+        heard(Listened::Heard(Verdict::Approved)),
+        ["CritFinishHeard brigade=1 generation=5 via=listener approved=yes"]
+    );
+    assert_eq!(
+        heard(Listened::Heard(Verdict::Rejected)),
+        ["CritFinishHeard brigade=1 generation=5 via=listener approved=no"]
+    );
+    assert_eq!(
+        heard(Listened::CannotListen("api_version_2".to_string())),
+        ["CritCannotListen brigade=1 generation=5 why=api_version_2"]
+    );
+    assert_eq!(
+        heard(Listened::CannotListen(
+            "a reply with the operator's words".to_string()
+        )),
+        ["CritCannotListen brigade=1 generation=5 why=?"],
+        "a reason that is not a plain word is not written"
+    );
+    assert_eq!(
+        heard(Listened::Gone),
+        ["CritDaemonGone brigade=1 generation=5"]
+    );
+    let listen = Cmd::ListenCrit {
+        brigade_id: 1,
+        number: 2,
+        version: 3,
+        generation: 5,
+    };
+    assert_eq!(
+        cmd_line(&listen, "Input", CmdFacts::default())
+            .unwrap()
+            .body(),
+        "CritListen by=Input brigade=1 plan=2 version=3 generation=5"
+    );
+    for (reason, word) in [
+        (crate::crit::CritStopReason::CannotListen, "cannot_listen"),
+        (
+            crate::crit::CritStopReason::ReplacedBeforeFinish,
+            "replaced_before_finish",
+        ),
+    ] {
+        let stop = Cmd::StopCrit {
+            brigade_id: 1,
+            number: 2,
+            reason,
+        };
+        assert_eq!(
+            cmd_line(&stop, "Input", CmdFacts::default())
+                .unwrap()
+                .body(),
+            format!("CritStop by=Input brigade=1 plan=2 reason={word}")
+        );
+    }
 }
 
 #[test]
@@ -625,6 +699,12 @@ fn is_logged_cmd_agrees_with_the_line_cmd_line_writes() {
             brigade_id: 1,
             number: 2,
             reason: crate::crit::CritStopReason::PlanGone,
+        },
+        Cmd::ListenCrit {
+            brigade_id: 1,
+            number: 2,
+            version: 3,
+            generation: 4,
         },
         Cmd::OpenCritBrowser {
             brigade_id: 1,
