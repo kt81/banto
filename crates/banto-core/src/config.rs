@@ -845,7 +845,7 @@ pub const AGY_BUILT_IN_ADVISER_MODEL: &str = "gemini-4-neon-high";
 impl Default for AgyBrigadeConfig {
     fn default() -> Self {
         Self {
-            worker_model: String::new(),
+            worker_model: "gemini-helium-high".to_string(),
             worker_effort: String::new(),
             worker_mode: "auto".to_string(),
             goinkyo_model: AGY_BUILT_IN_ADVISER_MODEL.to_string(),
@@ -4567,7 +4567,10 @@ agent = \"{token}\"
         assert_eq!(set.goinkyo_effort_for(AgentKind::Agy), None);
         assert_eq!(set.planner_effort_for(AgentKind::Agy), None);
         // The Worker's keys are separate and keep their own built-ins.
-        assert_eq!(set.worker_model_for(AgentKind::Agy), None);
+        assert_eq!(
+            set.worker_model_for(AgentKind::Agy),
+            Some("gemini-helium-high")
+        );
     }
 
     // -- product tables: [brigade.claude] and [brigade.codex] ----------------

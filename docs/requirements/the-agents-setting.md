@@ -124,14 +124,15 @@ fact are two predicates, on purpose:
 
 | key | built-in | passed as |
 |---|---|---|
-| `worker_model` | `""` | `--model <value>`, as written |
+| `worker_model` | `"gemini-helium-high"` | `--model <value>`, as written |
 | `worker_effort` | `""` | `--effort <value>`, as written |
 | `worker_mode` | `"auto"` | `--mode <value>`, as written |
 | `goinkyo_model` | `"gemini-4-neon-high"` | `--model <value>`, as written, an agy Goinkyo only |
 | `planner_model` | `"gemini-4-neon-high"` | `--model <value>`, as written, an agy Planner only |
 
-None is validated (agy's own slugs, such as the `gemini-4-hydrogen-high` the observation
-document used, are for agy to accept or reject), an empty value passes no flag, and all
+banto does not validate these values. An unknown slug produces no on-screen warning and agy
+starts on the model in its own settings (measured twice on Windows at creation). An operator
+value takes precedence over the built-in; an empty value passes no flag, and all
 five go only to a **new** conversation, never to a resume (a resume's `--conversation`
 carries its own, and `-i` is never added to one: a resume with `-i` failed in the runs
 where it was tried, "Create and resume" under "Further observations" in the observation
