@@ -1,4 +1,6 @@
 pub mod agy_forming;
+pub mod agy_plan_approval_after_quiet;
+pub mod agy_planner;
 pub mod agy_relay_round_trip;
 pub mod codex_esc;
 pub mod codex_first_launch;

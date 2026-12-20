@@ -4,6 +4,8 @@
 //! have written. Everything here is made up; nothing is copied from a real
 //! session.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use banto_core::model::{AgentKind, BrigadeId, DIRECTOR_TOKEN, PLANNER_TOKEN, SessionId};
 use banto_core::progress::{Progress, ProgressTask, TaskState};
 use banto_io::store::{OpenedPlanner, PlanWritten, Store};
@@ -73,4 +75,42 @@ pub fn plan_draft(store: &mut Store, brigade: BrigadeId, title: &str, body: &str
         matches!(written, PlanWritten::Written { .. }),
         "the draft was not written: {written:?}"
     );
+}
+
+/// The brigade's Plan 1 in draft, written straight into the database of a UI that
+/// is running, with no Planner row beside it, as a hand-seeded store has it. No
+/// message goes to the Director: the store's own `write_plan` sends one with a
+/// first draft, and a scenario that wants the Director to have nothing unread
+/// before the operator's key writes the Plan this way.
+pub fn plan_without_planner(sandbox: &Sandbox, brigade: BrigadeId, title: &str, body: &str) {
+    let mut db = rusqlite::Connection::open(sandbox.db()).expect("open the UI's database");
+    db.busy_timeout(std::time::Duration::from_secs(5))
+        .expect("wait for the UI's writes");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_millis() as i64;
+    let tx = db.transaction().expect("begin");
+    tx.execute(
+        "INSERT INTO plans (brigade_id, number, title, request, state, opened_at_ms)
+         VALUES (?1, 1, ?2, 'A synthetic request.', 'drafting', ?3)",
+        rusqlite::params![brigade, title, now],
+    )
+    .expect("write the Plan");
+    tx.execute(
+        "INSERT INTO plan_versions
+         (brigade_id, plan_number, version, body, summary, kind, created_at_ms)
+         VALUES (?1, 1, 1, ?2, 'A synthetic draft.', 'draft', ?3)",
+        rusqlite::params![brigade, body, now],
+    )
+    .expect("write the draft");
+    let planners: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM brigade_members WHERE brigade_id = ?1 AND role = 'planner'",
+            [brigade],
+            |row| row.get(0),
+        )
+        .expect("count the Planners");
+    assert_eq!(planners, 0, "the formed brigade already has a Planner");
+    tx.commit().expect("commit the Plan");
 }

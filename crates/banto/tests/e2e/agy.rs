@@ -43,6 +43,11 @@ const TURN_LIMIT: Duration = Duration::from_secs(60);
 /// typed into agy by `-i`: its first turn, in which the hook hands over the briefing.
 pub const WORKER_FIRST_PROMPT: &str = "Check your banto briefing and wait for work.";
 
+/// The first line of an agy Planner (`launch::AGY_PLANNER_FIRST_PROMPT`): the one
+/// line in the Planner's history that no other member of a brigade has.
+pub const PLANNER_FIRST_PROMPT: &str =
+    "Read the request file named in your banto briefing, then start planning.";
+
 /// What banto's own rows say of the members, printed when the scenario fails.
 pub struct MembersTrail<'a>(pub &'a crate::brigade::Brigade);
 

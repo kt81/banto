@@ -9,9 +9,7 @@
 //! "no Planner" only for a brigade whose Director has a pane (`decide_planner`), so
 //! the brigade is formed with `B` on a session the real Claude made.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use banto_core::model::{BrigadeId, PtyExitReason};
+use banto_core::model::PtyExitReason;
 use banto_io::status::SysinfoProbe;
 use banto_io::store::{MemberNaming, Store};
 
@@ -21,6 +19,7 @@ use crate::crit::CritStandIn;
 use crate::driver::{Key, Place, Ui};
 use crate::env::{Agents, Sandbox};
 use crate::panes;
+use crate::seed;
 use crate::stub::{Api, Reply, Rule, Stub, When};
 
 const SOURCE_PROMPT: &str = "e2e source session prompt 6402";
@@ -59,7 +58,7 @@ fn a_plan_with_no_planner_keeps_the_review_o_started() {
         Place::List.shown(screen) && screen.contains("[1/1]") && screen.contains("e2e source")
     });
     let brigade = Brigade::form(&mut ui, &sandbox, &source);
-    plan_without_planner(&sandbox, brigade.id);
+    seed::plan_without_planner(&sandbox, brigade.id, PLAN_TITLE, PLAN_BODY);
 
     ui.press(
         Place::Pane,
@@ -121,39 +120,4 @@ fn a_plan_with_no_planner_keeps_the_review_o_started() {
     crit.assert_none_left();
     eprintln!("{}", stub.describe_unscripted());
     assert!(stub.proxy_hits().is_empty(), "{:?}", stub.proxy_hits());
-}
-
-/// The brigade's Plan 1 in draft, written straight into the database with no
-/// Planner row beside it, as a hand-seeded store has it.
-fn plan_without_planner(sandbox: &Sandbox, brigade: BrigadeId) {
-    let mut db = rusqlite::Connection::open(sandbox.db()).expect("open the UI's database");
-    db.busy_timeout(std::time::Duration::from_secs(5))
-        .expect("wait for the UI's writes");
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("a clock after 1970")
-        .as_millis() as i64;
-    let tx = db.transaction().expect("begin");
-    tx.execute(
-        "INSERT INTO plans (brigade_id, number, title, request, state, opened_at_ms)
-         VALUES (?1, 1, ?2, 'A synthetic request.', 'drafting', ?3)",
-        rusqlite::params![brigade, PLAN_TITLE, now],
-    )
-    .expect("write the Plan");
-    tx.execute(
-        "INSERT INTO plan_versions
-         (brigade_id, plan_number, version, body, summary, kind, created_at_ms)
-         VALUES (?1, 1, 1, ?2, 'A synthetic draft.', 'draft', ?3)",
-        rusqlite::params![brigade, PLAN_BODY, now],
-    )
-    .expect("write the draft");
-    let planners: i64 = tx
-        .query_row(
-            "SELECT COUNT(*) FROM brigade_members WHERE brigade_id = ?1 AND role = 'planner'",
-            [brigade],
-            |row| row.get(0),
-        )
-        .expect("count the Planners");
-    assert_eq!(planners, 0, "the formed brigade already has a Planner");
-    tx.commit().expect("commit the Plan");
 }

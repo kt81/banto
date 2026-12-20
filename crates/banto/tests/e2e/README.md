@@ -28,7 +28,10 @@ They print
 `skipped: <agent>: <reason>` when an agent is not installed;
 `BANTO_E2E_REQUIRE=claude,codex` turns that into a failure.
 
-`scenarios::agy_forming` and `scenarios::agy_relay_round_trip` do the same on a real
+`scenarios::agy_forming`, `scenarios::agy_relay_round_trip`,
+`scenarios::agy_plan_approval_after_quiet` (a Plan approved after the brigade went quiet is
+read by the held agy Director with no input) and `scenarios::agy_planner` (an agy Director's
+`open_planner` to the agy Planner's `write_plan`) do the same on a real
 agy (`agy.rs`), on macOS and Linux only, and only when `BANTO_E2E_AGY` names an agy
 executable; `BANTO_E2E_REQUIRE=agy` turns a missing one into a failure. See "agy" below.
 
@@ -350,8 +353,10 @@ check of Claude Code and Codex. What differs:
   scenario with the screen (`agy::refuse_approval`).
 - **What green says.** The promises between banto and agy hold: the plugin and the MCP
   registration `install` makes are the ones agy loads, a conversation agy made is listed,
-  banto's launch of a Worker reaches a briefed turn, and the relay wakes a member out of
-  the hook that holds its turn. It is not a check of a signed-in agy, and agy's terms
+  banto's launch of a Worker reaches a briefed turn, the relay wakes a member out of
+  the hook that holds its turn (a Worker's, and a Director's after the brigade has sat
+  quiet and the operator's key approves a Plan), and an agy Planner opened by
+  `open_planner` writes a draft into the store. It is not a check of a signed-in agy, and agy's terms
   screen is not passed each day: the seeded file skips it (measured with agy 1.6.1 on
   macOS only, so a release that shows it again turns the run red in the one turn that makes the
   conversation, which no longer reaches its reply).
