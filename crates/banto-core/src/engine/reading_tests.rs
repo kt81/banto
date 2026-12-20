@@ -1552,6 +1552,58 @@ fn a_rejection_that_cannot_be_listened_to_sends_its_comments_and_then_stops_crit
 }
 
 #[test]
+fn a_daemon_that_says_nothing_proves_no_rejection_so_nothing_is_read_or_sent() {
+    // `status` says it runs and it never answers: not a rejection, not a stop.
+    let (mut state, mut app) = crit_open();
+    press_o(&mut state, &mut app, &crit_config());
+    crit_send(
+        &mut state,
+        &mut app,
+        client_ended(1, Some(0), "approved: false\n"),
+    );
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Silent("no_answer".to_string())),
+    );
+    assert!(
+        matches!(
+            cmds.as_slice(),
+            [Cmd::StopCrit {
+                brigade_id: 1,
+                number: 3,
+                reason: crate::crit::CritStopReason::CannotListen,
+            }]
+        ),
+        "crit is stopped and nothing is read: {cmds:?}"
+    );
+    assert_eq!(crit_view(&app).waiting_on, None);
+    let note = crit_view(&app).note.expect("the screen says why");
+    assert!(
+        note.contains("did not answer") && note.contains("next o"),
+        "{note}"
+    );
+    // The late answer of a read that never started is not taken.
+    assert!(crit_send(&mut state, &mut app, comments_read(2, 1)).is_empty());
+
+    // Heard first and silent afterwards: the same end, and nothing is sent twice.
+    let (mut state, mut app) = crit_listening();
+    let cmds = crit_send(
+        &mut state,
+        &mut app,
+        listened(2, Listened::Silent("status_unreadable".to_string())),
+    );
+    assert_eq!(stops(&cmds), vec![(1, 3)]);
+    assert!(
+        !cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::Store(_) | Cmd::ReadCritComments { .. })),
+        "{cmds:?}"
+    );
+    assert_eq!(crit_view(&app).waiting_on, None);
+}
+
+#[test]
 fn a_finish_the_listener_hears_is_handled_as_the_clients_would_have_been() {
     // Rejected again, in the tab that was kept: the comments are read and sent.
     let (mut state, mut app) = crit_listening();

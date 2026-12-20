@@ -439,6 +439,13 @@ pub enum Listened {
     /// `no_endpoint`, `unreadable_reply`…): it goes into the pane log and the note
     /// as it is, so it never carries crit's own text.
     CannotListen(String),
+    /// The daemon cannot be told from a stopped one: `status` says it runs and it
+    /// answers nothing (or `status` cannot be read), so the rejection being handled
+    /// is not proven. Nothing is read or sent; the shell stops the daemon, and the
+    /// comments stay in crit for the next `o`. Only a daemon that answered is proof
+    /// that it lives, and only `status` saying it does not run is proof that it
+    /// does not.
+    Silent(String),
     /// `crit status --json` in the Plan's directory names no running daemon.
     Gone,
 }
@@ -761,6 +768,21 @@ impl CritReviews {
                     format!(
                         "this crit can no longer be listened to ({why}): its review ended; o \
                          opens the draft in a new tab"
+                    ),
+                );
+                ListenAnswer::StopNow { number }
+            }
+            (Ear::Joining | Ear::Listening, Listened::Silent(why)) => {
+                // Neither proof: the daemon is not known to live, so no rejection is
+                // believed, and not known to be gone, so it is stopped.
+                self.clients.remove(&brigade_id);
+                self.daemons.remove(&brigade_id);
+                self.approving.remove(&brigade_id);
+                self.notes.insert(
+                    brigade_id,
+                    format!(
+                        "crit did not answer ({why}); it was stopped and nothing was read from \
+                         it. Your comments stay in crit: the next o opens the draft again"
                     ),
                 );
                 ListenAnswer::StopNow { number }
@@ -1422,12 +1444,13 @@ mod tests {
                     }
                 }
                 3 | 4 => {
-                    let heard = match next(6) {
+                    let heard = match next(7) {
                         0 => Listened::Attached,
                         1 => Listened::Heard(Verdict::Approved),
                         2 => Listened::Heard(Verdict::Rejected),
                         3 => Listened::CannotListen("x".to_string()),
                         4 => Listened::Gone,
+                        5 => Listened::Silent("x".to_string()),
                         _ => Listened::Attached,
                     };
                     match crit.listened(brigade, ear, heard) {

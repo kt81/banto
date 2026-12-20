@@ -76,7 +76,7 @@ files each item points at.
    - Stopping a waiting client with `crit stop` ends it with exit 0, `approved: false` on
      stderr and `crit daemon shut down before review was finished.` on stdout (measured with
      crit 0.25.1 on Windows, three times). That is the verdict line of a rejection, so banto
-     believes a rejection only once `crit status` shows the daemon running.
+     believes a rejection only once the daemon itself has answered (a status that says `running` proves nothing: it says so for the first 0.08 s after a stop).
    - A review is named `banto-<tag>-<brigade>-<number>`, the tag from the resolved path of
      the Plan's directory, because crit keeps a plan's review under its slug in one place
      for every data directory. A data directory deleted and made again at the same path
