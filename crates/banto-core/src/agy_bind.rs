@@ -102,6 +102,75 @@ pub struct AgySeen {
     pub panes: Vec<SessionKey>,
 }
 
+/// Where a read of agy's index failed and what kind of failure it was, as the
+/// shell classified it. Words and a number only: SQLite's message can name a path,
+/// and stays with the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgyIndexFailure {
+    pub stage: AgyIndexStage,
+    pub class: AgyIndexClass,
+    /// SQLite's extended result code, when SQLite gave one.
+    pub code: Option<i32>,
+}
+
+/// The step of a read of the index that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgyIndexStage {
+    /// The file's `stat`, for a reason other than its absence.
+    Metadata,
+    Open,
+    /// Preparing or starting the query.
+    Query,
+    /// Stepping through its rows.
+    Row,
+}
+
+impl AgyIndexStage {
+    pub fn as_word(self) -> &'static str {
+        match self {
+            Self::Metadata => "metadata",
+            Self::Open => "open",
+            Self::Query => "query",
+            Self::Row => "row",
+        }
+    }
+}
+
+/// What kind of failure a read of the index met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgyIndexClass {
+    /// No `conversation_summaries` table. A new world's first agy was seen on a
+    /// Linux runner with the file there, 0 or 4096 bytes, and no table in it yet.
+    NoTable,
+    /// A column the reader asks for is missing.
+    NoColumn,
+    Busy,
+    Locked,
+    NotADb,
+    Corrupt,
+    CantOpen,
+    Denied,
+    Io,
+    Other,
+}
+
+impl AgyIndexClass {
+    pub fn as_word(self) -> &'static str {
+        match self {
+            Self::NoTable => "no_table",
+            Self::NoColumn => "no_column",
+            Self::Busy => "busy",
+            Self::Locked => "locked",
+            Self::NotADb => "not_a_db",
+            Self::Corrupt => "corrupt",
+            Self::CantOpen => "cant_open",
+            Self::Denied => "denied",
+            Self::Io => "io",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// What failed reads of the index have left in a pane's `known` while it collects
 /// (2 of the rule).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

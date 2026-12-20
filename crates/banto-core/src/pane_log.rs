@@ -372,9 +372,13 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
                 .num("ids", ids.len())
                 .num("open", rows.iter().filter(|row| row.open).count()),
         ],
-        Event::AgyIndexUnreadable { panes } => {
-            vec![Line::new("AgyIndexUnreadable").num("panes", panes.len())]
-        }
+        // Where the read failed, as fixed words and SQLite's code, never its
+        // message: that can name a path.
+        Event::AgyIndexUnreadable { panes, failure } => vec![
+            Line::new("AgyIndexUnreadable")
+                .num("panes", panes.len())
+                .agy_index_failure(*failure),
+        ],
         Event::DiscoveryResult {
             key,
             session_id,
@@ -1030,6 +1034,22 @@ impl Line {
         match os_error {
             Some(code) => self.num("os_error", code),
             None => self.word("os_error", "none"),
+        }
+    }
+
+    fn agy_index_failure(self, failure: Option<crate::agy_bind::AgyIndexFailure>) -> Self {
+        let Some(failure) = failure else {
+            return self
+                .word("stage", "none")
+                .word("class", "none")
+                .word("code", "none");
+        };
+        let line = self
+            .word("stage", failure.stage.as_word())
+            .word("class", failure.class.as_word());
+        match failure.code {
+            Some(code) => line.num("code", code),
+            None => line.word("code", "none"),
         }
     }
 }

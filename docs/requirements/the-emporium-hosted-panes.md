@@ -103,7 +103,11 @@ member, `was=idle|not_idle|background|unknown`, and `input_ago_ms=<n>|none`), `P
 pid), `DiscoveryResult`, `MemberSessionForked` and `PaneSessionMoved` (a brigade member's
 or a solo pane's own process now reports another session id; `held_by_row=yes|no`), `MembershipResolved` and
 `MembershipRoster` (tokens, roles and session ids), `BrigadeFormed`, `WorkerAdded`,
-`WorkerDismissed`, `ExitedWorkerDismissed`, `Disbanded`, `CritClientEnded`; and the Cmds `OpenEmbedded`
+`WorkerDismissed`, `ExitedWorkerDismissed`, `Disbanded`, `CritClientEnded`, `AgyIndexRead`
+(counts of the waiting panes told, rows, ids and open rows) and `AgyIndexUnreadable` (the
+panes told and where the read failed: `stage=metadata|open|query|row`, `class=` one fixed
+word such as `no_table` or `busy`, and `code=` SQLite's extended result code, `none` when
+SQLite gave none); and the Cmds `OpenEmbedded`
 (with `replaced=yes` when it displaced a live handle under its key), `OpenCodexTrustPane`
 (the same, with `pid`), `HangUpPty`, `KillPty` and
 `RekeyPty` (with `handle=yes|no`), `CritStart`, `CritReopen`, `CritKeyIgnored` and `CritStop` (a Plan's review in crit; see the Cleanup and Log notes on `o`), and the store intents that set,

@@ -167,7 +167,7 @@ mod tests {
         let error = AgyProvider::new(home).discover().unwrap_err();
         assert!(matches!(
             error,
-            ProviderError::Agy(AgyIndexError::Unreadable(_))
+            ProviderError::Agy(AgyIndexError::Unreadable { .. })
         ));
         assert!(error.to_string().contains("could not be read"), "{error}");
     }

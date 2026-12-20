@@ -21,8 +21,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use banto_core::agy_bind::{AgyIndexClass, AgyIndexFailure, AgyIndexStage};
 use rusqlite::types::ValueRef;
+use rusqlite::{Connection, ErrorCode};
 
 use crate::agy_home::AgyHome;
 use crate::sqlite_ro::open_read_only;
@@ -37,8 +38,13 @@ pub enum AgyIndexError {
     Absent,
     /// The file is there but could not be opened or queried: not a database,
     /// locked, a column this reader needs is missing, or a row failed to read.
-    #[error("agy's conversation index could not be read: {0}")]
-    Unreadable(String),
+    /// `failure` is what the core and the pane log are given; `message` is the
+    /// error's own text, which can name a path, for the operator to read.
+    #[error("agy's conversation index could not be read: {message}")]
+    Unreadable {
+        failure: AgyIndexFailure,
+        message: String,
+    },
 }
 
 /// One row of `conversation_summaries`, the columns banto reads.
@@ -92,10 +98,23 @@ pub fn read_index_at(db_path: &Path) -> Result<Vec<AgyIndexRow>, AgyIndexError> 
     match std::fs::metadata(db_path) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(AgyIndexError::Absent),
-        Err(error) => return Err(AgyIndexError::Unreadable(error.to_string())),
+        Err(error) => {
+            let class = match error.kind() {
+                io::ErrorKind::PermissionDenied => AgyIndexClass::Denied,
+                _ => AgyIndexClass::Io,
+            };
+            return Err(AgyIndexError::Unreadable {
+                failure: AgyIndexFailure {
+                    stage: AgyIndexStage::Metadata,
+                    class,
+                    code: None,
+                },
+                message: error.to_string(),
+            });
+        }
     }
-    let conn = open_read_only(db_path).map_err(unreadable)?;
-    query_rows(&conn).map_err(unreadable)
+    let conn = open_read_only(db_path).map_err(|e| unreadable(AgyIndexStage::Open, e))?;
+    query_rows(&conn)
 }
 
 /// What one file of the index's set looked like at a `stat`: its size and its
@@ -144,22 +163,60 @@ fn file_stamp(path: &Path) -> FileStamp {
     Some((meta.len(), nanos))
 }
 
-fn unreadable(error: rusqlite::Error) -> AgyIndexError {
-    AgyIndexError::Unreadable(error.to_string())
+fn unreadable(stage: AgyIndexStage, error: rusqlite::Error) -> AgyIndexError {
+    let (class, code) = match &error {
+        rusqlite::Error::SqliteFailure(failure, message) => (
+            sqlite_class(failure.code, message.as_deref()),
+            Some(failure.extended_code),
+        ),
+        rusqlite::Error::SqlInputError { error, msg, .. } => (
+            sqlite_class(error.code, Some(msg)),
+            Some(error.extended_code),
+        ),
+        _ => (AgyIndexClass::Other, None),
+    };
+    AgyIndexError::Unreadable {
+        failure: AgyIndexFailure { stage, class, code },
+        message: error.to_string(),
+    }
 }
 
-fn query_rows(conn: &Connection) -> rusqlite::Result<Vec<AgyIndexRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT conversation_id, title, preview, step_count, last_modified_time, \
-         workspace_uris, parent_conversation_id, nesting_depth \
-         FROM conversation_summaries",
-    )?;
-    let rows = stmt.query_map([], index_row)?;
+/// SQLite's message is read only to tell apart the plain errors that say the
+/// schema is not the one this reader asks for: they share one code. It goes no
+/// further than here.
+fn sqlite_class(code: ErrorCode, message: Option<&str>) -> AgyIndexClass {
+    match code {
+        ErrorCode::DatabaseBusy => AgyIndexClass::Busy,
+        ErrorCode::DatabaseLocked => AgyIndexClass::Locked,
+        ErrorCode::NotADatabase => AgyIndexClass::NotADb,
+        ErrorCode::DatabaseCorrupt => AgyIndexClass::Corrupt,
+        ErrorCode::CannotOpen => AgyIndexClass::CantOpen,
+        ErrorCode::PermissionDenied => AgyIndexClass::Denied,
+        ErrorCode::SystemIoFailure => AgyIndexClass::Io,
+        ErrorCode::Unknown => match message {
+            Some(m) if m.starts_with("no such table") => AgyIndexClass::NoTable,
+            Some(m) if m.starts_with("no such column") => AgyIndexClass::NoColumn,
+            _ => AgyIndexClass::Other,
+        },
+        _ => AgyIndexClass::Other,
+    }
+}
+
+fn query_rows(conn: &Connection) -> Result<Vec<AgyIndexRow>, AgyIndexError> {
+    let query = |error| unreadable(AgyIndexStage::Query, error);
+    let mut stmt = conn
+        .prepare(
+            "SELECT conversation_id, title, preview, step_count, last_modified_time, \
+             workspace_uris, parent_conversation_id, nesting_depth \
+             FROM conversation_summaries",
+        )
+        .map_err(query)?;
+    let rows = stmt.query_map([], index_row).map_err(query)?;
     // A failing step is the database's, not one row's shape: returning the rows
     // before it would hand a caller that wants "every known id" a short list.
     let mut out = Vec::new();
     for row in rows {
-        out.extend(row?);
+        out.extend(row.map_err(|error| unreadable(AgyIndexStage::Row, error))?);
     }
     Ok(out)
 }
@@ -586,20 +643,128 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        assert!(matches!(
-            read_index_at(&fx.db()),
-            Err(AgyIndexError::Unreadable(_))
-        ));
+        assert_eq!(
+            failure_of(read_index_at(&fx.db())),
+            AgyIndexFailure {
+                stage: AgyIndexStage::Query,
+                class: AgyIndexClass::NoColumn,
+                code: Some(1),
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_agy_has_not_made_its_table_in_yet_has_no_table_at_the_query() {
+        // What a new world's first agy was seen to leave on a Linux runner a
+        // moment after launch: the file, 0 or 4096 bytes, and no table in it.
+        let empty = Fixture::new();
+        std::fs::write(empty.db(), b"").unwrap();
+        let header = Fixture::new();
+        let conn = Connection::open(header.db()).unwrap();
+        conn.execute_batch("PRAGMA user_version = 1").unwrap();
+        drop(conn);
+        assert_eq!(std::fs::metadata(header.db()).unwrap().len(), 4096);
+        for fx in [&empty, &header] {
+            assert_eq!(
+                failure_of(read_index_at(&fx.db())),
+                AgyIndexFailure {
+                    stage: AgyIndexStage::Query,
+                    class: AgyIndexClass::NoTable,
+                    code: Some(1),
+                }
+            );
+        }
     }
 
     #[test]
     fn a_file_that_is_not_a_database_is_unreadable() {
         let fx = Fixture::new();
         std::fs::write(fx.db(), vec![b'x'; 8192]).unwrap();
-        assert!(matches!(
-            read_index_at(&fx.db()),
-            Err(AgyIndexError::Unreadable(_))
-        ));
+        let error = read_index_at(&fx.db()).unwrap_err();
+        assert!(error.to_string().contains("could not be read"), "{error}");
+        assert_eq!(
+            failure_of(Err(error)),
+            AgyIndexFailure {
+                stage: AgyIndexStage::Query,
+                class: AgyIndexClass::NotADb,
+                code: Some(26),
+            }
+        );
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_stat_ed_fails_at_the_metadata_with_no_sqlite_code() {
+        assert_eq!(
+            failure_of(read_index_at(Path::new("index\0.db"))),
+            AgyIndexFailure {
+                stage: AgyIndexStage::Metadata,
+                class: AgyIndexClass::Io,
+                code: None,
+            }
+        );
+    }
+
+    #[test]
+    fn sqlite_codes_become_fixed_words_and_the_message_decides_only_a_plain_error() {
+        use rusqlite::ffi;
+        let sqlite = |code: i32, message: Option<&str>| {
+            rusqlite::Error::SqliteFailure(ffi::Error::new(code), message.map(str::to_owned))
+        };
+        let cases = [
+            (sqlite(5, None), AgyIndexClass::Busy, Some(5)),
+            (sqlite(6, None), AgyIndexClass::Locked, Some(6)),
+            (sqlite(26, None), AgyIndexClass::NotADb, Some(26)),
+            (sqlite(11, None), AgyIndexClass::Corrupt, Some(11)),
+            (sqlite(14, None), AgyIndexClass::CantOpen, Some(14)),
+            (sqlite(3, None), AgyIndexClass::Denied, Some(3)),
+            // SQLITE_IOERR_WRITE: the extended code is the one kept.
+            (sqlite(10 | (3 << 8), None), AgyIndexClass::Io, Some(778)),
+            (
+                sqlite(1, Some("no such table: conversation_summaries")),
+                AgyIndexClass::NoTable,
+                Some(1),
+            ),
+            (
+                sqlite(1, Some("no such column: preview")),
+                AgyIndexClass::NoColumn,
+                Some(1),
+            ),
+            (
+                sqlite(1, Some("near \"x\": syntax error")),
+                AgyIndexClass::Other,
+                Some(1),
+            ),
+            (sqlite(1, None), AgyIndexClass::Other, Some(1)),
+            // How rusqlite reports an error it can place in the query's text.
+            (
+                rusqlite::Error::SqlInputError {
+                    error: ffi::Error::new(1),
+                    msg: "no such table: conversation_summaries".to_owned(),
+                    sql: "SELECT 1".to_owned(),
+                    offset: 0,
+                },
+                AgyIndexClass::NoTable,
+                Some(1),
+            ),
+            (rusqlite::Error::InvalidQuery, AgyIndexClass::Other, None),
+        ];
+        for (error, class, code) in cases {
+            assert_eq!(
+                failure_of(Err(unreadable(AgyIndexStage::Row, error))),
+                AgyIndexFailure {
+                    stage: AgyIndexStage::Row,
+                    class,
+                    code,
+                }
+            );
+        }
+    }
+
+    fn failure_of(read: Result<Vec<AgyIndexRow>, AgyIndexError>) -> AgyIndexFailure {
+        match read {
+            Err(AgyIndexError::Unreadable { failure, .. }) => failure,
+            other => panic!("expected an unreadable index, got {other:?}"),
+        }
     }
 
     #[test]

@@ -154,6 +154,11 @@ fn every_text_carrying_variant_leaves_its_marker_out() {
         },
         Event::AgyIndexUnreadable {
             panes: vec![SessionKey::from_id(MARKER)],
+            failure: Some(crate::agy_bind::AgyIndexFailure {
+                stage: crate::agy_bind::AgyIndexStage::Query,
+                class: crate::agy_bind::AgyIndexClass::NoTable,
+                code: Some(1),
+            }),
         },
         // A reason can carry a path or an error message of the product's own.
         Event::ProductsUnreadable {
@@ -335,6 +340,42 @@ fn pty_exit_line_names_the_pane_its_member_and_the_reason() {
     assert_eq!(
         lines[0].render(1_000, 5),
         "1000 panes +5ms PtyExited key=sess-1 pid=4321 brigade=7 member=worker-a asked=no was=idle input_ago_ms=2500 exit=code code=0"
+    );
+}
+
+#[test]
+fn agy_index_unreadable_line_says_where_the_read_failed_in_fixed_words() {
+    use crate::agy_bind::{AgyIndexClass, AgyIndexFailure, AgyIndexStage};
+    let panes = vec![SessionKey::from_id("sess-1"), SessionKey::from_id("sess-2")];
+    let line = |failure| {
+        let ev = Event::AgyIndexUnreadable {
+            panes: panes.clone(),
+            failure,
+        };
+        let lines = event_lines(&ev, &PaneFacts::default());
+        assert_eq!(lines.len(), 1);
+        lines[0].render(1_000, 5)
+    };
+    assert_eq!(
+        line(Some(AgyIndexFailure {
+            stage: AgyIndexStage::Query,
+            class: AgyIndexClass::NoTable,
+            code: Some(1),
+        })),
+        "1000 panes +5ms AgyIndexUnreadable panes=2 stage=query class=no_table code=1"
+    );
+    assert_eq!(
+        line(Some(AgyIndexFailure {
+            stage: AgyIndexStage::Metadata,
+            class: AgyIndexClass::Io,
+            code: None,
+        })),
+        "1000 panes +5ms AgyIndexUnreadable panes=2 stage=metadata class=io code=none"
+    );
+    // A stream recorded before failures were classified.
+    assert_eq!(
+        line(None),
+        "1000 panes +5ms AgyIndexUnreadable panes=2 stage=none class=none code=none"
     );
 }
 

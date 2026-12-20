@@ -85,7 +85,8 @@ impl AgyIndexWatch {
 
     /// What one read amounts to. An index that is not there is an agy that never
     /// made a conversation, which is a read with no rows; one that is there and
-    /// could not be read is told once per stretch, and the next read tries again.
+    /// could not be read is told once per stretch, with where the first read of
+    /// it failed, and the next read tries again.
     fn settle(
         &mut self,
         read: Result<Vec<AgyIndexRow>, AgyIndexError>,
@@ -94,12 +95,18 @@ impl AgyIndexWatch {
         wants_presence: impl Fn(&SessionKey, &str) -> bool,
     ) -> Option<Event> {
         let told_panes: Vec<SessionKey> = panes.iter().map(|pane| pane.key.clone()).collect();
-        let sent = match read {
-            Ok(rows) => self.read_of(&rows, told_panes, panes, open, wants_presence),
-            Err(AgyIndexError::Absent) => {
-                self.read_of(&[], told_panes, panes, open, wants_presence)
+        let (sent, failure) = match read {
+            Ok(rows) => (
+                self.read_of(&rows, told_panes, panes, open, wants_presence),
+                None,
+            ),
+            Err(AgyIndexError::Absent) => (
+                self.read_of(&[], told_panes, panes, open, wants_presence),
+                None,
+            ),
+            Err(AgyIndexError::Unreadable { failure, .. }) => {
+                (Sent::Unreadable { panes: told_panes }, Some(failure))
             }
-            Err(AgyIndexError::Unreadable(_)) => Sent::Unreadable { panes: told_panes },
         };
         if self.sent.as_ref() == Some(&sent) {
             return None;
@@ -112,6 +119,7 @@ impl AgyIndexWatch {
             },
             Sent::Unreadable { panes } => Event::AgyIndexUnreadable {
                 panes: panes.clone(),
+                failure,
             },
         };
         self.sent = Some(sent);
@@ -189,7 +197,20 @@ fn seen_rows(
 mod tests {
     use std::path::Path;
 
+    use banto_core::agy_bind::{AgyIndexClass, AgyIndexFailure, AgyIndexStage};
+
     use super::*;
+
+    fn unreadable(class: AgyIndexClass) -> AgyIndexError {
+        AgyIndexError::Unreadable {
+            failure: AgyIndexFailure {
+                stage: AgyIndexStage::Query,
+                class,
+                code: Some(1),
+            },
+            message: "synthetic".to_string(),
+        }
+    }
 
     fn row(id: &str, folder: &str) -> AgyIndexRow {
         AgyIndexRow {
@@ -399,15 +420,16 @@ mod tests {
             folder: &f,
         }];
         let mut watch = AgyIndexWatch::default();
-        let fail = |watch: &mut AgyIndexWatch, panes: &[WaitingPane<'_>], error| {
-            watch.settle(Err(error), panes, |_| false, |_, _| true)
+        let fail = |watch: &mut AgyIndexWatch, panes: &[WaitingPane<'_>], class| {
+            watch.settle(Err(unreadable(class)), panes, |_| false, |_, _| true)
         };
         assert!(matches!(
-            fail(&mut watch, &one, AgyIndexError::Unreadable("a".into())),
-            Some(Event::AgyIndexUnreadable { panes }) if panes == [k1.clone()]
+            fail(&mut watch, &one, AgyIndexClass::NoTable),
+            Some(Event::AgyIndexUnreadable { panes, failure: Some(failure) })
+                if panes == [k1.clone()] && failure.class == AgyIndexClass::NoTable
         ));
         // Failing again, even for another reason, is the same stretch.
-        assert!(fail(&mut watch, &one, AgyIndexError::Unreadable("b".into())).is_none());
+        assert!(fail(&mut watch, &one, AgyIndexClass::Busy).is_none());
         assert!(!watch.has_unannounced(&one));
         let two = [
             WaitingPane {
@@ -420,14 +442,14 @@ mod tests {
             },
         ];
         assert!(watch.has_unannounced(&two));
-        assert!(fail(&mut watch, &two, AgyIndexError::Unreadable("c".into())).is_some());
+        assert!(fail(&mut watch, &two, AgyIndexClass::Busy).is_some());
         // A read that works ends the stretch, and a later failure is a new one.
         assert!(
             watch
                 .settle(Ok(Vec::new()), &two, |_| false, |_, _| true)
                 .is_some()
         );
-        assert!(fail(&mut watch, &two, AgyIndexError::Unreadable("c".into())).is_some());
+        assert!(fail(&mut watch, &two, AgyIndexClass::Busy).is_some());
     }
 
     #[test]
@@ -449,7 +471,7 @@ mod tests {
         assert!(
             watch
                 .settle(
-                    Err(AgyIndexError::Unreadable("a".into())),
+                    Err(unreadable(AgyIndexClass::NoTable)),
                     &panes,
                     |_| false,
                     |_, _| true

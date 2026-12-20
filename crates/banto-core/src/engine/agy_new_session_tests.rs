@@ -123,6 +123,7 @@ fn unreadable(state: &mut EmporiumState, app: &mut App, panes: &[&SessionKey], a
         app,
         Event::AgyIndexUnreadable {
             panes: panes.iter().map(|pane| (*pane).clone()).collect(),
+            failure: None,
         },
         at,
     );

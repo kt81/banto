@@ -6477,6 +6477,10 @@ pub enum Event {
     /// ([`crate::agy_bind`]).
     AgyIndexUnreadable {
         panes: Vec<SessionKey>,
+        /// Where the read failed, for the pane log. `None` only in a stream
+        /// recorded before failures were classified.
+        #[serde(default)]
+        failure: Option<crate::agy_bind::AgyIndexFailure>,
     },
 }
 
@@ -6860,7 +6864,7 @@ fn update_event(
         Event::AgyIndexRead { panes, rows, ids } => {
             update_agy_index_read(state, &panes, rows, &ids, now)
         }
-        Event::AgyIndexUnreadable { panes } => {
+        Event::AgyIndexUnreadable { panes, .. } => {
             for key in &panes {
                 if let Some(binder) = state.agy_binders.get_mut(key) {
                     binder.note_unreadable();
