@@ -359,6 +359,49 @@ These are inferences from the tables above, not measured behaviours of banto's c
   `-wal` `MODIFY` events are on Linux, which makes a watch cheaper than on macOS;
   the one-second tick is still the bound for an event the watch misses.
 
+## banto's own scenarios on Linux
+
+Separate from the measurements above: the scenarios of `crates/banto/tests/e2e/`
+(the real banto in a PTY, the real agy 1.6.1, a stand-in for the model) were run on
+Linux. The numbers are runs, and every one of them passed.
+
+- **Where.** The `e2e-agy` job on GitHub's `ubuntu-latest` (runs 50578861472 and
+  50579888290, 2026-12-20; the macOS leg of the same runs gave the same results), and
+  the same scenarios on the WSL2 Ubuntu machine above. Each ran in a throw-away world
+  with its own `HOME`, agy copied into it and started from there, unsigned
+  API-key mode, and no route out of the machine.
+  The runner's home was compared before and after each run (528 entries, names, types
+  and sizes, identical both times); the WSL machine's real home was not written to.
+- **The list and the resume** (`agy_list_resume`, 2 runner runs and 1 WSL run): a
+  conversation agy has open is listed as alive and with today's activity; after `kill -9`
+  of that agy it reads as not open; with another agy on it the resume is refused with
+  "already running elsewhere"; and a resume of a conversation no agy has open starts in the pane.
+- **`banto agy install`, `check`, `uninstall`** (`agy_install_lifecycle`, 2 runner
+  runs, 1 WSL run): the registration and the plugin directory were written inside
+  the throw-away home and removed again; `hook.sh` runs as `/bin/sh scripts/hook.sh`.
+- **A Director and a Worker** (`agy_forming`, `agy_relay_round_trip`, 2 runner runs
+  each, 1 WSL run): the Director's message reached the Worker held in
+  `PostInvocation` and woke it, and the Worker's answer woke the Director out of its
+  `Stop` hook; the cursors moved.
+- **A Planner** (`agy_planner`, `agy_plan_approval_after_quiet`, 2 runner runs each):
+  the Director's `open_planner` started an agy Planner, its `write_plan` filed a draft as
+  version 1, the Director was woken to read it, and a Plan approved after the
+  brigade had gone quiet reached the held Director with nothing typed. No screen
+  asked for an approval at any step.
+- **A Goinkyo** (`lab_agy_goinkyo`, 1 runner run and 1 WSL run): `consult_goinkyo`
+  was accepted, the Goinkyo started on agy with its first line, a `write_file` it
+  tried was refused (no file was made, and the result carried "denied"), and its answer reached the Director,
+  which woke and read it. agy offered the Goinkyo 18 tools. This one is a lab
+  scenario, not in the daily run.
+
+What this does not show: a signed-in agy and a real model; an Esc, a Stop hook's
+`timeout`, a closed pane or a `kill -9` of agy while a hook waits (what each leaves
+behind was measured on Windows and macOS only; the scenarios here do not cause
+one); `trustedWorkspaces` on Linux (what agy does with a folder under a listed
+one); a Worker whose profile names a model slug agy does not know, and the Worker
+banto starts with no model chosen (agy's built-in default), neither of which a
+scenario here ran.
+
 ## Not measured
 
 - Any agy version but 1.6.1; a signed-in model (all turns went to the stub); a
