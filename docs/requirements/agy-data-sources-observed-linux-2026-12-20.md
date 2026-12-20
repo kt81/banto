@@ -366,18 +366,18 @@ Separate from the measurements above: the scenarios of `crates/banto/tests/e2e/`
 Linux. The numbers are runs, and every one of them passed.
 
 - **Where.** The `e2e-agy` job on GitHub's `ubuntu-latest` (runs 50578861472 and
-  50579888290, 2026-12-20; the macOS leg of the same runs gave the same results), and
+  50579888290, 2026-12-20, the second one the only run of `agy_list_resume`, `agy_install_lifecycle` and the Goinkyo lab; the macOS leg of the same runs gave the same results), and
   `agy_list_resume`, `agy_install_lifecycle` and `lab_agy_goinkyo` (those three only) on the WSL2 Ubuntu machine above. Each ran in a throw-away world
   with its own `HOME`, agy copied into it and started from there, unsigned
   API-key mode, and no route out of the machine.
   The runner's home was compared before and after each run (528 entries, names, types
   and sizes, identical both times); the WSL machine's real home was not written to.
-- **The list and the resume** (`agy_list_resume`, 2 runner runs and 1 WSL run): a
+- **The list and the resume** (`agy_list_resume`, 1 runner run and 1 WSL run): a
   conversation agy has open is listed as alive and with today's activity; after `kill -9`
   of that agy it reads as not open; with another agy on it the resume is refused with
   "already running elsewhere"; and a resume of a conversation no agy has open starts in the pane.
-- **`banto agy install`, `check`, `uninstall`** (`agy_install_lifecycle`, 2 runner
-  runs, 1 WSL run): the registration and the plugin directory were written inside
+- **`banto agy install`, `check`, `uninstall`** (`agy_install_lifecycle`, 1 runner
+  run, 1 WSL run): the registration and the plugin directory were written inside
   the throw-away home and removed again; `hook.sh` runs as `/bin/sh scripts/hook.sh`.
 - **A Director and a Worker** (`agy_forming`, `agy_relay_round_trip`, 2 runner runs
   each, none on WSL): the Director's message reached the Worker held in
