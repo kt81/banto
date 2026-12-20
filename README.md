@@ -319,12 +319,13 @@ and on macOS with agy 1.6.1, and on Linux with agy 1.6.1 against a stand-in for 
 - **Share such a config only between builds that have this change.** An older build (0.8.x
   and similar) refuses the file at startup because it does not know the word.
 - **Model.** `[brigade.agy]` `worker_model` defaults to `gemini-helium-high`; an operator's
-  value takes precedence. `[brigade.agy]` `goinkyo_model` and `planner_model`, built in as
-  `gemini-4-neon-high`, passed to a new conversation only; `""` passes no flag. banto does not
-  check the value, and there is no effort key. The built-in is a request, not a guarantee: a
+  value takes precedence. `goinkyo_model` and `planner_model` default to
+  `gemini-4-neon-high` and have no effort key. All three are passed only to a new
+  conversation; `""` passes no model flag. banto does not check these values. The built-in
+  is a request, not a guarantee: a
   slug agy does not know shows nothing on the screen, agy logs a warning and starts on its own
-  default model (measured twice on Windows when creating a conversation). A resumed conversation carries no `--model`, so it runs on agy's default after a
-  banto restart.
+  default model (measured twice on Windows when creating a conversation). A resumed
+  conversation carries no `--model`, so it runs on agy's default after a banto restart.
 - **Read-only is a deterrent, and the weakest of the three products.** banto passes
   `permissions.deny = ["write_file(*)"]` when it creates the conversation and on every
   resume. That refuses `write_file`, `edit_file` and agy's own writes of an artifact or a
