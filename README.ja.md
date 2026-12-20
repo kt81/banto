@@ -95,12 +95,13 @@ agy のセッションは Brigade の **Worker** にもなれます。`worker_ag
 - macOS で測ったこと（banto のフックの代わりに仮のフックを使いました）: `PostInvocation` が同じキーで呼ばれること。`force_continue` を 18 回続けて返したこと。24 時間の `timeout` を指定して 600 秒待たせても、接続が切れなかったこと。待っている最中の Esc はフックを `SIGKILL` で終わらせ、ペインが `working` を報告しなくなると、banto が待ちを終わらせること。信頼の確認は大文字小文字を区別し、載っている上位のフォルダーは子フォルダーを覆わないこと（上記）。
 - macOS で、banto 自身のフックで測ったこと（agy の Director と agy の Worker）: Worker は 26 通を受け取り、`PostInvocation` の中で待ちました（1 つのターンに `SYSTEM_MESSAGE` の行が 21 本あり、その一部はバックグラウンドのタスクの報告です。`Stop` の続行は 10 回までです。`PostInvocation` の印が進み、`Stop` の印は空のままでした）。バックグラウンドのコマンドの実行中に届いたメールは、コマンドが終わった後に読まれました。Esc（待ちの最中、ツールの実行中、バックグラウンドのタスクの実行中）のあと、Worker はターンを持たない状態になり、次のメールでは起きません。タイル、`brigade_status`、`send_to_peer` がそう伝え、ペインに 1 行打つと再び動きます。
 - Linux で動かして確かめたこと（GitHub の `ubuntu-latest` のランナーと WSL2 の Ubuntu 1 台、agy 1.6.1、使い捨てのホーム、モデルの代わりのスタブを相手にした署名なしの API キーのモード。ログイン済みのものは使っていません）: agy の Director からのメッセージが `PostInvocation` で待つ agy の Worker に届き、Worker の答えで Director が自分の待ちから起き、Worker は最初のターンのあとに briefing を受けて待ちに入りました（ランナーで各 2 回、すべて合格。[詳細](docs/requirements/agy-data-sources-observed-linux-2026-12-20.md)）。Linux では同じ構成で別に測りました。Esc と `timeout` はフックのプロセスグループ全体を kill し、macOS と同じくハンドラは動きません。ペインを閉じても何も残りません。agy を `kill -9` すると、フックは自分の待ちが終わるまで孤児として生き続けます。`setsid` でフックのグループを出た子は、Esc のあとも生き残ります。正常に終わったフックが裏に残した子も、そのまま動き続けます。
+- Linux の WSL2 で、ログイン済みの agy 1.6.1 と本物のモデルを相手に、このリリースと製品のコードが同じリリースビルドで、手で動かしたこと: `banto agy install` と `check`、一覧（1 行を送ると会話が開いている印になり、ペインを閉じると消える）、再開と最初の 1 行の前の `/rename`、新しい Worker のペインに既定のモデル Helium High が出ること、Worker の報告で Director が動くこと、agy の知らないモデルのスラッグで起動した Worker のあとも Director に入れること、待っているペインへの入力と Esc。すべて合格しました。
 - 測っていないこと: 24 時間まるごとの待ち、および macOS での 600 秒を超える待ち。1 回の実行での数千回の続行。agy の圧縮のあとも briefing が残るか。待っているあいだにサブエージェントが終わった場合。Windows で、agy が載っているフォルダーの大文字小文字を無視するか。
 - **実機で確かめていないこと:** Codex の Director に agy の Worker を付けた構成。Claude Code の Director に agy の Worker を付けた構成は Windows と macOS で使いましたが、測定の記録は書かれていません。
 
 ### Goinkyo と Planner としての agy（ベータ）
 
-`goinkyo_agent = "agy"` と `planner_agent = "agy"` で、Goinkyo と Planner を agy にできます。agy の Director のもとで、Windows 11 の agy 1.6.0 と macOS の agy 1.6.1 で実際に動かして確かめ、Linux の agy 1.6.1 ではモデルの代わりのスタブを相手に確かめました（後述）。
+`goinkyo_agent = "agy"` と `planner_agent = "agy"` で、Goinkyo と Planner を agy にできます。agy の Director のもとで、Windows 11 の agy 1.6.0 と macOS の agy 1.6.1 で実際に動かして確かめ、Linux の agy 1.6.1 では、モデルの代わりのスタブを相手に、また WSL2 でログイン済みの agy を相手に 1 回、手で確かめました（後述）。
 
 - **`inherit` は、そのロールが動くマシンでだけ Director に従います。** Windows、macOS、Linux で agy の Director のもとにある既定の `inherit` は、Goinkyo と Planner も agy にします。それ以外の OS では `inherit` は Claude のままです。動かないマシンで `"agy"` と明記すると、Goinkyo や Planner を起動するときに断られます。
 - **この設定の config を共有できるのは、この変更を含むバージョン同士だけです。** 古いバージョン（0.8.x など）はこの語を知らないので、起動時にファイルを断ります。
@@ -108,13 +109,14 @@ agy のセッションは Brigade の **Worker** にもなれます。`worker_ag
 - **読み取り専用は抑止であって、3 つのプロダクトのうち最も弱いものです。** banto は会話を作るときと、再開のたびに、`permissions.deny = ["write_file(*)"]` を渡します。これで `write_file`、`edit_file`、agy 自身のアーティファクトやスクラッチパッドへの書き込みが断られます。コードを検索できるようにシェルは許可したままなので、**シェルのコマンドのリダイレクトによる書き込みは止められません**。agy が後から書き込みツールを足したり名前を変えたりすれば、素通りします。`self` タイプのサブエージェントは、1 回の実行で `write_file` と `edit_file` を断られました。サブエージェントのシェルによる書き込みと、ほかのタイプのサブエージェントは測っていません。
 - **待っているペインには「Generating…」と出ます。** banto を再起動したあとや Esc のあとは、会話に開いているターンが無く、外から始める手段もないので、ペインに 1 行打ってください。Goinkyo の文面は `type a line in its pane, or dismiss and consult again`、Planner の文面は `type a line in its pane` だけで、入れ替えを勧めることはありません。タイル、`brigade_status`、Director の `send_to_peer` が返す注記のどれもが同じことを伝え、動いているメンバーが `not running` と読まれることはありません。Planner に開いているターンが無いときに crit のコメントを送ると、ステータス行が、コメントは Planner のペインへの入力を待っていると伝えます。
 
-測ったこと、測っていないこと（Windows 11、agy 1.6.0 は[詳細](docs/requirements/agy-data-sources-observed-2026-12-08.md)、macOS、agy 1.6.1 は[詳細](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)の、どちらも「An agy Goinkyo and an agy Planner」。Linux の agy 1.6.1 はモデルの代わりのスタブだけ）:
+測ったこと、測っていないこと（Windows 11、agy 1.6.0 は[詳細](docs/requirements/agy-data-sources-observed-2026-12-08.md)、macOS、agy 1.6.1 は[詳細](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md)の、どちらも「An agy Goinkyo and an agy Planner」。Linux の agy 1.6.1 はモデルの代わりのスタブと、WSL2 でログイン済みの agy を手で 1 回）:
 
 - Windows で動かして確かめたこと: Goinkyo の最初のターン、deny、Esc、再起動、`dismiss_goinkyo` に続く `consult_goinkyo`（10 項目、すべて合格）。Planner の最初のターン、12,724 文字と 28,702 文字の `write_plan`、`read_plan`、`F5` での `A` による承認、`release_plan`、`close_planner`、再起動（12 項目、すべて合格）。これらの土台となる測定では、10,002 バイトの briefing が 1 バイトも違わず届き、39,978 バイトの briefing は 3 つの目印を含めて引用されました（1 回、`hydrogen-high`）。24,200 バイトの `send_to_peer` も 1 バイトも違わず届き、deny は `self` サブエージェントの書き込みも断りました（1 回）。
 - macOS でログインした agy と本物のモデルで、agy の Director のもとで 1 回ずつ動かしたこと: Goinkyo の最初のターンとその後の hold、再起動、`dismiss_goinkyo` に続く `consult_goinkyo`。Planner との日本語の対話、29,251 文字までの `write_plan`、crit での承認、Plan を読む Goinkyo、`close_planner`。承認画面はどのステップでも出ませんでした。banto がそのロールに書く依頼をワークスペースの外から読むときも、シェルで検索するときも同じです。再起動のあと、再開した会話は、上の**モデル**のとおり agy の既定のモデルで動きました。
 - macOS で、モデルの代わりのスタブを相手に、ダミーのキーを使う agy の API キーのモードで動かしたこと（GitHub の macOS のランナーと Mac で）: Goinkyo と Planner の同じ項目といくつかの追加（15 項目と 19 項目、すべて合格）。29,433 文字の `write_plan` も含みます。このモードの agy は、シェルのコマンドを実行する前と、その依頼を読む前に、ペインで承認を求め、そのたびに `1` で答えました。
 - Linux で、モデルの代わりのスタブを相手に、agy の API キーのモードで動かしたこと（GitHub の `ubuntu-latest` のランナーと、Goinkyo は WSL2 の Ubuntu 1 台でも。どれも使い捨てのホームです）: agy の Director の `consult_goinkyo` が受理され、Goinkyo が最初の行とともに agy で起動し、その `write_file` は断られ（ファイルは作られず、結果に `denied` と出ました）、答えが `send_to_peer` で Director に届き、Director が起きて読みました（ランナー 1 回と WSL2 1 回、合格）。agy の Director の `open_planner`、Planner の `write_plan`、`F5` の下書き、Brigade が静かになったあとのキーでの承認、何も打たない Director がそれを読むところまで（ランナーで各 2 回、合格）。承認画面はどのステップでも出ませんでした。
-- **動かしていないこと:** 開いているターンの無い Planner に対して crit のレビューを終えること（ステータス行の文面はエンジンのユニットテストだけが覆っています）。Claude Code や Codex の Director に agy の Goinkyo や Planner を付けた構成。ログイン済みの agy と本物のモデルでの Linux。30,000 文字の上限ちょうどの `write_plan`。agy の圧縮のあとや再開での briefing。
+- WSL2 で、ログイン済みの agy 1.6.1 と本物のモデルを相手に、agy の Director のもとで手で動かしたこと: Goinkyo への相談と、Plan の承認。どちらも合格しました。
+- **動かしていないこと:** 開いているターンの無い Planner に対して crit のレビューを終えること（ステータス行の文面はエンジンのユニットテストだけが覆っています）。Claude Code や Codex の Director に agy の Goinkyo や Planner を付けた構成。30,000 文字の上限ちょうどの `write_plan`。agy の圧縮のあとや再開での briefing。
 
 ### コマンド
 

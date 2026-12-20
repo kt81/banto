@@ -298,6 +298,13 @@ hooks on macOS"):
   a `kill -9` of agy the hook lives on as an orphan until its own wait ends, and a child that
   left the hook's group with `setsid` survives an Esc as well. A background child of a hook
   that ended by itself is left running too.
+- Run by hand on Linux, on WSL2, with a signed-in agy 1.6.1 and a real model, in a release build
+  whose product code is this release's: `banto agy install` and `check`; the list (a conversation
+  shows as open once a line was sent, and stops when its pane is closed); a resume, and a `/rename`
+  typed before the first line; a new Worker whose pane shows its default model, Helium High; a
+  Worker's report waking the Director; a Director that could still be entered after a Worker
+  started on a model slug agy does not know; and a line typed into a waiting pane, and an Esc.
+  All of these passed.
 - Not measured: a hold of the full 24 hours, or on macOS longer than 600 s; thousands of
   continuations in one run; whether the briefing survives agy's compaction; a sub-agent that
   finishes during a hold; whether agy on Windows ignores the case of a listed folder.
@@ -309,8 +316,8 @@ hooks on macOS"):
 
 `goinkyo_agent = "agy"` and `planner_agent = "agy"` put the Goinkyo
 and the Planner on agy. This was run live under an agy Director, on Windows 11 with agy 1.6.0
-and on macOS with agy 1.6.1, and on Linux with agy 1.6.1 against a stand-in for the model
-(below).
+and on macOS with agy 1.6.1, and on Linux with agy 1.6.1, against a stand-in for the model and
+once by hand on WSL2 with a signed-in agy (below).
 
 - **`inherit` follows the Director only where the role can run.** On Windows, macOS and Linux,
   the default `inherit` under an agy Director makes its Goinkyo and its Planner agy. On any
@@ -343,8 +350,8 @@ and on macOS with agy 1.6.1, and on Linux with agy 1.6.1 against a stand-in for 
 
 What was run, on Windows 11 with agy 1.6.0 ([details](docs/requirements/agy-data-sources-observed-2026-12-08.md),
 "An agy Goinkyo and an agy Planner"), on macOS with agy 1.6.1 ([details](docs/requirements/agy-data-sources-observed-macos-2026-12-10.md),
-"An agy Goinkyo and an agy Planner") and on Linux with agy 1.6.1 (a stand-in for the model
-only), and what was not:
+"An agy Goinkyo and an agy Planner") and on Linux with agy 1.6.1 (a stand-in for the model, and
+once by hand on WSL2 with a signed-in agy), and what was not:
 
 - Run on Windows: a Goinkyo's first turn, deny, Esc, restart and `dismiss_goinkyo` then
   `consult_goinkyo` (10 checks, all passed); a Planner's first turn, `write_plan` of 12,724
@@ -373,9 +380,11 @@ only), and what was not:
   `open_planner`, the Planner's `write_plan`, the draft on `F5`, the key approval after the
   Brigade had gone quiet and the Director reading it with nothing typed (2 runner runs each,
   passed). No approval screen came at any step.
+- Run by hand on WSL2 with a signed-in agy 1.6.1 and a real model, under an agy Director: a
+  Goinkyo consulted, and a Plan approved. Both passed.
 - **Not run:** finishing a crit review for a Planner with no open turn (only the engine's
   unit test covers its status sentence); a Claude Code or Codex Director with an agy Goinkyo
-  or Planner; Linux with a signed-in agy and a real model; a `write_plan` at the full 30,000 characters; the briefing after
+  or Planner; a `write_plan` at the full 30,000 characters; the briefing after
   agy's compaction or on a resume.
 
 ### Commands

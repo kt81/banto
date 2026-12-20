@@ -986,6 +986,11 @@ reading screen.**).
   gap drops it: of 38 posts sent around the start of a round, 19 were acknowledged and
   then lost, every one of them acknowledged between 11 and 271 ms before the round's
   `file-changed`.
+  *Run through banto* (crit 0.25.1 and banto's release build, on Windows, by hand): a Finish
+  with comments, then the Planner's next version, moved the same tab to that version with no
+  `o`; approving that version reached the Director once; a version written while another was
+  being read left the page as it was and put the notice on `F5`. All passed. Not run: the same
+  on WSL, and with an agy Planner that has no open turn.
   Known limits of following: the tab is moved while the operator may be writing in it.
   - A comment the operator saves ("Back to editing" and then the save) within about 0.3 s
     before a followed round starts can be lost without a word (the window above: the 200 ms

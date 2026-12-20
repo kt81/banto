@@ -394,7 +394,8 @@ Linux. The numbers are runs, and every one of them passed.
   which woke and read it. agy offered the Goinkyo 18 tools. This one is a lab
   scenario, not in the daily run.
 
-What this does not show: a signed-in agy and a real model; an Esc, a Stop hook's
+What this does not show: a signed-in agy and a real model (a run by hand on WSL2 with
+one is in the last section before the closing list); an Esc, a Stop hook's
 `timeout`, a closed pane or a `kill -9` of agy while a hook waits (the scenarios
 here do not cause one; what each leaves behind on Linux was measured apart, in the
 next section); a Worker whose profile names a model slug agy does not know, and the Worker
@@ -593,14 +594,40 @@ reader still returns `Undeterminable`), so no row here says banto reads a Linux 
 
 ### Not measured
 
-A signed-in agy or a real model (so the auth report above and any plan-bound behaviour);
-Windows (agy was not run there); a `setsid` child at pane close; the default hook `timeout`;
+A signed-in agy or a real model, apart from the run by hand on WSL2 in the section
+before the closing list (which did not look at the auth report above, or at any
+plan-bound behaviour); Windows (agy was not run there); a `setsid` child at pane close; the default hook `timeout`;
 case sensitivity of trust paths; `--settings` with a shell command; macOS and Windows
 behaviours not listed.
 
+## A signed-in agy on WSL2, run by hand
+
+Separate from the runs above, which all went to a stand-in for the model: agy 1.6.1,
+signed in, with a real model, on the WSL2 Ubuntu machine, started from a release build
+of banto made there. The build was of `d0005f8`; its product code is that of `9a42e71`,
+which differs from it in one E2E test file. Nine steps were run through banto's panes,
+and each passed:
+
+1. `banto agy install`, then `banto agy check`.
+2. The list: a conversation shows as open once a line was sent to it, and stops showing
+   as open when its pane is closed.
+3. A resume from the list, and a `/rename` typed before the first line of a new
+   conversation.
+4. A new agy Worker's pane shows its default model, Helium High.
+5. A Worker's report wakes the Director.
+6. After a Worker was started on a model slug agy does not know, the Director's
+   conversation can still be entered.
+7. A Goinkyo consulted from the Director.
+8. A Plan approved.
+9. A line typed into a pane that is waiting, and an Esc.
+
+What this run did not look at: whether a signed-in agy sends `blocked kind=auth` (the
+steps had none for it). Nothing more of it is recorded here than that each step passed.
+
 ## Not measured
 
-- Any agy version but 1.6.1; a signed-in model (all turns went to the stub); a
+- Any agy version but 1.6.1; a signed-in model, apart from the run by hand on WSL2 in
+  the section before this list (every turn in the runs above went to the stub); a
   real model's longer turns and their index rows (only one row per conversation was
   looked at, and no sub-agent's).
 - Other kernels, filesystems and mount setups than the five measured: **NFS and
