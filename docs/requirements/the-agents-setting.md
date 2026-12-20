@@ -163,7 +163,9 @@ not measured there, so that part is the reading banto started with. On macOS the
 is compared, case-sensitively, with a trailing `/` removed on both sides and no
 inheritance: agy 1.5.32 was measured to show its trust screen for a folder under a listed
 one, so a listed parent does not cover a child there either (whether agy drops a trailing
-`/` was not measured). Only "read, and not listed" refuses, with
+`/` was not measured). On Linux the rule is the macOS one (`TrustRule::Exact`), taken
+from the macOS measurement and not repeated there: what agy does with a folder under a
+listed one on Linux was not measured. Only "read, and not listed" refuses, with
 `agy has not trusted this workspace; trust it in agy and try again`, and nothing is
 written. "Read" means valid JSON with the
 key, an array, every element a string; any other outcome (no file, a different shape) is
