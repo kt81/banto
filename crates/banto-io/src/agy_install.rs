@@ -2,8 +2,10 @@
 //! (the decisions are `banto_core::agy_install`).
 //!
 //! This is the one place banto writes inside an agent's home, and only for those
-//! two commands, which an operator runs by hand (the exception to invariant 1 in
-//! `AGENTS.md`; its extent is `docs/DISCIPLINE.md` Appendix A): the plugin directory
+//! two commands. No banto process runs them on its own: an operator runs them by
+//! hand, and an E2E scenario or a measurement runs them inside a throwaway home,
+//! never the real one (the exception to invariant 1 in `AGENTS.md`; its extent is
+//! `docs/DISCIPLINE.md` Appendix A): the plugin directory
 //! it makes and removes under `~/.gemini/config/plugins/` (and that `plugins/`
 //! itself, when removing the plugin left it empty), and the two
 //! directories agy makes for banto's names, which `uninstall` removes

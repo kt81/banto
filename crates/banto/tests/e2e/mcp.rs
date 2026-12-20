@@ -54,13 +54,14 @@ pub fn call_tool(sandbox: &Sandbox, config: &Path, tool: &str, arguments: Value)
     call_server(sandbox, server_command(config), tool, arguments)
 }
 
-/// The server banto has a Codex member's agent start: no config file, but the
+/// The server banto has a Codex or agy member's agent start: no config file, but the
 /// `_mcp` arguments in a `-c mcp_servers.banto.args=` override of the launch
 /// (`launch::mcp_server_args_override`), which are the flags that hand a child
 /// what the parent resolved (`startup::Resolved::child_args`) and the member's
 /// identity. The parent here is the world's banto, so the flags name the
 /// world's config, database, data directory and homes. agy's home is left
-/// out: no variable moves it, and agy is never listed in a world.
+/// out: no variable moves it, so the child finds it from the world's `HOME`,
+/// which is where a world that lists agy has it (`env::AGY_FOLLOWS_HOME`).
 pub fn codex_member_server(
     sandbox: &Sandbox,
     brigade: BrigadeId,

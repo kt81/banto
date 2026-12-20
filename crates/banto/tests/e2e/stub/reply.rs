@@ -5,6 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use super::request::DeclaredTool;
+
 /// The text an unscripted request gets: harmless, and the same every time so a
 /// scenario that ends up here shows it on the screen.
 pub const FALLBACK_TEXT: &str = "stub: no scripted reply for this request";
@@ -18,6 +20,15 @@ enum Part {
         /// server in the name itself, so it ignores this.
         namespace: Option<String>,
         name: String,
+        input: Value,
+    },
+    /// A call to a tool of an MCP server. How it is named depends on the
+    /// agent: `mcp__<server>__<tool>` to Claude, a namespace and a name to
+    /// Codex, and to agy one of two forms the request declares
+    /// ([`gemini_body`]).
+    McpTool {
+        server: String,
+        tool: String,
         input: Value,
     },
     /// Responses API output items, verbatim: for a shape the two builders
@@ -59,6 +70,18 @@ impl Reply {
         }
     }
 
+    /// A call to `tool` of the MCP server `server`, worded as the agent that
+    /// asks for it names such a tool.
+    pub fn mcp_tool(server: impl Into<String>, tool: impl Into<String>, input: Value) -> Self {
+        Self {
+            parts: vec![Part::McpTool {
+                server: server.into(),
+                tool: tool.into(),
+                input,
+            }],
+        }
+    }
+
     pub fn raw_responses_items(items: Vec<Value>) -> Self {
         Self {
             parts: vec![Part::RawResponsesItems(items)],
@@ -83,7 +106,7 @@ impl Reply {
 
     fn has_tool(&self) -> bool {
         self.parts.iter().any(|p| match p {
-            Part::Tool { .. } => true,
+            Part::Tool { .. } | Part::McpTool { .. } => true,
             Part::RawResponsesItems(items) => items
                 .iter()
                 .any(|i| i.get("type").and_then(Value::as_str) == Some("function_call")),
@@ -99,6 +122,7 @@ impl Reply {
             .map(|p| match p {
                 Part::Text(_) => "text".to_string(),
                 Part::Tool { name, .. } => format!("tool:{name}"),
+                Part::McpTool { server, tool, .. } => format!("mcp:{server}.{tool}"),
                 Part::RawResponsesItems(i) => format!("raw:{}", i.len()),
             })
             .collect();
@@ -152,6 +176,12 @@ pub fn messages_body(reply: &Reply, model: &str, stream: bool) -> (&'static str,
                 Part::Tool { name, input, .. } => Some(
                     json!({"type": "tool_use", "id": unique_id("toolu_stub"), "name": name, "input": input}),
                 ),
+                Part::McpTool {
+                    server,
+                    tool,
+                    input,
+                } => Some(json!({"type": "tool_use", "id": unique_id("toolu_stub"),
+                                 "name": format!("mcp__{server}__{tool}"), "input": input})),
                 Part::RawResponsesItems(_) => None,
             })
             .collect();
@@ -186,7 +216,16 @@ pub fn messages_body(reply: &Reply, model: &str, stream: bool) -> (&'static str,
                            "delta": {"type": "text_delta", "text": t}}),
                 ));
             }
-            Part::Tool { name, input, .. } => {
+            Part::Tool { .. } | Part::McpTool { .. } => {
+                let (name, input) = match part {
+                    Part::Tool { name, input, .. } => (name.clone(), input),
+                    Part::McpTool {
+                        server,
+                        tool,
+                        input,
+                    } => (format!("mcp__{server}__{tool}"), input),
+                    _ => unreachable!("the arm is for the two tool parts"),
+                };
                 events.push((
                     "content_block_start".into(),
                     json!({"type": "content_block_start", "index": index,
@@ -242,6 +281,16 @@ fn responses_items(reply: &Reply) -> Vec<Value> {
                 }
                 items.push(call);
             }
+            Part::McpTool {
+                server,
+                tool,
+                input,
+            } => items.push(json!({
+                "type": "function_call", "id": unique_id("fc_stub"),
+                "call_id": unique_id("call_stub"),
+                "name": tool, "namespace": format!("mcp__{server}"),
+                "arguments": input.to_string(),
+            })),
             Part::RawResponsesItems(raw) => items.extend(raw.iter().cloned()),
         }
     }
@@ -292,4 +341,115 @@ pub fn responses_body(reply: &Reply, stream: bool) -> (&'static str, Vec<u8>) {
         json!({"type": "response.completed", "response": {"id": id, "usage": usage()}}),
     ));
     ("text/event-stream", sse(&events))
+}
+
+// ---- Gemini API (agy) ------------------------------------------------------
+
+/// How a `generateContent` answer is sent, by what the request asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeminiWire {
+    /// `:streamGenerateContent?alt=sse`: `data:` events.
+    Sse,
+    /// `:streamGenerateContent` without it: one JSON array of answers.
+    Array,
+    /// `:generateContent`: one JSON answer.
+    Single,
+}
+
+/// An opaque thought signature sent with every call. Gemini's own API asks for
+/// one back on a call in the history; whether agy 1.6.1 needs it was not tried.
+const THOUGHT_SIGNATURE: &str = "c3R1Yi10aG91Z2h0LXNpZ25hdHVyZQ==";
+
+/// The value a required argument gets when the script did not give it: of its
+/// declared type, and of no meaning.
+fn default_for(ty: &str) -> Value {
+    match ty {
+        "boolean" => json!(false),
+        "integer" | "number" => json!(0),
+        "object" => json!({}),
+        "array" => json!([]),
+        _ => json!("e2e"),
+    }
+}
+
+/// agy 1.6.1 offers an MCP server's tools either behind one `call_mcp_tool`
+/// (`ServerName`, `ToolName`, `Arguments`) or each as `mcp_<server>_<tool>`,
+/// and which a member was given varied by run and by OS. The call is worded
+/// in the form the request declared. The second form adds required arguments
+/// of agy's own (`toolSummary`), which agy refuses a call without; one the
+/// script left out gets a value of its type.
+fn gemini_call(
+    server: &str,
+    tool: &str,
+    input: &Value,
+    declared: &[DeclaredTool],
+) -> (String, Value) {
+    let own = format!("mcp_{server}_{tool}");
+    let behind_one = declared.iter().any(|d| d.name == "call_mcp_tool");
+    match declared.iter().find(|d| d.name == own) {
+        Some(found) if !behind_one => {
+            let mut args = input.clone();
+            if let Some(map) = args.as_object_mut() {
+                for (name, ty) in &found.required {
+                    map.entry(name.clone()).or_insert_with(|| default_for(ty));
+                }
+            }
+            (own, args)
+        }
+        _ => (
+            "call_mcp_tool".to_string(),
+            json!({"ServerName": server, "ToolName": tool, "Arguments": input}),
+        ),
+    }
+}
+
+fn gemini_parts(reply: &Reply, declared: &[DeclaredTool]) -> Vec<Value> {
+    reply
+        .parts
+        .iter()
+        .filter_map(|part| {
+            let (name, args) = match part {
+                Part::Text(t) => return Some(json!({"text": t})),
+                Part::Tool { name, input, .. } => (name.clone(), input.clone()),
+                Part::McpTool {
+                    server,
+                    tool,
+                    input,
+                } => gemini_call(server, tool, input, declared),
+                Part::RawResponsesItems(_) => return None,
+            };
+            Some(json!({
+                "functionCall": {"name": name, "args": args, "id": unique_id("stub")},
+                "thoughtSignature": THOUGHT_SIGNATURE,
+            }))
+        })
+        .collect()
+}
+
+/// The answer to a `generateContent` request, in the wire the request chose.
+pub fn gemini_body(
+    reply: &Reply,
+    model: &str,
+    wire: GeminiWire,
+    declared: &[DeclaredTool],
+) -> (&'static str, Vec<u8>) {
+    let candidate = json!({
+        "candidates": [{
+            "content": {"role": "model", "parts": gemini_parts(reply, declared)},
+            "finishReason": "STOP", "index": 0,
+        }],
+        "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15},
+        "modelVersion": model,
+    });
+    match wire {
+        GeminiWire::Sse => (
+            "text/event-stream",
+            format!("data: {candidate}\r\n\r\n").into_bytes(),
+        ),
+        GeminiWire::Array => (
+            "application/json",
+            json!([candidate]).to_string().into_bytes(),
+        ),
+        GeminiWire::Single => ("application/json", candidate.to_string().into_bytes()),
+    }
 }

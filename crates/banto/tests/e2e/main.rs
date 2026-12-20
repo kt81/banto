@@ -7,6 +7,7 @@
 //! with `cargo test -p banto --test e2e`; lint them with
 //! `cargo clippy -p banto --test e2e -- -D warnings`.
 
+mod agy;
 mod brigade;
 mod claude;
 mod codex;
