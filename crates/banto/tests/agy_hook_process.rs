@@ -375,7 +375,7 @@ mod hook_cmd {
 mod hook_sh {
     use super::*;
     use banto_core::agy_hook::{ENV_AGY_HOOK, HOOK_SH};
-    use common::{awkward_dir, executable, without_banto_variables};
+    use common::{awkward_dir, without_banto_variables};
 
     struct Plugin {
         _dir: tempfile::TempDir,
@@ -431,11 +431,13 @@ mod hook_sh {
     fn the_executable_the_variable_names_is_run_with_the_subcommand_and_what_it_prints_passes() {
         let plugin = Plugin::new();
         let stub = plugin.bin.join("banto stub");
-        executable(
-            &stub,
-            "#!/bin/sh\nprintf '%s' \"$*\" > \"$0.args\"\ncat > \"$0.stdin\"\n\
+        std::os::unix::fs::symlink("/bin/sh", &stub).unwrap();
+        std::fs::write(
+            plugin.plugin.join("_agy_hook"),
+            "printf '%s|%s' \"$0\" \"$#\" > args\ncat > stdin\n\
              echo '{\"decision\":\"continue\",\"reason\":\"from the stub\"}'\n",
-        );
+        )
+        .unwrap();
         let stdin = stdin_of("Stop", CONVERSATION);
         let output = plugin.run(Some(&stub), &stdin);
         // The stub's one line, and nothing added after it.
@@ -444,10 +446,14 @@ mod hook_sh {
             json!({"decision": "continue", "reason": "from the stub"})
         );
         assert!(output.stderr.is_empty());
-        let args =
-            |suffix: &str| std::fs::read_to_string(format!("{}.{suffix}", stub.display())).unwrap();
-        assert_eq!(args("args"), "_agy_hook");
-        assert_eq!(args("stdin"), stdin);
+        assert_eq!(
+            std::fs::read_to_string(plugin.plugin.join("args")).unwrap(),
+            "_agy_hook|0"
+        );
+        assert_eq!(
+            std::fs::read_to_string(plugin.plugin.join("stdin")).unwrap(),
+            stdin
+        );
     }
 
     #[test]
@@ -478,10 +484,12 @@ mod hook_sh {
         let plugin = Plugin::new();
         for code in [1, 3, 127, 255] {
             let failing = plugin.bin.join(format!("exit {code}"));
-            executable(
-                &failing,
-                &format!("#!/bin/sh\ncat >/dev/null\necho 'oops' >&2\nexit {code}\n"),
-            );
+            std::os::unix::fs::symlink("/bin/sh", &failing).unwrap();
+            std::fs::write(
+                plugin.plugin.join("_agy_hook"),
+                format!("cat >/dev/null\necho 'oops' >&2\nexit {code}\n"),
+            )
+            .unwrap();
             let output = plugin.run(Some(&failing), &stdin_of("PreInvocation", CONVERSATION));
             assert_eq!(answer(&output), json!({}), "exit {code}");
             // The command's own stderr is dropped: agy shows a hook's stderr.

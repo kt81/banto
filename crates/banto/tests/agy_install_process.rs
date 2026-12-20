@@ -241,7 +241,7 @@ mod mcp_sh {
     use super::*;
     use banto_core::agy_hook::ENV_AGY_MCP;
     use banto_core::agy_install::{mcp_args_for, mcp_command};
-    use common::{awkward_dir, executable, without_banto_variables};
+    use common::{awkward_dir, without_banto_variables};
 
     fn registered(variable: Option<&Path>, dir: &Path) -> Command {
         // What `mcp_config.json` holds, read back as agy would run it.
@@ -274,14 +274,22 @@ mod mcp_sh {
     fn with_the_variable_it_becomes_that_executable_with_the_subcommand() {
         let dir = tempfile::tempdir().unwrap();
         let stub = awkward_dir(dir.path()).join("banto stub");
-        executable(&stub, "#!/bin/sh\nprintf '%s|%s|%s' \"$$\" \"$#\" \"$1\"\n");
+        // A fork in another test can inherit a freshly written executable's open
+        // descriptor and make exec fail with ETXTBSY, even after this test closes it.
+        // A symlink to the system shell keeps the awkward path without writing it.
+        std::os::unix::fs::symlink("/bin/sh", &stub).unwrap();
+        std::fs::write(
+            dir.path().join("_agy_mcp"),
+            "printf '%s|%s|%s' \"$$\" \"$#\" \"$0\"\n",
+        )
+        .unwrap();
         let child = registered(Some(&stub), dir.path()).spawn().unwrap();
         let pid = child.id();
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(0), "{output:?}");
-        // The same process (`exec`, so agy's child is banto itself and a closed
-        // stdin ends it), one argument, and it is the subcommand.
-        assert_eq!(text(&output.stdout), format!("{pid}|1|_agy_mcp"));
+        // The shell consumes the subcommand as its script name: $0 proves which
+        // argument it received, and $# proves there were no further arguments.
+        assert_eq!(text(&output.stdout), format!("{pid}|0|_agy_mcp"));
         assert!(output.stderr.is_empty());
     }
 

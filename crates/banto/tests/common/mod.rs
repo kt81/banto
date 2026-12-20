@@ -187,14 +187,6 @@ pub fn awkward_dir(parent: &std::path::Path) -> PathBuf {
     dir
 }
 
-/// A file with `body` and the execute bit.
-#[cfg(unix)]
-pub fn executable(path: &std::path::Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 /// Every `BANTO_*` variable of the operator's own environment dropped from `cmd`.
 #[cfg(unix)]
 pub fn without_banto_variables(cmd: &mut Command) {
