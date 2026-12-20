@@ -3868,7 +3868,13 @@ impl Fresh {
             status_line(&screen).contains("open in agy") && screen.contains("unidentified")
         });
         let screen = self.run.screen_text();
-        let solo = Place::Pane.shown(&screen);
+        let status = status_line(&screen);
+        // The refusal temporarily replaces the footer used to identify focus.
+        let solo = self
+            .run
+            .settle("holder has the keys", Duration::from_secs(10), |run| {
+                Place::Pane.shown(&run.screen_text())
+            });
         let brigades = query(&self.run.db, "SELECT * FROM brigades");
         let new_log = self
             .panes_log()
@@ -3877,7 +3883,7 @@ impl Fresh {
             .map(String::from)
             .collect::<Vec<_>>();
         self.run.record(label, selected && refused && solo && brigades.is_empty(),
-            format!("selected {selected}; refusal {refused}; pane focused {solo}; brigades {}; status {}; new log {new_log:?}", brigades.len(), status_line(&screen)));
+            format!("selected {selected}; refusal {refused}; pane focused {solo}; brigades {}; status {}; new log {new_log:?}", brigades.len(), status));
         self.snapshot(label);
     }
 }
