@@ -289,7 +289,8 @@ fn names_a_holder(state: &EmporiumState) -> bool {
     state.status.as_deref().is_some_and(|status| {
         status.contains("is open in agy")
             && status.contains("agy can switch conversations inside one pane")
-            && status.contains("x and the row is free")
+            && (status.contains("x there frees the row")
+                || status.contains("x on the one that has it frees the row"))
             && status.contains("is open outside banto")
     })
 }
@@ -396,7 +397,7 @@ fn with_two_panes_that_may_hold_the_row_both_are_named() {
         assert!(!stores(&cmds), "{what}");
         assert!(names_a_holder(&scene.state), "{what}");
         let status = scene.state.status.clone().unwrap_or_default();
-        assert!(status.contains("One of the 2 agy panes"), "{what}");
+        assert!(status.contains("one of the 2 panes"), "{what}");
         for pane in &scene.panes {
             assert!(marked(&scene.state, pane), "{pane:?} is marked: {what}");
         }

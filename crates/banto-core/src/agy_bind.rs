@@ -53,9 +53,11 @@
 //!    exactly one candidate (by 3, or else by 4), and no other pane in the row's
 //!    folder could have made it. Another pane could have if it is fixed on a
 //!    `known` without the row, or on one with a hole in it, or has the row in its
-//!    `late`, or has not taken a prompt yet but the operator has typed into it
-//!    (its prompt may be on its way, and its row may show before the report of
-//!    it does).
+//!    `late`, or took its prompt with no line seen sent (a member's first prompt
+//!    is not the operator's, and a key other than a plain Enter can send one:
+//!    Ctrl+M is `\r` too), or has not taken a prompt yet but the operator has
+//!    typed into it (its prompt may be on its way, and its row may show before
+//!    the report of it does).
 //!    Two panes in one folder that have both taken a prompt before either row is
 //!    seen, or two candidates, bind nothing and never do, which costs a
 //!    placeholder tile and cannot cross two panes.
@@ -102,8 +104,14 @@ enum Phase {
     Collecting { read: bool, gap: bool },
     /// From the first prompt. `complete` is whether `known` rests on at least
     /// one read and no failed one; `done` is whether the pane has reported a
-    /// turn done since (4 of the rule).
-    Fixed { complete: bool, done: bool },
+    /// turn done since (4 of the rule); `line_seen` is whether a line had been
+    /// sent into the pane when it took the prompt, so that `late` holds what that
+    /// line made (5 of the rule).
+    Fixed {
+        complete: bool,
+        done: bool,
+        line_seen: bool,
+    },
 }
 
 /// Whether a pane's report says it has taken a prompt: it is working, waiting on
@@ -220,6 +228,7 @@ impl AgyBinder {
             self.phase = Phase::Fixed {
                 complete: read && !gap,
                 done: false,
+                line_seen: self.sent,
             };
         }
     }
@@ -244,9 +253,13 @@ impl AgyBinder {
             Phase::Fixed {
                 complete: false, ..
             } => true,
-            Phase::Fixed { complete: true, .. } => {
-                !self.known.contains(id) || self.late.contains(id)
-            }
+            // Its prompt came with no line seen sent, so the row it made may have
+            // been read before the report of it and be in `known` but not `late`:
+            // anything could be its, as before the prompt.
+            Phase::Fixed {
+                line_seen: false, ..
+            } => true,
+            Phase::Fixed { .. } => !self.known.contains(id) || self.late.contains(id),
         }
     }
 
@@ -262,6 +275,7 @@ impl AgyBinder {
         let Phase::Fixed {
             complete: true,
             done,
+            ..
         } = self.phase
         else {
             return Vec::new();
@@ -509,10 +523,26 @@ mod tests {
         let rows = [seen("old", true, &[&a, &b])];
         let mut binder_b = AgyBinder::new();
         binder_b.note_read(&ids_of(&rows));
+        binder_b.note_sent();
         binder_b.fix();
         let binders = [(&a, &binder_a), (&b, &binder_b)];
         let typed_b = |pane: &SessionKey| *pane == b;
         assert_eq!(settle(binders, &rows, nobody, typed_b).len(), 1);
+    }
+
+    #[test]
+    fn a_pane_that_took_its_prompt_with_no_line_seen_sent_could_own_a_row_it_saw_before() {
+        let a = key("pane-a");
+        let b = key("pane-b");
+        let binder_a = fixed(&a, &[]);
+        let rows = [seen("b-made", true, &[&a, &b])];
+        let mut binder_b = AgyBinder::new();
+        binder_b.note_read(&ids_of(&rows));
+        binder_b.fix();
+        let typed_b = |pane: &SessionKey| *pane == b;
+        assert!(settle([(&a, &binder_a), (&b, &binder_b)], &rows, nobody, typed_b).is_empty());
+        binder_b.note_done();
+        assert!(settle([(&a, &binder_a), (&b, &binder_b)], &rows, nobody, typed_b).is_empty());
     }
 
     #[test]
