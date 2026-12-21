@@ -18,6 +18,9 @@ checks below, and it publishes the exact files the workflow produced.
    `docs/release-notes/v0.2.0-rc.1.md`). This file becomes the draft release body.
    In release notes and commit bodies, say what was checked rather than who checked it
    (do not write phrases such as "the operator checked").
+   Under "Fixed" list only a fault that a user of the previous release could have met; a fault in a
+   feature that is new in this release, found and mended before it ships, belongs to that feature's
+   entry under "New", written as the feature works now, and the release does not tell how it got there.
 4. Commit the version changes and release notes before tagging, then tag `v<version>`
    and push the tag. The tag **must equal Cargo's version
    exactly**, prerelease suffix included: tag `v0.2.0-rc.1` needs version `0.2.0-rc.1`.
