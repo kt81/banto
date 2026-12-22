@@ -8,7 +8,6 @@ use std::time::Instant;
 
 use banto_core::engine::MemoryUnavailable;
 use banto_core::model::PtyExitReason;
-use serde_json::json;
 
 use crate::agy::{self, Trail};
 use crate::claude;
@@ -296,15 +295,7 @@ fn a_claude_in_the_home_directory_opens_without_the_memory_and_says_why() {
     ));
     let sandbox = claude_world(&stub, &claude_exe);
     memory::enable(&sandbox);
-    // Trusted as the work folder is (`claude::prepare`), so that the pane stops
-    // at no dialog.
-    let config = sandbox.claude_home().join(".claude.json");
-    let mut claude_json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&config).expect("read .claude.json"))
-            .expect("parse .claude.json");
-    let home = sandbox.home().to_string_lossy().replace('\\', "/");
-    claude_json["projects"][home] = json!({ "hasTrustDialogAccepted": true });
-    std::fs::write(&config, claude_json.to_string()).expect("write .claude.json");
+    claude::trust_folder(&sandbox, &sandbox.home());
 
     let mut ui = Ui::start(&sandbox);
     let opened = Instant::now();

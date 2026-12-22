@@ -52,27 +52,12 @@ pub fn input_box(screen: &str) -> bool {
 /// reached for. banto hands its own environment to its panes, so this reaches
 /// the Claude a brigade starts as well as one a scenario runs itself.
 pub fn prepare(sandbox: &mut Sandbox, stub: &Stub) {
-    // Slash-separated: Claude compares the project key as written, and a
-    // backslash key did not clear the trust dialog on Windows. The world's
-    // temporary directory can sit inside the operator's own home, and Claude
-    // looks for instruction files in every folder above its work folder: with
-    // 2.1.353 on Windows a pane stopped on "Allow external CLAUDE.md file
-    // imports?" for a rules folder there that links outside, until the last two
-    // keys said the imports were declined.
-    let work_key = sandbox.work().to_string_lossy().replace('\\', "/");
     std::fs::write(
-        sandbox.claude_home().join(".claude.json"),
-        json!({
-            "hasCompletedOnboarding": true,
-            "projects": { work_key: {
-                "hasTrustDialogAccepted": true,
-                "hasClaudeMdExternalIncludesApproved": false,
-                "hasClaudeMdExternalIncludesWarningShown": true,
-            } },
-        })
-        .to_string(),
+        claude_json_path(sandbox),
+        json!({ "hasCompletedOnboarding": true }).to_string(),
     )
     .expect("write Claude's .claude.json");
+    trust_folder(sandbox, &sandbox.work());
     sandbox.set_var("ANTHROPIC_BASE_URL", stub.anthropic_base_url());
     sandbox.set_var("ANTHROPIC_AUTH_TOKEN", "dummy-token-for-the-stub");
     // The executable is the one installed on the machine, which an update rewrites.
@@ -90,6 +75,34 @@ pub fn prepare(sandbox: &mut Sandbox, stub: &Stub) {
     // dialog above away.
     sandbox.set_var("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1");
     sandbox.route_through_proxy(&stub.proxy_url());
+}
+
+/// Records `folder` in the world's `.claude.json` as one Claude starts in
+/// without a dialog. [`prepare`] does this for the work folder; a scenario that
+/// opens a pane somewhere else calls it for that folder, after `prepare`.
+pub fn trust_folder(sandbox: &Sandbox, folder: &Path) {
+    let config = claude_json_path(sandbox);
+    let mut claude_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).expect("read .claude.json"))
+            .expect("parse .claude.json");
+    // Slash-separated: Claude compares the project key as written, and a
+    // backslash key did not clear the trust dialog on Windows. The world's
+    // temporary directory can sit inside the operator's own home, and Claude
+    // looks for instruction files in every folder above the one it starts in:
+    // with 2.1.353 on Windows a pane stopped on "Allow external CLAUDE.md file
+    // imports?" for a rules folder there that links outside, until the last two
+    // keys said the imports were declined.
+    let key = folder.to_string_lossy().replace('\\', "/");
+    claude_json["projects"][key] = json!({
+        "hasTrustDialogAccepted": true,
+        "hasClaudeMdExternalIncludesApproved": false,
+        "hasClaudeMdExternalIncludesWarningShown": true,
+    });
+    std::fs::write(&config, claude_json.to_string()).expect("write .claude.json");
+}
+
+fn claude_json_path(sandbox: &Sandbox) -> PathBuf {
+    sandbox.claude_home().join(".claude.json")
 }
 
 /// One turn of `claude -p <prompt>` in the world's work folder, and the
