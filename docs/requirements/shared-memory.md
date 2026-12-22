@@ -274,9 +274,12 @@ and an empty start all held. The wording of the two steps above that ask about a
 up each original was changed after those runs; with it, only a stop in the middle of a split was run
 again, and it held in both.
 
-The same day, with the page as it is now, a Claude Code session in a hosted pane moved its own
-memory of 119 originals into 91 memories. Its context was compacted automatically in the middle of
-the saving, and it went on without a duplicate or a gap: every line of the record matched the store.
+The same day, a Claude Code session in a hosted pane moved its own memory of 119 originals into
+91 memories. Its context was compacted automatically in the middle of the saving, and it went on
+without a duplicate or a gap: every line of the record matched the store. The shortened texts were
+less sound: of 88 originals condensed, 18 came out with something wrong or missing, such as a rule
+without its limit or a reported fact as a measured one. Step 5 of the page now says what a
+shortened body keeps; that sentence was added after this import and has not been run.
 
 ### Why banto collects no files
 

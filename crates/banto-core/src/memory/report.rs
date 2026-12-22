@@ -275,11 +275,15 @@ mod tests {
         let text = list_text("/code/app", &[one], at);
         assert_eq!(
             text,
-            "1 memory in the project at /code/app, newest first:\n\n\
-             2026-12-22 09:30 UTC  Build notes  [local_only]\n  \
-             what to know\n  \
-             tags: build, ci\n  \
-             /data/memories/projects/P/01A.md\n"
+            format!(
+                "1 memory in the project at /code/app, newest first:\n\n\
+                 2026-12-22 09:30 UTC  Build notes  [local_only]\n  \
+                 what to know\n  \
+                 tags: build, ci\n  \
+                 {}\n",
+                // Joined, so the separator is the platform's.
+                at("01A").display()
+            )
         );
     }
 

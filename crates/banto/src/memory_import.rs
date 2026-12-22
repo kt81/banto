@@ -99,6 +99,9 @@ Words used below
       it and change its line in the record to "drop, after reading" (memory_save with the
       record's id and revision). That departs from the list the user said OK to, so step 6
       reports it. Check what you can against the repository.
+      A body that fits may be copied as it is. When you shorten one, keep each rule with its
+      conditions and reason, whether a fact was measured or only reported, the numbers, and what
+      is still open.
    c. For keep and split (a merge skips c): memory_save one memory per subject. Title up to 200
       characters and description up to 500 characters, one line each. Content up to 24,000
       bytes. Up to 20 tags of 50 characters. local_only true where the record's line says it.

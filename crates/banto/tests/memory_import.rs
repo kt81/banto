@@ -335,6 +335,8 @@ fn the_behaviours_a_session_must_have_are_carried_by_these_sentences() {
         // All of the record is done, and all of the list is read.
         "go on until every line of the record is done",
         "following next_cursor to the end",
+        // Shortening must not turn a rule or a fact into another one.
+        "A body that fits may be copied as it is. When you shorten one, keep each rule with its conditions and reason, whether a fact was measured or only reported, the numbers, and what is still open",
         // A save too large is split.
         "If a save is refused as too large (it can be below 24,000 bytes), split it into more memories",
         // A search for the front alone is cut at 50 hits without saying so, so each

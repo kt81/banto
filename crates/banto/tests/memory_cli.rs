@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use banto_core::memory::note::{FrontMatter, format_memory};
 use banto_io::data_dir::DataDir;
-use banto_io::memory::{ProjectResolution, resolve_or_register_project_with_home};
+use banto_io::memory::{ProjectResolution, path_rules, resolve_or_register_project_with_home};
 
 use common::isolated_command;
 
@@ -200,13 +200,15 @@ fn list_prints_what_a_person_needs_to_pick_a_memory_and_open_its_file() {
 
     let out = quiet(&world.run(&["memory", "list"]));
 
+    // A root is printed as banto spells it, which on Windows is not what
+    // `canonicalize` returns: no `\\?\` in front.
     let root = fs::canonicalize(world.project()).unwrap();
+    let root = path_rules().clean(root.to_str().unwrap());
     let expected = format!(
         "2 memories in the project at {root}, newest first:\n\n\
          2026-12-23 01:02 UTC  日本語の題\n  説明\n  {newer}\n\n\
          2026-12-22 09:30 UTC  Build notes  [local_only]\n  How the build is cached\n  \
          tags: build, ci\n  {older}\n",
-        root = root.display(),
         newer = dir.join("newer.md").display(),
         older = dir.join("older.md").display(),
     );
