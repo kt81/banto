@@ -56,6 +56,64 @@ pub enum ProjectLookup {
     NotADirectory,
 }
 
+/// What [`record_remote_namespace`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamespaceRecord {
+    /// The project has it now, or had it already.
+    Recorded,
+    /// The project has this other one, which stays: a person may have written it.
+    Another(String),
+    /// `projects.toml` has no project of that id.
+    NoProject,
+}
+
+/// The folder a project's memories are synced to, if `projects.toml` names one.
+pub fn remote_namespace(
+    data_dir: &DataDir,
+    project_id: &str,
+) -> Result<Option<String>, StoreError> {
+    let _shared = lock_if_present(
+        &data_dir.project_index_lock_path(),
+        Access::Shared,
+        LOCK_WAIT,
+    )?;
+    let index = read_index(&data_dir.project_index_path())?;
+    Ok(index
+        .projects
+        .get(project_id)
+        .and_then(|entry| entry.remote_namespace.clone()))
+}
+
+/// Names `namespace` as the project's `remote_namespace` in `projects.toml`, if
+/// it names none. The file is not written otherwise.
+pub fn record_remote_namespace(
+    data_dir: &DataDir,
+    project_id: &str,
+    namespace: &str,
+) -> Result<NamespaceRecord, StoreError> {
+    let dir = data_dir.memories_dir();
+    fs::create_dir_all(&dir).map_err(io_error(dir))?;
+    let path = data_dir.project_index_path();
+    let _exclusive = lock(
+        &data_dir.project_index_lock_path(),
+        Access::Exclusive,
+        LOCK_WAIT,
+    )?;
+    let mut index = read_index(&path)?;
+    let Some(entry) = index.projects.get_mut(project_id) else {
+        return Ok(NamespaceRecord::NoProject);
+    };
+    match &entry.remote_namespace {
+        Some(recorded) if recorded == namespace => Ok(NamespaceRecord::Recorded),
+        Some(recorded) => Ok(NamespaceRecord::Another(recorded.clone())),
+        None => {
+            entry.remote_namespace = Some(namespace.to_string());
+            write_file_atomic(&path, index.format()?.as_bytes()).map_err(io_error(path))?;
+            Ok(NamespaceRecord::Recorded)
+        }
+    }
+}
+
 /// The project of `cwd`, registering its root in `projects.toml` if it is new.
 pub fn resolve_or_register_project(data_dir: &DataDir, cwd: &Path) -> ProjectResolution {
     resolve_or_register_project_with_home(data_dir, cwd, dirs::home_dir().as_deref())

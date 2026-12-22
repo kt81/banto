@@ -115,10 +115,22 @@ pub struct AttentionConfig {
 /// `[memory]`: the memory that sessions in one project share. Off unless asked
 /// for: with it on, banto registers projects under its data directory and hands
 /// every agent it starts a server that reads and writes there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct MemoryConfig {
     pub enabled: bool,
+    /// The Git repository `banto memory sync` syncs with. Only that command
+    /// reads it, and it works with `enabled = false`. An empty string is the
+    /// same as leaving the key out.
+    #[serde(deserialize_with = "optional_text")]
+    pub sync_repository: Option<String>,
+}
+
+fn optional_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    Ok((!text.is_empty()).then_some(text))
 }
 
 /// Which product an auto-spawned Worker runs as, relative to the Director
@@ -2503,6 +2515,15 @@ mod tests {
         assert!(!parse("").memory.enabled);
         assert!(!parse("[memory]\n").memory.enabled);
         assert!(parse("[memory]\nenabled = true\n").memory.enabled);
+        assert_eq!(parse("").memory.sync_repository, None);
+        let empty = parse("[memory]\nsync_repository = \"\"\n");
+        assert_eq!(empty.memory, MemoryConfig::default());
+        let set = parse("[memory]\nsync_repository = \"git@example.com:a/b.git\"\n");
+        assert_eq!(
+            set.memory.sync_repository.as_deref(),
+            Some("git@example.com:a/b.git")
+        );
+        assert!(!set.memory.enabled);
         // A key a later banto reads is no error to this one.
         assert!(
             parse("[memory]\nenabled = true\nsome_later_key = 3\n")

@@ -130,12 +130,15 @@ banto versions           # the agent versions Claude Code and Codex keep on reco
 banto memory list        # the shared memory of this directory's project as text, newest first
 banto memory search WORD...  # the memories that have all the words, best first
 banto memory import      # print the steps for an agent session to move older memory in; moves nothing
+banto memory sync        # sync this project's shared memory with a Git repository; asks before anything changes
 banto agy install        # Windows, macOS, Linux: set agy up for Brigades (Director, Worker, Goinkyo, Planner); also `uninstall` and `check`
 ```
 
 スクリプトやエージェントがセッションをアーカイブするときは、`banto list --json` で一覧を読み、`jq` か `ConvertFrom-Json` で自分で絞り込み、ids を `banto archive -` に渡します。`archive` と `unarchive` はどちらも JSON を 1 行で出力します。その `changed` の ids を逆のコマンドに渡せば、呼び出しを取り消せます。`banto --help` には、そのバイナリをビルドした OS のシェルの例（Windows は PowerShell、それ以外は bash と `jq`）があり、JSON の形、終了コード、各コマンドが拒否する条件は `banto list --help`、`banto archive --help`、`banto unarchive --help` にそれぞれ載っています。実行中の UI は、次に一覧を再読み込みしたときに変更を表示します。
 
 共有メモリ（[設定](#設定)の `[memory]`）は端末から読めます。`banto memory list` はカレントディレクトリのプロジェクトのメモリを新しい順に、それぞれのファイルのパスつきで出力し、`banto memory search WORD...` は語で探します。どちらも設定がオフでもディスク上のものを読み、何も作らず、プロジェクトの登録もしません。`banto memory import` はエージェントのセッション向けの手順を出力するだけで、自分では何も移しません。エージェント自身のメモリを共有メモリに移すには、そのプロジェクトで開いたセッションに「`banto memory import` を読んで、このリポジトリのメモリを移して」と頼みます。セッションは自分のツールで元のメモリを読み、仕分けの一覧を 1 回だけ見せて OK を求め、その一覧に沿って保存します。セッションがシェルから `banto` を実行できない場合は、自分で `banto memory import` を実行し、出力を貼ってください。
+
+`banto memory sync` は、`[memory] sync_repository`（[設定](#設定)）で指定した Git リポジトリを介して、プロジェクトの共有メモリをマシン間で同期します。メモリは平文で送られ、後で削除しても履歴に残るので、プライベートリポジトリを使ってください。変更内容を表示し、確認してから実行します。端末がない場合はコードを出力するので、内容に同意したら `--yes` に渡します。`local_only` のメモリと、秘密情報が含まれていそうなメモリは送りません。同期済みのメモリに `local_only` を付けると、次の同期でリポジトリから削除され、ほかのマシンでもそれぞれの次の同期で削除されます。印を付けたマシンには残ります。詳しくは `banto memory sync --help` を参照してください。
 
 エージェントに使わせるには、自分の `CLAUDE.md` か `AGENTS.md` に次の 1 行を足します。
 
@@ -162,7 +165,7 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 **banto は `~/.claude`、`~/.codex`、`~/.gemini` の下には何も書き込みません**。ただし、あなたが手で実行する 2 つのコマンド、`banto agy install` と `banto agy uninstall` は別です（[Director としての agy](#director-としての-agyベータ)）。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベース、agy の会話の索引と presence ファイル、そして agy の Worker のための `settings.json` の信頼リストと、その会話自身のメッセージ・transcript ファイルは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
 
 - 設定: 既定では `dirs::config_dir()/banto/config.toml`（Windows: `%APPDATA%\banto\`）。解決順序は[設定](#設定)を参照してください
-- データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude`、`~/.codex`、`~/.gemini` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive`、`banto memory list`、`banto memory search` はエラーで止まり、エージェントのフックは黙ってストアを開きません
+- データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude`、`~/.codex`、`~/.gemini` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive`、`banto memory list`、`banto memory search`、`banto memory sync` はエラーで止まり、エージェントのフックは黙ってストアを開きません
 
 データベースごとに banto の UI はひとつです。実行中の banto がすでに使っているデータベースを開こうとする 2 つ目の `banto` は、起動を拒否します。そのときは、データベースと、分かる場合は保持しているプロセスの id を示します（ロックはデータベースの隣の `banto.db.lock` です）。2 つ目を動かすには、専用のデータディレクトリかデータベース（`--data-dir`、`BANTO_DATA_DIR`、`data_dir`、`db_path`）を与えてください。
 
@@ -420,6 +423,7 @@ notify = "osc777"   # ベルのたびにデスクトップ通知（OSC 777）も
 
 [memory]
 enabled = false   # true: 同じプロジェクトのセッションが banto の memory_* ツールでメモを共有する。読み込みは banto の起動時
+# sync_repository = "git@github.com:you/banto-memory.git"  # `banto memory sync` が使うプライベートな Git リポジトリ
 ```
 
 banto が通知を出すとき、バナーにはセッションか Brigade のタイトルが入ります。端末には、OS の通知の許可が必要です。

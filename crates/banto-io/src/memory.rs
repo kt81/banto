@@ -5,7 +5,9 @@
 //! - [`project`] which project a directory is, and its id in `projects.toml`
 //! - [`store`] one project's memory files and the five operations on them, and a
 //!   read that makes nothing
+//! - [`git`] the repository a project's memories are synced through
 //! - [`files`] the lock, the retried rename and the atomic write they share
+//! - [`sync_state`] what a sync keeps under `memories/sync/`
 
 use std::io;
 use std::path::PathBuf;
@@ -16,15 +18,20 @@ use banto_core::memory::id::generate_id;
 use banto_core::memory::project::{PathRules, ProjectIndexError};
 
 mod files;
+mod git;
 mod project;
 mod store;
+mod sync_state;
 
 pub use files::write_file_atomic;
+pub use git::{GitError, GitRepository, Pushed, SyncRepository, read_origin_url};
 pub use project::{
-    ProjectLocation, ProjectLookup, ProjectResolution, locate_project, lookup_project,
-    lookup_project_with_home, resolve_or_register_project, resolve_or_register_project_with_home,
+    NamespaceRecord, ProjectLocation, ProjectLookup, ProjectResolution, locate_project,
+    lookup_project, lookup_project_with_home, record_remote_namespace, remote_namespace,
+    resolve_or_register_project, resolve_or_register_project_with_home,
 };
-pub use store::ProjectMemory;
+pub use store::{Applied, ApplyError, ProjectMemory};
+pub use sync_state::SyncState;
 
 /// How this platform reads a path. The one place the platform is asked: the
 /// rules themselves are `banto_core`'s and are tested for all of them.

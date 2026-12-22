@@ -22,7 +22,8 @@ pub struct FrontMatter {
     pub updated_at: String,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Kept off the machine's sync, once there is one.
+    /// Must not leave this machine: sync never sends it. It means that and nothing
+    /// else, so a memory that is only *about* the machine or the user is not marked.
     #[serde(default)]
     pub local_only: bool,
 }
@@ -65,7 +66,7 @@ pub fn parse_memory(file_stem: &str, raw: &[u8]) -> Result<Memory, NoteError> {
     })
 }
 
-fn split_front_matter(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_front_matter(text: &str) -> Option<(&str, &str)> {
     // Some Windows editors put a byte order mark first.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');

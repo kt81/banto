@@ -213,8 +213,9 @@ pub(super) fn schemas(grant: Grant) -> Vec<Value> {
                     },
                     "local_only": {
                         "type": "boolean",
-                        "description": "Keep this memory on this machine if memories are \
-                                        ever synced.",
+                        "description": "True only for a memory that must not leave this \
+                                        machine. Being about this machine or the user is \
+                                        not a reason by itself.",
                     },
                 },
                 "required": ["title", "description", "content"],

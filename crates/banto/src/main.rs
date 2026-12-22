@@ -43,6 +43,7 @@ mod list_json;
 mod mcp;
 mod memory_cli;
 mod memory_import;
+mod memory_sync;
 mod session;
 mod single_instance;
 mod startup;
@@ -65,6 +66,7 @@ use banto_io::agy_home::AgyHome;
 use banto_io::claude_home::ClaudeHome;
 use banto_io::codex_home::CodexHome;
 use banto_io::codex_liveness::{SysinfoStartTime, live_thread_ids};
+use banto_io::memory::{GitRepository, read_origin_url};
 use banto_io::provider::SessionProvider;
 use banto_io::provider::codex::CodexProvider;
 use banto_io::store::Store;
@@ -172,6 +174,15 @@ enum MemoryAction {
     },
     #[command(about = memory_import::ABOUT, override_help = memory_import::PAGE)]
     Import,
+    #[command(
+        about = help::MEMORY_SYNC_ABOUT,
+        after_help = help::memory_see_help("sync"),
+        after_long_help = help::memory_sync_page(),
+    )]
+    Sync {
+        #[arg(long, value_name = "CODE", help = help::YES_FLAG)]
+        yes: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -479,6 +490,14 @@ fn main() -> Result<()> {
             )
         }
         Some(Command::Agy { action }) => run_agy(action, &resolved, &config),
+        Some(Command::Memory {
+            action: MemoryAction::Sync { yes },
+        }) => run_memory_sync(
+            yes.as_deref(),
+            &resolved,
+            config.memory.sync_repository.as_deref(),
+            &command_line(&inputs),
+        ),
         Some(Command::Memory { action }) => run_memory(&action, &resolved),
         Some(Command::Versions) => {
             let claude_home = resolved.claude_home()?;
@@ -683,8 +702,89 @@ fn run_memory(action: &MemoryAction, resolved: &startup::Resolved) -> Result<()>
             memory_cli::Action::Search { query: &query }
         }
         MemoryAction::Import => unreachable!("`memory import` returns before the config is read"),
+        MemoryAction::Sync { .. } => unreachable!("served by run_memory_sync"),
     };
     memory_cli::run(&action, resolved.data_dir().as_ref(), &cwd).finish()
+}
+
+/// `banto` with the global options that choose what a command reads, as the
+/// operator gave them: a command named for them to run next has to choose the
+/// same.
+fn command_line(inputs: &startup::Inputs) -> String {
+    let mut line = String::from("banto");
+    for (flag, value) in [
+        ("--config", &inputs.cli_config),
+        ("--data-dir", &inputs.cli_data_dir),
+    ] {
+        if let Some(value) = value {
+            let value = shell_word(cfg!(windows), &value.display().to_string());
+            line.push_str(&format!(" {flag} {value}"));
+        }
+    }
+    line
+}
+
+/// A path as one word of a command someone pastes into a shell. On Windows the
+/// shell may be Git Bash, PowerShell or cmd, and all three take only double
+/// quotes; a `$`, a backtick or a `%` is still read by one of them.
+fn shell_word(windows: bool, value: &str) -> String {
+    let plain = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/._-:+=,".contains(c));
+    if plain {
+        return value.to_string();
+    }
+    if !windows {
+        return format!("'{}'", value.replace('\'', r"'\''"));
+    }
+    // Git Bash halves a doubled backslash, as a UNC path starts with, and a last
+    // one would escape the closing quote. Windows takes `/` for either.
+    if value.contains(r"\\") || value.ends_with('\\') {
+        format!("\"{}\"", value.replace('\\', "/"))
+    } else {
+        format!("\"{value}\"")
+    }
+}
+
+/// `banto memory sync` ([`memory_sync`]).
+fn run_memory_sync(
+    yes: Option<&str>,
+    resolved: &startup::Resolved,
+    repository: Option<&str>,
+    command_line: &str,
+) -> Result<()> {
+    use std::io::IsTerminal as _;
+
+    let cwd = std::env::current_dir().context("could not read the working directory")?;
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let data_dir = resolved.data_dir();
+    let end = memory_sync::run(
+        &memory_sync::Call {
+            data_dir: data_dir.as_ref(),
+            cwd: &cwd,
+            repository,
+            interactive,
+            yes,
+            command_line,
+        },
+        &memory_sync::Outside {
+            repository: &|clone, url| Box::new(GitRepository::new(clone, url, interactive)),
+            origin: &read_origin_url,
+        },
+        &mut memory_sync::Terminal {
+            input: &mut std::io::stdin().lock(),
+            out: &mut std::io::stdout(),
+            discard_typed: &mut banto_io::terminal_input::discard_typed_ahead,
+        },
+    );
+    if let Some(message) = end.message {
+        eprintln!("{message}");
+    }
+    if end.code != 0 {
+        std::process::exit(end.code);
+    }
+    Ok(())
 }
 
 /// `banto versions`: a deliberately pull-only juxtaposition of upstream
@@ -886,6 +986,27 @@ fn civil_date_from_unix_days(days: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_path_in_a_printed_command_is_one_word_to_the_shells_that_get_it() {
+        for (windows, value, word) in [
+            (false, "/home/a/banto.toml", "/home/a/banto.toml"),
+            (false, "/tmp/banto data", "'/tmp/banto data'"),
+            (false, r"/tmp/a\$b", r"'/tmp/a\$b'"),
+            (false, "/tmp/it's", r"'/tmp/it'\''s'"),
+            (true, "D:/banto", "D:/banto"),
+            (
+                true,
+                r"C:\Users\a\config.toml",
+                r#""C:\Users\a\config.toml""#,
+            ),
+            (true, r"C:\banto data", r#""C:\banto data""#),
+            (true, r"C:\data\", r#""C:/data/""#),
+            (true, r"\\host\share\d", r#""//host/share/d""#),
+        ] {
+            assert_eq!(shell_word(windows, value), word, "{windows} {value}");
+        }
+    }
+
     use std::time::Duration;
 
     use super::*;

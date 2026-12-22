@@ -21,6 +21,7 @@
 use crate::archive_cli::Direction;
 use crate::ledger_cli::{EXIT_REFUSED, EXIT_UNLISTED, EXIT_UNREADABLE};
 use crate::memory_cli::{EXIT_FAILED, EXIT_USAGE};
+use crate::memory_sync::{EXIT_DECLINED, EXIT_WAITING};
 
 /// The first line of every page that starts with what banto is.
 pub(crate) const ABOUT: &str = "Resident TUI that lists Claude Code and Codex sessions and resumes them in panes it hosts itself";
@@ -54,8 +55,8 @@ fn top_for(windows: bool) -> String {
 
 const TOP_BEFORE: &str =
     "Without a command it opens the UI. `list`, `archive` and `unarchive` read and change the
-same session list; `agy` sets up agy for Brigades and does not touch it; `memory` reads the
-shared memory of a project, and `memory import` says how to move older memory into it.
+same session list; `agy` sets up agy for Brigades and does not touch it; `memory` reads and
+syncs a project's shared memory; `banto memory import` says how to move older memory in.
 Example: archive the sessions idle for long, not pinned, not a brigade's Director (a brigade is
 a team of agent sessions banto runs; its Director is the one you talk to). Take ids from
 `banto list --json`, never from plain `banto list`.
@@ -83,7 +84,7 @@ The answer's \"changed\" ids, given to `banto unarchive`, put the list back. Oth
   banto unarchive --help   The same, for putting sessions back.
   banto memory list --help     What does it print, for which project, and which exit codes?
   banto memory search --help   The same, for finding memories by words.
-  banto memory import          The steps for an agent session to move older memory in.";
+  banto memory sync --help     How are they synced between machines, and what does it send?";
 
 /// The short descriptions the command list shows. Each is one line within the width
 /// of the page it appears on.
@@ -101,11 +102,15 @@ pub(crate) const AGY_UNINSTALL_ABOUT: &str =
 pub(crate) const AGY_CHECK_ABOUT: &str =
     "Say what of that is in place, writing nothing; exits 1 if anything is missing";
 pub(crate) const MEMORY_ABOUT: &str =
-    "Read a project's shared memory; `import` says how to move older memory in";
+    "Read or sync a project's shared memory; `import` says how to move older memory in";
 pub(crate) const MEMORY_LIST_ABOUT: &str =
     "Print every memory of this directory's project, newest first";
 pub(crate) const MEMORY_SEARCH_ABOUT: &str =
     "Print every memory that has all the words, best first, with an excerpt";
+pub(crate) const MEMORY_SYNC_ABOUT: &str =
+    "Sync this project's memories with a Git repository; shows the changes and asks first";
+pub(crate) const YES_FLAG: &str =
+    "Carry out the list that had this confirmation code, without asking";
 pub(crate) const VERSIONS_ABOUT: &str =
     "Print the agent version facts Claude Code and Codex keep; changes no list";
 
@@ -363,6 +368,58 @@ the newer.
 
 {ends}",
         ends = memory_ends(),
+    )
+}
+
+/// The whole page of `banto memory sync --help`, after the options.
+pub(crate) fn memory_sync_page() -> String {
+    format!(
+        "\
+Brings the memories of this directory's project in line with its folder in one Git repository,
+so that machines that sync with it hold the same ones. Set the repository in config.toml; a
+private one, since memories are sent as they are:
+
+  [memory]
+  sync_repository = \"<Git URL>\"
+
+It runs `git`, with your credentials and SSH settings, and the commits it sends carry your Git
+name and address (`user.name`, `user.email`). It first prints what would be sent,
+received and removed on each side, and changes nothing until you agree.
+
+  At a terminal   it asks `[y/N]`; only `y` carries it out.
+  Elsewhere       it prints the list and a confirmation code, and ends with status {EXIT_WAITING}.
+                  Run `banto memory sync --yes <code>` once the list is agreed to. If the
+                  list has changed by then, it prints the new one and its code instead.
+
+An AI agent shows the list to the user and runs the `--yes` command only after they agree.
+
+Which project
+  The one the working directory is in, as for `banto memory list`; it is registered if banto
+  has not seen it. Its folder in the repository is `remote_namespace` in projects.toml, else
+  made from `remote.origin.url` (`github.com/owner/name`). Works with `[memory] enabled = false`.
+
+What is removed
+  A memory marked `local_only` is not sent. Marking one that was already synced removes it
+  from the repository at the next sync, and other machines remove it at their next sync; the
+  machine that marked it keeps it. The repository's history keeps what is removed.
+
+What it keeps here
+  A clone of the repository and, per project, what was last the same on both sides, under
+  `memories/sync/` in banto's data directory. A machine without that record cannot tell a
+  memory deleted elsewhere from a new one here, and offers to send it back.
+
+After an interrupted sync (killed, Ctrl-C, connection lost), run it again at once on that
+machine, before another one deletes or changes the same memories.
+
+Exit codes
+  0  done, or there was nothing to do
+  {EXIT_FAILED}  a failure: no repository set or it is not banto's, no folder name, `git` or the
+     network, no Git name or address to send with, another sync running, or changes left to
+     make (run it again)
+  {EXIT_USAGE}  wrong usage
+  {EXIT_DECLINED}  you answered something other than `y`; nothing was sent or changed
+  {EXIT_UNREADABLE}  done, but a memory that cannot be read was left alone
+  {EXIT_WAITING}  the list was printed and waits for its code; nothing was sent or changed"
     )
 }
 

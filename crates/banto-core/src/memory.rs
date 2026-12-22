@@ -9,11 +9,13 @@
 //! - [`project`] path rules, `.git` files, exclusions and `projects.toml`
 //! - [`tools`] the five tools' requests, answers and size budget
 //! - [`report`] the text `banto memory list` and `search` print
+//! - [`sync`] what `banto memory sync` would do, decided and worded
 
 pub mod id;
 pub mod note;
 pub mod project;
 pub mod report;
+pub mod sync;
 pub mod time;
 pub mod tools;
 

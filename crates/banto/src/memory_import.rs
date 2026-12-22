@@ -50,7 +50,8 @@ Words used below
 2. Find the record
    memory_search with tags ["memory-import"] and query "[SOURCE:", for example "[claude-code:".
    A hit is the record of an earlier run: memory_read it. Sort only the originals it does not
-   list (steps 3 and 4, adding their lines to the record), then go on at step 5. For a folder
+   list (steps 3 and 4, adding their lines to the record), then go on at step 5. If a hit has
+   the tag sync-conflict, the record has a second version: stop and ask the user. For a folder
    whose record exists, unless the user already said, ask whether it is the same folder as last
    time: if it is, go on with that record; if not, ask for another name to use.
 
@@ -65,7 +66,8 @@ Words used below
    merge  into another original marked keep (not split, drop or have) and marked local_only
           alike, when both are one subject.
    split  into N memories, when it has several subjects or would pass the limits in step 5.
-   Mark as local_only each one about this machine or the user personally.
+   Mark as local_only each one that must not leave this machine, and no other: being about this
+   machine or about the user is not a reason by itself.
    If there is nothing to sort, say so and stop.
 
 4. One OK, then the record

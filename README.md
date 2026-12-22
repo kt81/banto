@@ -399,6 +399,7 @@ banto versions           # the agent versions Claude Code and Codex keep on reco
 banto memory list        # the shared memory of this directory's project as text, newest first
 banto memory search WORD...  # the memories that have all the words, best first
 banto memory import      # print the steps for an agent session to move older memory in; moves nothing
+banto memory sync        # sync this project's shared memory with a Git repository; asks before anything changes
 banto agy install        # Windows, macOS, Linux: set agy up for Brigades (Director, Worker, Goinkyo, Planner); also `uninstall` and `check`
 ```
 
@@ -420,6 +421,15 @@ an agent's own memory of a project into the shared memory, ask a session in that
 `banto memory import` and move this repository's memory." The session reads the older memory with
 its own tools, shows you one list to approve, and saves from it. If it cannot run `banto` in a
 shell, run `banto memory import` yourself and paste what it prints.
+
+`banto memory sync` carries a project's shared memory between your machines through the Git
+repository named in `[memory] sync_repository` ([Configuration](#configuration)). Use a private
+one: memories are sent as plain text, and its history keeps what you remove later. It shows what
+would change and asks first; a caller without a terminal gets a code to pass to `--yes` once you
+agree. A memory marked `local_only` or holding what looks like a secret is not sent, and marking
+one that was already synced removes it from the repository and from your other machines at their
+next sync; the machine that marked it keeps it.
+`banto memory sync --help` says the rest.
 
 To let your agents use it, add this line to your own `CLAUDE.md` or `AGENTS.md`:
 
@@ -479,7 +489,7 @@ list and the message and transcript files of its own conversation: all strictly 
   `$BANTO_DATA_DIR` or `--data-dir` names another place. A data directory or `db_path` inside
   `~/.claude`, `~/.codex` or `~/.gemini` (by any name, links included) is refused: the UI and
   `banto _mcp` fail to start, `banto list --json`, `banto archive`, `banto unarchive`,
-  `banto memory list` and `banto memory search` stop with an error, and the agent hook silently opens no store.
+  `banto memory list`, `banto memory search` and `banto memory sync` stop with an error, and the agent hook silently opens no store.
 
 One banto UI per database: a second `banto` that would open a database a running
 one already uses refuses to start, naming the database and, when it can, the
@@ -866,6 +876,7 @@ notify = "osc777"   # a desktop notification (OSC 777) with each bell; terminals
 
 [memory]
 enabled = false   # true: sessions of one project share notes through banto's memory_* tools; banto reads it at start
+# sync_repository = "git@github.com:you/banto-memory.git"  # a private Git repository for `banto memory sync`
 ```
 
 When banto writes a notification, the banner names the session or brigade by its title, and the terminal needs the OS's notification permission.

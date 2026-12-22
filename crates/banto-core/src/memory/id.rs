@@ -40,7 +40,7 @@ pub fn validate_id(id: &str) -> Result<(), MemoryError> {
 
 /// Windows opens a device for these names whatever the extension, on every
 /// platform refused alike so that a synced memory works everywhere.
-fn is_windows_device_name(name: &str) -> bool {
+pub(crate) fn is_windows_device_name(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || matches!(

@@ -1,5 +1,5 @@
 //! The help pages of `banto`, `banto list`, `banto archive`, `banto unarchive`,
-//! `banto memory list` and `banto memory search`,
+//! `banto memory list`, `banto memory search` and `banto memory sync`,
 //! rendered by the real binary. In-process rendering from `Cli::command()` was not
 //! used: whether it shows the global flags on a subcommand's page the way the binary
 //! does is not something this file relies on.
@@ -15,13 +15,14 @@ use banto_core::model::{Activity, AgeBucket};
 
 use common::isolated_command;
 
-const PAGES: [&[&str]; 6] = [
+const PAGES: [&[&str]; 7] = [
     &[],
     &["list"],
     &["archive"],
     &["unarchive"],
     &["memory", "list"],
     &["memory", "search"],
+    &["memory", "sync"],
 ];
 
 /// What `banto <args> <flag>` prints, the flag being `-h` or `--help`.
@@ -211,6 +212,31 @@ fn the_memory_pages_say_which_project_what_is_printed_and_every_exit_code() {
 }
 
 #[test]
+fn the_sync_page_says_what_is_sent_how_to_agree_and_every_exit_code() {
+    let text = page(&["memory", "sync"], "--help");
+    exit_code_lines(&text, &["0", "1", "2", "3", "5", "6"]);
+    for needed in [
+        "sync_repository",
+        "private",
+        "[y/N]",
+        "--yes",
+        "only after they agree",
+        "local_only",
+        "history keeps what is removed",
+        "remote_namespace",
+        "[memory] enabled = false",
+        "memories/sync/",
+        "offers to send it back",
+        "user.name",
+    ] {
+        assert!(
+            text.contains(needed),
+            "banto memory sync --help lacks {needed:?}:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn the_top_page_is_short_and_complete_for_the_job_in_its_example() {
     for flag in ["-h", "--help"] {
         let text = page(&[], flag);
@@ -227,6 +253,7 @@ fn the_top_page_is_short_and_complete_for_the_job_in_its_example() {
             "banto memory import",
             "memory import` says how",
             "banto memory search --help",
+            "banto memory sync --help",
             "banto archive -",
             "banto list --json",
             "\"changed\"",
@@ -292,6 +319,7 @@ fn each_short_page_names_its_own_long_page() {
         "unarchive",
         "memory list",
         "memory search",
+        "memory sync",
     ] {
         let words: Vec<&str> = verb.split(' ').collect();
         let short = page(&words, "-h");

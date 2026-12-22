@@ -337,6 +337,10 @@ fn the_behaviours_a_session_must_have_are_carried_by_these_sentences() {
         "following next_cursor to the end",
         // Shortening must not turn a rule or a fact into another one.
         "A body that fits may be copied as it is. When you shorten one, keep each rule with its conditions and reason, whether a fact was measured or only reported, the numbers, and what is still open",
+        // local_only is what must not leave the machine, not what is about it.
+        "Mark as local_only each one that must not leave this machine, and no other: being about this machine or about the user is not a reason by itself",
+        // Two versions of the record are not guessed between.
+        "If a hit has the tag sync-conflict, the record has a second version: stop and ask the user",
         // A save too large is split.
         "If a save is refused as too large (it can be below 24,000 bytes), split it into more memories",
         // A search for the front alone is cut at 50 hits without saying so, so each

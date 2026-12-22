@@ -358,7 +358,8 @@ for the external openers, in-place resume and `_wrap` were removed on
 "Architecture decision (2026-11-13)") — that edit was made by reading the
 removal, not by repeating the sweep. This list defines `Event`: there is no I/O
 beyond it. The sweep found no
-randomness (the shared memory, below, has since added some), no network, and
+randomness (the shared memory, below, has since added some), no network (`banto
+memory sync`, below, has since added it), and
 **no disguised inputs** — notably, session
 mtimes always come from real `fs::metadata().modified()`, never from
 "when banto last read it" (§3's own cautionary example, already done
@@ -564,6 +565,22 @@ sweep; behaviour in `docs/requirements/shared-memory.md`). All of it is behind
   `.lock`, are taken (shared, opened for writing) only if they exist. They run no `git`, open no `banto.db` and read no agent's home, and a data
   directory inside one is refused. `import` prints a fixed page before the config is read, and
   reads and writes nothing at all.
+- *`banto memory sync`: the first network access of banto, and the only `git` it runs*
+  (added on 2026-12-23; behaviour in "Sync", `docs/requirements/shared-memory.md`).
+  *When:* only while that command runs. Nothing else starts it: no UI, pane, hook or MCP
+  server. *Who:* a person, or an agent with a shell. *What:* the `git` on the path,
+  behind `banto_io::memory::SyncRepository`, against the repository named in
+  `[memory] sync_repository` and a bare clone under `<data dir>/memories/sync/`. Only
+  plumbing is run and nothing is checked out; fetching and pushing are the calls that use
+  the network, and a push is never forced. The user's Git and SSH settings supply the
+  credentials, the environment is filtered, and commits carry the name and address Git takes
+  for the user's own (`user.useConfigOnly`, so none is made up), dated in UTC.
+  With a standard stream that is not a terminal, `git` and `ssh` are told not to prompt
+  and a network call is stopped after 60 s. It also reads the `origin` URL of the
+  project's repository as the Git config holds it, the sync's base record and lock in the
+  data directory, and the project's memory files, and it writes those files (under the
+  project's lock, never held during a `git` call), the base record and `remote_namespace`
+  in `projects.toml`. It reads standard input for the `y` it asks at a terminal.
 - *Servers without a database*: the `_mcp` or `_agy_mcp` of a pane outside any brigade
   serves the memory tools with only the data directory and opens no `banto.db`. A
   Claude or Codex pane's `_mcp` is told its project by `--project-id`; an `_agy_mcp`,

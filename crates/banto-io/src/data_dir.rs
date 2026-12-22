@@ -45,7 +45,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use banto_core::memory::id::validate_id;
+use banto_core::memory::id::{compute_revision, validate_id};
 use banto_core::model::{BrigadeId, DIRECTOR_TOKEN, GOINKYO_TOKEN, PLANNER_TOKEN};
 
 use crate::store::MAX_WORKER_NUMBER;
@@ -213,6 +213,38 @@ impl DataDir {
     /// deleted.
     pub fn project_memory_lock_path(&self, project_id: &str) -> Option<PathBuf> {
         Some(self.project_memory_dir(project_id)?.join(".lock"))
+    }
+
+    /// `<root>/memories/sync`: what `banto memory sync` keeps, apart from the
+    /// memories themselves.
+    pub fn memory_sync_dir(&self) -> PathBuf {
+        self.memories_dir().join("sync")
+    }
+
+    /// `<root>/memories/sync/.lock`: empty, locked for the whole of a sync, never
+    /// deleted.
+    pub fn memory_sync_lock_path(&self) -> PathBuf {
+        self.memory_sync_dir().join(".lock")
+    }
+
+    /// `<root>/memories/sync/<hash>.git`: the bare clone of the repository at
+    /// `url`, named by the first 16 hex digits of the URL's SHA-256. The URL
+    /// itself is no file name, and may hold a password.
+    pub fn memory_sync_repository_path(&self, url: &str) -> PathBuf {
+        let digest = compute_revision(url.as_bytes());
+        self.memory_sync_dir()
+            .join(format!("{}.git", &digest[..16]))
+    }
+
+    /// `<root>/memories/sync/base/<project_id>.toml`: what this machine and the
+    /// repository last held alike for one project.
+    pub fn memory_sync_base_path(&self, project_id: &str) -> Option<PathBuf> {
+        validate_id(project_id).ok()?;
+        Some(
+            self.memory_sync_dir()
+                .join("base")
+                .join(format!("{project_id}.toml")),
+        )
     }
 
     /// `<root>/mcp/standalone`: MCP configs of panes outside a brigade. The sweep
@@ -774,7 +806,21 @@ mod tests {
             dir.standalone_mcp_config_path("p1"),
             Some(PathBuf::from("/d/mcp/standalone/p1.json"))
         );
+        assert_eq!(
+            dir.memory_sync_lock_path(),
+            PathBuf::from("/d/memories/sync/.lock")
+        );
+        assert_eq!(
+            dir.memory_sync_base_path("p1"),
+            Some(PathBuf::from("/d/memories/sync/base/p1.toml"))
+        );
+        // SHA-256 of "abc" begins ba7816bf8f01cfea.
+        assert_eq!(
+            dir.memory_sync_repository_path("abc"),
+            PathBuf::from("/d/memories/sync/ba7816bf8f01cfea.git")
+        );
         for bad in ["", "..", "../x", "a/b", "CON"] {
+            assert_eq!(dir.memory_sync_base_path(bad), None, "{bad:?}");
             assert_eq!(dir.project_memory_dir(bad), None, "{bad:?}");
             assert_eq!(dir.project_memory_lock_path(bad), None, "{bad:?}");
             assert_eq!(dir.standalone_mcp_config_path(bad), None, "{bad:?}");
@@ -1265,6 +1311,9 @@ mod tests {
             dir.project_index_lock_path(),
             dir.project_memory_dir("p1").unwrap().join("m1.md"),
             dir.project_memory_lock_path("p1").unwrap(),
+            dir.memory_sync_lock_path(),
+            dir.memory_sync_base_path("p1").unwrap(),
+            dir.memory_sync_repository_path("url").join("HEAD"),
             dir.standalone_mcp_config_path("p1").unwrap(),
             // A name that would be swept one directory up.
             dir.standalone_mcp_dir().join("7-director.json"),
