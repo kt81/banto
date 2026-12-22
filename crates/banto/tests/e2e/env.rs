@@ -339,8 +339,17 @@ impl Sandbox {
         self.home().join("AppData").join("Local")
     }
 
+    /// On Windows, where a profile keeps it. banto's PTY host overwrites the
+    /// environment it was given with the registry's, so a pane's `TEMP` is
+    /// `%USERPROFILE%\AppData\Local\Temp` expanded in this world, whatever
+    /// [`Sandbox::vars`] set. With no directory there, Codex 0.179.0 on an empty
+    /// `CODEX_HOME` cannot migrate its state database and exits (measured).
     pub fn tmp(&self) -> PathBuf {
-        self.root().join("tmp")
+        if cfg!(windows) {
+            self.local_app_data().join("Temp")
+        } else {
+            self.root().join("tmp")
+        }
     }
 
     /// Where banto is started, and the folder the seeded sessions ran in.
