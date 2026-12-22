@@ -41,6 +41,8 @@ mod launch;
 mod ledger_cli;
 mod list_json;
 mod mcp;
+mod memory_cli;
+mod memory_import;
 mod session;
 mod single_instance;
 mod startup;
@@ -147,6 +149,31 @@ enum AgyAction {
     Check,
 }
 
+/// What `banto memory` does. `Import` is a page of instructions: it takes no argument
+/// and has no help of its own, because `memory_import::PAGE` is what both `import` and
+/// `import --help` print (`override_help`). Not `arg_required_else_help`, which would
+/// print that page to standard error and exit 2.
+#[derive(Subcommand)]
+enum MemoryAction {
+    #[command(
+        about = help::MEMORY_LIST_ABOUT,
+        after_help = help::memory_see_help("list"),
+        after_long_help = help::memory_list_page(),
+    )]
+    List,
+    #[command(
+        about = help::MEMORY_SEARCH_ABOUT,
+        after_help = help::memory_see_help("search"),
+        after_long_help = help::memory_search_page(),
+    )]
+    Search {
+        #[arg(required = true, value_name = "WORD", help = help::WORDS_ARG)]
+        words: Vec<String>,
+    },
+    #[command(about = memory_import::ABOUT, override_help = memory_import::PAGE)]
+    Import,
+}
+
 #[derive(Subcommand)]
 enum Command {
     #[command(
@@ -175,6 +202,11 @@ enum Command {
     Unarchive {
         #[arg(required = true, value_name = "ID", help = help::IDS_ARG)]
         ids: Vec<String>,
+    },
+    #[command(about = help::MEMORY_ABOUT, arg_required_else_help = true)]
+    Memory {
+        #[command(subcommand)]
+        action: MemoryAction,
     },
     #[command(about = help::VERSIONS_ABOUT)]
     Versions,
@@ -315,6 +347,17 @@ fn main() -> Result<()> {
         agy_hook::run_hook();
         return Ok(());
     }
+    // The import page reads nothing, so it comes before the config does: a session sent
+    // here by a broken `config.toml`'s own error message still gets its instructions.
+    if matches!(
+        cli.command,
+        Some(Command::Memory {
+            action: MemoryAction::Import
+        })
+    ) {
+        memory_import::run();
+        return Ok(());
+    }
     let mut inputs = startup::Inputs {
         cli_config: cli.config.clone(),
         cli_claude_home: cli.claude_home.clone(),
@@ -436,6 +479,7 @@ fn main() -> Result<()> {
             )
         }
         Some(Command::Agy { action }) => run_agy(action, &resolved, &config),
+        Some(Command::Memory { action }) => run_memory(&action, &resolved),
         Some(Command::Versions) => {
             let claude_home = resolved.claude_home()?;
             let codex_home = resolved.codex_home();
@@ -625,6 +669,22 @@ fn run_agy(
         agy,
     )
     .finish()
+}
+
+/// `banto memory list|search`: the working directory's project, read and not
+/// registered ([`memory_cli`]).
+fn run_memory(action: &MemoryAction, resolved: &startup::Resolved) -> Result<()> {
+    let cwd = std::env::current_dir().context("could not read the working directory")?;
+    let query;
+    let action = match action {
+        MemoryAction::List => memory_cli::Action::List,
+        MemoryAction::Search { words } => {
+            query = words.join(" ");
+            memory_cli::Action::Search { query: &query }
+        }
+        MemoryAction::Import => unreachable!("`memory import` returns before the config is read"),
+    };
+    memory_cli::run(&action, resolved.data_dir().as_ref(), &cwd).finish()
 }
 
 /// `banto versions`: a deliberately pull-only juxtaposition of upstream

@@ -8,10 +8,12 @@
 //! - [`note`] a memory file: TOML front matter and a Markdown body
 //! - [`project`] path rules, `.git` files, exclusions and `projects.toml`
 //! - [`tools`] the five tools' requests, answers and size budget
+//! - [`report`] the text `banto memory list` and `search` print
 
 pub mod id;
 pub mod note;
 pub mod project;
+pub mod report;
 pub mod time;
 pub mod tools;
 

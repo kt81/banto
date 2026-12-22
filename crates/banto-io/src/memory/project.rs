@@ -10,7 +10,7 @@ use banto_core::memory::project::{
     parse_gitdir_file, root_of_common_dir,
 };
 
-use super::files::{Access, LOCK_WAIT, lock, write_file_atomic};
+use super::files::{Access, LOCK_WAIT, lock, lock_if_present, write_file_atomic};
 use super::{StoreError, io_error, new_id, path_rules};
 use crate::data_dir::DataDir;
 
@@ -40,6 +40,22 @@ pub enum ProjectResolution {
     Failed(StoreError),
 }
 
+/// A directory's project as `projects.toml` has it, without registering anything.
+#[derive(Debug)]
+pub enum ProjectLookup {
+    Registered {
+        project_id: String,
+        root: String,
+    },
+    /// A project, which no id has been given: `projects.toml` or the directories
+    /// above it are not there, or hold no entry for the root.
+    NotRegistered {
+        root: String,
+    },
+    Excluded(Exclusion),
+    NotADirectory,
+}
+
 /// The project of `cwd`, registering its root in `projects.toml` if it is new.
 pub fn resolve_or_register_project(data_dir: &DataDir, cwd: &Path) -> ProjectResolution {
     resolve_or_register_project_with_home(data_dir, cwd, dirs::home_dir().as_deref())
@@ -61,6 +77,40 @@ pub fn resolve_or_register_project_with_home(
         Ok(project_id) => ProjectResolution::Resolved { project_id, root },
         Err(error) => ProjectResolution::Failed(error),
     }
+}
+
+/// [`resolve_or_register_project`] for a reader: finds what it finds and makes
+/// nothing, neither `projects.toml`, nor its directory, nor its lock file. The
+/// lock is taken only if its file is there.
+pub fn lookup_project(data_dir: &DataDir, cwd: &Path) -> Result<ProjectLookup, StoreError> {
+    lookup_project_with_home(data_dir, cwd, dirs::home_dir().as_deref())
+}
+
+/// [`lookup_project`] with the home directory named by the caller.
+pub fn lookup_project_with_home(
+    data_dir: &DataDir,
+    cwd: &Path,
+    home: Option<&Path>,
+) -> Result<ProjectLookup, StoreError> {
+    let root = match locate_project(cwd, home)? {
+        ProjectLocation::Project { root, .. } => root,
+        ProjectLocation::Excluded(why) => return Ok(ProjectLookup::Excluded(why)),
+        ProjectLocation::NotADirectory => return Ok(ProjectLookup::NotADirectory),
+    };
+    let _shared = lock_if_present(
+        &data_dir.project_index_lock_path(),
+        Access::Shared,
+        LOCK_WAIT,
+    )?;
+    Ok(
+        match read_index(&data_dir.project_index_path())?.find_by_root(&root, path_rules()) {
+            Some(id) => ProjectLookup::Registered {
+                project_id: id.to_string(),
+                root,
+            },
+            None => ProjectLookup::NotRegistered { root },
+        },
+    )
 }
 
 /// Writes nothing. An error means the answer could not be found out; it is not

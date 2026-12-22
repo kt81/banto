@@ -1,4 +1,5 @@
-//! The text of `banto --help` and of the help of `list`, `archive` and `unarchive`.
+//! The text of `banto --help` and of the help of `list`, `archive`, `unarchive` and
+//! `memory`.
 //!
 //! There is no separate manual: an agent that has never seen banto, and an operator
 //! at a PowerShell prompt, finish a job from these pages. Keep them ASCII (a Windows
@@ -19,6 +20,7 @@
 
 use crate::archive_cli::Direction;
 use crate::ledger_cli::{EXIT_REFUSED, EXIT_UNLISTED, EXIT_UNREADABLE};
+use crate::memory_cli::{EXIT_FAILED, EXIT_USAGE};
 
 /// The first line of every page that starts with what banto is.
 pub(crate) const ABOUT: &str = "Resident TUI that lists Claude Code and Codex sessions and resumes them in panes it hosts itself";
@@ -52,7 +54,8 @@ fn top_for(windows: bool) -> String {
 
 const TOP_BEFORE: &str =
     "Without a command it opens the UI. `list`, `archive` and `unarchive` read and change the
-same session list; `agy` sets up agy for Brigades and does not touch it.
+same session list; `agy` sets up agy for Brigades and does not touch it; `memory` reads the
+shared memory of a project, and `memory import` says how to move older memory into it.
 Example: archive the sessions idle for long, not pinned, not a brigade's Director (a brigade is
 a team of agent sessions banto runs; its Director is the one you talk to). Take ids from
 `banto list --json`, never from plain `banto list`.
@@ -77,7 +80,10 @@ For another shell, the keys are on `banto list --help`.
 The answer's \"changed\" ids, given to `banto unarchive`, put the list back. Other pages:
   banto list --help        What does a row hold, and which sessions are listed?
   banto archive --help     What does it print, which exit codes, and what does it refuse?
-  banto unarchive --help   The same, for putting sessions back.";
+  banto unarchive --help   The same, for putting sessions back.
+  banto memory list --help     What does it print, for which project, and which exit codes?
+  banto memory search --help   The same, for finding memories by words.
+  banto memory import          The steps for an agent session to move older memory in.";
 
 /// The short descriptions the command list shows. Each is one line within the width
 /// of the page it appears on.
@@ -94,11 +100,19 @@ pub(crate) const AGY_UNINSTALL_ABOUT: &str =
     "Remove what install added; agy's own mcp_config.json is left with no servers";
 pub(crate) const AGY_CHECK_ABOUT: &str =
     "Say what of that is in place, writing nothing; exits 1 if anything is missing";
+pub(crate) const MEMORY_ABOUT: &str =
+    "Read a project's shared memory; `import` says how to move older memory in";
+pub(crate) const MEMORY_LIST_ABOUT: &str =
+    "Print every memory of this directory's project, newest first";
+pub(crate) const MEMORY_SEARCH_ABOUT: &str =
+    "Print every memory that has all the words, best first, with an excerpt";
 pub(crate) const VERSIONS_ABOUT: &str =
     "Print the agent version facts Claude Code and Codex keep; changes no list";
 
 pub(crate) const JSON_FLAG: &str =
     "One line of JSON: the list the UI shows, archived sessions included";
+pub(crate) const WORDS_ARG: &str =
+    "Words a memory must all contain; a word that starts with `-` goes after `--`";
 pub(crate) const IDS_ARG: &str =
     "Ids from `banto list --json`, or a single `-` to read them from standard input";
 
@@ -268,6 +282,87 @@ Exit codes
      missing only for that reason.
   A refusal prints nothing to standard output and its reason to standard error."#,
         refused = refused_line(),
+    )
+}
+
+/// Which project a memory command means and where it reads: the same words on the two
+/// pages, since an agent that opened either has to finish from it.
+const MEMORY_WHERE: &str = "\
+Which project
+  The one the working directory is in: the git repository whose working tree holds it (a
+  linked worktree belongs to its repository, a submodule to itself), else the directory
+  itself. The filesystem root, and the home directory unless it is a git repository, have
+  none. Run it from inside the project.
+
+Where it reads
+  Only banto's data directory (`memories/` in it): `--data-dir`, else $BANTO_DATA_DIR, else
+  the config's `data_dir`, else banto's default. It creates no file or directory there,
+  registers no project, opens no database and reads no agent's home. It works with
+  `[memory] enabled = false`: turning that off leaves the memories on disk.
+
+What an entry shows
+  The time of its last change (UTC), its title, `[local_only]` if it is marked, its
+  description and tags, and the path of the file it is kept in. Open that file to read the
+  whole memory or to edit it by hand. A control character in a file is shown as `?`.";
+
+/// The empty answers and the exit codes, the same on both pages.
+fn memory_ends() -> String {
+    format!(
+        "\
+Answers with nothing to list
+  Each is one sentence on standard output and exit 0: the project is not registered (banto
+  never saved anything for it), it has no memories, or no memory has all the words.
+
+Exit codes
+  0  done, the empty answers above included
+  {EXIT_FAILED}  any other failure: a directory with no project (the root, or the home directory), a
+     working directory that is gone, a data directory inside an agent's home, a
+     `projects.toml` that cannot be read, a lock file that cannot be opened. A memory
+     directory banto may not write in fails there, since a lock file is opened for writing;
+     the message names the path.
+  {EXIT_USAGE}  wrong usage, `memory search` with no word in it
+  {EXIT_UNREADABLE}  done, but some files in the project's memory directory are not memories (broken front
+     matter, a link, a read error). Everything else is printed; standard error says how many.
+  A failure prints nothing to standard output and its reason to standard error."
+    )
+}
+
+/// `banto memory list` and `banto memory search`, read from the page `--help` names.
+pub(crate) fn memory_see_help(command: &str) -> String {
+    format!("Run `banto memory {command} --help` for the project, the entries and the exit codes.")
+}
+
+/// The whole page of `banto memory list --help`, after the options.
+pub(crate) fn memory_list_page() -> String {
+    format!(
+        "\
+Prints every memory of the project, newest first, as text for a person: no limit on how many
+and none on how much, unlike the `memory_list` tool an agent has. `banto memory search` finds
+memories by words.
+
+{MEMORY_WHERE}
+
+{ends}",
+        ends = memory_ends(),
+    )
+}
+
+/// The whole page of `banto memory search --help`, after the options.
+pub(crate) fn memory_search_page() -> String {
+    format!(
+        "\
+Prints every memory that has all of the words, best first, with an excerpt around the first
+match. The words are matched, and the hits ordered, as the `memory_search` tool an agent has
+does it, with no limit on how many hits and none on how much. A word is found in the title,
+the tags, the description or the content, ASCII case ignored; other text, Japanese included,
+matches as written. A memory with more of the words in its title or tags comes first, then
+in its description, then in its content; among equals, one with the words side by side, then
+the newer.
+
+{MEMORY_WHERE}
+
+{ends}",
+        ends = memory_ends(),
     )
 }
 

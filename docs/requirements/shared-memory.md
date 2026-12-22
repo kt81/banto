@@ -3,7 +3,8 @@
 Notes that sessions in one project share, kept by banto in its own data directory
 and offered to the agents as five MCP tools on banto's `banto` server. A session
 opened on its own gets it as a Brigade member does, in Claude Code, Codex and agy.
-It is separate from each agent's own memory, which banto neither reads nor writes.
+It is separate from each agent's own memory, which banto neither reads nor writes. A session
+can move that memory in with its own tools; `banto memory import` says how ("Commands").
 
 The measurements about the three harnesses that this entry rests on are dated
 2026-12-22 (Claude Code 2.1.355, Codex 0.179.0, agy 1.6.2, Linux only, a stand-in for
@@ -24,6 +25,9 @@ ignored, so a config written for a later build still loads.
 With it off, nothing is registered or written for it, no pane is given a memory tool,
 a session outside any Brigade is given no banto server, and agy's tool list is the
 Brigade tools alone, with no server instructions.
+
+The commands `banto memory list` and `search` read what is on disk whether it is on or off,
+and `import` prints a page: none of them is behind the setting ("Commands").
 
 ## Projects
 
@@ -191,6 +195,108 @@ The pane log (`panes.log`) records the reason as a fixed word, with no path or c
 A Brigade member whose directory gets no project is opened without memory and says
 nothing.
 
+## Commands
+
+`banto memory` has three subcommands. `list` and `search` print the memories of the project of the
+working directory, found as the tools find it ("Projects"), for a person at a terminal or an agent
+with a shell; an agent that has the tools uses those. `import` prints instructions and reads
+nothing.
+
+**`list` and `search WORD...`** print text only: there is no `--json`, no filtering flag, and no
+`show` or `edit`, because each entry gives the path of its file, which is the whole memory and may
+be opened or edited by hand. Both print every match, without the tools' `limit` and 32,000-byte
+bounds. `list` is newest first; `search` matches and ranks as `memory_search` does, over the words
+given. An entry shows the time of its last change, its title, its tags, its description and the
+path of its file, with a mark if it is `local_only`; a search adds a snippet. A control character
+in a hand-written file is not sent to the terminal.
+
+They work with `[memory] enabled = false`, as turning it off leaves the memories on disk. They
+create no file and no directory and register no project: where `memories/`, `projects.toml` or the
+project's directory is missing, they say that the project is not registered, or has no memories,
+and write nothing. The lock files of `projects.toml` and of the project are taken (shared) only if
+they exist, and are opened for writing, so where the data directory cannot be written (a Codex
+`workspace-write` sandbox, for instance) they can fail, and the error names the place. They read
+no agent's home and open no `banto.db`; a data directory inside an agent's home is refused as for
+the rest of banto.
+
+| Exit | When |
+|---|---|
+| 0 | Done, including a project not registered, with no memories, or with no match |
+| 1 | Any other failure: the root or home directory (no project there), a working directory that is gone, a lock file that cannot be opened, a symbolic link where the memory directory or its lock file belongs, a data directory inside an agent's home |
+| 2 | Wrong usage, among them `search` with no word |
+| 5 | Everything readable was printed, but some files are not memories; standard error says how many, as for `banto list` |
+
+**`import`** prints one page of instructions for an AI agent session on standard output and exits
+0, the same for `banto memory import` and `banto memory import --help`. It is chosen before the
+config is read, so a `config.toml` that cannot be parsed does not change it, and it reads and
+writes nothing. The page is written for a session that has never heard of banto and has only the
+page. It moves nothing itself: the session reads the project's memory in its own harness, or a
+folder the user named, with its own tools; sorts the originals from their names and one-line
+descriptions, opening a body only to decide; gets one OK from the user; saves a record of what
+became of each original before the first memory; and then saves the memories a few at a time with
+`memory_save`. A session that cannot run `banto` in a shell is given the page by the user, who
+runs the command and pastes what it prints. The page holds the limits `memory_save` enforces, and
+a test fails if they differ from the constants in the code.
+
+The page fixes these so that a run that stopped and a run that starts again derive the same ones:
+
+- *The origin word* of an original is `[SOURCE:name]`, brackets included, each space written as
+  `-`. `SOURCE` is `claude-code`, `codex` or `agy` for the harness's own memory, and `folder-`
+  followed by the last part of the path for a folder the user named. The word ends the content of
+  each memory made from that original: several words for a memory merged from several, the same
+  word on each part of a split. Search matches parts of words, so without the brackets `a.md`
+  would find `a.md.bak`, and `[claude-code:a]` would not find `[claude-code:a.md]`.
+- *The record* is one memory per `SOURCE`, with the tag `memory-import` (tags match whole, so the
+  tag finds it), the title `Import record: SOURCE`, and as content a first line `[SOURCE:`, then
+  one line per original that holds all a session that picks the job up needs, since it does not
+  sort again: `name: keep`, `name: split N: part; part; part` (a few words for each part, so
+  that the parts still missing can be told), `name: merge into other-name`, `name: drop`,
+  `name: drop, after reading` (dropped in the move after the user's OK) or `name: have`
+  (already in the shared memory); `, local_only` ends the line of an original whose memories are
+  marked so. The heading is the front of the word and no word is written in the record, nor a
+  bracket in a part, so a search for a word does not find it.
+- *Starting again.* A session finds the record by its tag and heading, sorts only the originals
+  it does not list, and for each original that is kept skips what a search for its own whole
+  word already finds. It does not search for the front `[SOURCE:` alone and compare the hits
+  with the record: `memory_search` returns 20 hits by default and 50 at most, has no cursor,
+  and does not say when more matched (`truncated` is only for size). For a folder whose
+  record exists the session asks whether it is the same folder as last time, and goes on with
+  that record if it is and asks for another name if not. A run repeated after one that finished
+  has nothing left to save.
+- *Drops after reading.* The list the user said OK to is made from names and descriptions. An
+  original found to hold only a secret or a stale statement once read is dropped and its line
+  changed, which departs from that list, so the final report names each one.
+
+Measured on 2026-12-23 with real models, on Linux, in Claude Code 2.1.355 and Codex 0.179.0, in
+print and exec mode and not in a hosted pane: an invented folder of 30 files, and 120 files for a
+run that was stopped and resumed. A first import, a stop in the middle of a split, a second run
+and an empty start all held. The wording of the two steps above that ask about a folder and look
+up each original was changed after those runs; with it, only a stop in the middle of a split was run
+again, and it held in both.
+
+The same day, with the page as it is now, a Claude Code session in a hosted pane moved its own
+memory of 119 originals into 91 memories. Its context was compacted automatically in the middle of
+the saving, and it went on without a duplicate or a gap: every line of the record matched the store.
+
+### Why banto collects no files
+
+The first design had `import` read each agent's memory files, read-only, and stage them. It was
+dropped after what was seen on one Linux machine (WSL) on 2026-12-22:
+
+- Claude Code's local memory was an empty `MEMORY.md`, and the backup records under
+  `~/.claude/.cloud-memory-backups/` were marked as moved: the memory is kept on the server and
+  the session reads it with its own tools.
+- Codex's `memories_1.sqlite` had no rows in its `stage1_outputs` and `jobs` tables, and
+  `~/.codex/memories/` did not exist.
+- agy: no store of its own was found. A folder of files the user keeps (a plugin's `references/`,
+  for instance) is read by the session as a folder the user named.
+
+How a session reads its own memory is something that harness's session knows; banto holds the
+steps and the place to save.
+
+*To revisit:* on Windows or macOS, Claude's memory is found as local files that the session's own
+tools cannot read. Then a collector can be added as `banto memory import <folder>`.
+
 ## Known limits
 
 - Two banto UIs running with the setting on in one and off in the other, sharing one
@@ -202,5 +308,8 @@ nothing.
   Director ("The `agents` setting"), not run.
 - The harness behaviour was measured on Linux only, and with a stand-in for the model.
   Windows and macOS were not measured.
-- There is no import of an agent's own memory, no command for reading or editing
-  memories, and no sync between machines.
+- banto collects no agent's own memory: `banto memory import` only tells a session how, so a
+  harness whose memory its session cannot read with its own tools is not covered. No command
+  changes or forgets a memory: the file whose path `list` prints is opened and edited by hand.
+  There is no sync between machines.
+- The `import` page was not tried with agy: a real model there needs the user's sign-in.

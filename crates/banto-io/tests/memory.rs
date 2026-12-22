@@ -14,8 +14,9 @@ use banto_core::memory::tools::{
 };
 use banto_io::data_dir::DataDir;
 use banto_io::memory::{
-    ProjectLocation, ProjectMemory, ProjectResolution, StoreError, locate_project, path_rules,
-    resolve_or_register_project, resolve_or_register_project_with_home,
+    ProjectLocation, ProjectLookup, ProjectMemory, ProjectResolution, StoreError, locate_project,
+    lookup_project_with_home, path_rules, resolve_or_register_project,
+    resolve_or_register_project_with_home,
 };
 use tempfile::TempDir;
 
@@ -702,4 +703,167 @@ fn writers_at_once_keep_every_memory() {
         }
     });
     assert_eq!(memory.list(&ListRequest::default()).unwrap().items.len(), 8);
+}
+
+// --- reading without making anything ----------------------------------------------
+
+/// Every path under `dir`, with what is in each file: two equal snapshots are two
+/// equal trees.
+fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    fn walk(dir: &Path, found: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.push((path.clone(), None));
+                walk(&path, found);
+            } else {
+                found.push((path.clone(), Some(fs::read(&path).unwrap())));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(dir, &mut found);
+    found.sort();
+    found
+}
+
+fn lookup(world: &World, cwd: &Path) -> Result<ProjectLookup, StoreError> {
+    lookup_project_with_home(&world.data_dir(), cwd, Some(&world.home()))
+}
+
+#[test]
+fn a_lookup_finds_a_registered_project_and_registers_nothing() {
+    let world = World::new();
+    let app = world.dir("code/app");
+    world.dir("code/app/.git");
+    let data = world.data_dir();
+
+    // No data directory at all.
+    let ProjectLookup::NotRegistered { root } = lookup(&world, &app).unwrap() else {
+        panic!("a project nothing has registered");
+    };
+    assert_eq!(root, spelled(&app));
+    assert!(!data.root().exists(), "the lookup made the data directory");
+
+    let (id, registered_root) = world.project(&world.dir("code/other"));
+    world.dir("code/other/.git");
+    let before = tree(data.root());
+    assert!(!before.is_empty());
+    assert!(matches!(
+        lookup(&world, &app).unwrap(),
+        ProjectLookup::NotRegistered { .. }
+    ));
+    match lookup(&world, &world.dir("code/other/src")).unwrap() {
+        ProjectLookup::Registered { project_id, root } => {
+            assert_eq!((project_id, root), (id, registered_root));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(tree(data.root()), before);
+}
+
+#[test]
+fn a_lookup_says_what_a_registration_would_and_reads_what_it_cannot() {
+    let world = World::new();
+    assert!(matches!(
+        lookup(&world, &world.home()),
+        Ok(ProjectLookup::Excluded(Exclusion::HomeWithoutGit))
+    ));
+    let root = world.temp.path().canonicalize().unwrap();
+    let root = root.ancestors().last().unwrap();
+    assert!(matches!(
+        lookup(&world, root),
+        Ok(ProjectLookup::Excluded(Exclusion::FilesystemRoot))
+    ));
+    let gone = world.temp.path().join("absent");
+    assert!(matches!(
+        lookup(&world, &gone),
+        Ok(ProjectLookup::NotADirectory)
+    ));
+
+    let path = world.data_dir().project_index_path();
+    write(&path, "version = 9\n");
+    assert!(matches!(
+        lookup(&world, &world.dir("code")),
+        Err(StoreError::Index(_))
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "version = 9\n");
+}
+
+#[test]
+fn a_read_makes_no_directory_and_no_lock_file() {
+    let world = World::new();
+    let memory = world.memory();
+    let data = world.data_dir();
+
+    assert!(memory.load_all_without_writing().unwrap().is_none());
+    assert!(!data.root().exists(), "the read made the data directory");
+
+    // The directory is there and its lock file is not: read without the lock.
+    write(&data.memories_dir().join("projects.toml"), "version = 1\n");
+    fs::create_dir_all(memory.dir()).unwrap();
+    let (found, skipped) = memory.load_all_without_writing().unwrap().unwrap();
+    assert!((found.len(), skipped) == (0, 0));
+    write(&memory.dir().join("broken.md"), "no front matter");
+    let before = tree(data.root());
+    let (found, skipped) = memory.load_all_without_writing().unwrap().unwrap();
+    assert_eq!((found.len(), skipped), (0, 1));
+    assert_eq!(tree(data.root()), before);
+    assert!(!world.memory_file(".lock").exists());
+}
+
+#[test]
+fn a_read_sees_what_the_tools_saved_and_changes_nothing_of_it() {
+    let world = World::new();
+    let memory = world.memory();
+    let saved = memory.save(request("title", "body")).unwrap();
+    assert!(world.memory_file(".lock").exists());
+    let before = tree(world.data_dir().root());
+
+    let (found, skipped) = memory.load_all_without_writing().unwrap().unwrap();
+    assert_eq!(skipped, 0);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].front.id, saved.id);
+    assert_eq!(found[0].revision, saved.revision);
+    assert_eq!(tree(world.data_dir().root()), before);
+}
+
+#[test]
+fn a_read_that_cannot_open_the_lock_file_says_where() {
+    let world = World::new();
+    let memory = world.memory();
+    // A directory where the lock file belongs: it cannot be opened for writing,
+    // as a place banto may not write in cannot.
+    fs::create_dir_all(world.memory_file(".lock")).unwrap();
+    match memory.load_all_without_writing() {
+        Err(StoreError::Io { path, .. }) => assert_eq!(path, world.memory_file(".lock")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_refuses_a_project_directory_or_lock_that_is_a_link() {
+    let world = World::new();
+    let outside = world.dir("outside");
+    let dir = world.data_dir().project_memory_dir("p1").unwrap();
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+    let memory = world.memory();
+    assert!(matches!(
+        memory.load_all_without_writing(),
+        Err(StoreError::Io { .. })
+    ));
+
+    fs::remove_file(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(outside.join("lock"), dir.join(".lock")).unwrap();
+    assert!(matches!(
+        memory.load_all_without_writing(),
+        Err(StoreError::Io { .. })
+    ));
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }

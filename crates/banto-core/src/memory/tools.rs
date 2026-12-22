@@ -218,6 +218,21 @@ fn limit_of(asked: Option<i64>, default: usize, max: usize) -> Result<usize, Mem
     }
 }
 
+/// The memories after `after` (all of them with none), newest first: the order
+/// of `memory_list`, which `banto memory list` prints whole.
+fn newest_first<'a>(
+    memories: &'a [Memory],
+    after: Option<SortKey<'a>>,
+) -> Vec<(SortKey<'a>, &'a Memory)> {
+    let mut rest: Vec<(SortKey<'_>, &Memory)> = memories
+        .iter()
+        .map(|memory| (sort_key(memory), memory))
+        .filter(|(key, _)| after.is_none_or(|after| *key < after))
+        .collect();
+    rest.sort_by(|a, b| b.0.cmp(&a.0));
+    rest
+}
+
 /// `memory_list`. The cursor names a place in the order, not a count, so a
 /// memory saved or forgotten between pages does not shift the rest.
 pub fn list(
@@ -227,12 +242,7 @@ pub fn list(
 ) -> Result<ListResponse, MemoryError> {
     let limit = limit_of(request.limit, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT)?;
     let after = request.cursor.as_deref().map(parse_cursor).transpose()?;
-    let mut rest: Vec<(SortKey<'_>, &Memory)> = memories
-        .iter()
-        .map(|memory| (sort_key(memory), memory))
-        .filter(|(key, _)| after.is_none_or(|after| *key < after))
-        .collect();
-    rest.sort_by(|a, b| b.0.cmp(&a.0));
+    let rest = newest_first(memories, after);
 
     let mut answer = ListResponse {
         items: Vec::new(),
@@ -250,6 +260,15 @@ pub fn list(
         }
     }
     Ok(answer)
+}
+
+/// Every memory in `memory_list`'s order, with neither its limit nor its size
+/// budget: for a person reading at a terminal, not for a tool result.
+pub fn list_all(memories: &[Memory]) -> Vec<MemorySummary> {
+    newest_first(memories, None)
+        .into_iter()
+        .map(|(_, memory)| summary(memory))
+        .collect()
 }
 
 /// Where a term was found, the better field last.
@@ -327,14 +346,26 @@ fn snippet(body: &str, terms: &[&str]) -> String {
     text
 }
 
-/// `memory_search`: every requested tag and every word of the query, ignoring
-/// ASCII case only; other text, Japanese included, matches as written.
-pub fn search(
-    memories: &[Memory],
-    skipped_corrupt: usize,
-    request: &SearchRequest,
-) -> Result<SearchResponse, MemoryError> {
-    let limit = limit_of(request.limit, SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT)?;
+/// What a search matched, best first.
+struct Matched<'a> {
+    /// Trimmed and ASCII-lowercased, as the words were compared.
+    query: String,
+    hits: Vec<&'a Memory>,
+}
+
+impl Matched<'_> {
+    fn snippet_of(&self, memory: &Memory) -> String {
+        let mut terms = vec![self.query.as_str()];
+        terms.extend(self.query.split_whitespace());
+        terms.retain(|term| !term.is_empty());
+        snippet(&memory.body, &terms)
+    }
+}
+
+/// Which memories a request matches and in what order: the part of
+/// `memory_search` that `banto memory search` shares, before either cuts the
+/// hits to what it shows.
+fn find<'a>(memories: &'a [Memory], request: &SearchRequest) -> Result<Matched<'a>, MemoryError> {
     let query = request
         .query
         .as_deref()
@@ -373,19 +404,28 @@ pub fn search(
         hits.push((rank, sort_key(memory), memory));
     }
     hits.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    let hits = hits.into_iter().map(|(_, _, memory)| memory).collect();
+    Ok(Matched { query, hits })
+}
 
-    let mut terms = vec![query.as_str()];
-    terms.extend(&words);
-    terms.retain(|term| !term.is_empty());
+/// `memory_search`: every requested tag and every word of the query, ignoring
+/// ASCII case only; other text, Japanese included, matches as written.
+pub fn search(
+    memories: &[Memory],
+    skipped_corrupt: usize,
+    request: &SearchRequest,
+) -> Result<SearchResponse, MemoryError> {
+    let limit = limit_of(request.limit, SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT)?;
+    let matched = find(memories, request)?;
     let mut answer = SearchResponse {
         items: Vec::new(),
         truncated: false,
         skipped_corrupt,
     };
-    for (_, _, memory) in hits.into_iter().take(limit) {
+    for &memory in matched.hits.iter().take(limit) {
         answer.items.push(SearchHit {
             memory: summary(memory),
-            snippet: snippet(&memory.body, &terms),
+            snippet: matched.snippet_of(memory),
         });
         // Measured with the marker set, which the answer needs room for.
         answer.truncated = true;
@@ -398,6 +438,25 @@ pub fn search(
         }
     }
     Ok(answer)
+}
+
+/// Every hit of the words in `query`, as `memory_search` finds and orders them,
+/// with neither its limit nor its size budget: for a person reading at a
+/// terminal, not for a tool result. A query with no word is refused as there.
+pub fn search_all(memories: &[Memory], query: &str) -> Result<Vec<SearchHit>, MemoryError> {
+    let request = SearchRequest {
+        query: Some(query.to_string()),
+        ..SearchRequest::default()
+    };
+    let matched = find(memories, &request)?;
+    Ok(matched
+        .hits
+        .iter()
+        .map(|&memory| SearchHit {
+            memory: summary(memory),
+            snippet: matched.snippet_of(memory),
+        })
+        .collect())
 }
 
 impl ReadRequest {

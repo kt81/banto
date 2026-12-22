@@ -537,7 +537,7 @@ working name, removed by the next start or by the attempt that failed. Same read
 the code.
 The shared memory (added on 2026-12-22 by reading the code, not by repeating the
 sweep; behaviour in `docs/requirements/shared-memory.md`). All of it is behind
-`[memory] enabled`, off by default.
+`[memory] enabled`, off by default, except the commands under "Commands" below.
 - *Files under the data dir*, `banto_io::memory`: `memories/projects.toml` with
   `memories/projects.toml.lock`, and `memories/projects/<project id>/` holding one
   `<memory id>.md` per memory and a `.lock`. The lock files are empty and never deleted,
@@ -557,6 +557,13 @@ sweep; behaviour in `docs/requirements/shared-memory.md`). All of it is behind
   nothing is written there.
 - *Randomness*: `getrandom` in `banto_io::memory`, for new ids (ULIDs, for projects and
   memories) and temporary file names. The core receives ids and times as values.
+- *Commands*, `banto memory`, which are not behind the setting. `list` and `search` read
+  `memories/projects.toml` and the project's memory files from the data directory, and create
+  nothing: no file, no directory and no project entry, where `memories/`, `projects.toml` or the
+  project's directory is missing. The two lock files, `projects.toml.lock` and the project's
+  `.lock`, are taken (shared, opened for writing) only if they exist. They run no `git`, open no `banto.db` and read no agent's home, and a data
+  directory inside one is refused. `import` prints a fixed page before the config is read, and
+  reads and writes nothing at all.
 - *Servers without a database*: the `_mcp` or `_agy_mcp` of a pane outside any brigade
   serves the memory tools with only the data directory and opens no `banto.db`. A
   Claude or Codex pane's `_mcp` is told its project by `--project-id`; an `_agy_mcp`,

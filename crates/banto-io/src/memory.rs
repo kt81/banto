@@ -3,7 +3,8 @@
 //! whose project is asked about is only read.
 //!
 //! - [`project`] which project a directory is, and its id in `projects.toml`
-//! - [`store`] one project's memory files and the five operations on them
+//! - [`store`] one project's memory files and the five operations on them, and a
+//!   read that makes nothing
 //! - [`files`] the lock, the retried rename and the atomic write they share
 
 use std::io;
@@ -20,8 +21,8 @@ mod store;
 
 pub use files::write_file_atomic;
 pub use project::{
-    ProjectLocation, ProjectResolution, locate_project, resolve_or_register_project,
-    resolve_or_register_project_with_home,
+    ProjectLocation, ProjectLookup, ProjectResolution, locate_project, lookup_project,
+    lookup_project_with_home, resolve_or_register_project, resolve_or_register_project_with_home,
 };
 pub use store::ProjectMemory;
 

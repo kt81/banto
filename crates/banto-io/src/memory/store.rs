@@ -22,7 +22,7 @@ use banto_core::memory::tools::{
     SaveResponse, SearchRequest, SearchResponse,
 };
 
-use super::files::{Access, LOCK_WAIT, lock, retry, write_file_atomic};
+use super::files::{Access, LOCK_WAIT, lock, lock_if_present, retry, write_file_atomic};
 use super::{StoreError, io_error, new_id, now_ms};
 use crate::data_dir::DataDir;
 
@@ -54,6 +54,16 @@ impl ProjectMemory {
             id: project_id.to_string(),
         })?;
         Ok(Self { dir, lock_path })
+    }
+
+    /// The directory holding this project's memory files.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The file memory `id` is kept in, whether or not one is there.
+    pub fn path_of(&self, id: &str) -> PathBuf {
+        self.file(id)
     }
 
     pub fn list(&self, request: &ListRequest) -> Result<ListResponse, StoreError> {
@@ -175,8 +185,28 @@ impl ProjectMemory {
     /// the rest.
     fn load_all(&self) -> Result<(Vec<Memory>, usize), StoreError> {
         let _lock = self.lock(Access::Shared)?;
+        Ok(self.load_listed(self.listed()?))
+    }
+
+    /// [`Self::load_all`] for a reader that must create nothing: no directory,
+    /// no lock file. `None` when the project has no directory yet, which is a
+    /// project with no memories and not a failure. The lock is taken only if its
+    /// file is there (see [`lock_if_present`]); a link where the directory or the
+    /// lock file belongs is refused, as it is for every other operation.
+    pub fn load_all_without_writing(&self) -> Result<Option<(Vec<Memory>, usize)>, StoreError> {
+        refuse_link(&self.dir)?;
+        match fs::metadata(&self.dir) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(&self.dir)(error)),
+        }
+        refuse_link(&self.lock_path)?;
+        let _lock = lock_if_present(&self.lock_path, Access::Shared, LOCK_WAIT)?;
+        Ok(Some(self.load_listed(self.listed()?)))
+    }
+
+    fn load_listed(&self, listed: Listed) -> (Vec<Memory>, usize) {
         let mut memories = Vec::new();
-        let listed = self.listed()?;
         let mut skipped = listed.links.len();
         for stem in listed.files {
             match fs::read(self.file(&stem)) {
@@ -188,7 +218,7 @@ impl ProjectMemory {
                 Err(_) => skipped += 1,
             }
         }
-        Ok((memories, skipped))
+        (memories, skipped)
     }
 }
 

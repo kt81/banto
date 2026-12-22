@@ -633,3 +633,69 @@ fn an_argument_no_tool_takes_is_refused() {
         serde_json::json!({"id": "a", "extra": 1})
     ));
 }
+
+#[test]
+fn list_all_is_the_order_of_memory_list_with_none_of_its_limits() {
+    let instant = |n: usize| format!("2026-01-{:02}T{:02}:00:00Z", n % 28 + 1, n / 28);
+    let memories: Vec<Memory> = (0..LIST_MAX_LIMIT + 60)
+        .map(|n| {
+            let mut memory = memory(&format!("m{n:03}"), &instant(n), "");
+            memory.front.description = "説".repeat(MAX_DESCRIPTION_CHARS);
+            memory
+        })
+        .collect();
+    let all = list_all(&memories);
+    assert_eq!(all.len(), memories.len());
+    // More than one `memory_list` result may hold, and more than it may ask for.
+    assert!(json_len(&all) > TOOL_RESULT_BUDGET);
+
+    let mut paged = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = list_ids(&memories, cursor, LIST_MAX_LIMIT as i64);
+        paged.extend(page.items);
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(ids(&all), ids(&paged));
+}
+
+#[test]
+fn search_all_finds_and_orders_as_memory_search_with_none_of_its_limits() {
+    let mut memories: Vec<Memory> = (0..SEARCH_MAX_LIMIT + 30)
+        .map(|n| {
+            let mut memory = memory(
+                &format!("body{n:03}"),
+                &format!("2026-02-{:02}T10:00:00Z", n % 28 + 1),
+                &format!("{} relay", "x".repeat(300)),
+            );
+            memory.front.description = "説".repeat(MAX_DESCRIPTION_CHARS);
+            memory
+        })
+        .collect();
+    let mut in_title = memory("in-title", "2026-01-01T00:00:00Z", "");
+    in_title.front.title = "relay".to_string();
+    memories.push(in_title);
+
+    let all = search_all(&memories, "  RELAY ").unwrap();
+    assert_eq!(all.len(), memories.len());
+    assert_eq!(all[0].memory.id, "in-title");
+    assert!(json_len(&all) > TOOL_RESULT_BUDGET);
+
+    // What `memory_search` answers is the front of the same order.
+    let asked = find(&memories, "relay", &[]);
+    assert!(!asked.items.is_empty() && asked.truncated);
+    let front: Vec<&SearchHit> = all.iter().take(asked.items.len()).collect();
+    assert_eq!(front, asked.items.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn search_all_wants_a_word_to_search_for() {
+    for query in ["", "   ", "\u{3000}"] {
+        assert!(search_all(&[], query).is_err(), "{query:?}");
+    }
+    let memories = [memory("a", AT, "relay")];
+    assert!(search_all(&memories, "absent").unwrap().is_empty());
+}

@@ -34,6 +34,29 @@ pub(super) fn lock(path: &Path, access: Access, wait: Duration) -> Result<File, 
         .truncate(false)
         .open(path)
         .map_err(io_error(path))?;
+    wait_for(file, path, access, wait)
+}
+
+/// [`lock`] on a lock file that is already there, and `None` if it is not, for a
+/// reader that must leave nothing behind. Where no lock file was ever made, no
+/// writer has been here, and the first one's file is renamed into place whole, so
+/// reading without the lock sees it complete or not at all. The file is opened for
+/// writing, as [`lock`] opens it, so a place banto may not write in fails here as
+/// it would there.
+pub(super) fn lock_if_present(
+    path: &Path,
+    access: Access,
+    wait: Duration,
+) -> Result<Option<File>, StoreError> {
+    let file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(path)(error)),
+    };
+    wait_for(file, path, access, wait).map(Some)
+}
+
+fn wait_for(file: File, path: &Path, access: Access, wait: Duration) -> Result<File, StoreError> {
     let started = Instant::now();
     let mut pause = Duration::from_millis(1);
     loop {
@@ -143,6 +166,34 @@ mod tests {
         assert!(timed_out(lock(&path, Access::Exclusive, SHORT)));
         drop(writer);
         assert!(path.exists(), "the lock file is never deleted");
+    }
+
+    #[test]
+    fn a_lock_that_is_not_there_is_not_made_and_one_that_is_there_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".lock");
+        assert!(
+            lock_if_present(&path, Access::Shared, SHORT)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!path.exists(), "looking for the lock must not make it");
+        let missing_dir = dir.path().join("absent").join(".lock");
+        assert!(
+            lock_if_present(&missing_dir, Access::Shared, SHORT)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!dir.path().join("absent").exists());
+
+        drop(lock(&path, Access::Exclusive, SHORT).unwrap());
+        let held = lock_if_present(&path, Access::Exclusive, SHORT)
+            .unwrap()
+            .unwrap();
+        assert!(timed_out(lock(&path, Access::Shared, SHORT)));
+        let blocked = lock_if_present(&path, Access::Shared, SHORT);
+        assert!(matches!(blocked, Err(StoreError::LockTimeout(_))));
+        drop(held);
     }
 
     #[test]

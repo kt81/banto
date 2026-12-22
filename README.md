@@ -396,6 +396,9 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
+banto memory list        # the shared memory of this directory's project as text, newest first
+banto memory search WORD...  # the memories that have all the words, best first
+banto memory import      # print the steps for an agent session to move older memory in; moves nothing
 banto agy install        # Windows, macOS, Linux: set agy up for Brigades (Director, Worker, Goinkyo, Planner); also `uninstall` and `check`
 ```
 
@@ -407,6 +410,16 @@ OS the binary was built for (PowerShell on Windows, bash with `jq` elsewhere);
 `banto list --help`, `banto archive --help` and `banto unarchive --help` each hold the
 JSON shapes, the exit codes and what the command refuses. A running UI shows a change
 when it next reloads its list.
+
+The shared memory (`[memory]` in the [Configuration](#configuration)) can be read from a
+terminal: `banto memory list` prints the memories of the current directory's project, newest
+first, each with the path of its file, and `banto memory search WORD...` finds them by words. Both
+read what is on disk even with the setting off, create nothing and register no project.
+`banto memory import` prints instructions for an agent session and moves nothing itself. To bring
+an agent's own memory of a project into the shared memory, ask a session in that project: "Read
+`banto memory import` and move this repository's memory." The session reads the older memory with
+its own tools, shows you one list to approve, and saves from it. If it cannot run `banto` in a
+shell, run `banto memory import` yourself and paste what it prints.
 
 To let your agents use it, add this line to your own `CLAUDE.md` or `AGENTS.md`:
 
@@ -465,8 +478,8 @@ list and the message and transcript files of its own conversation: all strictly 
   (Windows: `%LOCALAPPDATA%\banto\`) by default; `data_dir` in the config,
   `$BANTO_DATA_DIR` or `--data-dir` names another place. A data directory or `db_path` inside
   `~/.claude`, `~/.codex` or `~/.gemini` (by any name, links included) is refused: the UI and
-  `banto _mcp` fail to start, `banto list --json`, `banto archive` and `banto unarchive`
-  stop with an error, and the agent hook silently opens no store.
+  `banto _mcp` fail to start, `banto list --json`, `banto archive`, `banto unarchive`,
+  `banto memory list` and `banto memory search` stop with an error, and the agent hook silently opens no store.
 
 One banto UI per database: a second `banto` that would open a database a running
 one already uses refuses to start, naming the database and, when it can, the
@@ -498,7 +511,7 @@ way.) banto never takes the lock on agy's presence files: on Windows it opens th
 full sharing and reads one byte, on macOS it asks `fcntl(F_GETLK)`, and on Linux it reads
 `/proc/locks` and the holders' open files under `/proc`, so it writes nothing there.
 
-The UI, the agent hooks and `banto agy check` write nothing under any agent's home. What
+The UI, the agent hooks, `banto agy check` and `banto memory` write nothing under any agent's home. What
 `install` and `uninstall` write and remove is listed in `docs/DISCIPLINE.md`, Appendix A.
 
 ## Install & upgrade

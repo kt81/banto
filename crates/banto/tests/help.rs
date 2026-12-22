@@ -1,4 +1,5 @@
-//! The help pages of `banto`, `banto list`, `banto archive` and `banto unarchive`,
+//! The help pages of `banto`, `banto list`, `banto archive`, `banto unarchive`,
+//! `banto memory list` and `banto memory search`,
 //! rendered by the real binary. In-process rendering from `Cli::command()` was not
 //! used: whether it shows the global flags on a subcommand's page the way the binary
 //! does is not something this file relies on.
@@ -14,7 +15,14 @@ use banto_core::model::{Activity, AgeBucket};
 
 use common::isolated_command;
 
-const PAGES: [&[&str]; 4] = [&[], &["list"], &["archive"], &["unarchive"]];
+const PAGES: [&[&str]; 6] = [
+    &[],
+    &["list"],
+    &["archive"],
+    &["unarchive"],
+    &["memory", "list"],
+    &["memory", "search"],
+];
 
 /// What `banto <args> <flag>` prints, the flag being `-h` or `--help`.
 fn page(args: &[&str], flag: &str) -> String {
@@ -162,6 +170,47 @@ fn the_archive_pages_name_the_output_the_exit_codes_and_what_they_refuse() {
 }
 
 #[test]
+fn the_memory_pages_say_which_project_what_is_printed_and_every_exit_code() {
+    for verb in ["list", "search"] {
+        let text = page(&["memory", verb], "--help");
+        exit_code_lines(&text, &["0", "1", "2", "5"]);
+        for needed in [
+            "Which project",
+            "git repository",
+            "linked worktree",
+            "Where it reads",
+            "--data-dir",
+            "creates no file or directory",
+            "registers no project",
+            "[memory] enabled = false",
+            "agent's home",
+            "[local_only]",
+            "lock file is opened for writing",
+            "standard error says how many",
+            "not registered",
+            "no limit",
+        ] {
+            assert!(
+                text.contains(needed),
+                "banto memory {verb} --help lacks {needed:?}:\n{text}"
+            );
+        }
+    }
+    assert!(page(&["memory", "list"], "--help").contains("newest first"));
+    let search = page(&["memory", "search"], "--help");
+    assert!(search.contains("best first") && search.contains("memory_search"));
+    assert!(search.contains("at least one") || search.contains("no word in it"));
+    // `banto memory` alone is a usage error that shows what it takes.
+    let output = isolated_command().arg("memory").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("list") && stderr.contains("search"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn the_top_page_is_short_and_complete_for_the_job_in_its_example() {
     for flag in ["-h", "--help"] {
         let text = page(&[], flag);
@@ -174,6 +223,10 @@ fn the_top_page_is_short_and_complete_for_the_job_in_its_example() {
             "banto list --help",
             "banto archive --help",
             "banto unarchive --help",
+            "banto memory list --help",
+            "banto memory import",
+            "memory import` says how",
+            "banto memory search --help",
             "banto archive -",
             "banto list --json",
             "\"changed\"",
@@ -233,8 +286,15 @@ fn the_top_page_shows_only_the_example_of_the_os_it_was_built_for() {
 
 #[test]
 fn each_short_page_names_its_own_long_page() {
-    for verb in ["list", "archive", "unarchive"] {
-        let short = page(&[verb], "-h");
+    for verb in [
+        "list",
+        "archive",
+        "unarchive",
+        "memory list",
+        "memory search",
+    ] {
+        let words: Vec<&str> = verb.split(' ').collect();
+        let short = page(&words, "-h");
         assert!(
             short.contains(&format!("banto {verb} --help")),
             "banto {verb} -h:\n{short}"
@@ -243,7 +303,7 @@ fn each_short_page_names_its_own_long_page() {
             !short.contains("banto --help"),
             "banto {verb} -h points at the top page for what is on its own"
         );
-        let long = page(&[verb], "--help");
+        let long = page(&words, "--help");
         assert!(
             long.len() > short.len(),
             "banto {verb} --help is the long page"
@@ -319,4 +379,137 @@ fn an_option_is_described_on_one_line_in_the_short_pages() {
             );
         }
     }
+}
+
+/// What `banto <args>` prints on standard output, which must have exited 0 and left
+/// standard error empty.
+fn printed(mut cmd: std::process::Command, what: &str) -> String {
+    let output = cmd.output().unwrap();
+    assert!(output.status.success(), "{what}: {:?}", output.status);
+    assert!(output.stderr.is_empty(), "{what}");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .replace("\r\n", "\n")
+}
+
+/// `banto memory import` is one page, however it is asked for, and it is a page of
+/// instructions: it names no option, as the others do, because it takes none.
+#[test]
+fn the_memory_import_page_is_one_page_and_fits_a_narrow_ascii_terminal() {
+    let asked = |args: &[&str]| {
+        let mut cmd = isolated_command();
+        cmd.args(args);
+        printed(cmd, &args.join(" "))
+    };
+    let text = asked(&["memory", "import"]);
+    for other in [
+        &["memory", "import", "--help"][..],
+        &["memory", "import", "-h"],
+        &["memory", "help", "import"],
+    ] {
+        assert_eq!(asked(other), text, "banto {}", other.join(" "));
+    }
+    for line in text.lines() {
+        assert!(line.is_ascii(), "{line:?}");
+        assert!(
+            line.chars().count() <= 100,
+            "{} columns: {line}",
+            line.len()
+        );
+    }
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.contains("moves nothing") && first.contains("instructions for an AI agent"),
+        "{first}"
+    );
+    // The six steps of the plan, in order, and what a session that has never heard of
+    // banto needs to start: which tool, and what to do without it.
+    let mut at = 0;
+    for step in [
+        "\n1. Start",
+        "\n2. Find the record",
+        "\n3. Sort",
+        "\n4. One OK, then the record",
+        "\n5. Move a few at a time",
+        "\n6. Report",
+    ] {
+        let found = text[at..]
+            .find(step)
+            .unwrap_or_else(|| panic!("no {step:?}"));
+        at += found + step.len();
+    }
+    for needed in [
+        "memory_save",
+        "[memory]",
+        "enabled = true",
+        "banto agy install",
+        "Director",
+        "banto memory list",
+    ] {
+        assert!(text.contains(needed), "the page lacks {needed:?}");
+    }
+}
+
+/// The page is chosen before the config is read, so a `config.toml` that cannot be
+/// parsed or is not there changes nothing, and nothing is created.
+#[test]
+fn the_memory_import_page_does_not_read_the_config_or_write_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("config.toml");
+    std::fs::write(&broken, "this is = not toml [").unwrap();
+    let data = dir.path().join("data");
+    let page = {
+        let mut cmd = isolated_command();
+        cmd.args(["memory", "import"]);
+        printed(cmd, "no config")
+    };
+    let runs: [(&str, Vec<&std::ffi::OsStr>, Option<&Path>); 3] = [
+        (
+            "--config",
+            vec!["--config".as_ref(), broken.as_os_str()],
+            None,
+        ),
+        ("BANTO_CONFIG", vec![], Some(&broken)),
+        (
+            "a missing --config",
+            vec!["--config".as_ref(), "does-not-exist.toml".as_ref()],
+            None,
+        ),
+    ];
+    for (what, flags, env_config) in runs {
+        let mut cmd = isolated_command();
+        cmd.args(flags)
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["memory", "import"])
+            .current_dir(dir.path());
+        if let Some(config) = env_config {
+            cmd.env("BANTO_CONFIG", config);
+        }
+        assert_eq!(printed(cmd, what), page, "{what}");
+    }
+    assert!(!data.exists(), "the page created the data directory");
+    assert_eq!(
+        std::fs::read_to_string(&broken).unwrap(),
+        "this is = not toml ["
+    );
+    // The same broken file stops a command that does read the config.
+    let output = isolated_command()
+        .arg("--config")
+        .arg(&broken)
+        .arg("list")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+}
+
+/// `import` takes no argument, and the usage error is clap's, not the page.
+#[test]
+fn memory_import_with_an_argument_is_a_usage_error() {
+    let output = isolated_command()
+        .args(["memory", "import", "somewhere"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
 }

@@ -127,10 +127,15 @@ banto list --json        # the UI's list as one line of JSON: archive marks, pin
 banto archive ID...      # archive sessions; `-` reads the ids from standard input
 banto unarchive ID...    # put archived sessions back
 banto versions           # the agent versions Claude Code and Codex keep on record
+banto memory list        # the shared memory of this directory's project as text, newest first
+banto memory search WORD...  # the memories that have all the words, best first
+banto memory import      # print the steps for an agent session to move older memory in; moves nothing
 banto agy install        # Windows, macOS, Linux: set agy up for Brigades (Director, Worker, Goinkyo, Planner); also `uninstall` and `check`
 ```
 
 スクリプトやエージェントがセッションをアーカイブするときは、`banto list --json` で一覧を読み、`jq` か `ConvertFrom-Json` で自分で絞り込み、ids を `banto archive -` に渡します。`archive` と `unarchive` はどちらも JSON を 1 行で出力します。その `changed` の ids を逆のコマンドに渡せば、呼び出しを取り消せます。`banto --help` には、そのバイナリをビルドした OS のシェルの例（Windows は PowerShell、それ以外は bash と `jq`）があり、JSON の形、終了コード、各コマンドが拒否する条件は `banto list --help`、`banto archive --help`、`banto unarchive --help` にそれぞれ載っています。実行中の UI は、次に一覧を再読み込みしたときに変更を表示します。
+
+共有メモリ（[設定](#設定)の `[memory]`）は端末から読めます。`banto memory list` はカレントディレクトリのプロジェクトのメモリを新しい順に、それぞれのファイルのパスつきで出力し、`banto memory search WORD...` は語で探します。どちらも設定がオフでもディスク上のものを読み、何も作らず、プロジェクトの登録もしません。`banto memory import` はエージェントのセッション向けの手順を出力するだけで、自分では何も移しません。エージェント自身のメモリを共有メモリに移すには、そのプロジェクトで開いたセッションに「`banto memory import` を読んで、このリポジトリのメモリを移して」と頼みます。セッションは自分のツールで元のメモリを読み、仕分けの一覧を 1 回だけ見せて OK を求め、その一覧に沿って保存します。セッションがシェルから `banto` を実行できない場合は、自分で `banto memory import` を実行し、出力を貼ってください。
 
 エージェントに使わせるには、自分の `CLAUDE.md` か `AGENTS.md` に次の 1 行を足します。
 
@@ -157,7 +162,7 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 **banto は `~/.claude`、`~/.codex`、`~/.gemini` の下には何も書き込みません**。ただし、あなたが手で実行する 2 つのコマンド、`banto agy install` と `banto agy uninstall` は別です（[Director としての agy](#director-としての-agyベータ)）。セッションファイル、ライブ状態のファイル、履歴、Codex の `threads` と `logs` の sqlite データベース、agy の会話の索引と presence ファイル、そして agy の Worker のための `settings.json` の信頼リストと、その会話自身のメッセージ・transcript ファイルは、すべて厳密に読み取り専用です。banto 自身のファイルは次の場所にあります。
 
 - 設定: 既定では `dirs::config_dir()/banto/config.toml`（Windows: `%APPDATA%\banto\`）。解決順序は[設定](#設定)を参照してください
-- データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude`、`~/.codex`、`~/.gemini` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive` はエラーで止まり、エージェントのフックは黙ってストアを開きません
+- データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude`、`~/.codex`、`~/.gemini` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive`、`banto memory list`、`banto memory search` はエラーで止まり、エージェントのフックは黙ってストアを開きません
 
 データベースごとに banto の UI はひとつです。実行中の banto がすでに使っているデータベースを開こうとする 2 つ目の `banto` は、起動を拒否します。そのときは、データベースと、分かる場合は保持しているプロセスの id を示します（ロックはデータベースの隣の `banto.db.lock` です）。2 つ目を動かすには、専用のデータディレクトリかデータベース（`--data-dir`、`BANTO_DATA_DIR`、`data_dir`、`db_path`）を与えてください。
 
@@ -165,7 +170,7 @@ tmux はターミナルのウィンドウマネージャです。banto は Claud
 
 読み取りについての例外がひとつあり、ここに名指しで書きます。sqlite データベースは、持ち主のエージェントが書き込み中の可能性があるときに読むので、SQLite 自身の読み取り専用の仕組みを使います。対象は Codex のセッション索引 `state_5.sqlite`、生存確認の `logs_2.sqlite`、そして agy の `conversation_summaries.db` です。`-wal` ファイルがあれば `mode=ro`、なければ `immutable=1` です。`immutable=1` は何も書きません。`mode=ro` は `-wal` の隣の `-shm` に書き込みます。読み手はみな、どこまで読んだかをこのファイルに記録するので、エージェントが動いていてもいなくても、最初の読み取りで中身が変わります。クラッシュの残骸、つまり `-shm` なしに `-wal` だけが残っているときは、最初の読み取りが新しい `-shm`（約 32KB）を作ります。これは banto のデータではなく SQLite 自身の調整用インデックスで、エージェントの次の実行でもどのみち書き直されます。「banto は書き込まない」という言葉がどの箇所でも文字どおりに成り立つよう、ここに明記します。（macOS でファイルのハッシュを比べて測った結果です。以前の確認のように名前・大きさ・更新時刻だけを比べると見えません。Windows ではこの比べ方をしていません。）banto は agy の presence ファイルのロックを取りません。Windows では完全な共有で開いて 1 バイトを読み、macOS では `fcntl(F_GETLK)` で尋ね、Linux では `/proc/locks` と、持ち主の開いているファイルを `/proc` から読むので、どれも何も書き込みません。
 
-UI、エージェントのフック、`banto agy check` は、どのエージェントのホームの下にも何も書き込みません。`install` と `uninstall` が何を書き、何を消すかは、`docs/DISCIPLINE.md` の Appendix A にあります。
+UI、エージェントのフック、`banto agy check`、`banto memory` は、どのエージェントのホームの下にも何も書き込みません。`install` と `uninstall` が何を書き、何を消すかは、`docs/DISCIPLINE.md` の Appendix A にあります。
 
 ## インストールとアップグレード
 
