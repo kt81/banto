@@ -23,8 +23,14 @@ use crate::stub::{Api, Reply, RequestKind, Rule, Stub, When};
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What each agent draws once its input box takes keys.
-const CLAUDE_INPUT: &str = "\u{276f}";
 const AGY_INPUT: &str = "? for shortcuts";
+
+fn claude_ready(ui: &mut Ui) {
+    ui.wait_for("Claude's input box in the pane", |screen| {
+        Place::Pane.shown(screen) && claude::input_box(screen)
+    });
+    ui.pump_for(SETTLE);
+}
 
 fn input_ready(ui: &mut Ui, mark: &str) {
     ui.wait_for("the agent's input in the pane", |screen| {
@@ -109,7 +115,7 @@ fn a_config_that_says_nothing_of_the_memory_opens_a_claude_with_none() {
     // the pane settles and not only once.
     ui.wait_for("Claude's input in the pane", |screen| {
         assert!(!screen.contains(NOTICE), "{screen}");
-        Place::Pane.shown(screen) && screen.contains(CLAUDE_INPUT)
+        Place::Pane.shown(screen) && claude::input_box(screen)
     });
     ui.pump_for(SETTLE);
     ui.type_line(PROMPT);
@@ -177,7 +183,7 @@ fn a_resumed_claude_outside_a_brigade_saves_finds_reads_and_forgets_a_memory() {
         assert!(!screen.contains(NOTICE), "{screen}");
         Place::Pane.shown(screen)
     });
-    input_ready(&mut ui, CLAUDE_INPUT);
+    claude_ready(&mut ui);
     memory::round_trip(&mut ui, &sandbox, &mut script, Api::Messages, "claude-5193");
     assert!(
         stub.records()
@@ -263,7 +269,17 @@ fn a_new_agy_outside_a_brigade_saves_finds_reads_and_forgets_a_memory() {
 
 /// The home directory, with no `.git`, never has a memory. It is the case a
 /// person meets by starting an agent where the terminal opened.
+// The home banto excludes is the one Windows records for the account
+// (`dirs::home_dir`), which no environment variable moves, so a world's home is
+// an ordinary directory to it, and the operator's real home is not to be worked
+// in. What is left untested there is the pane itself: its notice, its missing
+// tools and that nothing is registered. That the real home is excluded is
+// tested in `crates/banto-io/tests/memory.rs`.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "a world cannot move the home directory Windows gives banto"
+)]
 fn a_claude_in_the_home_directory_opens_without_the_memory_and_says_why() {
     let Some(claude_exe) = claude::find() else {
         return;
@@ -298,7 +314,7 @@ fn a_claude_in_the_home_directory_opens_without_the_memory_and_says_why() {
     ui.wait_for("why the new pane has no memory", |screen| {
         screen.contains(notice)
     });
-    input_ready(&mut ui, CLAUDE_INPUT);
+    claude_ready(&mut ui);
     ui.type_line(PROMPT);
     ui.wait_for("the reply in the pane", |screen| screen.contains(REPLY));
     assert_no_banto_tool(&stub, turn);

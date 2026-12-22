@@ -15,7 +15,7 @@ use banto_core::memory::tools::{
 use banto_io::data_dir::DataDir;
 use banto_io::memory::{
     ProjectLocation, ProjectMemory, ProjectResolution, StoreError, locate_project, path_rules,
-    resolve_or_register_project_with_home,
+    resolve_or_register_project, resolve_or_register_project_with_home,
 };
 use tempfile::TempDir;
 
@@ -338,6 +338,25 @@ fn the_home_has_memory_only_as_a_repository() {
     world.project(&world.dir("home/work"));
     world.dir("home/.git");
     assert_eq!(world.project(&world.home()).1, spelled(&world.home()));
+}
+
+/// The home the machine names, which no other test here passes: on Windows no
+/// scenario can stand another in for it. Only reads it; what would be written
+/// goes to the throwaway data directory.
+#[test]
+fn the_home_the_machine_names_is_excluded_unless_it_is_a_repository() {
+    let Some(home) = dirs::home_dir().filter(|home| home.is_dir()) else {
+        return;
+    };
+    if home.ancestors().any(|dir| dir.join(".git").exists()) {
+        return;
+    }
+    let world = World::new();
+    let resolved = resolve_or_register_project(&world.data_dir(), &home);
+    assert!(
+        matches!(resolved, ProjectResolution::Excluded(_)),
+        "{resolved:?}"
+    );
 }
 
 #[cfg(unix)]

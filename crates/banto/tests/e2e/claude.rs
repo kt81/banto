@@ -30,6 +30,22 @@ pub fn find() -> Option<PathBuf> {
     found
 }
 
+/// Whether the pane shows Claude's input box: a row that starts with the prompt
+/// mark between two horizontal rules. Which mark depends on the terminal Claude
+/// finds: with 2.1.355 on Windows it was `>` in a world, which sets no
+/// `WT_SESSION`, and `❯` once that was set (`TERM=xterm-256color` alone did not
+/// change it). History lines start with the same mark, so the mark alone is not
+/// what is looked for.
+pub fn input_box(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let rule = |line: &str| line.contains("\u{2502}\u{2500}\u{2500}\u{2500}");
+    lines.windows(3).any(|three| {
+        rule(three[0])
+            && (three[1].contains("\u{2502}\u{276f}") || three[1].contains("\u{2502}>"))
+            && rule(three[2])
+    })
+}
+
 /// Makes the world one the real Claude starts in without a dialog and talks
 /// only to `stub` from: onboarding done and the work folder trusted in its
 /// home, the model API at the stub with a dummy token, and nothing else
@@ -134,4 +150,22 @@ pub fn session_from_one_turn(
         .to_string_lossy()
         .into_owned();
     SessionId(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::input_box;
+
+    #[test]
+    fn the_input_box_is_told_from_other_rows_with_its_mark() {
+        let rule = "  \u{2502}\u{2500}\u{2500}\u{2500}\u{2500}\u{2502}";
+        for mark in ['\u{276f}', '>'] {
+            let input = format!("  \u{2502}{mark}   \u{2502}");
+            assert!(input_box(&format!("{rule}\n{input}\n{rule}")));
+            let history = format!("  \u{2502}{mark} a prompt sent \u{2502}");
+            assert!(!input_box(&format!("\n{history}\n")));
+            let choice = format!("  \u{2502}  {mark} No, exit \u{2502}");
+            assert!(!input_box(&format!("{rule}\n{choice}\n{rule}")));
+        }
+    }
 }
