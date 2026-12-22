@@ -27,8 +27,9 @@ runs the ones you open in panes it hosts itself. There is one UI:
   are read on the reading screen (the "ezu", 絵図, "the plan drawing"; `F5`).
 
 banto writes only to its own config file and data directory (an SQLite database for
-groups, pins, brigades, messages and plans), and, when an operator runs `banto agy install`
-or `uninstall`, to what those set up inside `~/.gemini`. Windows is the first platform; the same
+groups, pins, brigades, messages and plans, and the files of the shared memory when it
+is turned on), and, when an operator runs `banto agy install` or `uninstall`, to what
+those set up inside `~/.gemini`. Windows is the first platform; the same
 code builds and is tested on Linux and macOS. The invariants every change keeps are in
 `AGENTS.md`; the architecture discipline (Event → State + Cmd, I/O at the edges) is in
 `docs/DISCIPLINE.md`.
@@ -65,6 +66,7 @@ What it does not hold
 - [The emporium: hosted panes](requirements/the-emporium-hosted-panes.md): What the session list and hosted panes show and do: layout, keys, tile titles, idle and busy words, the quit question, bells and notifications.
 - [Brigade (Director/Worker cells)](requirements/brigade-director-worker-cells.md): How a Director, its Workers and a Goinkyo are formed, named, configured, briefed, resumed and ended, and what each `[brigade]` key does.
 - [MCP mediation server](requirements/mcp-mediation-server.md): How banto launches its stdio MCP server for each member, what it stores, and the contract of every tool a member can call.
+- [Shared memory](requirements/shared-memory.md): The opt-in notes that sessions in one project share: how a project is found, what a memory file is, the five memory tools and who may use them, and how each harness is given them.
 - [Auto-relay](requirements/auto-relay.md): When banto wakes an idle Director or Worker to read unread mail, how Claude and Codex are woken, and how a Worker's turn is interrupted.
 - [Activity indicator](requirements/activity-indicator.md): How a session's busy, waiting or idle mark is chosen from the live file, the pane's own report and the transcript, in priority order.
 - [Goinkyo's product: `goinkyo_agent` (2026-11-23)](requirements/goinkyos-product-goinkyo-agent-2026-11-23.md): Which agent product a Goinkyo runs as, how the `goinkyo_agent` key resolves, what differs for a Codex Goinkyo, and (2026-12-19) the agy word.

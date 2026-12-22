@@ -850,6 +850,9 @@ prefix = "C-b"      # pane prefix chord; a backslash is written 'C-\' or "C-\\" 
 
 [attention]
 notify = "osc777"   # a desktop notification (OSC 777) with each bell; terminals without it ignore it. "off": the bell only
+
+[memory]
+enabled = false   # true: sessions of one project share notes through banto's memory_* tools; banto reads it at start
 ```
 
 When banto writes a notification, the banner names the session or brigade by its title, and the terminal needs the OS's notification permission.

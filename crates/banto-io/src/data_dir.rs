@@ -1,8 +1,9 @@
 //! banto's own data directory and everything banto keeps in it: the database,
 //! the per-member MCP configs, the Goinkyo's consultation requests and the
-//! Planner's request and prompt files under `mcp/`, the exports of Plans under
-//! `plans/`, and under `logs/` the opt-in message logs and the pane lifecycle log
-//! `panes.log`. It is `<data_local>/banto`
+//! Planner's request and prompt files under `mcp/`, the MCP configs of panes
+//! outside a brigade under `mcp/standalone/`, the exports of Plans under
+//! `plans/`, the shared memories under `memories/`, and under `logs/` the opt-in
+//! message logs and the pane lifecycle log `panes.log`. It is `<data_local>/banto`
 //! unless the operator named another (`--data-dir`, `BANTO_DATA_DIR`, `data_dir`
 //! in `config.toml`); `banto::startup` decides, and refuses one inside an agent's
 //! home.
@@ -21,9 +22,10 @@
 //!
 //! Only names banto writes are ever candidates (see [`parse_name`]), only in
 //! `mcp/`, `mcp/goinkyo/` and `mcp/planner/`, and only if those are real
-//! directories. The logs, the database, the Plan exports and anything else are
-//! never touched: an export is the one record of a Plan that outlives its
-//! brigade.
+//! directories. The logs, the database, the Plan exports, the memories, the
+//! standalone configs and anything else are never touched: an export is the one
+//! record of a Plan that outlives its brigade, and a memory belongs to a project,
+//! not to any brigade.
 //!
 //! What this does **not** protect against, stated so nobody has to find it out:
 //!
@@ -43,6 +45,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use banto_core::memory::id::validate_id;
 use banto_core::model::{BrigadeId, DIRECTOR_TOKEN, GOINKYO_TOKEN, PLANNER_TOKEN};
 
 use crate::store::MAX_WORKER_NUMBER;
@@ -181,6 +184,48 @@ impl DataDir {
     /// `<root>/logs`: the opt-in message logs and `panes.log` (never swept).
     pub fn logs_dir(&self) -> PathBuf {
         self.0.join("logs")
+    }
+
+    /// `<root>/memories`: the shared memory, never swept.
+    pub fn memories_dir(&self) -> PathBuf {
+        self.0.join("memories")
+    }
+
+    /// `<root>/memories/projects.toml`: which directory has which project id, on
+    /// this machine.
+    pub fn project_index_path(&self) -> PathBuf {
+        self.memories_dir().join("projects.toml")
+    }
+
+    /// `<root>/memories/projects.toml.lock`: empty, locked, never deleted.
+    pub fn project_index_lock_path(&self) -> PathBuf {
+        self.memories_dir().join("projects.toml.lock")
+    }
+
+    /// `<root>/memories/projects/<project_id>`: one project's memory files.
+    /// `None` for an id that may not be a file name.
+    pub fn project_memory_dir(&self, project_id: &str) -> Option<PathBuf> {
+        validate_id(project_id).ok()?;
+        Some(self.memories_dir().join("projects").join(project_id))
+    }
+
+    /// `<root>/memories/projects/<project_id>/.lock`: empty, locked, never
+    /// deleted.
+    pub fn project_memory_lock_path(&self, project_id: &str) -> Option<PathBuf> {
+        Some(self.project_memory_dir(project_id)?.join(".lock"))
+    }
+
+    /// `<root>/mcp/standalone`: MCP configs of panes outside a brigade. The sweep
+    /// does not look inside: no member row owns one, and there is at most one per
+    /// project, rewritten at each launch.
+    pub fn standalone_mcp_dir(&self) -> PathBuf {
+        self.mcp_dir().join("standalone")
+    }
+
+    /// `<root>/mcp/standalone/<project_id>.json`.
+    pub fn standalone_mcp_config_path(&self, project_id: &str) -> Option<PathBuf> {
+        validate_id(project_id).ok()?;
+        Some(self.standalone_mcp_dir().join(format!("{project_id}.json")))
     }
 }
 
@@ -706,6 +751,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn memory_paths_take_only_an_id_that_is_a_file_name() {
+        let dir = DataDir::new(PathBuf::from("/d"));
+        assert_eq!(
+            dir.project_index_path(),
+            PathBuf::from("/d/memories/projects.toml")
+        );
+        assert_eq!(
+            dir.project_index_lock_path(),
+            PathBuf::from("/d/memories/projects.toml.lock")
+        );
+        assert_eq!(
+            dir.project_memory_dir("p1"),
+            Some(PathBuf::from("/d/memories/projects/p1"))
+        );
+        assert_eq!(
+            dir.project_memory_lock_path("p1"),
+            Some(PathBuf::from("/d/memories/projects/p1/.lock"))
+        );
+        assert_eq!(
+            dir.standalone_mcp_config_path("p1"),
+            Some(PathBuf::from("/d/mcp/standalone/p1.json"))
+        );
+        for bad in ["", "..", "../x", "a/b", "CON"] {
+            assert_eq!(dir.project_memory_dir(bad), None, "{bad:?}");
+            assert_eq!(dir.project_memory_lock_path(bad), None, "{bad:?}");
+            assert_eq!(dir.standalone_mcp_config_path(bad), None, "{bad:?}");
+        }
+    }
+
     // --- the sweep, against a real directory -----------------------------------
 
     use tempfile::TempDir;
@@ -1179,5 +1254,29 @@ mod tests {
         let report = sweep(&dir, SystemTime::now(), || Some(facts(&[])));
         assert_eq!(report, SweepReport::default());
         assert!(elsewhere.join("7-worker-1.json").exists());
+    }
+
+    #[test]
+    fn a_sweep_never_touches_a_memory_or_a_standalone_config() {
+        let temp = TempDir::new().unwrap();
+        let dir = DataDir::new(temp.path().to_path_buf());
+        let kept = [
+            dir.project_index_path(),
+            dir.project_index_lock_path(),
+            dir.project_memory_dir("p1").unwrap().join("m1.md"),
+            dir.project_memory_lock_path("p1").unwrap(),
+            dir.standalone_mcp_config_path("p1").unwrap(),
+            // A name that would be swept one directory up.
+            dir.standalone_mcp_dir().join("7-director.json"),
+        ];
+        let swept = dir.member_config_path(7, "director").unwrap();
+        for path in kept.iter().chain([&swept]) {
+            touch(path, Duration::from_secs(24 * 3600));
+        }
+        let report = sweep(&dir, SystemTime::now(), || Some(Facts::default()));
+        assert_eq!(report.deleted, [swept]);
+        for path in kept {
+            assert!(path.exists(), "{}", path.display());
+        }
     }
 }

@@ -112,6 +112,15 @@ pub struct AttentionConfig {
     pub notify: HostNotify,
 }
 
+/// `[memory]`: the memory that sessions in one project share. Off unless asked
+/// for: with it on, banto registers projects under its data directory and hands
+/// every agent it starts a server that reads and writes there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct MemoryConfig {
+    pub enabled: bool,
+}
+
 /// Which product an auto-spawned Worker runs as, relative to the Director
 /// forming the brigade — `[brigade] worker_agent` in config.toml.
 ///
@@ -2372,6 +2381,7 @@ pub struct Config {
     pub brigade: BrigadeConfig,
     pub keys: KeysConfig,
     pub attention: AttentionConfig,
+    pub memory: MemoryConfig,
     pub agent_binaries: AgentBinaries,
     /// Which agent products banto discovers sessions for: `"all"` (also
     /// what an absent or empty string means, and the default), or a
@@ -2485,6 +2495,21 @@ mod tests {
         parse(&format!("[brigade]\nworker_autocompact = {toml_value}\n"))
             .brigade
             .worker_autocompact()
+    }
+
+    #[test]
+    fn the_shared_memory_is_off_unless_the_file_turns_it_on() {
+        assert!(!Config::default().memory.enabled);
+        assert!(!parse("").memory.enabled);
+        assert!(!parse("[memory]\n").memory.enabled);
+        assert!(parse("[memory]\nenabled = true\n").memory.enabled);
+        // A key a later banto reads is no error to this one.
+        assert!(
+            parse("[memory]\nenabled = true\nsome_later_key = 3\n")
+                .memory
+                .enabled
+        );
+        assert!(toml::from_str::<Config>("[memory]\nenabled = \"true\"\n").is_err());
     }
 
     #[test]

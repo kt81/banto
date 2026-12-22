@@ -825,7 +825,7 @@ impl Store {
     /// consultation from the other process. `token` is the only thing this ever
     /// filters by, no role — named for the Worker callers, kept for the
     /// Goinkyo's rather than adding a same-shaped sibling with a different name (see
-    /// `crate::mcp::tool_dismiss_goinkyo`'s own doc): membership, its read
+    /// `crate::mcp::brigade::tool_dismiss_goinkyo`'s own doc): membership, its read
     /// cursor, AND — unlike [`Self::remove_brigade_member`], which leaves
     /// mail alone — any message addressed specifically to it
     /// (`to_member = token`). The mail purge is

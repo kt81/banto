@@ -1,4 +1,5 @@
-//! banto's MCP server: the brigade Director<->Worker mediation channel.
+//! The brigade half of banto's MCP server: the Director<->Worker mediation
+//! channel.
 //!
 //! An embedded `claude` session is launched with `claude --mcp-config <file>`
 //! pointing at `banto _mcp --brigade <bid> --member <token> --role <role>
@@ -52,14 +53,9 @@
 //! description and the briefings say so, because "a pull" read as costing the
 //! idle recipient nothing, and a stand-down broadcast to Workers that had all
 //! reported woke each for nothing (2026-11-16).
-//!
-//! Transport detail: MCP stdio — newline-delimited JSON-RPC 2.0 on stdin/stdout
-//! (no Content-Length framing). Requests carry an `id` and get a response;
-//! notifications (no `id`) get none. Nothing but valid MCP messages may go to
-//! stdout, so diagnostics would go to stderr.
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -103,6 +99,8 @@ use banto_io::store::{
     PlanReleased, PlanWritten, Store, StoreError, UnreadInterrupt, WorkerSpec,
 };
 
+use super::{BrigadeServer, tool_error, tool_text};
+
 /// Who banto launched this server for — passed in via the `_mcp` args at
 /// launch (the "register the pair at launch" hook). `brigade` + `member`
 /// identify the caller's `(brigade_id, member_token)` row, which the message
@@ -123,10 +121,6 @@ pub struct Identity {
     pub role: Option<BrigadeRole>,
 }
 
-/// The name banto's server goes by in a member's MCP config: the `server` a hook
-/// addresses and the `mcp__banto__` prefix of every tool the model sees.
-pub(crate) const SERVER_NAME: &str = "banto";
-
 /// The hook-only tool [`tool_interrupt_gate`] answers.
 pub(crate) const GATE_TOOL: &str = "interrupt_gate";
 
@@ -135,6 +129,36 @@ const OWN_TOOL_PREFIX: &str = "mcp__banto__";
 
 /// `check_messages` as a hook names it.
 const CHECK_MESSAGES_HOOK_NAME: &str = "mcp__banto__check_messages";
+
+/// The tools this module serves. The interrupt gate lets these through by name,
+/// not by banto's prefix: the same server also carries the memory tools, and an
+/// interrupted Worker must not go on working through one.
+pub(super) const BRIGADE_TOOLS: [&str; 18] = [
+    "send_to_peer",
+    "check_messages",
+    "brigade_status",
+    "add_workers",
+    "remove_workers",
+    "consult_goinkyo",
+    "dismiss_goinkyo",
+    "open_planner",
+    "read_plan",
+    "write_plan",
+    "release_plan",
+    "close_planner",
+    "approve_plan",
+    "request_decision",
+    "update_progress",
+    "name_member",
+    "interrupt_worker",
+    GATE_TOOL,
+];
+
+fn is_brigade_hook_name(tool_name: &str) -> bool {
+    tool_name
+        .strip_prefix(OWN_TOOL_PREFIX)
+        .is_some_and(|name| BRIGADE_TOOLS.contains(&name))
+}
 
 /// Per-connection state: the caller's identity, the shared store, and
 /// `claude_home`, `codex_home` and `agy_home` (when available) — [`tool_brigade_status`]
@@ -145,9 +169,9 @@ const CHECK_MESSAGES_HOOK_NAME: &str = "mcp__banto__check_messages";
 /// down because the platform's data-local directory could not be determined: see
 /// `banto_io::data_dir::DataDir::default_root`). `message_log` is
 /// `Some` only when `[brigade] message_log` is on (see [`MessageLog`]).
-struct ServerContext {
+pub(super) struct ServerContext {
     identity: Identity,
-    store: Store,
+    pub(super) store: Store,
     claude_home: ClaudeHome,
     codex_home: Option<CodexHome>,
     agy_home: Option<banto_io::agy_home::AgyHome>,
@@ -315,134 +339,33 @@ pub struct MemberDirs {
     pub agy_home: Option<banto_io::agy_home::AgyHome>,
 }
 
-/// Run the MCP server on stdio until the client closes the connection (EOF on
-/// stdin). Spawned by an embedded `claude` via `--mcp-config`.
-pub fn run_stdio_server(
-    store: Store,
-    identity: Identity,
-    claude_home: ClaudeHome,
-    codex_home: Option<CodexHome>,
-    dirs: MemberDirs,
-    goinkyo_policy: GoinkyoPolicy,
-    message_log: Option<BrigadeLog>,
-) -> Result<()> {
-    let mut ctx = ServerContext {
-        identity,
-        store,
-        claude_home,
-        codex_home,
-        agy_home: dirs.agy_home,
-        goinkyo_dir: dirs.goinkyo,
-        planner_dir: dirs.planner,
-        plans_dir: dirs.plans,
-        goinkyo_policy,
-        agy: AgyFacts::here(),
-        config_file: dirs.config_file,
-        message_log: message_log.map(|log| MessageLog { log, warned: false }),
-        gate: GateState::default(),
-    };
-    serve_stdio(|line| handle_line(line, &mut ctx))
-}
-
-/// What the server answers when it has no store to use: the handshake and the
-/// tool list as usual, and every tool call an error saying why. Exiting instead
-/// would show the agent only a server that failed to start, with none of the
-/// words that tell the operator what to do (`Store::open_current`'s refusal,
-/// "banto was replaced on disk; restart banto").
-pub fn run_refusing_server(reason: &str) -> Result<()> {
-    serve_stdio(|line| handle_refusing_line(line, reason))
-}
-
-fn serve_stdio(mut handle: impl FnMut(&str) -> Option<String>) -> Result<()> {
-    let stdin = io::stdin();
-    let mut reader = stdin.lock();
-    let stdout = io::stdout();
-    let mut writer = stdout.lock();
-
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(response) = handle(trimmed) {
-            writer.write_all(response.as_bytes())?;
-            writer.write_all(b"\n")?;
-            writer.flush()?;
+impl ServerContext {
+    pub(super) fn new(server: BrigadeServer) -> Self {
+        let BrigadeServer {
+            store,
+            identity,
+            claude_home,
+            codex_home,
+            dirs,
+            goinkyo_policy,
+            message_log,
+        } = server;
+        ServerContext {
+            identity,
+            store,
+            claude_home,
+            codex_home,
+            agy_home: dirs.agy_home,
+            goinkyo_dir: dirs.goinkyo,
+            planner_dir: dirs.planner,
+            plans_dir: dirs.plans,
+            goinkyo_policy,
+            agy: AgyFacts::here(),
+            config_file: dirs.config_file,
+            message_log: message_log.map(|log| MessageLog { log, warned: false }),
+            gate: GateState::default(),
         }
     }
-    Ok(())
-}
-
-/// [`handle_line`] for a server with no store: see [`run_refusing_server`].
-fn handle_refusing_line(line: &str, reason: &str) -> Option<String> {
-    let msg: Value = serde_json::from_str(line).ok()?;
-    let method = msg.get("method").and_then(Value::as_str)?;
-    let id = match msg.get("id") {
-        Some(id) if !id.is_null() => id.clone(),
-        _ => return None,
-    };
-    let result = match method {
-        "initialize" => initialize_result(&msg),
-        "tools/list" => tools_list_result(),
-        "tools/call" => tool_error(reason),
-        "ping" => json!({}),
-        other => {
-            return Some(error_response(
-                id,
-                -32601,
-                &format!("method not found: {other}"),
-            ));
-        }
-    };
-    Some(success_response(id, result))
-}
-
-/// Handle one JSON-RPC message line, returning the response line to write back
-/// (or `None` for notifications and unparseable input, which get no reply).
-fn handle_line(line: &str, ctx: &mut ServerContext) -> Option<String> {
-    let msg: Value = serde_json::from_str(line).ok()?;
-    let method = msg.get("method").and_then(Value::as_str)?;
-
-    // Notifications carry no id and are never answered.
-    let id = match msg.get("id") {
-        Some(id) if !id.is_null() => id.clone(),
-        _ => return None,
-    };
-
-    let result = match method {
-        "initialize" => initialize_result(&msg),
-        "tools/list" => tools_list_result(),
-        "tools/call" => tools_call_result(ctx, &msg),
-        "ping" => json!({}),
-        other => {
-            return Some(error_response(
-                id,
-                -32601,
-                &format!("method not found: {other}"),
-            ));
-        }
-    };
-    Some(success_response(id, result))
-}
-
-/// `initialize`: advertise tool support and echo the client's requested
-/// protocol version (falling back to a known one) so version negotiation just
-/// works.
-fn initialize_result(msg: &Value) -> Value {
-    let version = msg
-        .pointer("/params/protocolVersion")
-        .and_then(Value::as_str)
-        .unwrap_or("2024-11-05");
-    json!({
-        "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-    })
 }
 
 // What the gate says to a model and to a Worker reading its mail. The words are the
@@ -517,7 +440,7 @@ fn always_loaded() -> Value {
 
 /// `tools/list`: the brigade mediation tools, plus the roster call that
 /// tells a member it is in a brigade at all.
-fn tools_list_result() -> Value {
+pub(super) fn tools_list_result() -> Value {
     json!({
         "tools": [
             {
@@ -1102,7 +1025,7 @@ fn tools_list_result() -> Value {
     })
 }
 
-fn tools_call_result(ctx: &mut ServerContext, msg: &Value) -> Value {
+pub(super) fn tools_call_result(ctx: &mut ServerContext, msg: &Value) -> Value {
     let name = msg
         .pointer("/params/name")
         .and_then(Value::as_str)
@@ -3109,7 +3032,7 @@ fn write_goinkyo_request(
 /// revocation still takes effect on the very next call, with no relaunch.
 /// The same fallback serves `--mcp-config` files predating `--member`.
 /// `Ok(None)` when nothing resolves; `Err` only on a genuine store failure.
-fn live_membership(
+pub(super) fn live_membership(
     ctx: &ServerContext,
 ) -> Result<Option<(BrigadeId, MemberToken, BrigadeRole)>, StoreError> {
     if let (Some(brigade), Some(member)) = (ctx.identity.brigade, ctx.identity.member.clone())
@@ -3797,7 +3720,7 @@ fn gate_decision(
     if reads_mail {
         return Ok(GateDecision::Refuse(GATE_REASON_SUBAGENT));
     }
-    if tool_name.starts_with(OWN_TOOL_PREFIX) {
+    if is_brigade_hook_name(tool_name) {
         return Ok(GateDecision::Allow);
     }
     let refused = ctx.gate.refused.entry(agent_id.to_string()).or_insert(0);
@@ -4636,30 +4559,18 @@ fn plan_status_line(ctx: &ServerContext, brigade: BrigadeId, now_ms: i64) -> Str
     )
 }
 
-fn tool_text(text: String, is_error: bool) -> Value {
-    json!({ "content": [ { "type": "text", "text": text } ], "isError": is_error })
-}
-
-fn tool_error(text: &str) -> Value {
-    tool_text(text.to_string(), true)
-}
-
 fn not_in_brigade() -> Value {
     tool_error(
         "This session is not (or is no longer) part of a brigade, so it has no peer to message.",
     )
 }
 
-fn success_response(id: Value, result: Value) -> String {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
-}
-
-fn error_response(id: Value, code: i64, message: &str) -> String {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }).to_string()
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        SERVER_NAME, Scope, Server, ServerMode, TransportKind, handle_line, handle_refusing_line,
+        initialize_result,
+    };
     use super::*;
     use banto_core::model::AgentKind;
     use std::path::PathBuf;
@@ -4966,7 +4877,11 @@ mod tests {
     }
 
     fn call(ctx: &mut ServerContext, line: &str) -> Value {
-        let response = handle_line(line, ctx).expect("expected a response");
+        let mut server = Server {
+            transport: TransportKind::Standard,
+            scope: Scope::Brigade { ctx, memory: None },
+        };
+        let response = handle_line(line, &mut server).expect("expected a response");
         serde_json::from_str(&response).unwrap()
     }
 
@@ -5271,7 +5186,8 @@ mod tests {
         // Codex shows banto's tools only once called by name, so a tool missing from
         // the briefing does not exist for a Codex member. The briefing's list was
         // once written by hand and four Director tools added after it were never
-        // put in it.
+        // put in it. The Brigade tools alone: the memory tools are named by
+        // `initialize.instructions`, which a Codex session is shown.
         let tools = tools_list_result();
         for tool in tools["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
@@ -6134,7 +6050,7 @@ mod tests {
             format!("{OWN_TOOL_PREFIX}check_messages")
         );
         assert_eq!(
-            initialize_result(&json!({}))["serverInfo"]["name"],
+            initialize_result(&json!({}), None)["serverInfo"]["name"],
             SERVER_NAME
         );
     }
@@ -7179,10 +7095,28 @@ mod tests {
         assert_eq!(gate(&mut ctx, "Read", ""), None);
         // A subagent may use the others of banto's tools too.
         assert_eq!(gate(&mut ctx, "mcp__banto__send_to_peer", "agent-1"), None);
+        // The memory tools are served by the same server and are not exempt.
+        for tool in ["mcp__banto__memory_save", "mcp__banto__memory_read"] {
+            for agent in ["", "agent-1"] {
+                let (mut held, _) = worker_with_interrupt(Some(InterruptOutcome::Armed));
+                assert!(gate(&mut held, tool, agent).is_some(), "{tool} {agent:?}");
+            }
+        }
         // A tool of some other server that merely has a similar name is not banto's.
         let (mut other, _) = worker_with_interrupt(Some(InterruptOutcome::Armed));
         assert!(gate(&mut other, "mcp__bantoish__send_to_peer", "").is_some());
         assert!(gate(&mut other, "banto__send_to_peer", "").is_some());
+    }
+
+    #[test]
+    fn the_gates_allowlist_is_exactly_the_tools_this_module_lists() {
+        let listed: Vec<Value> = tools_list_result()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].clone())
+            .collect();
+        assert_eq!(json!(listed), json!(BRIGADE_TOOLS));
     }
 
     #[test]
@@ -7440,6 +7374,16 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call",
                 "params":{"name":"interrupt_gate","arguments":{"tool_name":"Read","agent_id":""}}}"#,
             "banto was replaced on disk; restart banto",
+            TransportKind::Standard,
+            &ServerMode::from_flags(
+                Identity {
+                    session: None,
+                    brigade: Some(1),
+                    member: Some("worker-1".to_string()),
+                    role: None,
+                },
+                None,
+            ),
         )
         .unwrap();
         let parsed: Value = serde_json::from_str(&response).unwrap();
@@ -10105,10 +10049,17 @@ mod tests {
     #[test]
     fn notifications_get_no_response() {
         let mut ctx = ctx("s", None, None, None);
+        let mut server = Server {
+            transport: TransportKind::Standard,
+            scope: Scope::Brigade {
+                ctx: &mut ctx,
+                memory: None,
+            },
+        };
         assert!(
             handle_line(
                 r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-                &mut ctx
+                &mut server
             )
             .is_none()
         );
@@ -11491,31 +11442,6 @@ enabled = true
         assert!(broken.message_log.as_ref().unwrap().warned);
         let second = call(&mut broken, &send_call("again", Some("worker-1")));
         assert!(!is_error(&second));
-    }
-
-    #[test]
-    fn a_server_with_no_store_still_answers_and_gives_the_reason_to_every_tool_call() {
-        let reason = "banto was replaced on disk; restart banto";
-        let answer = |request: Value| -> Value {
-            let line = handle_refusing_line(&request.to_string(), reason).expect("a reply");
-            serde_json::from_str(&line).unwrap()
-        };
-        let init = answer(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
-        assert!(
-            init["result"]["capabilities"]["tools"].is_object(),
-            "{init}"
-        );
-        let list = answer(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-        assert!(
-            !list["result"]["tools"].as_array().unwrap().is_empty(),
-            "the agent still sees the tools"
-        );
-        let call = answer(json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
-            "params":{"name":"send_to_peer","arguments":{"to":"director","text":"x"}}}));
-        assert_eq!(call["result"]["isError"], true);
-        assert_eq!(call["result"]["content"][0]["text"], reason);
-        let notification = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
-        assert!(handle_refusing_line(notification, reason).is_none());
     }
 
     // --- the Planner -------------------------------------------------------------

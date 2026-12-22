@@ -358,7 +358,8 @@ for the external openers, in-place resume and `_wrap` were removed on
 "Architecture decision (2026-11-13)") — that edit was made by reading the
 removal, not by repeating the sweep. This list defines `Event`: there is no I/O
 beyond it. The sweep found no
-randomness, no network, and **no disguised inputs** — notably, session
+randomness (the shared memory, below, has since added some), no network, and
+**no disguised inputs** — notably, session
 mtimes always come from real `fs::metadata().modified()`, never from
 "when banto last read it" (§3's own cautionary example, already done
 right).
@@ -534,6 +535,34 @@ The pre-migration copy: `<database file>.before-v<N>` (and, while it is being wr
 only. A finished copy is never overwritten or deleted by banto; a `.partial` is its own
 working name, removed by the next start or by the attempt that failed. Same reading of
 the code.
+The shared memory (added on 2026-12-22 by reading the code, not by repeating the
+sweep; behaviour in `docs/requirements/shared-memory.md`). All of it is behind
+`[memory] enabled`, off by default.
+- *Files under the data dir*, `banto_io::memory`: `memories/projects.toml` with
+  `memories/projects.toml.lock`, and `memories/projects/<project id>/` holding one
+  `<memory id>.md` per memory and a `.lock`. The lock files are empty and never deleted,
+  taken shared to read and exclusive to write, each with a bounded wait. A write goes
+  to a `.tmp-*` file beside its target, is synced and renamed over it, with a bounded
+  retry. A memory is found by listing its directory, never by opening a name built
+  from a caller's id; a memory file that is a link is not followed, and a project
+  directory or `.lock` that is a link is refused. Writers are the MCP server (memories)
+  and the UI (the project index).
+- *The standalone MCP config*, `mcp/standalone/<project id>.json`, written by the UI
+  by the same temp-and-rename before a Claude pane outside any brigade is opened. It is
+  outside what the brigade sweep removes.
+- *Git metadata*, read by the UI when a pane is opened with memory on: the `.git`
+  entry of the directory and those above it, and, for a `.git` file, the file it names,
+  that directory's `commondir`, and its `gitdir` backlink, each read-only and bounded
+  in size, to find the project (`banto_io::memory`). No `git` process is run and
+  nothing is written there.
+- *Randomness*: `getrandom` in `banto_io::memory`, for new ids (ULIDs, for projects and
+  memories) and temporary file names. The core receives ids and times as values.
+- *Servers without a database*: the `_mcp` or `_agy_mcp` of a pane outside any brigade
+  serves the memory tools with only the data directory and opens no `banto.db`. A
+  Claude or Codex pane's `_mcp` is told its project by `--project-id`; an `_agy_mcp`,
+  which takes no argument, by `BANTO_MEMORY_PROJECT_ID`, and `BANTO_MEMORY_ENABLED`
+  tells a brigade member's `_agy_mcp` to list the memory tools whether or not its
+  directory has a project.
 Clocks: `Instant::now()` (event loops, relay ticks, click timing, status
 expiry),
 `SystemTime::now()` (store timestamps, discovery `since` — both the
@@ -555,13 +584,14 @@ macOS and Linux), agy's `antigravity-cli` directory (not recursively; only the i
 count) (`LiveWatch`; its debounce is already a pure function of injected
 timestamps).
 Processes: PID liveness via sysinfo (`ProcessProbe`).
-MCP: stdio JSON-RPC in `_mcp` (per-connection).
+MCP: stdio JSON-RPC in `_mcp` and `_agy_mcp` (per-connection).
 Terminal control: raw mode, alt screen, mouse capture, bracketed paste, terminal
 size, the host bell (`Cmd::RingHostBell { cause }`, a bare BEL — also what a brigade
 going quiet rings through; the cause only names the deciding site for
 `BANTO_BELL_LOG` and changes nothing written).
 Environment: the variables startup reads (`BANTO_CONFIG`, `BANTO_DATA_DIR`,
-`XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`), gathered into plain values before anything
+`XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and, in `_agy_mcp`,
+`BANTO_MEMORY_PROJECT_ID` and `BANTO_MEMORY_ENABLED`), gathered into plain values before anything
 decides from them — with the relay decision functions, the house pattern to
 imitate; `BANTO_*` diagnostics, `std::env::current_exe()` (mcp-config argv
 construction), `std::env::current_dir()` (cwd fallbacks in the UI).

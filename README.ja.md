@@ -412,6 +412,9 @@ prefix = "C-b"      # ペインのプレフィックスのキー。バックス�
 
 [attention]
 notify = "osc777"   # ベルのたびにデスクトップ通知（OSC 777）も出す。対応しない端末は無視する。"off": ベルだけ
+
+[memory]
+enabled = false   # true: 同じプロジェクトのセッションが banto の memory_* ツールでメモを共有する。読み込みは banto の起動時
 ```
 
 banto が通知を出すとき、バナーにはセッションか Brigade のタイトルが入ります。端末には、OS の通知の許可が必要です。

@@ -109,7 +109,7 @@ impl Brigade {
     }
 
     /// Calls `tool` as the member `token`, on a second copy of that member's own
-    /// MCP server (`mcp.rs`): how a scenario puts a message into the brigade
+    /// MCP server (`mcp/brigade.rs`): how a scenario puts a message into the brigade
     /// without typing into an agent.
     pub fn call_as(
         &self,

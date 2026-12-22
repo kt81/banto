@@ -7,13 +7,14 @@ provider/status/store/config modules once sketched here as
 
 ```
 crates/
-├─ banto-core/          # pure: Event -> State + Cmd (TEA/sans-IO), no I/O — app/engine/model/status/screen/program_state/codex_model (a family word → a Codex slug)/search/replay, listing (the row `list --json` prints, and its refusal texts), agy_bind (which conversation a new agy pane made: the rule that matches it to one row of agy's index, or to none), agy_hook (what an agy Brigade member is handed and what its hooks answer: the variables, the briefing, the "mail is waiting" line, the hold of a `Stop` hook) and agy_install (what `banto agy install`, `uninstall` and `check` decide from text and facts) and archiving (the ids `archive` reads and the line it prints)
+├─ banto-core/          # pure: Event -> State + Cmd (TEA/sans-IO), no I/O — app/engine/model/status/screen/program_state/codex_model (a family word → a Codex slug)/search/replay, listing (the row `list --json` prints, and its refusal texts), memory (the shared memory's records, the five tools' answers and the project rules), agy_bind (which conversation a new agy pane made: the rule that matches it to one row of agy's index, or to none), agy_hook (what an agy Brigade member is handed and what its hooks answer: the variables, the briefing, the "mail is waiting" line, the hold of a `Stop` hook) and agy_install (what `banto agy install`, `uninstall` and `check` decide from text and facts) and archiving (the ids `archive` reads and the line it prints)
 ├─ banto-io/            # the outside world: everything that touches a filesystem, spawns a process, or talks to sqlite
 │  ├─ provider/         # SessionProvider trait + claude_code impl (JSONL) + codex impl (sqlite)
 │  ├─ status/           # live state (sessions/<pid>.json + PID liveness) — Claude Code only so far
 │  ├─ store/            # rusqlite: groups/pins/archived, brigades, UI preferences; migrations, and backup.rs (the copy taken before one), and ledger.rs (everything the list needs from the store, in one read)
 │  ├─ watch/            # filesystem watching (notify) for live TUI updates — `LiveWatch` (debounced reload trigger) + the raw change source
 │  ├─ data_dir.rs       # banto's own data directory (default `dirs::data_local_dir()/banto`, or the one the operator names): where each working file lives, the database included, and the sweep of ended members' files
+│  ├─ memory.rs, memory/ # the shared memory under the data directory: finding a session's project, and reading and writing its memory files under locks
 │  ├─ instance_lock.rs  # the exclusive lock beside the database that keeps a second banto UI off it, and its pid sidecar
 │  ├─ file_identity.rs  # which directory or file a path leads to by the filesystem's own identity: the agent-home check, and the executable a UI resolved at start
 │  ├─ claude_home.rs    # the Claude Code home root + its projects/sessions subdirs
@@ -35,7 +36,7 @@ crates/
    ├─ embedded/         # the UI: event loop + executors (emporium.rs), per-pane PTY handling, crossterm conversion, paste synthesis
    ├─ list_json.rs, archive_cli.rs, ledger_cli.rs # `banto list --json`, `banto archive` / `unarchive`, and what they share: opening the existing database and reading the list
    ├─ help.rs           # the text of the help pages of `banto`, `list`, `archive`, `unarchive` and `agy`
-   ├─ mcp.rs            # `banto _mcp`, the brigade mediation server, and `banto _agy_mcp`, the same server with its identity taken from the pane's environment
+   ├─ mcp/              # `banto _mcp` and `banto _agy_mcp`, the same server with its identity taken from the pane's environment: mod.rs (which server this is, the handshake and dispatch), brigade.rs (the Brigade tools), memory.rs (the shared memory tools and who may call them)
    ├─ hook.rs           # `banto _hook`, Codex's SessionStart hook (with briefing.rs, the shared role-briefing renderer). agy's hook is not this one: `_agy_hook` is `agy_hook.rs`
    ├─ agy_cli.rs        # `banto agy install|uninstall|check`: where the agy executable is, running `agy mcp add` / `remove` behind a trait, and what is printed; also the files-only question a Brigade asks before it starts an agy Director
    ├─ agy_hook.rs       # `banto _agy_hook`: stdin, the environment and the store around `banto_core::agy_hook`'s decisions, and the held `Stop` hook

@@ -510,7 +510,7 @@ them. The hook has a short timeout, because its default is ten minutes and one w
 error, a timeout, a server that has exited) lets the call through. It sets no
 `onFailure: block`, and no tool is disabled, so a broken gate can never stop a Worker.
 
-*What the gate decides* (`gate_decision` in `crates/banto/src/mcp.rs`; each rule is pinned
+*What the gate decides* (`gate_decision` in `crates/banto/src/mcp/brigade.rs`; each rule is pinned
 by a test), in this order:
 1. A caller that is not a Worker of its brigade is let through.
 2. With no unread interrupt for this Worker, everything is let through and every count is
@@ -521,8 +521,9 @@ by a test), in this order:
 3. With one unread, a subagent's `check_messages` is refused with the subagent's reason,
    outside the count: it uses up none of that subagent's refusals and writes no word,
    before and after the cap opens.
-4. banto's own tools (`mcp__banto__*`) are always let through: reading the mail is how
-   the refusals end, and nothing else is on an allowlist.
+4. banto's Brigade tools (`mcp__banto__*`) are always let through: reading the mail is how
+   the refusals end, and nothing else is on an allowlist. The shared memory's tools, on the
+   same server, are refused like any other call.
 5. Any other call is refused until it has been refused 3 times for that `agent_id`; the
    cap is the same for the main agent and for a subagent, and a hand-back
    (`SubagentHandback`) or a tool search counts like any call. After that the agent's calls
@@ -613,7 +614,7 @@ calls never ran, and the refusal was banto's, not the user's`. For `capped`: ` â
 refused tool calls in your session so that you would read this, then let the work go on
 unread; the refused calls never ran, and what ran after them ran past this message`. "In your
 session" is deliberate: a row can be `gated` by a subagent's refusals alone. The refusal
-reasons are in `crates/banto/src/mcp.rs`, in three forms (the main agent's, a subagent's,
+reasons are in `crates/banto/src/mcp/brigade.rs`, in three forms (the main agent's, a subagent's,
 and a subagent's `check_messages` while nothing is unread); none holds the number of
 refusals. One more sentence about it lives in the `check_messages` tool description, not in
 the Worker briefing, because an operator's own `worker_prompt` would have lost a sentence

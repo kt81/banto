@@ -62,7 +62,7 @@ mod tests {
     use banto_core::model::BrigadeRole;
 
     use super::*;
-    use crate::launch::{AgentLaunch, CodexBrigade};
+    use crate::launch::{AgentLaunch, CodexBrigade, CodexMcp};
 
     #[test]
     fn trust_argv_hook_override_matches_a_real_brigade_launch_byte_for_byte() {
@@ -81,14 +81,14 @@ mod tests {
             },
             cwd: PathBuf::from("/work/anywhere"),
             autocompact: None,
-            brigade: Some(CodexBrigade {
+            mcp: Some(CodexMcp::Member(CodexBrigade {
                 exe: exe.clone(),
                 brigade_id: 1,
                 token: "worker-1".to_string(),
                 role: BrigadeRole::Worker,
                 session: None,
                 child_args: Vec::new(),
-            }),
+            })),
             first_prompt: None,
         };
 

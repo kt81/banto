@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::engine::{
     Cmd, GoinkyoGuardFacts, GoinkyoLook, GoinkyoObservation, GoinkyoRow, GoinkyoSpawnCandidate,
-    SpawnRefusal, StoreIntent, decide_goinkyo,
+    MemoryUnavailable, SpawnRefusal, StoreIntent, decide_goinkyo,
 };
 use crate::input::InputEvent;
 use crate::model::{BrigadeRole, PtyExitReason, Quiescence, SessionToOpen, StoredLayout};
@@ -64,6 +64,10 @@ fn every_text_carrying_variant_leaves_its_marker_out() {
             error: MARKER.to_string(),
             refusal: SpawnRefusal::PtyOpen,
             os_error: Some(2),
+        },
+        Event::SharedMemoryUnavailable {
+            key: key.clone(),
+            reason: MemoryUnavailable::ProjectLookupFailed,
         },
         Event::DiscoveryResult {
             key: key.clone(),

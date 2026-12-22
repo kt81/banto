@@ -205,6 +205,11 @@ enum Command {
         /// disk; the live role always comes from the store instead.
         #[arg(long)]
         role: Option<String>,
+        /// The project whose shared memory this pane reads and writes. With no
+        /// `--brigade`, `--member` or `--session`, the server is a standalone
+        /// pane's: the memory tools alone, and no database.
+        #[arg(long)]
+        project_id: Option<String>,
     },
     /// Internal: the Codex `SessionStart` hook process (see `crate::hook`'s
     /// module doc). Takes no arguments, deliberately, forever: Codex trusts
@@ -226,7 +231,9 @@ enum Command {
     /// `BANTO_AGY_MCP` variable. The same server as `_mcp`, with its identity
     /// read from the environment (`BANTO_BRIGADE`/`BANTO_MEMBER`/`BANTO_ROLE`) and
     /// the parent's answers from `BANTO_PARENT_*`, because the command agy was
-    /// registered with can carry no argument. `_mcp`'s own arguments are untouched.
+    /// registered with can carry no argument. The project of `--project-id` is
+    /// `BANTO_MEMORY_PROJECT_ID`, and `BANTO_MEMORY_ENABLED` says the memory
+    /// is on where there is no project to name.
     #[command(name = "_agy_mcp", hide = true)]
     AgyMcp,
 }
@@ -328,13 +335,43 @@ fn main() -> Result<()> {
         inputs.apply_parent_env(|key| std::env::var(key).ok());
     }
     cli.check_ui_home_variables(&inputs.env)?;
+    // Which MCP server this is, if one, is fixed before anything is resolved: a
+    // server that cannot serve still lists by it.
+    let mcp_start = match &cli.command {
+        Some(Command::Mcp {
+            session,
+            brigade,
+            member,
+            role,
+            project_id,
+        }) => Some((
+            mcp::TransportKind::Standard,
+            mcp::ServerMode::from_flags(
+                mcp::Identity {
+                    session: session.clone(),
+                    brigade: *brigade,
+                    member: member.clone(),
+                    role: role.as_deref().and_then(BrigadeRole::from_token),
+                },
+                project_id.clone(),
+            ),
+        )),
+        Some(Command::AgyMcp) => {
+            let env = |key: &str| std::env::var_os(key);
+            let mode = mcp::ServerMode::from_env(env);
+            Some((mcp::TransportKind::agy(&mode, env), mode))
+        }
+        _ => None,
+    };
     // A refusal here lands on an ordinary terminal, before raw mode.
     let (config, resolved) = match startup::resolve(&inputs, startup::Strictness::Strict) {
         Ok(resolved) => resolved,
         Err(error) => {
-            let is_mcp = matches!(cli.command, Some(Command::Mcp { .. } | Command::AgyMcp));
-            return match config_stop(&error, is_mcp) {
-                Some(ConfigStop::Serve(message)) => mcp::run_refusing_server(&message),
+            return match config_stop(&error, mcp_start.is_some()) {
+                Some(ConfigStop::Serve(message)) => match &mcp_start {
+                    Some((transport, mode)) => mcp::run_refusing_server(&message, *transport, mode),
+                    None => Err(error),
+                },
                 Some(ConfigStop::Exit(message)) => {
                     eprintln!("{message}");
                     std::process::exit(1);
@@ -345,6 +382,13 @@ fn main() -> Result<()> {
     };
 
     let resolved_agents = banto_core::config::resolve_agents(&config.agents);
+
+    if let Some((transport, mode)) = mcp_start {
+        if matches!(mode, mcp::ServerMode::Standalone { .. }) {
+            startup::check_standalone_data_dir(&inputs, &resolved)?;
+        }
+        return serve_mcp(&resolved, &config, &resolved_agents, transport, mode);
+    }
 
     match cli.command {
         Some(Command::List { json: true }) => {
@@ -397,36 +441,7 @@ fn main() -> Result<()> {
             let codex_home = resolved.codex_home();
             run_versions(&claude_home, codex_home.as_ref())
         }
-        Some(Command::Mcp {
-            session,
-            brigade,
-            member,
-            role,
-        }) => serve_mcp(
-            &resolved,
-            &config,
-            &resolved_agents,
-            mcp::Identity {
-                session,
-                brigade,
-                member,
-                role: role.as_deref().and_then(BrigadeRole::from_token),
-            },
-        ),
-        Some(Command::AgyMcp) => {
-            let from_env = hook::read_identity(|key| std::env::var(key).ok());
-            serve_mcp(
-                &resolved,
-                &config,
-                &resolved_agents,
-                mcp::Identity {
-                    session: None,
-                    brigade: from_env.brigade_id,
-                    member: from_env.token,
-                    role: from_env.role,
-                },
-            )
-        }
+        Some(Command::Mcp { .. } | Command::AgyMcp) => unreachable!("served above"),
         Some(Command::Hook) => unreachable!("Command::Hook returns before load_config runs"),
         Some(Command::AgyHook) => unreachable!("Command::AgyHook returns before load_config runs"),
         None => {
@@ -463,6 +478,7 @@ fn main() -> Result<()> {
                     brigade: &config.brigade,
                     keys: &config.keys,
                     attention: &config.attention,
+                    memory: &config.memory,
                     agent_binaries: &config.agent_binaries,
                     resolved_agents: &resolved_agents,
                     home: inputs.env.home.as_deref(),
@@ -716,26 +732,44 @@ fn format_timestamp(time: Option<SystemTime>) -> String {
     )
 }
 
-/// Serves banto's MCP on stdio for `identity`; the body of `_mcp` and `_agy_mcp`,
-/// which differ only in where the identity comes from.
+/// Serves banto's MCP on stdio; the body of `_mcp` and `_agy_mcp`, which differ
+/// in where the mode comes from and in what they list.
 fn serve_mcp(
     resolved: &startup::Resolved,
     config: &banto_core::config::Config,
     resolved_agents: &banto_core::config::ResolvedAgents,
-    identity: mcp::Identity,
+    transport: mcp::TransportKind,
+    mode: mcp::ServerMode,
 ) -> Result<()> {
+    // The data directory is the parent's (`--data-dir`), so the memory, the
+    // consultation request written here, the member configs and the message log
+    // all sit where the emporium that reads and sweeps them looks.
+    let data_dir = resolved.data_dir();
+    let (identity, project_id) = match mode {
+        // Before the database and the Claude home: a standalone pane needs
+        // neither, and must not fail for them.
+        mcp::ServerMode::Standalone { project_id } => {
+            return mcp::run_standalone_server(transport, data_dir.as_ref(), &project_id);
+        }
+        mcp::ServerMode::Brigade {
+            identity,
+            project_id,
+        } => (identity, project_id),
+    };
     // Never migrates: only the UI does. A schema that is not this
     // build's is served as a refusal the agent can read.
     let store = match Store::open_current(resolved.db_path()?) {
         Ok(store) => store,
-        Err(err) => return mcp::run_refusing_server(&err.to_string()),
+        Err(err) => {
+            let mode = mcp::ServerMode::Brigade {
+                identity,
+                project_id,
+            };
+            return mcp::run_refusing_server(&err.to_string(), transport, &mode);
+        }
     };
     let claude_home = resolved.claude_home()?;
     let codex_home = resolved.codex_home();
-    // The data directory is the parent's (`--data-dir`), so the consultation
-    // request written here, the member configs and the message log all sit
-    // where the emporium that reads and sweeps them looks.
-    let data_dir = resolved.data_dir();
     let dirs = mcp::MemberDirs {
         goinkyo: data_dir.as_ref().map(|dir| dir.goinkyo_dir()),
         planner: data_dir.as_ref().map(|dir| dir.planner_dir()),
@@ -751,20 +785,26 @@ fn serve_mcp(
         config.brigade.message_log,
         data_dir.as_ref().map(|dir| dir.logs_dir()),
     );
+    // A member whose directory has no memory still has its brigade.
+    let memory = project_id.and_then(|id| mcp::project_memory(data_dir.as_ref(), &id).ok());
     mcp::run_stdio_server(
-        store,
-        identity,
-        claude_home,
-        codex_home,
-        dirs,
-        mcp::GoinkyoPolicy {
-            setting: config.brigade.goinkyo_agent,
-            planner_setting: config.brigade.planner_agent,
-            review: config.brigade.goinkyo_consult(),
-            enabled: resolved_agents.enabled.clone(),
-            hook_launchable: exe::BantoExe::resolve().hook_launchable(),
+        mcp::BrigadeServer {
+            store,
+            identity,
+            claude_home,
+            codex_home,
+            dirs,
+            goinkyo_policy: mcp::GoinkyoPolicy {
+                setting: config.brigade.goinkyo_agent,
+                planner_setting: config.brigade.planner_agent,
+                review: config.brigade.goinkyo_consult(),
+                enabled: resolved_agents.enabled.clone(),
+                hook_launchable: exe::BantoExe::resolve().hook_launchable(),
+            },
+            message_log,
         },
-        message_log,
+        transport,
+        memory,
     )
 }
 

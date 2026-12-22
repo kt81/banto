@@ -15,12 +15,18 @@
 //! A reading is taken for each attempt and kept only as the newest: the operator
 //! may run `banto agy install` in another terminal between two attempts, and the
 //! second has to see it without a restart.
+//!
+//! An agy pane outside any brigade is opened either way, so nothing is asked
+//! before it: one reading is started with the UI, and where the newest is still
+//! missing or says agy is not set up, the open reads again on the spot
+//! ([`AgyInstallSource::read_now`]) rather than go without on an old answer.
 
 use std::collections::BTreeSet;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use banto_core::engine::Event;
@@ -51,6 +57,9 @@ pub(crate) trait AgyInstallSource {
     fn answers(&self) -> Vec<Event>;
     /// The newest reading, `None` before the first.
     fn last(&self) -> Option<AgyInstall>;
+    /// Take a reading now, on the caller's thread, for a launch that cannot wait
+    /// for an `Event`. It becomes the newest one.
+    fn read_now(&self) -> AgyInstall;
     /// The shell this platform runs agy's commands with, `None` where banto starts
     /// no agy members. Asked here and not read from `cfg!` at the launch so that a
     /// test sets it, and so that the launch uses the same one the reading did.
@@ -128,11 +137,46 @@ pub(crate) fn agy_support_here() -> AgySupport {
     }
 }
 
+/// The probe and the newest thing it answered, shared by the thread and
+/// [`AgyInstallSource::read_now`].
+struct Readings {
+    probe: Box<dyn AgyInstallProbe + Send + Sync>,
+    started: AtomicU64,
+    /// The number of the newest reading, by when it was started, and its answer.
+    newest: Mutex<(u64, Option<AgyInstall>)>,
+}
+
+impl Readings {
+    /// Reads, and returns the newest answer there is once that is done: a reading
+    /// that was overtaken by one started after it (the thread's, still running
+    /// while `read_now` ran) says nothing any more.
+    fn take(&self) -> AgyInstall {
+        let number = self.started.fetch_add(1, Ordering::Relaxed) + 1;
+        // A probe that panics answers as one that found nothing: the thread would
+        // end with the request taken and no reply, and every later attempt would
+        // wait for it.
+        let install = panic::catch_unwind(AssertUnwindSafe(|| self.probe.read()))
+            .unwrap_or(AgyInstall::NotInstalled);
+        let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+        if number > newest.0 {
+            *newest = (number, Some(install));
+        }
+        newest.1.unwrap_or(install)
+    }
+
+    fn newest(&self) -> Option<AgyInstall> {
+        self.newest.lock().unwrap_or_else(PoisonError::into_inner).1
+    }
+}
+
 /// [`AgyInstallSource`] over one thread that takes each reading in turn.
 pub(crate) struct AgyInstallWorker {
     jobs: Sender<()>,
-    answers: Receiver<Event>,
-    last: Arc<Mutex<Option<AgyInstall>>>,
+    /// One message per reading the thread finished. The answer is not in it:
+    /// [`AgyInstallSource::answers`] says the newest one there is by then, so that
+    /// none delivered after a `read_now` puts an older one back.
+    answers: Receiver<()>,
+    readings: Arc<Readings>,
     shell: Option<AgyShell>,
     // Never joined: a reading is bounded by the probe, and the loop must not wait
     // for it on the way out.
@@ -140,25 +184,27 @@ pub(crate) struct AgyInstallWorker {
 }
 
 impl AgyInstallWorker {
-    pub(crate) fn spawn(probe: Box<dyn AgyInstallProbe + Send>, shell: Option<AgyShell>) -> Self {
+    pub(crate) fn spawn(
+        probe: Box<dyn AgyInstallProbe + Send + Sync>,
+        shell: Option<AgyShell>,
+    ) -> Self {
         let (jobs, requests) = channel::<()>();
-        let (replies, answers) = channel::<Event>();
-        let last = Arc::new(Mutex::new(None));
-        let kept = Arc::clone(&last);
+        let (replies, answers) = channel::<()>();
+        let readings = Arc::new(Readings {
+            probe,
+            started: AtomicU64::new(0),
+            newest: Mutex::new((0, None)),
+        });
+        let shared = Arc::clone(&readings);
         let thread = thread::Builder::new()
             .name("agy-install".to_string())
             .spawn(move || {
                 for () in requests {
-                    // A probe that panics answers as one that found nothing: the
-                    // thread would end with the request taken and no reply, and
-                    // every later attempt would wait for it.
-                    let install = panic::catch_unwind(AssertUnwindSafe(|| probe.read()))
-                        .unwrap_or(AgyInstall::NotInstalled);
-                    // Before the event is sent, so that the guard at launch, which
-                    // reads it, never sees an older reading than the one that
-                    // released the attempt.
-                    *kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(install);
-                    if replies.send(Event::AgyInstallRead { install }).is_err() {
+                    // Kept before the reply is sent, so that the guard at launch
+                    // never sees an older reading than the one that released the
+                    // attempt.
+                    shared.take();
+                    if replies.send(()).is_err() {
                         break;
                     }
                 }
@@ -167,7 +213,7 @@ impl AgyInstallWorker {
         Self {
             jobs,
             answers,
-            last,
+            readings,
             shell,
             _thread: thread,
         }
@@ -187,14 +233,19 @@ impl AgyInstallSource for AgyInstallWorker {
     }
 
     fn answers(&self) -> Vec<Event> {
-        self.answers.try_iter().collect()
+        self.answers
+            .try_iter()
+            .filter_map(|()| self.readings.newest())
+            .map(|install| Event::AgyInstallRead { install })
+            .collect()
     }
 
     fn last(&self) -> Option<AgyInstall> {
-        *self
-            .last
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.readings.newest()
+    }
+
+    fn read_now(&self) -> AgyInstall {
+        self.readings.take()
     }
 
     fn shell(&self) -> Option<AgyShell> {
@@ -353,6 +404,10 @@ impl AgyInstallSource for StubInstall {
         Some(self.0)
     }
 
+    fn read_now(&self) -> AgyInstall {
+        self.0
+    }
+
     /// The Windows shape on every OS: the tests that look at the variables expect
     /// one form, and both are tested where they are made.
     fn shell(&self) -> Option<AgyShell> {
@@ -484,6 +539,74 @@ mod tests {
             }
             AgyInstall::Ready
         }
+    }
+
+    #[test]
+    fn read_now_sees_an_install_made_since_the_last_reading() {
+        let worker = AgyInstallWorker::spawn(
+            Box::new(Sequence(Mutex::new(vec![
+                AgyInstall::NotInstalled,
+                AgyInstall::Ready,
+            ]))),
+            Some(AgyShell::Sh),
+        );
+        assert_eq!(worker.read_now(), AgyInstall::NotInstalled);
+        assert_eq!(worker.read_now(), AgyInstall::Ready);
+        assert_eq!(worker.last(), Some(AgyInstall::Ready));
+    }
+
+    #[test]
+    fn read_now_answers_not_installed_for_a_probe_that_panics() {
+        let worker = AgyInstallWorker::spawn(Box::new(PanicsOnce(Mutex::new(true))), None);
+        assert_eq!(worker.read_now(), AgyInstall::NotInstalled);
+        assert_eq!(worker.read_now(), AgyInstall::Ready);
+    }
+
+    /// The first reading waits to be released and then finds nothing; every later
+    /// one finds the install.
+    struct SlowFirst {
+        calls: AtomicU64,
+        entered: Sender<()>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl AgyInstallProbe for SlowFirst {
+        fn read(&self) -> AgyInstall {
+            if self.calls.fetch_add(1, Ordering::Relaxed) > 0 {
+                return AgyInstall::Ready;
+            }
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            AgyInstall::NotInstalled
+        }
+    }
+
+    #[test]
+    fn a_reading_that_finishes_after_a_newer_one_changes_nothing() {
+        let (entered, has_entered) = channel();
+        let (release, released) = channel();
+        let worker = AgyInstallWorker::spawn(
+            Box::new(SlowFirst {
+                calls: AtomicU64::new(0),
+                entered,
+                release: Mutex::new(released),
+            }),
+            Some(AgyShell::Sh),
+        );
+        assert!(worker.ask().is_empty());
+        has_entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(worker.read_now(), AgyInstall::Ready);
+        release.send(()).unwrap();
+        assert_eq!(
+            answer_of(&worker),
+            Event::AgyInstallRead {
+                install: AgyInstall::Ready
+            },
+            "the attempt that asked is still answered, with the newer reading"
+        );
+        assert_eq!(worker.last(), Some(AgyInstall::Ready));
     }
 
     #[test]

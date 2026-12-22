@@ -29,7 +29,8 @@ use std::path::{Path, PathBuf};
 
 use banto_core::config::legacy_brigade_keys_in;
 pub use banto_core::config::{
-    ActivityConfig, AttentionConfig, BrigadeConfig, Config, HostNotify, KeysConfig, RelayMode,
+    ActivityConfig, AttentionConfig, BrigadeConfig, Config, HostNotify, KeysConfig, MemoryConfig,
+    RelayMode,
 };
 
 /// `dirs::config_dir()/banto/config.toml`
@@ -457,6 +458,7 @@ worker_model_codex = \"terra\"
         assert_eq!(brigade.workers, 1);
         assert_eq!(brigade.relay, RelayMode::Auto);
         assert!(brigade.request_attention);
+        assert!(!config.memory.enabled);
     }
 
     #[test]

@@ -182,7 +182,8 @@ pub(crate) enum AgentLaunch {
         /// gates its tool calls while an interrupt is unread. Pushed right before
         /// `--mcp-config`, so that both follow every other flag.
         settings: Option<PathBuf>,
-        mcp_config: Option<PathBuf>,
+        /// banto's MCP server: see [`ClaudeMcp`].
+        mcp_config: Option<ClaudeMcp>,
         /// The positional prompt of `claude [flags] -- "<prompt>"`: the first
         /// user message of a session being created, which starts its first turn
         /// with no key typed. Rendered only for a [`SessionStart::Create`], and
@@ -209,10 +210,8 @@ pub(crate) enum AgentLaunch {
         /// 2026-11-16, with codex-cli 0.169.0 installed. The config doc has the
         /// rest, including the one resumed thread seen compacting under it.
         autocompact: Option<String>,
-        /// `None` outside brigade context (an ordinary resume/new session);
-        /// `Some` adds the `-c` overrides that make this launch a brigade
-        /// member — see [`CodexBrigade`].
-        brigade: Option<CodexBrigade>,
+        /// banto's MCP server, added by `-c` overrides: see [`CodexMcp`].
+        mcp: Option<CodexMcp>,
         /// The positional prompt of `codex [flags] "<prompt>"`, as
         /// [`Self::Claude`]'s `first_prompt`: rendered for a
         /// [`SessionStart::Create`] only.
@@ -230,10 +229,11 @@ pub(crate) enum AgentLaunch {
     /// is found afterwards, `banto_core::agy_bind`), and no model or effort,
     /// which a resume must not override.
     ///
-    /// A Brigade's Director adds the one thing banto can give agy per launch:
-    /// `--settings` with an allow rule for banto's MCP tools, and the
-    /// environment the installed MCP registration and hook read
-    /// ([`AgyDirector`]). Still no `-i`, and nothing is typed into the pane: a
+    /// A Brigade's Director, and a standalone pane with the shared memory, add
+    /// the one thing banto can give agy per launch: `--settings` with an allow
+    /// rule for banto's MCP tools, and the environment the installed MCP
+    /// registration and hook read ([`AgyDirector`], [`AgyStandalone`]). A
+    /// Director has no `-i`, and nothing is typed into the pane: a
     /// prompt given at launch met a turn with no banto tool in it in the one
     /// resumed conversation and the one new one that tried it, and a prompt typed
     /// after the server had connected did not
@@ -243,11 +243,144 @@ pub(crate) enum AgentLaunch {
     /// retry after a 503, so this is the cautious choice and not a measured need.
     Agy {
         conversation: Option<String>,
-        /// `Some` only for a Director of a Brigade, filled by the shell once it
-        /// has the executable's path and the launch time.
-        director: Option<AgyDirector>,
+        /// banto's side of the launch, filled by the shell once it has the
+        /// executable's path: see [`AgyMcp`].
+        mcp: Option<AgyMcp>,
     },
 }
+
+/// What of the shared memory a Claude launch may use without a prompt. The server
+/// enforces the same thing from the member's live role; this only keeps a pane
+/// from stopping at an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MemoryAccess {
+    /// A standalone pane's, and a Director's.
+    ReadWrite,
+    /// Every other member's.
+    ReadOnly,
+}
+
+impl MemoryAccess {
+    pub(crate) fn of(role: BrigadeRole) -> Self {
+        match role {
+            BrigadeRole::Director => Self::ReadWrite,
+            BrigadeRole::Worker | BrigadeRole::Goinkyo | BrigadeRole::Planner => Self::ReadOnly,
+        }
+    }
+
+    /// `--allowedTools`' value. The wildcard is one of the three spellings Claude
+    /// Code 2.1.355 was measured to allow an MCP server's tools by
+    /// (`docs/notes/memory-mcp-spike-2026-12-22.md`).
+    fn allowed_tools(self) -> &'static str {
+        match self {
+            Self::ReadWrite => "mcp__banto__memory_*",
+            Self::ReadOnly => {
+                "mcp__banto__memory_list,mcp__banto__memory_search,mcp__banto__memory_read"
+            }
+        }
+    }
+}
+
+/// banto's MCP server as a Claude launch is pointed at it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaudeMcp {
+    /// `--mcp-config`'s file.
+    pub(crate) config: PathBuf,
+    /// A brigade member's, as opposed to a pane outside any brigade, whose server
+    /// has the shared memory alone.
+    pub(crate) member: bool,
+    /// `None` where the directory has no shared memory.
+    pub(crate) memory: Option<MemoryAccess>,
+}
+
+/// banto's MCP server as a Codex launch is pointed at it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CodexMcp {
+    Member(CodexBrigade),
+    Standalone(CodexStandalone),
+}
+
+/// The shared memory of a Codex pane outside any brigade: banto's server and
+/// nothing of a member's. No `SessionStart` hook, which carries a briefing this
+/// pane has none of and would need trusting, and no `required=true`, so that a
+/// server that fails leaves the operator a session all the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodexStandalone {
+    pub(crate) exe: PathBuf,
+    /// The server's arguments ([`standalone_mcp_args`]).
+    pub(crate) args: Vec<String>,
+}
+
+impl CodexStandalone {
+    fn overrides(&self) -> Vec<String> {
+        vec![
+            mcp_server_command_override(&forward_slash_path(&self.exe)),
+            mcp_args_override(&self.args),
+            MCP_SERVER_APPROVAL_OVERRIDE.to_string(),
+        ]
+    }
+}
+
+/// The arguments of the server of a pane outside any brigade, from the
+/// directories its parent resolved (`startup::Resolved::standalone_args`).
+pub(crate) fn standalone_mcp_args(parent: Vec<String>, project_id: &str) -> Vec<String> {
+    let mut args = parent;
+    args.extend(["_mcp", "--project-id", project_id].map(str::to_string));
+    args
+}
+
+/// banto's side of an agy launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgyMcp {
+    Member(AgyDirector),
+    Standalone(AgyStandalone),
+}
+
+/// The shared memory of an agy pane outside any brigade: the rule that lets
+/// banto's tools run, and the variables the registration that `banto agy
+/// install` made reads. None of a member's, so the installed hook does nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgyStandalone {
+    env: Vec<(String, String)>,
+}
+
+impl AgyStandalone {
+    /// `server` is the value of `BANTO_AGY_MCP`
+    /// ([`banto_core::agy_hook::AgyShell::variable_value`]) and `parent` the
+    /// directories (`startup::Resolved::standalone_env`).
+    pub(crate) fn new(server: String, project_id: &str, parent: Vec<(String, String)>) -> Self {
+        let mut env = parent;
+        env.push((banto_core::agy_hook::ENV_AGY_MCP.to_string(), server));
+        env.push((
+            crate::mcp::ENV_MEMORY_PROJECT_ID.to_string(),
+            project_id.to_string(),
+        ));
+        Self { env }
+    }
+}
+
+/// What tells a process which brigade member it is and what to serve. A banto
+/// started from inside an agy pane inherits them, and would hand them on to the
+/// agy it starts.
+const AGY_IDENTITY_VARIABLES: [&str; 8] = [
+    banto_core::agy_hook::ENV_AGY_HOOK,
+    banto_core::agy_hook::ENV_AGY_CONVERSATION,
+    banto_core::agy_hook::ENV_AGY_LAUNCHED_AT_MS,
+    "BANTO_BRIGADE",
+    "BANTO_MEMBER",
+    "BANTO_ROLE",
+    crate::mcp::ENV_MEMORY_PROJECT_ID,
+    crate::mcp::ENV_MEMORY_ENABLED,
+];
+
+/// What else a standalone pane's server would read in place of its own.
+const PARENT_VARIABLES: [&str; 5] = [
+    crate::startup::ENV_PARENT_CONFIG,
+    crate::startup::ENV_PARENT_DB,
+    crate::startup::ENV_PARENT_CLAUDE_HOME,
+    crate::startup::ENV_PARENT_CODEX_HOME,
+    crate::startup::ENV_PARENT_GEMINI_HOME,
+];
 
 /// What an agy Brigade member is started with beyond a solo agy: the pane
 /// variables of [`banto_core::agy_hook::pane_env`]. Whether they can be made at
@@ -335,9 +468,10 @@ pub(crate) struct CodexBrigade {
     /// freshly-spawned Worker still awaiting one (mirrors
     /// `embedded::emporium::write_mcp_config`'s `--session` fallback).
     pub(crate) session: Option<String>,
-    /// What the parent banto resolved (`startup::Resolved::child_args`), so the
-    /// MCP server it starts reads the same config, database and homes rather
-    /// than finding its own.
+    /// What the server takes ahead of the member's identity: what the parent
+    /// banto resolved (`startup::Resolved::child_args`), so that it reads the
+    /// same config, database and homes rather than finding its own, and
+    /// `--project-id` where the member's directory has a shared memory.
     pub(crate) child_args: Vec<String>,
 }
 
@@ -471,6 +605,10 @@ pub(crate) fn mcp_server_args_override(brigade: &CodexBrigade) -> String {
         args.push("--session".to_string());
         args.push(session.clone());
     }
+    mcp_args_override(&args)
+}
+
+fn mcp_args_override(args: &[String]) -> String {
     let rendered = args
         .iter()
         .map(|arg| format!("\"{}\"", toml_basic_string(arg)))
@@ -657,13 +795,46 @@ impl AgentLaunch {
     /// not observed. Neither name is in `banto_io::pty::STRIPPED_CHILD_ENV_VARS`.
     pub(crate) fn env(&self) -> Vec<(String, String)> {
         match self {
-            AgentLaunch::Agy { director, .. } => AGY_OSC_ENV
+            AgentLaunch::Agy { mcp, .. } => AGY_OSC_ENV
                 .iter()
                 .map(|(name, value)| (name.to_string(), value.to_string()))
-                .chain(director.iter().flat_map(|director| director.env.clone()))
+                .chain(mcp.iter().flat_map(|mcp| match mcp {
+                    AgyMcp::Member(member) => member.env.clone(),
+                    AgyMcp::Standalone(standalone) => standalone.env.clone(),
+                }))
                 .collect(),
             AgentLaunch::Claude { .. } | AgentLaunch::Codex { .. } => Vec::new(),
         }
+    }
+
+    /// What the launch takes out of the environment banto runs in, past what
+    /// every pane loses. Only agy, whose one installed registration and hook act
+    /// on whatever these say. Never a name [`Self::env`] sets: the PTY host
+    /// removes after it adds.
+    pub(crate) fn env_remove(&self) -> Vec<&'static str> {
+        let AgentLaunch::Agy { mcp, .. } = self else {
+            return Vec::new();
+        };
+        let names: Vec<&'static str> = match mcp {
+            // The member's own identity is set beside `env`, not in it.
+            Some(AgyMcp::Member(_)) => vec![
+                crate::mcp::ENV_MEMORY_PROJECT_ID,
+                crate::mcp::ENV_MEMORY_ENABLED,
+            ],
+            Some(AgyMcp::Standalone(_)) => AGY_IDENTITY_VARIABLES
+                .into_iter()
+                .chain(PARENT_VARIABLES)
+                .collect(),
+            None => AGY_IDENTITY_VARIABLES
+                .into_iter()
+                .chain([banto_core::agy_hook::ENV_AGY_MCP])
+                .collect(),
+        };
+        let set = self.env();
+        names
+            .into_iter()
+            .filter(|name| !set.iter().any(|(key, _)| key == name))
+            .collect()
     }
 
     /// Render as `binary`'s own argv (see [`agent_binary`] for resolving
@@ -671,9 +842,10 @@ impl AgentLaunch {
     /// agreed on before this type existed, `effort` slotted in right after
     /// `--model` since `claude --help` groups the two: `--resume`, or `--model`
     /// then `--effort`, then `--permission-mode`, `--disallowedTools`,
-    /// `--autocompact`, `--append-system-prompt`, `--system-prompt-file` (a
-    /// Planner's) and its `--tools`, `--system-prompt-snapshot off` (a resumed
-    /// member's), `--settings`, `--mcp-config`. Codex's: the `resume <uuid>`
+    /// `--allowedTools` ([`MemoryAccess`]), `--autocompact`,
+    /// `--append-system-prompt`, `--system-prompt-file` (a Planner's) and its
+    /// `--tools`, `--system-prompt-snapshot off` (a resumed member's),
+    /// `--settings`, `--mcp-config`. Codex's: the `resume <uuid>`
     /// subcommand (or nothing, for a fresh launch), then `-m`, then the
     /// notification `-c` overrides (always present — see
     /// [`NOTIFICATION_OVERRIDES`]), then `-c model_reasoning_effort` (a new
@@ -699,11 +871,12 @@ impl AgentLaunch {
     /// and is launched as the operator's own Claude would be; Codex has no such
     /// flag.
     ///
-    /// "Member" is read from the banto channel (`mcp_config`), which the shell
-    /// writes for a member and for nothing else.
+    /// "Member" is [`ClaudeMcp::member`] and not the presence of a config: a
+    /// standalone pane has one too, for the shared memory.
     ///
-    /// agy's is the binary, then a Director's `--settings` and its one argument,
-    /// then `--conversation` and the id, and nothing else ([`AgentLaunch::Agy`]).
+    /// agy's is the binary, then `--settings` and its one argument where banto is
+    /// wired, then `--conversation` and the id, and nothing else
+    /// ([`AgentLaunch::Agy`]).
     /// `--settings` comes first because that is the order it was measured in.
     pub(crate) fn argv(&self, binary: &str) -> Vec<String> {
         let mut argv = vec![binary.to_string()];
@@ -743,6 +916,12 @@ impl AgentLaunch {
                     argv.push("--disallowedTools".to_string());
                     argv.push(tools.clone());
                 }
+                // Takes a variable number of values, like `--disallowedTools`:
+                // one comma-separated argument, with a flag always behind it.
+                if let Some(memory) = mcp_config.as_ref().and_then(|mcp| mcp.memory) {
+                    argv.push("--allowedTools".to_string());
+                    argv.push(memory.allowed_tools().to_string());
+                }
                 if let Some(window) = autocompact {
                     argv.push("--autocompact".to_string());
                     argv.push(window.clone());
@@ -762,7 +941,9 @@ impl AgentLaunch {
                 // After the prompt flags, which it is about. A Planner's prompt
                 // file is rewritten on each launch, so an edited `planner_prompt`
                 // reaches a resumed Planner only through this flag.
-                if matches!(start, SessionStart::Resume(_)) && mcp_config.is_some() {
+                if matches!(start, SessionStart::Resume(_))
+                    && mcp_config.as_ref().is_some_and(|mcp| mcp.member)
+                {
                     argv.push("--system-prompt-snapshot".to_string());
                     argv.push("off".to_string());
                 }
@@ -770,9 +951,9 @@ impl AgentLaunch {
                     argv.push("--settings".to_string());
                     argv.push(path.to_string_lossy().into_owned());
                 }
-                if let Some(path) = mcp_config {
+                if let Some(mcp) = mcp_config {
                     argv.push("--mcp-config".to_string());
-                    argv.push(path.to_string_lossy().into_owned());
+                    argv.push(mcp.config.to_string_lossy().into_owned());
                 }
                 if planner.is_some() {
                     // `--strict-mcp-config`: only the server named just above, none
@@ -798,7 +979,7 @@ impl AgentLaunch {
                 start,
                 cwd,
                 autocompact,
-                brigade,
+                mcp,
                 first_prompt,
             } => {
                 let mut effort_override = None;
@@ -829,12 +1010,18 @@ impl AgentLaunch {
                     argv.push("-c".to_string());
                     argv.push(format!("model_auto_compact_token_limit={tokens}"));
                 }
-                if let Some(brigade) = brigade {
-                    for value in brigade.overrides() {
+                if let Some(mcp) = mcp {
+                    let overrides = match mcp {
+                        CodexMcp::Member(brigade) => brigade.overrides(),
+                        CodexMcp::Standalone(standalone) => standalone.overrides(),
+                    };
+                    for value in overrides {
                         argv.push("-c".to_string());
                         argv.push(value);
                     }
-                    if matches!(brigade.role, BrigadeRole::Goinkyo | BrigadeRole::Planner) {
+                    if let CodexMcp::Member(brigade) = mcp
+                        && matches!(brigade.role, BrigadeRole::Goinkyo | BrigadeRole::Planner)
+                    {
                         argv.extend(GOINKYO_CODEX_POLICY.map(str::to_string));
                     }
                 }
@@ -849,12 +1036,13 @@ impl AgentLaunch {
                     argv.push(prompt.clone());
                 }
             }
-            AgentLaunch::Agy {
-                conversation,
-                director,
-            } => {
+            AgentLaunch::Agy { conversation, mcp } => {
+                let director = match mcp {
+                    Some(AgyMcp::Member(member)) => Some(member),
+                    Some(AgyMcp::Standalone(_)) | None => None,
+                };
                 if conversation.is_none()
-                    && let Some(start) = director.as_ref().and_then(|member| member.start.as_ref())
+                    && let Some(start) = director.and_then(|member| member.start.as_ref())
                 {
                     argv.extend(["-i".to_string(), start.first_prompt.to_string()]);
                     for (flag, value) in [
@@ -867,12 +1055,15 @@ impl AgentLaunch {
                         }
                     }
                 }
-                if let Some(member) = director {
+                if let Some(mcp) = mcp {
                     argv.push("--settings".to_string());
-                    argv.push(if member.read_only {
-                        banto_core::agy_hook::read_only_settings()
-                    } else {
-                        banto_core::agy_hook::allow_settings()
+                    argv.push(match mcp {
+                        AgyMcp::Member(member) if member.read_only => {
+                            banto_core::agy_hook::read_only_settings()
+                        }
+                        AgyMcp::Member(_) | AgyMcp::Standalone(_) => {
+                            banto_core::agy_hook::allow_settings()
+                        }
                     });
                 }
                 if let Some(conversation) = conversation {
@@ -1092,7 +1283,11 @@ mod tests {
             append_system_prompt: None,
             planner: None,
             settings: None,
-            mcp_config: Some(PathBuf::from("C:/data/banto/mcp/1-worker-1.json")),
+            mcp_config: Some(ClaudeMcp {
+                config: PathBuf::from("C:/data/banto/mcp/1-worker-1.json"),
+                member: true,
+                memory: None,
+            }),
             first_prompt: None,
         };
         assert_eq!(
@@ -1207,7 +1402,11 @@ mod tests {
             append_system_prompt: Some("you are a Worker".to_string()),
             planner: None,
             settings: None,
-            mcp_config: Some(PathBuf::from("/tmp/mcp.json")),
+            mcp_config: Some(ClaudeMcp {
+                config: PathBuf::from("/tmp/mcp.json"),
+                member: true,
+                memory: None,
+            }),
             first_prompt: None,
         };
         assert_eq!(
@@ -1340,7 +1539,11 @@ mod tests {
             append_system_prompt: Some("you are the Director".to_string()),
             planner: None,
             settings: None,
-            mcp_config: Some(PathBuf::from("C:/data/banto/mcp/1-director.json")),
+            mcp_config: Some(ClaudeMcp {
+                config: PathBuf::from("C:/data/banto/mcp/1-director.json"),
+                member: true,
+                memory: None,
+            }),
             first_prompt: None,
         }
     }
@@ -1472,7 +1675,7 @@ mod tests {
             start: SessionStart::Resume("codex-uuid-1".to_string()),
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         };
         assert!(
@@ -1497,7 +1700,7 @@ mod tests {
                 start,
                 cwd: PathBuf::from("/work/alpha"),
                 autocompact: Some("250000".to_string()),
-                brigade: None,
+                mcp: None,
                 first_prompt: None,
             }
             .argv("codex");
@@ -1526,14 +1729,14 @@ mod tests {
             start: SessionStart::Resume("codex-uuid-1".to_string()),
             cwd: PathBuf::from("/work/alpha"),
             autocompact: Some("250000".to_string()),
-            brigade: Some(CodexBrigade {
+            mcp: Some(CodexMcp::Member(CodexBrigade {
                 exe: PathBuf::from("/opt/banto"),
                 brigade_id: 1,
                 token: "worker-1".to_string(),
                 role: BrigadeRole::Worker,
                 session: Some("codex-uuid-1".to_string()),
                 child_args: Vec::new(),
-            }),
+            })),
             first_prompt: None,
         };
         let argv = launch.argv("codex");
@@ -1554,7 +1757,7 @@ mod tests {
             start: SessionStart::Resume("codex-uuid-1".to_string()),
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         }
         .argv("codex");
@@ -1573,7 +1776,7 @@ mod tests {
             },
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         };
         assert_eq!(
@@ -1599,7 +1802,7 @@ mod tests {
             start: SessionStart::Resume("codex-uuid-1".to_string()),
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         };
         let argv = launch.argv("codex");
@@ -1639,7 +1842,7 @@ mod tests {
             },
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         };
         assert_eq!(
@@ -1673,14 +1876,14 @@ mod tests {
             },
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: Some(CodexBrigade {
+            mcp: Some(CodexMcp::Member(CodexBrigade {
                 exe: PathBuf::from("/opt/banto/banto"),
                 brigade_id: 1,
                 token: "worker-1".to_string(),
                 role: BrigadeRole::Worker,
                 session: None,
                 child_args: Vec::new(),
-            }),
+            })),
             first_prompt: None,
         };
         let argv = launch.argv("codex");
@@ -1706,7 +1909,7 @@ mod tests {
             },
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         };
         let quoted = launch(Some("hi\"gh")).argv("codex");
@@ -1729,14 +1932,14 @@ mod tests {
             },
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: Some(CodexBrigade {
+            mcp: Some(CodexMcp::Member(CodexBrigade {
                 exe: PathBuf::from("/opt/banto/banto"),
                 brigade_id: 1,
                 token: "worker-1".to_string(),
                 role: BrigadeRole::Worker,
                 session: None,
                 child_args: Vec::new(),
-            }),
+            })),
             first_prompt: None,
         };
         assert_eq!(
@@ -1776,14 +1979,14 @@ mod tests {
             },
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: Some(CodexBrigade {
+            mcp: Some(CodexMcp::Member(CodexBrigade {
                 exe: PathBuf::from("/opt/banto/banto"),
                 brigade_id: 1,
                 token: "goinkyo".to_string(),
                 role: BrigadeRole::Goinkyo,
                 session: None,
                 child_args: Vec::new(),
-            }),
+            })),
             first_prompt: None,
         };
         let argv = launch.argv("codex");
@@ -1805,14 +2008,14 @@ mod tests {
             start,
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: Some(CodexBrigade {
+            mcp: Some(CodexMcp::Member(CodexBrigade {
                 exe: PathBuf::from("/opt/banto/banto"),
                 brigade_id: 1,
                 token: "member".to_string(),
                 role,
                 session: None,
                 child_args: Vec::new(),
-            }),
+            })),
             first_prompt: None,
         }
     }
@@ -1888,7 +2091,7 @@ mod tests {
             start: create(),
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         }
         .argv("codex");
@@ -1905,7 +2108,7 @@ mod tests {
             start: SessionStart::Resume("codex-uuid-1".to_string()),
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         };
         let argv = launch.argv("codex");
@@ -2067,7 +2270,7 @@ mod tests {
             start: SessionStart::Resume("codex-uuid-1".to_string()),
             cwd: PathBuf::from("/work/alpha"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         };
         let argv = launch.argv(&agent_binary(AgentKind::Codex, &binaries));
@@ -2143,7 +2346,11 @@ mod tests {
             append_system_prompt: Some("brief".to_string()),
             planner: None,
             settings: None,
-            mcp_config: Some(PathBuf::from("C:/data/banto/mcp/1-goinkyo.json")),
+            mcp_config: Some(ClaudeMcp {
+                config: PathBuf::from("C:/data/banto/mcp/1-goinkyo.json"),
+                member: true,
+                memory: None,
+            }),
             first_prompt: prompt.map(str::to_string),
         }
     }
@@ -2257,8 +2464,40 @@ mod tests {
                 tools: tools.map(str::to_string),
             }),
             settings: Some(PathBuf::from("/data/hooks/1-planner.json")),
-            mcp_config: Some(PathBuf::from("/data/mcp/1-planner.json")),
+            mcp_config: Some(ClaudeMcp {
+                config: PathBuf::from("/data/mcp/1-planner.json"),
+                member: true,
+                memory: None,
+            }),
             first_prompt: None,
+        }
+    }
+
+    #[test]
+    fn the_memory_tools_a_claude_launch_may_call_are_one_argument_with_a_flag_behind_it() {
+        for (role, allowed) in [
+            (BrigadeRole::Director, "mcp__banto__memory_*"),
+            (
+                BrigadeRole::Planner,
+                "mcp__banto__memory_list,mcp__banto__memory_search,mcp__banto__memory_read",
+            ),
+            (
+                BrigadeRole::Goinkyo,
+                "mcp__banto__memory_list,mcp__banto__memory_search,mcp__banto__memory_read",
+            ),
+        ] {
+            let mut launch = planner_launch(SessionStart::Resume("s1".to_string()), Some("Read"));
+            let AgentLaunch::Claude { mcp_config, .. } = &mut launch else {
+                unreachable!();
+            };
+            mcp_config.as_mut().unwrap().memory = Some(MemoryAccess::of(role));
+            let argv = launch.argv("claude");
+            let at = argv.iter().position(|arg| arg == "--allowedTools").unwrap();
+            assert_eq!(argv[at + 1], allowed);
+            assert!(argv[at + 2].starts_with("--"), "{argv:?}");
+            // The Planner's own set of built-in tools is left as it was.
+            assert!(argv.windows(2).any(|pair| pair == ["--tools", "Read"]));
+            assert!(argv.iter().any(|arg| arg == "--strict-mcp-config"));
         }
     }
 
@@ -2425,7 +2664,7 @@ mod tests {
     fn an_agy_resume_is_the_binary_and_the_conversation_and_nothing_else() {
         let launch = AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
-            director: None,
+            mcp: None,
         };
         assert_eq!(
             launch.argv("agy"),
@@ -2445,7 +2684,7 @@ mod tests {
         };
         let launch = AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
-            director: Some(director),
+            mcp: Some(AgyMcp::Member(director)),
         };
         assert_eq!(
             launch.argv("agy"),
@@ -2482,7 +2721,7 @@ mod tests {
         };
         let create = AgentLaunch::Agy {
             conversation: None,
-            director: Some(member.clone()),
+            mcp: Some(AgyMcp::Member(member.clone())),
         };
         assert_eq!(
             create.argv("agy"),
@@ -2502,7 +2741,7 @@ mod tests {
         );
         let resume = AgentLaunch::Agy {
             conversation: Some("conversation".to_string()),
-            director: Some(member),
+            mcp: Some(AgyMcp::Member(member)),
         };
         assert_eq!(
             resume.argv("agy"),
@@ -2560,7 +2799,7 @@ mod tests {
             };
             let create = AgentLaunch::Agy {
                 conversation: None,
-                director: Some(member.clone()),
+                mcp: Some(AgyMcp::Member(member.clone())),
             };
             let mut expected = vec!["agy", "-i", prompt, "--mode", "auto"];
             if let Some(model) = model {
@@ -2572,7 +2811,7 @@ mod tests {
             // line, no mode and no model.
             let resume = AgentLaunch::Agy {
                 conversation: Some("conv-9".to_string()),
-                director: Some(member),
+                mcp: Some(AgyMcp::Member(member)),
             };
             assert_eq!(
                 resume.argv("agy"),
@@ -2585,12 +2824,12 @@ mod tests {
     fn a_new_agy_conversation_is_the_bare_binary_with_the_same_environment() {
         let new = AgentLaunch::Agy {
             conversation: None,
-            director: None,
+            mcp: None,
         };
         assert_eq!(new.argv("agy"), ["agy"].map(str::to_string));
         let resume = AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
-            director: None,
+            mcp: None,
         };
         assert_eq!(new.env(), resume.env());
         assert!(!new.env().is_empty());
@@ -2600,7 +2839,7 @@ mod tests {
     fn only_an_agy_launch_asks_for_osc_7501_and_neither_name_is_stripped() {
         let env = AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
-            director: None,
+            mcp: None,
         }
         .env();
         assert_eq!(
@@ -2625,7 +2864,7 @@ mod tests {
             start: SessionStart::Resume("s".to_string()),
             cwd: PathBuf::from("/w"),
             autocompact: None,
-            brigade: None,
+            mcp: None,
             first_prompt: None,
         };
         assert!(codex.env().is_empty());

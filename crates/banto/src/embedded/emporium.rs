@@ -46,15 +46,15 @@ use ratatui::widgets::{Block, Paragraph};
 
 use banto_core::app::{App, Mode};
 use banto_core::config::{
-    AgentBinaries, AttentionConfig, BrigadeConfig, GoinkyoConsult, HostNotify, KeysConfig,
-    RelayMode, ResolvedAgents,
+    AgentBinaries, AgyInstall, AttentionConfig, BrigadeConfig, GoinkyoConsult, HostNotify,
+    KeysConfig, MemoryConfig, RelayMode, ResolvedAgents,
 };
 use banto_core::crit::ReviewDelivery;
 use banto_core::engine::{
     self, Axis, BellCause, BrigadeNameFacts, ButtonKind, Cmd, EmporiumState, Event, Focus, Ghost,
-    GoinkyoLook, GoinkyoRow, GroupJoinTargetData, LiveStatus, PlannerLook, PrefixKey,
-    RelayObservation, SavedPreference, SessionKey, SpawnRefusal, StoreIntent, brigade_label,
-    decide_goinkyo, decide_planner,
+    GoinkyoLook, GoinkyoRow, GroupJoinTargetData, LiveStatus, MemoryUnavailable, PlannerLook,
+    PrefixKey, RelayObservation, SavedPreference, SessionKey, SpawnRefusal, StoreIntent,
+    brigade_label, decide_goinkyo, decide_planner,
 };
 #[cfg(test)]
 use banto_core::engine::{GoinkyoObservation, GoinkyoSpawnCandidate};
@@ -85,6 +85,7 @@ use banto_io::data_dir::DataDir;
 use banto_io::data_dir::write_plan_export;
 use banto_io::file_identity::DirectorySpellings;
 use banto_io::input::{CrosstermInputReader, InputReader, StampedEvent};
+use banto_io::memory::{ProjectResolution, resolve_or_register_project, write_file_atomic};
 use banto_io::pane_log::PaneLog;
 use banto_io::provider::SessionProvider;
 use banto_io::provider::cache::MetaCache;
@@ -378,6 +379,8 @@ pub struct EmporiumSettings<'a> {
     /// `[attention]`: whether a ring of the host bell also writes a desktop
     /// notification.
     pub attention: &'a AttentionConfig,
+    /// `[memory]`: whether sessions are given the shared memory.
+    pub memory: &'a MemoryConfig,
     /// `[agent_binaries]` — see `crate::launch::agent_binary`.
     pub agent_binaries: &'a AgentBinaries,
     /// `Config.agents`, resolved.
@@ -415,6 +418,7 @@ pub fn run(
 ) -> Result<()> {
     let brigade = settings.brigade;
     let keys = settings.keys;
+    let memory = settings.memory;
     let agent_binaries = settings.agent_binaries;
     let enabled_agents = &settings.resolved_agents.enabled;
     // Janitor: purge brigades with no members left (legacy pre-v7 data, or
@@ -526,6 +530,11 @@ pub fn run(
         )),
         agy_shell,
     );
+    // So that the first agy pane outside a brigade has a reading to go by. A
+    // reading that cannot be started is taken on the spot then.
+    if memory.enabled && enabled_agents.contains(&AgentKind::Agy) {
+        let _ = crate::agy_launch::AgyInstallSource::ask(&agy_install);
+    }
     let deps = Deps {
         claude_home,
         codex_home,
@@ -536,6 +545,7 @@ pub fn run(
         pty_host: &PortablePtyHost,
         input_reader: &CrosstermInputReader,
         brigade,
+        memory,
         agent_binaries,
         enabled_agents,
         codex_catalog: &CodexCli,
@@ -646,6 +656,9 @@ struct Deps<'a> {
     /// member's launch argv carries its role briefing — see
     /// [`member_briefing`]).
     brigade: &'a BrigadeConfig,
+    /// `[memory]` from config.toml. Off, an open resolves no project and writes
+    /// nothing for the memory.
+    memory: &'a MemoryConfig,
     /// `[agent_binaries]` from config.toml — see `launch::agent_binary`.
     agent_binaries: &'a AgentBinaries,
     /// `Config.agents`, resolved.
@@ -2118,9 +2131,9 @@ fn execute_open_codex_trust_pane(
 ///
 /// Pulled out of [`execute_open_embedded`] so this decision logic is
 /// unit-testable without spawning a real PTY; the returned launch's
-/// `mcp_config` and `settings` (Claude) and `brigade` (Codex) are left `None` here and
-/// filled in by the caller, since both need real I/O this doesn't — a config
-/// file write and the running executable's own path.
+/// `mcp_config` and `settings` (Claude) and `mcp` (Codex and agy) are left `None`
+/// here and filled in by the caller, since all of them need real I/O this doesn't:
+/// a config file write and the running executable's own path.
 fn build_open_launch(
     target: &SessionToOpen,
     model: Option<&str>,
@@ -2159,7 +2172,7 @@ fn build_open_launch(
         // `briefing` is deliberately unused here: Codex has no
         // `--append-system-prompt`, so a Codex member's briefing is rendered
         // by the `banto _hook` process the injected SessionStart hook spawns,
-        // not passed on the argv. `brigade` is left `None` for the caller to
+        // not passed on the argv. `mcp` is left `None` for the caller to
         // fill for the same reason `mcp_config` is — it needs the running
         // executable's own path, which is I/O this stays free of.
         // `permission_mode` and `disallowed_tools` are dropped:
@@ -2171,7 +2184,7 @@ fn build_open_launch(
             start,
             cwd: target.cwd.clone(),
             autocompact: flags.autocompact.map(str::to_string),
-            brigade: None,
+            mcp: None,
             first_prompt: first_prompt.map(str::to_string),
         },
         // A creation is the bare binary, and takes neither the model, the effort
@@ -2187,9 +2200,9 @@ fn build_open_launch(
                 launch::SessionStart::Resume(id) => Some(id),
                 launch::SessionStart::Create { .. } => None,
             },
-            // A Brigade's Director is filled in by the caller, which has the
-            // executable's path and the clock.
-            director: None,
+            // Filled in by the caller, which has the executable's path and the
+            // clock.
+            mcp: None,
         },
     })
 }
@@ -2388,12 +2401,26 @@ fn execute_open_embedded(
             }
         };
         let known_id = (!target.id.is_empty()).then_some(target.id.as_str());
+        // A member whose directory has no shared memory, or whose project could
+        // not be looked up, is opened all the same, without it.
+        let project_id = deps
+            .child
+            .filter(|_| deps.memory.enabled)
+            .and_then(crate::startup::Resolved::data_dir)
+            .and_then(
+                |data_dir| match resolve_or_register_project(&data_dir, &target.cwd) {
+                    ProjectResolution::Resolved { project_id, .. } => Some(project_id),
+                    ProjectResolution::Excluded(_)
+                    | ProjectResolution::NotADirectory
+                    | ProjectResolution::Failed(_) => None,
+                },
+            );
         // An agy member is started in the one shape every route shares: refused in
         // words when it cannot be (not installed, not Windows, macOS or Linux, a path that
         // cannot be carried), and otherwise given the variables its installed MCP server
         // and hook read. Before the channel is wired, so that a refusal writes
         // nothing.
-        if let launch::AgentLaunch::Agy { director, .. } = &mut launch {
+        if let launch::AgentLaunch::Agy { mcp, .. } = &mut launch {
             // The last guard: every route asked the core first, which refused
             // before it did anything, so what is judged here is the newest reading.
             let last_install = deps.agy_install.last();
@@ -2438,7 +2465,18 @@ fn execute_open_embedded(
                             },
                         });
                     }
-                    *director = Some(wiring);
+                    if deps.memory.enabled {
+                        wiring
+                            .env
+                            .push((crate::mcp::ENV_MEMORY_ENABLED.to_string(), "1".to_string()));
+                    }
+                    if let Some(project_id) = &project_id {
+                        wiring.env.push((
+                            crate::mcp::ENV_MEMORY_PROJECT_ID.to_string(),
+                            project_id.clone(),
+                        ));
+                    }
+                    *mcp = Some(launch::AgyMcp::Member(wiring));
                     // Every agy role, not only the Director: a process that held
                     // this member's `Stop` open belonged to an agy this one replaces
                     // (closed and resumed in the middle of a wait: its mark outlives
@@ -2463,10 +2501,13 @@ fn execute_open_embedded(
                 }
             }
         }
-        let child_args = deps
+        let mut child_args = deps
             .child
             .map(|child| child.child_args())
             .unwrap_or_default();
+        if let Some(project_id) = &project_id {
+            child_args.extend(["--project-id".to_string(), project_id.clone()]);
+        }
         let wiring = match &mut launch {
             launch::AgentLaunch::Claude {
                 mcp_config,
@@ -2503,18 +2544,22 @@ fn execute_open_embedded(
                     Ok((config, gate))
                 })
                 .map(|(config, gate)| {
-                    *mcp_config = Some(config);
+                    *mcp_config = Some(launch::ClaudeMcp {
+                        config,
+                        member: true,
+                        memory: project_id.as_ref().map(|_| launch::MemoryAccess::of(*role)),
+                    });
                     *settings = gate;
                 }),
-            launch::AgentLaunch::Codex { brigade: slot, .. } => {
-                *slot = Some(launch::CodexBrigade {
+            launch::AgentLaunch::Codex { mcp, .. } => {
+                *mcp = Some(launch::CodexMcp::Member(launch::CodexBrigade {
                     exe: exe.to_path_buf(),
                     brigade_id: *brigade_id,
                     token: token.clone(),
                     role: *role,
                     session: known_id.map(str::to_string),
                     child_args: child_args.clone(),
-                });
+                }));
                 Ok(())
             }
             // Wired above: an agy member has no config file and no `-c` to
@@ -2530,6 +2575,16 @@ fn execute_open_embedded(
             }];
         }
     }
+    // A pane outside any brigade is opened whether or not it can be given the
+    // shared memory; why not is said once it is running.
+    let without_memory = match (&brigade, deps.child) {
+        (None, Some(child)) if deps.memory.enabled => {
+            wire_standalone_memory(deps, child, &mut launch, &target.cwd).err()
+        }
+        // `Deps::child` is `None` only in a test, which hands nothing down to
+        // wire with.
+        _ => None,
+    };
     let argv = launch.argv(&launch::agent_binary(target.agent, deps.agent_binaries));
     // Hooks need the private parent answers; commands use the public overrides.
     let mut env = brigade_env(brigade.as_ref(), deps.child);
@@ -2552,13 +2607,14 @@ fn execute_open_embedded(
             .and_then(banto_io::codex_liveness::CodexLogScan::open),
         AgentKind::Codex => None,
     };
+    let env_remove = [STRIPPED_CHILD_ENV_VARS, &launch.env_remove()].concat();
     // Size is corrected on this same tick's resize pass, once staged.
     match PtyHandle::open(
         deps.pty_host,
         &argv,
         Some(&target.cwd),
         &env,
-        STRIPPED_CHILD_ENV_VARS,
+        &env_remove,
         SPAWN_ROWS,
         SPAWN_COLS,
     ) {
@@ -2601,12 +2657,17 @@ fn execute_open_embedded(
                     key: key.clone(),
                     launched_at_ms,
                 });
+            let notice = without_memory.map(|reason| Event::SharedMemoryUnavailable {
+                key: key.clone(),
+                reason,
+            });
             stamp
                 .into_iter()
                 .chain([Event::Spawned {
                     key,
                     agent: Some(target.agent),
                 }])
+                .chain(notice)
                 .collect()
         }
         Err(err) => vec![Event::SpawnFailed {
@@ -2616,6 +2677,105 @@ fn execute_open_embedded(
             os_error: os_error_of(&err),
         }],
     }
+}
+
+/// Gives `launch`, a pane outside any brigade, the shared memory of the project
+/// `cwd` belongs to. On `Err` the launch is left as it was. Everything that can
+/// refuse for this machine is asked first, so that no project is registered for a
+/// pane that could not have used it.
+fn wire_standalone_memory(
+    deps: &Deps,
+    child: &crate::startup::Resolved,
+    launch: &mut launch::AgentLaunch,
+    cwd: &Path,
+) -> Result<(), MemoryUnavailable> {
+    let data_dir = child.data_dir().ok_or(MemoryUnavailable::NoDataDirectory)?;
+    let exe = deps
+        .exe
+        .check()
+        .map_err(|_| MemoryUnavailable::ExeUnavailable)?;
+    let project = || match resolve_or_register_project(&data_dir, cwd) {
+        ProjectResolution::Resolved { project_id, .. } => Ok(project_id),
+        ProjectResolution::Excluded(_) => Err(MemoryUnavailable::DirectoryExcluded),
+        ProjectResolution::NotADirectory => Err(MemoryUnavailable::NotADirectory),
+        ProjectResolution::Failed(_) => Err(MemoryUnavailable::ProjectLookupFailed),
+    };
+    match launch {
+        launch::AgentLaunch::Claude { mcp_config, .. } => {
+            let project_id = project()?;
+            let config =
+                write_standalone_mcp_config(&data_dir, exe, &project_id, child.standalone_args())
+                    .map_err(|_| MemoryUnavailable::ConfigWrite)?;
+            *mcp_config = Some(launch::ClaudeMcp {
+                config,
+                member: false,
+                memory: Some(launch::MemoryAccess::ReadWrite),
+            });
+        }
+        launch::AgentLaunch::Codex { mcp, .. } => {
+            let project_id = project()?;
+            *mcp = Some(launch::CodexMcp::Standalone(launch::CodexStandalone {
+                exe: exe.to_path_buf(),
+                args: launch::standalone_mcp_args(child.standalone_args(), &project_id),
+            }));
+        }
+        launch::AgentLaunch::Agy { mcp, .. } => {
+            // `banto agy install` may have run since the reading was taken.
+            let install = match deps.agy_install.last() {
+                None | Some(AgyInstall::NotInstalled) => deps.agy_install.read_now(),
+                Some(install) => install,
+            };
+            match install {
+                AgyInstall::Ready => {}
+                AgyInstall::NotInstalled => return Err(MemoryUnavailable::AgyNotInstalled),
+                AgyInstall::Unsupported => return Err(MemoryUnavailable::AgyUnsupported),
+            }
+            let shell = deps
+                .agy_install
+                .shell()
+                .ok_or(MemoryUnavailable::AgyUnsupported)?;
+            let server = shell
+                .variable_value(exe, banto_core::agy_hook::SUBCOMMAND_MCP)
+                .ok_or(MemoryUnavailable::ExeUnavailable)?;
+            let project_id = project()?;
+            *mcp = Some(launch::AgyMcp::Standalone(launch::AgyStandalone::new(
+                server,
+                &project_id,
+                child.standalone_env(),
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The `--mcp-config` file of the Claude panes outside any brigade that are in
+/// `project_id`: one per project, rewritten at each launch, and replaced whole
+/// because a pane already running may be reading it.
+fn write_standalone_mcp_config(
+    data_dir: &DataDir,
+    exe: &Path,
+    project_id: &str,
+    parent_args: Vec<String>,
+) -> Result<PathBuf> {
+    let path = data_dir
+        .standalone_mcp_config_path(project_id)
+        .ok_or_else(|| anyhow::anyhow!("not a project id: {project_id:?}"))?;
+    let args = launch::standalone_mcp_args(parent_args, project_id);
+    let config = mcp_server_json(exe, args);
+    write_file_atomic(&path, &serde_json::to_vec_pretty(&config)?)?;
+    Ok(path)
+}
+
+/// A `--mcp-config` file's content: banto's executable as the `banto` MCP server.
+fn mcp_server_json(exe: &Path, args: Vec<String>) -> serde_json::Value {
+    serde_json::json!({
+        "mcpServers": {
+            (crate::mcp::SERVER_NAME): {
+                "command": exe.to_string_lossy(),
+                "args": args,
+            }
+        }
+    })
 }
 
 /// The conversation the store bound to the agy Worker `token` launched at
@@ -5215,7 +5375,7 @@ fn plan_review_dir(deps: &Deps, brigade_id: BrigadeId, number: i64) -> Option<Pa
     data_dir_of(deps)?.plan_review_dir(brigade_id, number)
 }
 
-/// Where `crate::mcp::tool_consult_goinkyo` wrote this brigade's consultation
+/// Where `crate::mcp::brigade::tool_consult_goinkyo` wrote this brigade's consultation
 /// request: the same `DataDir` path the `_mcp` process was handed, so the two
 /// cannot disagree about where the file is. `None` for a brigade id banto does
 /// not issue.
@@ -5311,14 +5471,7 @@ pub(crate) fn mcp_config_json(
         args.push("--session".to_string());
         args.push(session_id.to_string());
     }
-    serde_json::json!({
-        "mcpServers": {
-            (crate::mcp::SERVER_NAME): {
-                "command": exe.to_string_lossy(),
-                "args": args,
-            }
-        }
-    })
+    mcp_server_json(exe, args)
 }
 
 /// Whether a member's tool calls are gated while an interrupt to it is unread: a
@@ -14173,6 +14326,7 @@ mod tests {
             pty_host: &pty_host,
             input_reader: &input_reader,
             brigade: &brigade,
+            memory: &MemoryConfig { enabled: false },
             agent_binaries: &agent_binaries,
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
@@ -14244,6 +14398,7 @@ mod tests {
             pty_host: &pty_host,
             input_reader: &input_reader,
             brigade: &brigade,
+            memory: &MemoryConfig { enabled: false },
             agent_binaries: &agent_binaries,
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
@@ -14319,6 +14474,7 @@ mod tests {
             pty_host: &pty_host,
             input_reader: &input_reader,
             brigade: &brigade,
+            memory: &MemoryConfig { enabled: false },
             agent_binaries: &agent_binaries,
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
@@ -14469,6 +14625,7 @@ mod tests {
             pty_host: &pty_host,
             input_reader: &input_reader,
             brigade: &brigade,
+            memory: &MemoryConfig { enabled: false },
             agent_binaries: &agent_binaries,
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
@@ -14524,6 +14681,7 @@ mod tests {
             pty_host: &pty_host,
             input_reader: &input_reader,
             brigade: &brigade,
+            memory: &MemoryConfig { enabled: false },
             agent_binaries: &agent_binaries,
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
@@ -18609,7 +18767,7 @@ mod tests {
         };
         let resume = Some(launch::AgentLaunch::Agy {
             conversation: Some("conv-1".to_string()),
-            director: None,
+            mcp: None,
         });
         assert_eq!(build(PresenceReading::NotOpen, Some(&home)), resume);
         assert_eq!(build(PresenceReading::Undeterminable, Some(&home)), resume);
@@ -18635,7 +18793,7 @@ mod tests {
             ),
             Some(launch::AgentLaunch::Agy {
                 conversation: None,
-                director: None,
+                mcp: None,
             })
         );
     }
@@ -18791,6 +18949,7 @@ mod tests {
             pty_host: &pty_host,
             input_reader: &input_reader,
             brigade,
+            memory: &MemoryConfig { enabled: false },
             agent_binaries: &agent_binaries,
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
@@ -18880,6 +19039,7 @@ mod tests {
             pty_host: &pty_host,
             input_reader: &input_reader,
             brigade: &config,
+            memory: &MemoryConfig { enabled: false },
             agent_binaries: &agent_binaries,
             enabled_agents: &enabled_agents,
             codex_catalog: &NoCatalog,
@@ -21702,6 +21862,7 @@ mod tests {
         input_reader: MockInputReader,
         thresholds: AgeThresholds,
         brigade: BrigadeConfig,
+        memory: MemoryConfig,
         claude_home: ClaudeHome,
         agent_binaries: AgentBinaries,
         enabled_agents: BTreeSet<AgentKind>,
@@ -21716,6 +21877,7 @@ mod tests {
                 input_reader: MockInputReader::default(),
                 thresholds: AgeThresholds::default(),
                 brigade: BrigadeConfig::default(),
+                memory: MemoryConfig::default(),
                 claude_home: ClaudeHome::new(claude_home),
                 agent_binaries: AgentBinaries::default(),
                 enabled_agents: all_agents(),
@@ -21733,6 +21895,7 @@ mod tests {
                 pty_host: &self.pty_host,
                 input_reader: &self.input_reader,
                 brigade: &self.brigade,
+                memory: &self.memory,
                 agent_binaries: &self.agent_binaries,
                 enabled_agents: &self.enabled_agents,
                 codex_catalog: &NoCatalog,
@@ -21805,6 +21968,632 @@ mod tests {
             disallowed_tools: None,
             autocompact: None,
             first_prompt: None,
+        }
+    }
+
+    /// A pane opened under a parent with temporary directories, in a project
+    /// folder of its own.
+    struct MemoryRig {
+        dir: tempfile::TempDir,
+        fixture: SpawnFixture,
+        agy: AgyHome,
+        resolved: crate::startup::Resolved,
+    }
+
+    /// What one open did.
+    struct Opened {
+        events: Vec<Event>,
+        launch: banto_io::pty::mock::MockLaunch,
+        env_remove: Vec<String>,
+    }
+
+    impl Opened {
+        /// The argument after `flag`.
+        fn after(&self, flag: &str) -> Option<&str> {
+            let argv = &self.launch.argv;
+            let at = argv.iter().position(|arg| arg == flag)?;
+            argv.get(at + 1).map(String::as_str)
+        }
+
+        fn has(&self, arg: &str) -> bool {
+            self.launch.argv.iter().any(|held| held == arg)
+        }
+
+        /// Every `-c` override, joined: what a Codex launch was told.
+        fn overrides(&self) -> String {
+            self.launch.argv.join("\n")
+        }
+
+        fn env(&self, name: &str) -> Option<&str> {
+            the_variable(&self.launch.env, name)
+        }
+
+        fn removes(&self, name: &str) -> bool {
+            self.env_remove.iter().any(|held| held == name)
+        }
+
+        fn without_memory(&self) -> Option<MemoryUnavailable> {
+            match self.events.as_slice() {
+                [Event::Spawned { .. }] => None,
+                [
+                    Event::Spawned { .. },
+                    Event::SharedMemoryUnavailable { reason, .. },
+                ] => Some(*reason),
+                events => panic!("the pane did not open: {events:?}"),
+            }
+        }
+    }
+
+    impl MemoryRig {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_path_buf();
+            std::fs::create_dir_all(root.join("project")).unwrap();
+            let mut fixture = SpawnFixture::new(root.join("claude"));
+            fixture.memory.enabled = true;
+            let resolved = crate::startup::Resolved {
+                config_file: crate::startup::ConfigFile::None,
+                db_path: Some(root.join("data").join("banto.db")),
+                data_dir: Some(root.join("data")),
+                claude_home: Some(root.join("claude")),
+                codex_home: Some(root.join("codex")),
+                gemini_home: Some(root.join("gemini")),
+            };
+            Self {
+                agy: AgyHome::new(root.join("gemini")),
+                dir,
+                fixture,
+                resolved,
+            }
+        }
+
+        fn project(&self) -> PathBuf {
+            self.dir.path().join("project")
+        }
+
+        /// The filesystem root, which is never a project.
+        fn root(&self) -> PathBuf {
+            self.dir.path().ancestors().last().unwrap().to_path_buf()
+        }
+
+        /// The id the project folder is registered under.
+        fn project_id(&self) -> String {
+            let data_dir = self.resolved.data_dir().unwrap();
+            match resolve_or_register_project(&data_dir, &self.project()) {
+                ProjectResolution::Resolved { project_id, .. } => project_id,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn deps(&self) -> Deps<'_> {
+            Deps {
+                agy_home: Some(&self.agy),
+                child: Some(&self.resolved),
+                ..self.fixture.deps()
+            }
+        }
+
+        fn open(&self, agent: AgentKind, id: &str, role: Option<BrigadeRole>) -> Opened {
+            self.open_in(&self.deps(), agent, id, role, &self.project())
+        }
+
+        fn open_in(
+            &self,
+            deps: &Deps,
+            agent: AgentKind,
+            id: &str,
+            role: Option<BrigadeRole>,
+            cwd: &Path,
+        ) -> Opened {
+            let mut cmd = open_embedded_cmd(agent, id, cwd);
+            if let Cmd::OpenEmbedded { brigade, .. } = &mut cmd {
+                *brigade = role.map(|role| {
+                    let token = match role {
+                        BrigadeRole::Director => "director",
+                        _ => "worker-1",
+                    };
+                    (7, token.to_string(), role)
+                });
+            }
+            let events = execute_cmd(cmd, deps, &mut HashMap::new(), &mut Vec::new());
+            let launch = self.fixture.launches().pop();
+            let env_remove = self.fixture.env_removes().pop();
+            Opened {
+                launch: launch.unwrap_or_else(|| panic!("nothing was started: {events:?}")),
+                env_remove: env_remove.unwrap(),
+                events,
+            }
+        }
+
+        fn config_args(&self, path: &str) -> Vec<String> {
+            let text = std::fs::read_to_string(path).unwrap();
+            let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+            config["mcpServers"]["banto"]["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap().to_string())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_claude_pane_outside_a_brigade_gets_the_memory_and_keeps_its_recorded_prompt() {
+        let rig = MemoryRig::new();
+        let project_id = rig.project_id();
+        for id in ["", "session-1"] {
+            let opened = rig.open(AgentKind::ClaudeCode, id, None);
+            assert_eq!(opened.without_memory(), None);
+            assert_eq!(opened.after("--allowedTools"), Some("mcp__banto__memory_*"));
+            // A standalone pane's `--resume` is the operator's own Claude's.
+            assert!(!opened.has("--system-prompt-snapshot"), "{id:?}");
+            assert!(!opened.has("--settings"));
+            assert_eq!(opened.after("--resume"), (!id.is_empty()).then_some(id));
+            let config = opened.after("--mcp-config").unwrap();
+            assert_eq!(
+                Path::new(config),
+                rig.resolved
+                    .data_dir()
+                    .unwrap()
+                    .standalone_mcp_config_path(&project_id)
+                    .unwrap()
+            );
+            let mut expected = rig.resolved.standalone_args();
+            expected.extend(["_mcp", "--project-id", &project_id].map(str::to_string));
+            assert_eq!(rig.config_args(config), expected);
+            for never in ["--db-path", "--parent-config", "--brigade", "--member"] {
+                assert!(!expected.iter().any(|arg| arg == never), "{never}");
+            }
+            assert!(opened.launch.env.is_empty(), "{:?}", opened.launch.env);
+        }
+    }
+
+    #[test]
+    fn a_codex_pane_outside_a_brigade_gets_the_memory_server_and_nothing_of_a_members() {
+        let rig = MemoryRig::new();
+        let project_id = rig.project_id();
+        for id in ["", "session-1"] {
+            let opened = rig.open(AgentKind::Codex, id, None);
+            assert_eq!(opened.without_memory(), None);
+            let overrides = opened.overrides();
+            assert!(
+                overrides.contains("mcp_servers.banto.command="),
+                "{overrides}"
+            );
+            assert!(overrides.contains(&format!("\"_mcp\",\"--project-id\",\"{project_id}\"]")));
+            assert!(overrides.contains("\"--parent-no-config\",\"--data-dir\","));
+            assert!(
+                overrides.contains("mcp_servers.banto.default_tools_approval_mode=\"approve\"")
+            );
+            for never in ["hooks.SessionStart", "required", "--brigade", "read-only"] {
+                assert!(!overrides.contains(never), "{never}: {overrides}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_agy_pane_outside_a_brigade_gets_the_memory_and_sheds_a_members_variables() {
+        let rig = MemoryRig::new();
+        let project_id = rig.project_id();
+        for id in ["", "conv-9"] {
+            let opened = rig.open(AgentKind::Agy, id, None);
+            assert_eq!(opened.without_memory(), None);
+            assert_eq!(
+                opened.after("--settings"),
+                Some(banto_core::agy_hook::allow_settings().as_str())
+            );
+            assert!(!opened.has("-i"));
+            assert_eq!(
+                opened.after("--conversation"),
+                (!id.is_empty()).then_some(id)
+            );
+            assert!(opened.env(banto_core::agy_hook::ENV_AGY_MCP).is_some());
+            assert_eq!(opened.env("BANTO_PARENT_NO_CONFIG"), Some("1"));
+            assert_eq!(
+                opened.env("BANTO_MEMORY_PROJECT_ID"),
+                Some(project_id.as_str())
+            );
+            for (name, dir) in [
+                ("BANTO_PARENT_DATA_DIR", "data"),
+                ("BANTO_PARENT_CLAUDE_HOME", "claude"),
+                ("BANTO_PARENT_CODEX_HOME", "codex"),
+                ("BANTO_PARENT_GEMINI_HOME", "gemini"),
+            ] {
+                let expected = rig.dir.path().join(dir).display().to_string();
+                assert_eq!(opened.env(name), Some(expected.as_str()), "{name}");
+                assert!(!opened.removes(name), "{name} is set and removed");
+            }
+            for name in [
+                "BANTO_AGY_HOOK",
+                "BANTO_BRIGADE",
+                "BANTO_MEMBER",
+                "BANTO_ROLE",
+                "BANTO_PARENT_CONFIG",
+                "BANTO_PARENT_DB",
+                "BANTO_MEMORY_ENABLED",
+            ] {
+                assert_eq!(opened.env(name), None, "{name}");
+                assert!(opened.removes(name), "{name}");
+            }
+            assert!(!opened.removes("BANTO_MEMORY_PROJECT_ID"));
+            assert!(!opened.removes(banto_core::agy_hook::ENV_AGY_MCP));
+            assert!(opened.removes(STRIPPED_CHILD_ENV_VARS[0]));
+        }
+    }
+
+    /// An agy pane banto could not wire must not be served by the registration on
+    /// whatever a banto above it left in the environment.
+    fn assert_bare_agy(opened: &Opened) {
+        assert!(!opened.has("--settings"), "{:?}", opened.launch.argv);
+        for name in [
+            "BANTO_AGY_MCP",
+            "BANTO_BRIGADE",
+            "BANTO_MEMBER",
+            "BANTO_ROLE",
+            "BANTO_AGY_HOOK",
+            "BANTO_MEMORY_PROJECT_ID",
+            "BANTO_MEMORY_ENABLED",
+        ] {
+            assert_eq!(opened.env(name), None, "{name}");
+            assert!(opened.removes(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pane_that_cannot_have_the_memory_is_opened_without_it_and_told_why() {
+        for agent in AgentKind::ALL {
+            let rig = MemoryRig::new();
+            let gone = crate::exe::BantoExe::Unknown("synthetic".to_string());
+            let cases: [(
+                &str,
+                PathBuf,
+                Option<&crate::exe::BantoExe>,
+                MemoryUnavailable,
+            ); 2] = [
+                (
+                    "a filesystem root",
+                    rig.root(),
+                    None,
+                    MemoryUnavailable::DirectoryExcluded,
+                ),
+                (
+                    "no executable",
+                    rig.project(),
+                    Some(&gone),
+                    MemoryUnavailable::ExeUnavailable,
+                ),
+            ];
+            for (what, cwd, exe, reason) in cases {
+                let mut deps = rig.deps();
+                if let Some(exe) = exe {
+                    deps.exe = exe;
+                }
+                let opened = rig.open_in(&deps, agent, "", None, &cwd);
+                assert_eq!(opened.without_memory(), Some(reason), "{agent:?} {what}");
+                for never in ["--mcp-config", "--allowedTools", "--settings"] {
+                    assert!(!opened.has(never), "{agent:?} {what}");
+                }
+                assert!(!opened.overrides().contains("mcp_servers"));
+                if agent == AgentKind::Agy {
+                    assert_bare_agy(&opened);
+                }
+            }
+        }
+        // agy alone is refused a spawn in a directory that is gone.
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+            let rig = MemoryRig::new();
+            let gone = rig.dir.path().join("gone");
+            let opened = rig.open_in(&rig.deps(), agent, "", None, &gone);
+            assert_eq!(
+                opened.without_memory(),
+                Some(MemoryUnavailable::NotADirectory)
+            );
+        }
+        let mut rig = MemoryRig::new();
+        rig.resolved.data_dir = None;
+        let opened = rig.open(AgentKind::ClaudeCode, "", None);
+        assert_eq!(
+            opened.without_memory(),
+            Some(MemoryUnavailable::NoDataDirectory)
+        );
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_written_leaves_a_claude_pane_without_the_memory() {
+        let rig = MemoryRig::new();
+        let project_id = rig.project_id();
+        let config = rig
+            .resolved
+            .data_dir()
+            .unwrap()
+            .standalone_mcp_config_path(&project_id)
+            .unwrap();
+        // A directory where the file goes.
+        std::fs::create_dir_all(&config).unwrap();
+        let opened = rig.open(AgentKind::ClaudeCode, "", None);
+        assert_eq!(
+            opened.without_memory(),
+            Some(MemoryUnavailable::ConfigWrite)
+        );
+        assert!(!opened.has("--mcp-config"));
+    }
+
+    /// The newest reading says agy is not set up, and `banto agy install` has run
+    /// since it was taken.
+    struct InstalledSince(banto_core::config::AgyInstall);
+
+    impl crate::agy_launch::AgyInstallSource for InstalledSince {
+        fn ask(&self) -> Vec<Event> {
+            Vec::new()
+        }
+        fn answers(&self) -> Vec<Event> {
+            Vec::new()
+        }
+        fn last(&self) -> Option<banto_core::config::AgyInstall> {
+            Some(banto_core::config::AgyInstall::NotInstalled)
+        }
+        fn read_now(&self) -> banto_core::config::AgyInstall {
+            self.0
+        }
+        fn shell(&self) -> Option<banto_core::agy_hook::AgyShell> {
+            Some(banto_core::agy_hook::AgyShell::Sh)
+        }
+    }
+
+    #[test]
+    fn an_agy_pane_outside_a_brigade_reads_the_install_again_before_going_without() {
+        use banto_core::config::AgyInstall;
+        for (now, expected) in [
+            (AgyInstall::Ready, None),
+            (
+                AgyInstall::NotInstalled,
+                Some(MemoryUnavailable::AgyNotInstalled),
+            ),
+        ] {
+            let rig = MemoryRig::new();
+            let source = InstalledSince(now);
+            let deps = Deps {
+                agy_install: &source,
+                ..rig.deps()
+            };
+            let opened = rig.open_in(&deps, AgentKind::Agy, "", None, &rig.project());
+            assert_eq!(opened.without_memory(), expected);
+            if expected.is_some() {
+                assert_bare_agy(&opened);
+                // Nothing was registered for a pane that could not have used it.
+                assert!(!rig.dir.path().join("data").join("memories").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_pane_that_did_not_start_says_only_that() {
+        struct NoPty;
+        impl PtyHost for NoPty {
+            fn open(
+                &self,
+                _: &[String],
+                _: Option<&Path>,
+                _: &[(String, String)],
+                _: &[&str],
+                _: u16,
+                _: u16,
+            ) -> Result<banto_io::pty::PtyIo> {
+                anyhow::bail!("synthetic spawn failure")
+            }
+        }
+        let rig = MemoryRig::new();
+        let deps = Deps {
+            pty_host: &NoPty,
+            ..rig.deps()
+        };
+        let events = execute_cmd(
+            open_embedded_cmd(AgentKind::ClaudeCode, "", &rig.root()),
+            &deps,
+            &mut HashMap::new(),
+            &mut Vec::new(),
+        );
+        assert!(
+            matches!(events.as_slice(), [Event::SpawnFailed { .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_claude_member_resumes_with_a_fresh_prompt_and_the_memory_its_role_has() {
+        for (role, allowed) in [
+            (BrigadeRole::Director, "mcp__banto__memory_*"),
+            (
+                BrigadeRole::Worker,
+                "mcp__banto__memory_list,mcp__banto__memory_search,mcp__banto__memory_read",
+            ),
+        ] {
+            let rig = MemoryRig::new();
+            let project_id = rig.project_id();
+            for id in ["", "session-1"] {
+                let opened = rig.open(AgentKind::ClaudeCode, id, Some(role));
+                assert_eq!(opened.without_memory(), None);
+                assert_eq!(opened.after("--allowedTools"), Some(allowed));
+                assert_eq!(
+                    opened.after("--system-prompt-snapshot"),
+                    (!id.is_empty()).then_some("off")
+                );
+                let args = rig.config_args(opened.after("--mcp-config").unwrap());
+                let at = args.iter().position(|arg| arg == "--project-id").unwrap();
+                assert_eq!(args[at + 1], project_id);
+                assert!(args.iter().any(|arg| arg == "--brigade"));
+            }
+        }
+    }
+
+    #[test]
+    fn codex_and_agy_members_are_told_their_project() {
+        let rig = MemoryRig::new();
+        let project_id = rig.project_id();
+        for id in ["", "session-1"] {
+            let opened = rig.open(AgentKind::Codex, id, Some(BrigadeRole::Worker));
+            assert_eq!(opened.without_memory(), None);
+            assert!(
+                opened
+                    .overrides()
+                    .contains(&format!("\"--project-id\",\"{project_id}\",\"--brigade\"")),
+                "{}",
+                opened.overrides()
+            );
+        }
+        // A new agy Director is not a thing: it is always resumed.
+        for (role, id) in [
+            (BrigadeRole::Director, "conv-9"),
+            (BrigadeRole::Worker, ""),
+            (BrigadeRole::Worker, "conv-9"),
+        ] {
+            let opened = rig.open(AgentKind::Agy, id, Some(role));
+            assert_eq!(
+                opened.env("BANTO_MEMORY_PROJECT_ID"),
+                Some(project_id.as_str())
+            );
+            assert!(!opened.removes("BANTO_MEMORY_PROJECT_ID"));
+            assert_eq!(opened.env("BANTO_MEMORY_ENABLED"), Some("1"));
+            assert!(!opened.removes("BANTO_MEMORY_ENABLED"));
+            assert!(opened.env("BANTO_BRIGADE").is_some());
+            assert!(!opened.removes("BANTO_BRIGADE"));
+        }
+    }
+
+    #[test]
+    fn a_member_whose_directory_has_no_memory_is_opened_all_the_same() {
+        for agent in AgentKind::ALL {
+            let rig = MemoryRig::new();
+            let id = if agent == AgentKind::Agy {
+                "conv-9"
+            } else {
+                ""
+            };
+            let role = Some(BrigadeRole::Director);
+            let opened = rig.open_in(&rig.deps(), agent, id, role, &rig.root());
+            // No refusal, and no notice: the member's server says why itself.
+            assert!(
+                opened
+                    .events
+                    .iter()
+                    .all(|event| !matches!(event, Event::SharedMemoryUnavailable { .. })),
+                "{agent:?} {:?}",
+                opened.events
+            );
+            assert!(
+                matches!(opened.events.last(), Some(Event::Spawned { .. })),
+                "{agent:?} {:?}",
+                opened.events
+            );
+            assert!(!opened.has("--allowedTools"), "{agent:?}");
+            assert!(!opened.overrides().contains("--project-id"), "{agent:?}");
+            match agent {
+                AgentKind::ClaudeCode => {
+                    let args = rig.config_args(opened.after("--mcp-config").unwrap());
+                    assert!(!args.iter().any(|arg| arg == "--project-id"));
+                }
+                AgentKind::Agy => {
+                    assert_eq!(opened.env("BANTO_MEMORY_PROJECT_ID"), None);
+                    assert!(opened.removes("BANTO_MEMORY_PROJECT_ID"));
+                    // Every member's server still lists the same tools.
+                    assert_eq!(opened.env("BANTO_MEMORY_ENABLED"), Some("1"));
+                }
+                AgentKind::Codex => {}
+            }
+        }
+    }
+
+    /// No reading of the install has been taken, and none may be.
+    struct NeverRead;
+
+    impl crate::agy_launch::AgyInstallSource for NeverRead {
+        fn ask(&self) -> Vec<Event> {
+            panic!("asked for a reading")
+        }
+        fn answers(&self) -> Vec<Event> {
+            Vec::new()
+        }
+        fn last(&self) -> Option<banto_core::config::AgyInstall> {
+            None
+        }
+        fn read_now(&self) -> banto_core::config::AgyInstall {
+            panic!("read the install")
+        }
+        fn shell(&self) -> Option<banto_core::agy_hook::AgyShell> {
+            Some(banto_core::agy_hook::AgyShell::Sh)
+        }
+    }
+
+    /// With `[memory]` off, nothing of it is in the data directory.
+    fn assert_no_memory_on_disk(rig: &MemoryRig) {
+        let data = rig.dir.path().join("data");
+        for written in [data.join("memories"), data.join("mcp").join("standalone")] {
+            assert!(!written.exists(), "{}", written.display());
+        }
+    }
+
+    #[test]
+    fn with_the_memory_off_a_pane_outside_a_brigade_is_launched_bare() {
+        for agent in AgentKind::ALL {
+            let mut rig = MemoryRig::new();
+            rig.fixture.memory = MemoryConfig::default();
+            let deps = Deps {
+                agy_install: &NeverRead,
+                ..rig.deps()
+            };
+            for id in ["", "session-1"] {
+                let opened = rig.open_in(&deps, agent, id, None, &rig.project());
+                // Nothing to say of it either: it was not asked for.
+                assert_eq!(opened.without_memory(), None, "{agent:?}");
+                for never in ["--mcp-config", "--allowedTools", "--settings"] {
+                    assert!(!opened.has(never), "{agent:?} {never}");
+                }
+                assert!(!opened.overrides().contains("mcp_servers"), "{agent:?}");
+                if agent == AgentKind::Agy {
+                    assert_bare_agy(&opened);
+                } else {
+                    assert!(opened.launch.env.is_empty(), "{:?}", opened.launch.env);
+                }
+            }
+            assert_no_memory_on_disk(&rig);
+        }
+    }
+
+    #[test]
+    fn with_the_memory_off_a_member_is_opened_as_one_with_none() {
+        for agent in AgentKind::ALL {
+            let mut rig = MemoryRig::new();
+            rig.fixture.memory = MemoryConfig::default();
+            let id = if agent == AgentKind::Agy {
+                "conv-9"
+            } else {
+                ""
+            };
+            let opened = rig.open(agent, id, Some(BrigadeRole::Director));
+            assert!(
+                matches!(opened.events.last(), Some(Event::Spawned { .. })),
+                "{agent:?} {:?}",
+                opened.events
+            );
+            assert!(!opened.has("--allowedTools"), "{agent:?}");
+            assert!(!opened.overrides().contains("--project-id"), "{agent:?}");
+            match agent {
+                AgentKind::ClaudeCode => {
+                    let args = rig.config_args(opened.after("--mcp-config").unwrap());
+                    assert!(!args.iter().any(|arg| arg == "--project-id"));
+                }
+                AgentKind::Agy => {
+                    for name in ["BANTO_MEMORY_PROJECT_ID", "BANTO_MEMORY_ENABLED"] {
+                        assert_eq!(opened.env(name), None, "{name}");
+                        assert!(opened.removes(name), "{name}");
+                    }
+                    // Still the member it was.
+                    assert!(opened.env("BANTO_BRIGADE").is_some());
+                    assert!(!opened.removes("BANTO_BRIGADE"));
+                }
+                AgentKind::Codex => {}
+            }
+            assert_no_memory_on_disk(&rig);
         }
     }
 
@@ -22320,6 +23109,9 @@ mod tests {
             }
             fn last(&self) -> Option<banto_core::config::AgyInstall> {
                 None
+            }
+            fn read_now(&self) -> banto_core::config::AgyInstall {
+                banto_core::config::AgyInstall::NotInstalled
             }
             fn shell(&self) -> Option<banto_core::agy_hook::AgyShell> {
                 None

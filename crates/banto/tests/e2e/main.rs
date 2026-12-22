@@ -15,6 +15,7 @@ mod crit;
 mod driver;
 mod env;
 mod mcp;
+mod memory;
 mod panes;
 mod plans;
 mod real_agents;

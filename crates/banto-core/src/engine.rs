@@ -5892,6 +5892,71 @@ impl std::fmt::Display for BellCause {
     }
 }
 
+/// Why a pane outside any brigade was opened without the shared memory. A fixed
+/// set with no payload, so that neither the status line nor the pane log can
+/// carry a path or an error's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryUnavailable {
+    /// banto has no data directory to keep a memory in.
+    NoDataDirectory,
+    /// The banto executable could not be checked (moved, replaced, or
+    /// unreadable), or cannot be written where the agent reads it from.
+    ExeUnavailable,
+    /// The directory is one that is never a project: a filesystem root, or the
+    /// home directory outside any repository.
+    DirectoryExcluded,
+    NotADirectory,
+    /// The project could not be looked up or registered.
+    ProjectLookupFailed,
+    /// The MCP config could not be written.
+    ConfigWrite,
+    /// Something `banto agy install` puts in place is missing.
+    AgyNotInstalled,
+    /// banto does not wire agy on this operating system or shell.
+    AgyUnsupported,
+}
+
+impl MemoryUnavailable {
+    /// The fixed word the pane log writes for this reason.
+    pub fn as_word(self) -> &'static str {
+        match self {
+            Self::NoDataDirectory => "no_data_directory",
+            Self::ExeUnavailable => "exe_unavailable",
+            Self::DirectoryExcluded => "directory_excluded",
+            Self::NotADirectory => "not_a_directory",
+            Self::ProjectLookupFailed => "project_lookup_failed",
+            Self::ConfigWrite => "config_write",
+            Self::AgyNotInstalled => "agy_not_installed",
+            Self::AgyUnsupported => "agy_unsupported",
+        }
+    }
+
+    /// The status-line notice.
+    pub fn notice(self) -> &'static str {
+        match self {
+            Self::NoDataDirectory => "Opened without shared memory: banto has no data directory",
+            Self::ExeUnavailable => {
+                "Opened without shared memory: banto's executable cannot be used; restart banto"
+            }
+            Self::DirectoryExcluded => {
+                "Opened without shared memory: this directory never has one (a root, or home)"
+            }
+            Self::NotADirectory => "Opened without shared memory: its directory is not there",
+            Self::ProjectLookupFailed => {
+                "Opened without shared memory: the project could not be looked up"
+            }
+            Self::ConfigWrite => {
+                "Opened without shared memory: banto could not write its MCP config"
+            }
+            Self::AgyNotInstalled => "Opened without shared memory: run `banto agy install`",
+            Self::AgyUnsupported => {
+                "Opened without shared memory: banto cannot wire agy on this system"
+            }
+        }
+    }
+}
+
 /// Which site refused or failed a pane open, as the pane log names it. The shell
 /// picks one per refusal site; `Unspecified` is what an older recording (before
 /// this field existed) and a test without a site decode to.
@@ -6166,6 +6231,12 @@ pub enum Event {
     /// held for it, with this reading in force.
     AgyInstallRead {
         install: AgyInstall,
+    },
+    /// A pane outside any brigade is running without the shared memory. Sent
+    /// after its `Spawned`, and only when the process did start.
+    SharedMemoryUnavailable {
+        key: SessionKey,
+        reason: MemoryUnavailable,
     },
     /// The shell's answer to `Cmd::ReadAgyPresence`: whether the conversation's
     /// presence lock was held, `false` when it could not be read. The core replays
@@ -6819,6 +6890,10 @@ fn update_event(
             Vec::new()
         }
         Event::Spawned { key, agent } => update_spawned(state, app, brigade, key, agent, now),
+        Event::SharedMemoryUnavailable { reason, .. } => {
+            state.set_status(reason.notice(), now);
+            Vec::new()
+        }
         Event::SpawnFailed {
             key,
             error,
@@ -18741,6 +18816,25 @@ mod tests {
                 assert_eq!(cmds, [Cmd::Store(intent.clone())]);
             }
         }
+    }
+
+    #[test]
+    fn a_pane_without_the_shared_memory_says_why_on_the_status_line() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        let mut app = App::new(vec![]);
+        let key = SessionKey::from_id("pane");
+        let brigade = BrigadeConfig::default();
+        let now = test_instant();
+        let spawned = Event::Spawned {
+            key: key.clone(),
+            agent: Some(AgentKind::ClaudeCode),
+        };
+        update(&mut state, &mut app, &brigade, spawned, now);
+        let reason = MemoryUnavailable::NotADirectory;
+        let without = Event::SharedMemoryUnavailable { key, reason };
+        let cmds = update(&mut state, &mut app, &brigade, without, now);
+        assert!(cmds.is_empty(), "{cmds:?}");
+        assert_eq!(state.status.as_deref(), Some(reason.notice()));
     }
 
     /// See `app::tests::test_instant`'s doc for why this exists and why it's

@@ -29,6 +29,7 @@
 //! - [`file_identity`] which directory or file a path leads to, by the filesystem's own identity rather than its spelling
 //! - [`input`] raw terminal events, read and timestamped off their own thread
 //! - [`instance_lock`] the exclusive lock that keeps a second banto UI off one database
+//! - [`memory`] the shared memory on disk: which project a directory is, `projects.toml`, and each project's memory files
 //! - [`provider`] session discovery + tolerant JSONL parsing (Claude Code) / sqlite (Codex)
 //! - [`pty`]     PTY host abstraction (portable-pty-psmux)
 //! - [`sqlite_ro`] read-only access to a Codex sqlite database Codex may be actively writing
@@ -62,6 +63,7 @@ pub mod directory_trust;
 pub mod file_identity;
 pub mod input;
 pub mod instance_lock;
+pub mod memory;
 pub mod pane_log;
 pub mod provider;
 pub mod pty;

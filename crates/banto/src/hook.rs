@@ -93,7 +93,7 @@ pub(crate) fn read_identity(get: impl Fn(&str) -> Option<String>) -> HookIdentit
 /// another role or a data directory that is not known. For a Goinkyo it is the
 /// `{request}` its template renders; for a Planner, the file banto's own
 /// paragraph points at. Built from the same [`DataDir`] path
-/// `crate::mcp::tool_consult_goinkyo` and `tool_open_planner` wrote the file to,
+/// `crate::mcp::brigade::tool_consult_goinkyo` and `tool_open_planner` wrote the file to,
 /// so the briefing and the file cannot disagree about where it is.
 pub(crate) fn request_path(identity: &HookIdentity, data_dir: Option<&DataDir>) -> Option<String> {
     let data_dir = data_dir?;

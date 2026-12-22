@@ -536,7 +536,7 @@ pub(crate) fn planner_system_prompt(
 }
 
 /// The members this one can address, newest roster from the store — the
-/// same [`BrigadeRole::can_reach`] rule [`crate::mcp::validate_target`]
+/// same [`BrigadeRole::can_reach`] rule [`crate::mcp::brigade::validate_target`]
 /// gates actual delivery with and `tool_brigade_status` groups its roster
 /// by, not "every member whose role isn't mine": that would name a member
 /// this one could never actually reach once a third role exists that isn't

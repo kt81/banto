@@ -726,8 +726,8 @@ pub const DIRECTOR_TOKEN: &str = "director";
 ///
 /// Minted once, here, and used everywhere a member-token comparison or
 /// construction needs "the Goinkyo, specifically" rather than "whichever
-/// role this row has": `mcp::tool_consult_goinkyo` (where the token is
-/// actually chosen), `mcp::tool_dismiss_goinkyo`,
+/// role this row has": `mcp::brigade::tool_consult_goinkyo` (where the token is
+/// actually chosen), `mcp::brigade::tool_dismiss_goinkyo`,
 /// `engine::update_goinkyo_awaiting_spawn` (both the synthetic key and the
 /// `Cmd::OpenEmbedded` member tuple), and `engine::update_discovery_result`/
 /// `update_member_session_moved` (recognizing a rename as the Goinkyo's
@@ -893,8 +893,8 @@ impl BrigadeRole {
     /// this one function being a `match`, not in what its arms return; a
     /// bare constant table could grow a new role's row forgotten and no
     /// compiler would say so. Everyone who cares which roles a role can
-    /// reach — `banto`'s `mcp::tool_brigade_status` (the roster shown to a
-    /// member), `mcp::validate_target` (what `to` may name), and
+    /// reach — `banto`'s `mcp::brigade::tool_brigade_status` (the roster shown to a
+    /// member), `mcp::brigade::validate_target` (what `to` may name), and
     /// `briefing::peers_of` (`{peers}` in a launch briefing) — derives it
     /// from here rather than re-deciding it independently, which is what
     /// let the roster and the routing drift apart the first time a third

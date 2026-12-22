@@ -67,7 +67,7 @@ DELIVERED_RE = re.compile(r"^\s*\d+ message\(s\) (?:relayed by banto|from banto 
 FROM_RE = re.compile(r"^\[from [^\]]*\]\s*$")
 FROM_HDR_RE = re.compile(r"^\[from ([^\]]+)\]\s*$", re.M)
 FROM_PARTS_RE = re.compile(r'^(worker-\d+|goinkyo|director|planner|operator|banto)(?: "([^"]*)")?(?: \(banto\'s own record, not another AI\'s words\))?(?: — (to you|broadcast))?(?: — banto refused tool calls .*)?$')
-# The last line of a page that left mail unread (mcp.rs `more_waiting_line`): not part of the last
+# The last line of a page that left mail unread (mcp/brigade.rs `more_waiting_line`): not part of the last
 # message's body, and only ever the end of the text.
 MORE_WAITING_RE = re.compile(r"\n\[banto\] (\d+) more message\(s\) waiting\. Call check_messages again to read them\.\s*\Z")
 # The first message a Worker / Goinkyo receives names its place in a brigade.

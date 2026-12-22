@@ -8,10 +8,16 @@ carry an `id` and get a response, notifications don't). Because banto controls
 the launch argv, the config file lives under banto's own data directory
 (`<data dir>/mcp/<brigade_id>-<token>.json`, the data directory being
 `dirs::data_local_dir()/banto` unless the operator chose another — below) and is never
-installed into Claude Code's own configuration (`crates/banto/src/mcp.rs`
+installed into Claude Code's own configuration (`crates/banto/src/mcp/mod.rs`
 module doc; `crates/banto/src/embedded/emporium.rs`'s `write_mcp_config`).
 Every path under the data directory is named in one place,
 `crates/banto-io/src/data_dir.rs` (`DataDir`); nothing else joins one.
+
+With `[memory] enabled` on ("Shared memory"), a member's command also carries
+`--project-id <id>` and the same server offers the memory tools its role has; a Claude
+or Codex session outside any Brigade is then given `banto _mcp --project-id <id>`,
+which opens no database and serves the memory tools alone. The rest of this entry is
+about Brigade members.
 
 **Child processes find the parent's files.** banto starts other banto processes
 — `_mcp` (Claude: the MCP config file; Codex: the `-c mcp_servers.banto.args`
@@ -772,7 +778,7 @@ and the caller's own name to its `You are …` line; `check_messages` headers an
 The text of a message is pulled, never stdin-injected: even though the embedded
 banto is the sole writer to a child's stdin, injecting a peer's message there would
 forge operator input mid-turn; a tool result respects turn boundaries and carries
-the firewall framing for free (`crates/banto/src/mcp.rs` module doc). The fixed wake instruction under "Auto-relay" starts a turn, so a message can
+the firewall framing for free (`crates/banto/src/mcp/mod.rs` module doc). The fixed wake instruction under "Auto-relay" starts a turn, so a message can
 cost its recipient a turn. It writes
 nothing into a *busy* member's pane: `interrupt_worker` refuses the Worker's tool
 calls from a hook instead, and the message itself still travels by pull.

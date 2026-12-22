@@ -368,6 +368,42 @@ impl Resolved {
         args
     }
 
+    /// What the memory server of a pane outside any brigade is handed, as
+    /// flags: the directories alone. No config and no database, neither of which
+    /// it opens.
+    pub fn standalone_args(&self) -> Vec<String> {
+        let mut args = vec!["--parent-no-config".to_string()];
+        for (flag, path) in [
+            ("--data-dir", &self.data_dir),
+            ("--claude-home", &self.claude_home),
+            ("--codex-home", &self.codex_home),
+            ("--gemini-home", &self.gemini_home),
+        ] {
+            if let Some(path) = path {
+                args.push(flag.to_string());
+                args.push(path.display().to_string());
+            }
+        }
+        args
+    }
+
+    /// [`Self::standalone_args`] as variables, for agy, whose server takes no
+    /// argument.
+    pub fn standalone_env(&self) -> Vec<(String, String)> {
+        let mut env = vec![(ENV_PARENT_NO_CONFIG.to_string(), "1".to_string())];
+        for (name, path) in [
+            (ENV_PARENT_DATA_DIR, &self.data_dir),
+            (ENV_PARENT_CLAUDE_HOME, &self.claude_home),
+            (ENV_PARENT_CODEX_HOME, &self.codex_home),
+            (ENV_PARENT_GEMINI_HOME, &self.gemini_home),
+        ] {
+            if let Some(path) = path {
+                env.push((name.to_string(), path.display().to_string()));
+            }
+        }
+        env
+    }
+
     /// The same facts as environment variables, for the `_hook` process: its
     /// command line is hashed by Codex to decide whether to trust it, so it
     /// cannot carry them (and cannot be quoted, so a path in it would break on a
@@ -804,6 +840,55 @@ fn checked_data_dir(
         );
     }
     Ok(Some(dir))
+}
+
+/// A standalone pane's server writes in the data directory with no database
+/// behind it and nothing but its command line or environment to go by, so a home
+/// it was not handed is judged by where that home is by default. [`resolve`]
+/// leaves a handed-over process with no Codex or agy home instead of finding
+/// one, which would let the data directory sit inside `~/.codex` here.
+///
+/// Only a check: the homes [`resolve`] settled on are not changed by it.
+pub fn check_standalone_data_dir(inputs: &Inputs, resolved: &Resolved) -> Result<()> {
+    let Some(dir) = resolved.data_dir.as_deref() else {
+        return Ok(());
+    };
+    let inputs = expand_inputs(inputs, Strictness::Lenient)?;
+    let cwd = inputs.cwd.as_deref();
+    let user = inputs.env.home.as_deref().map(|home| absolute(home, cwd));
+    let omitted = |given: &Option<PathBuf>, name: &str| {
+        given
+            .is_none()
+            .then(|| user.as_ref().map(|user| user.join(name)))
+            .flatten()
+    };
+    let claude = omitted(&inputs.cli_claude_home, ".claude");
+    let codex = omitted(&inputs.cli_codex_home, ".codex");
+    let gemini = omitted(&inputs.cli_gemini_home, ".gemini");
+    let codex_variable = inputs
+        .cli_codex_home
+        .is_none()
+        .then(|| inputs.env.default_home("CODEX_HOME", ".codex", cwd))
+        .flatten();
+    for (claude, codex, gemini) in [
+        (
+            resolved.claude_home.as_deref(),
+            resolved.codex_home.as_deref(),
+            resolved.gemini_home.as_deref(),
+        ),
+        (claude.as_deref(), codex.as_deref(), gemini.as_deref()),
+        (None, codex_variable.as_deref(), None),
+    ] {
+        if let Some((label, home)) = inside_an_agent_home(dir, claude, codex, gemini) {
+            anyhow::bail!(
+                "the data directory {} is inside the {label} {}: banto never writes inside an \
+                 agent's home. Name a directory outside it",
+                dir.display(),
+                home.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The status-line notice for a database that is not in the data directory the

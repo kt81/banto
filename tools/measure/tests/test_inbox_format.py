@@ -26,7 +26,7 @@ class InboxFormat(unittest.TestCase):
 
     def test_rust_format_string_canary(self):
         repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-        with open(os.path.join(repo, "crates", "banto", "src", "mcp.rs"), encoding="utf-8") as fh:
+        with open(os.path.join(repo, "crates", "banto", "src", "mcp", "brigade.rs"), encoding="utf-8") as fh:
             inbox = fh.read()
         with open(os.path.join(repo, "crates", "banto-core", "src", "plan.rs"), encoding="utf-8") as fh:
             plans = fh.read()

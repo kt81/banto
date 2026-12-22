@@ -26,6 +26,7 @@
 //!   preferences
 //! - [`display_text`] the one policy for someone else's text shown on a banto line
 //! - [`member_name`] the rule for a brigade member's display name
+//! - [`memory`] the shared memory's rules: ids, files, which project a directory is, and the five tools
 //! - [`path_completion`] the new-session dialog's path rules: what is a path, `~`, and what Tab fills in
 //! - [`crit`] crit as the place a Plan version is read and approved: what its clients' exits mean, and which client is current
 //! - [`consultation`] the rule for a Goinkyo consultation's title, and how the list shows it
@@ -53,6 +54,7 @@ pub mod key_encode;
 pub mod layout;
 pub mod listing;
 pub mod member_name;
+pub mod memory;
 pub mod model;
 pub mod pane_log;
 pub mod path_completion;

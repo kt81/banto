@@ -166,6 +166,16 @@ undoing the thing it guards, by hand and never committed:
   Alt+Backspace, before any Shift+Enter": the Esc before it is already a
   win32-input-mode record. On Linux and macOS there is nothing to undo, since banto
   writes no win32-input-mode there.
+- The shared-memory scenarios, on Linux with Claude Code 2.1.355 and agy 1.6.2:
+  - `shared_memory_brigade::a_claude_director_…`, with the read-only roles'
+    `--allowedTools` (`MemoryAccess::allowed_tools`, `banto/src/launch.rs`) naming no
+    tool: the Worker's pane stopped at "Auto mode can't check actions in this session".
+  - `shared_memory::a_resumed_claude_…`, with the same done to the value for a pane
+    that may write: the pane stopped at the same question.
+  - `shared_memory::a_config_that_says_nothing_…`, with `[memory] enabled` made to
+    default to `true`: "the request names a tool of banto's".
+  - `shared_memory_brigade::an_agy_brigade_…`, with the server of an agy outside a
+    brigade listing only the memory's tools: 5 tool files were left, not 23.
 - `startup::banto_opens_no_agent_pane_by_itself` has no repair to undo: its cause was a
   mistake in how the world was prepared, and no change fixed it. It stays as a guard.
 

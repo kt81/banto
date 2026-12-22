@@ -223,6 +223,7 @@ pub fn event_name(ev: &Event) -> &'static str {
         Event::CodexTrustChecked { .. } => "CodexTrustChecked",
         Event::CodexCatalogRead { .. } => "CodexCatalogRead",
         Event::AgyInstallRead { .. } => "AgyInstallRead",
+        Event::SharedMemoryUnavailable { .. } => "SharedMemoryUnavailable",
         Event::AgyPresenceRead { .. } => "AgyPresenceRead",
         Event::AgyWorkspaceTrustRead { .. } => "AgyWorkspaceTrustRead",
         Event::AgyLaunchStamped { .. } => "AgyLaunchStamped",
@@ -294,6 +295,7 @@ pub fn pane_facts_key(ev: &Event) -> Option<&SessionKey> {
         | Event::AgyWorkspaceTrustRead { .. }
         | Event::AgyLaunchStamped { .. }
         | Event::AgyWorkerBindingRead { .. }
+        | Event::SharedMemoryUnavailable { .. }
         | Event::CodexMessageQueued { .. }
         | Event::ClaudeWakeIssued { .. }
         | Event::PreferenceSaveFailed { .. }
@@ -353,6 +355,11 @@ pub fn event_lines(ev: &Event, facts: &PaneFacts) -> Vec<Line> {
                 .word("agent", agent_word(*agent)),
             facts.pid,
         )],
+        Event::SharedMemoryUnavailable { key, reason } => vec![
+            Line::new("SharedMemoryUnavailable")
+                .key("key", key)
+                .word("reason", reason.as_word()),
+        ],
         Event::SpawnFailed {
             key,
             refusal,
