@@ -385,21 +385,25 @@ worker_model_codex = \"terra\"
         }
     }
 
-    /// The Configuration example in a README, as `load` reads it. Both READMEs
-    /// carry the same keys, so both are held to the same thing: the file
+    /// The first TOML block under `heading` in a document, as `load` reads it.
+    fn load_example(document: &str, heading: &str) -> Config {
+        // CI's Windows checkout converts the documents to CRLF.
+        let document = &document.replace("\r\n", "\n");
+        let section = document.find(heading).expect("the Configuration section");
+        let from = section
+            + document[section..].find("```toml\n").expect("a toml block")
+            + "```toml\n".len();
+        let example = &document[from..from + document[from..].find("```").expect("its end")];
+        let dir = tempfile::tempdir().unwrap();
+        load(&write_config(&dir, example)).unwrap()
+    }
+
+    /// The full example, held in both languages to the same thing: the file
     /// parses, it uses no legacy key, and every product-table line says what
     /// the built-in is, so an example that drifts from the defaults fails here.
-    fn readme_example_loads(readme: &str, heading: &str) {
+    fn full_example_matches_the_built_ins(document: &str, heading: &str) {
         use banto_core::model::AgentKind::{ClaudeCode, Codex};
-        // CI's Windows checkout converts the READMEs to CRLF.
-        let readme = &readme.replace("\r\n", "\n");
-        let section = readme.find(heading).expect("the Configuration section");
-        let from = section
-            + readme[section..].find("```toml\n").expect("a toml block")
-            + "```toml\n".len();
-        let example = &readme[from..from + readme[from..].find("```").expect("its end")];
-        let dir = tempfile::tempdir().unwrap();
-        let config = load(&write_config(&dir, example)).unwrap();
+        let config = load_example(document, heading);
         let (brigade, built_in) = (&config.brigade, BrigadeConfig::default());
         assert!(brigade.legacy_keys.is_empty());
         assert_eq!(brigade.claude.worker_model.as_deref(), Some("sonnet"));
@@ -462,9 +466,43 @@ worker_model_codex = \"terra\"
     }
 
     #[test]
+    fn the_full_configuration_example_loads_and_matches_the_built_ins() {
+        full_example_matches_the_built_ins(
+            include_str!("../../../docs/configuration.md"),
+            "# Configuration\n",
+        );
+        full_example_matches_the_built_ins(
+            include_str!("../../../docs/configuration.ja.md"),
+            "# 設定\n",
+        );
+    }
+
+    /// The short example in the READMEs writes only built-in values, so a file
+    /// copied from it behaves as no file does.
+    #[test]
     fn the_readmes_configuration_example_loads_and_matches_the_built_ins() {
-        readme_example_loads(include_str!("../../../README.md"), "\n## Configuration\n");
-        readme_example_loads(include_str!("../../../README.ja.md"), "\n## 設定\n");
+        use banto_core::model::AgentKind::{ClaudeCode, Codex};
+        for (readme, heading) in [
+            (include_str!("../../../README.md"), "\n## Configuration\n"),
+            (include_str!("../../../README.ja.md"), "\n## 設定\n"),
+        ] {
+            let config = load_example(readme, heading);
+            let (brigade, built_in) = (&config.brigade, BrigadeConfig::default());
+            assert!(brigade.legacy_keys.is_empty());
+            // Left out, it is "", which means the same.
+            assert_eq!(config.agents, "all");
+            assert_eq!(brigade.workers, built_in.workers);
+            assert_eq!(brigade.relay, built_in.relay);
+            assert_eq!(brigade.claude.worker_model.as_deref(), Some("sonnet"));
+            assert_eq!(brigade.codex.worker_model.as_deref(), Some("terra"));
+            for agent in [ClaudeCode, Codex] {
+                assert_eq!(
+                    brigade.worker_model_for(agent),
+                    built_in.worker_model_for(agent)
+                );
+            }
+            assert!(!config.memory.enabled);
+        }
     }
 
     /// A config file written when `opener` was a setting still loads, through

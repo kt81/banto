@@ -70,11 +70,14 @@ Four crates. The dependency direction is the discipline, not a preference —
 ## Conventions
 
 - Documentation, commit messages, identifiers, and code comments are all written in English.
-  The one exception is `README.ja.md`, a Japanese translation of `README.md` that
-  the operator asked for. `README.md` stays the source. A change to `README.md`
-  updates `README.ja.md` in the same commit, leaving code blocks byte-identical
-  except for the comments in the Configuration example, which are translated (its
-  keys, values and section headers stay identical)
+  The one exception is the Japanese translations the operator asked for:
+  `README.ja.md` of `README.md`, and `docs/<name>.ja.md` of `docs/<name>.md` for
+  `brigades`, `agy`, `configuration`, `keys` and `read-only`. The English file stays the source. A change
+  to it updates its translation in the same commit, leaving code blocks
+  byte-identical except for the comments in the configuration examples
+  (`README.md`, `docs/configuration.md`), which are translated (their keys, values
+  and section headers stay identical)
+- One line per command in the README; the paragraph goes in `--help`
 - `site/index.html` is the one-page site (`.github/workflows/pages.yml`). It repeats
   parts of `README.md`: the opening pitch and the line under it, the meaning of the
   name, the hero image, the summaries under "What it does", the demo and its caption,

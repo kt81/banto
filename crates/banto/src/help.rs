@@ -103,6 +103,11 @@ pub(crate) const AGY_CHECK_ABOUT: &str =
     "Say what of that is in place, writing nothing; exits 1 if anything is missing";
 pub(crate) const MEMORY_ABOUT: &str =
     "Read or sync a project's shared memory; `import` says how to move older memory in";
+/// After the commands of `banto memory`. The one thing about `import` that is for the person:
+/// its own page is written to the agent session that reads it.
+pub(crate) const MEMORY_AFTER: &str =
+    "If an agent session cannot run `banto` in a shell, run `banto memory import` yourself and
+paste what it prints into the session.";
 pub(crate) const MEMORY_LIST_ABOUT: &str =
     "Print every memory of this directory's project, newest first";
 pub(crate) const MEMORY_SEARCH_ABOUT: &str =
@@ -406,8 +411,9 @@ Which project
   has not seen it. Its folder in the repository is `remote_namespace` in projects.toml, else
   made from `remote.origin.url` (`github.com/owner/name`). Works with `[memory] enabled = false`.
 
-What is removed
-  A memory marked `local_only` is not sent. Marking one that was already synced removes it
+What is not sent, and what is removed
+  A memory marked `local_only`, one that looks like it holds a secret, and a file banto cannot
+  read are left alone, and the list says so. Marking one that was already synced removes it
   from the repository at the next sync, and other machines remove it at their next sync; the
   machine that marked it keeps it. The repository's history keeps what is removed.
 

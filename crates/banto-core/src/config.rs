@@ -2031,7 +2031,7 @@ impl BrigadeConfig {
 
     /// What startup says about legacy `[brigade]` keys, or `None` when the file
     /// wrote none: the names, and how many of them the product table also sets and
-    /// so overrides. Short and without the new spelling of each key (the README
+    /// so overrides. Short and without the new spelling of each key (`docs/configuration.md`
     /// has that): the status line draws one unwrapped span and clips it at the
     /// terminal's width, so a sentence per key lost most of nine keys' worth, and
     /// a notice per key would hold the line for as many turns as the file has keys.
@@ -3819,7 +3819,7 @@ goinkyo_agent = 5
         );
         // Written after a `[section]` header the key belongs to that table, which
         // reads it as an unknown field: ignored, not an error, and not the data
-        // directory. The README warns about it, so this is what it relies on.
+        // directory. `docs/configuration.md` warns about it, so this is what it relies on.
         let config = parse(
             "[brigade]
 data_dir = \"C:/synthetic/banto-data\"

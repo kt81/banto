@@ -190,7 +190,7 @@ pub fn unreadable_notice(command: &str, unreadable: &[ProductUnreadable]) -> Str
 /// untouched and the standard output empty.
 ///
 /// The way to find the database again is named in the words an operator can
-/// read in the README (`--config`, `--data-dir`, `$BANTO_CONFIG`,
+/// read in `docs/configuration.md` (`--config`, `--data-dir`, `$BANTO_CONFIG`,
 /// `$BANTO_DATA_DIR`). `--db-path` is the parent banto's hand-off to its children
 /// and never appears here.
 pub fn refuse_missing_database(command: &str, path: &Path) -> String {

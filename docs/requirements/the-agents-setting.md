@@ -342,7 +342,7 @@ without a shell, so each form names its own (`banto_core::agy_hook::AgyShell`):
   or a wrong kind of entry inside it), when `mcp_config.json` cannot be read, and when
   the `agy` found is a `.cmd` or `.bat` shim (install only).
 
-What an operator who sets agy up should be told, and where it is said (`README.md`,
+What an operator who sets agy up should be told, and where it is said (`docs/agy.md`,
 "agy as a Director"):
 1. `~/.gemini/config/mcp_config.json` is global, and the Antigravity IDE reads it too, so
    banto's entry is there as well (Google's MCP page says so; the IDE was not

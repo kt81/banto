@@ -198,6 +198,10 @@ fn the_memory_pages_say_which_project_what_is_printed_and_every_exit_code() {
         }
     }
     assert!(page(&["memory", "list"], "--help").contains("newest first"));
+    for flag in ["-h", "--help"] {
+        let text = page(&["memory"], flag);
+        assert!(text.contains("paste what it prints"), "{flag}:\n{text}");
+    }
     let search = page(&["memory", "search"], "--help");
     assert!(search.contains("best first") && search.contains("memory_search"));
     assert!(search.contains("at least one") || search.contains("no word in it"));
@@ -222,6 +226,7 @@ fn the_sync_page_says_what_is_sent_how_to_agree_and_every_exit_code() {
         "--yes",
         "only after they agree",
         "local_only",
+        "looks like it holds a secret",
         "history keeps what is removed",
         "remote_namespace",
         "[memory] enabled = false",
@@ -390,7 +395,7 @@ fn the_flags_that_matter_are_on_every_page_and_the_internal_ones_are_on_none() {
 
 #[test]
 fn an_option_is_described_on_one_line_in_the_short_pages() {
-    // The long `--config` text is in the README's Configuration section; here it is
+    // The long `--config` text is in `docs/configuration.md`; here it is
     // one line, and clap does not wrap (no `wrap_help`), so a long doc comment would
     // print as one long line and the width test above would catch it too.
     for (name, text) in every_page() {

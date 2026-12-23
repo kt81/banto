@@ -732,11 +732,11 @@ ignores `SIGHUP` was sent the `SIGKILL` 4999-5005 ms after the hang-up and exite
 1-15 ms later as `Killed: 9`, with nothing of its process group left (four runs).
 macOS is checked less otherwise: CI builds it and runs the test suite on
 `macos-latest`, and one Apple silicon Mac has run banto in daily use in Ghostty 1.4.0
-(README, "macOS is in daily use"), and Terminal.app and iTerm2 were tried by hand at
+(`docs/notes/macos-daily-use-2026-11.md`, \"macOS is in daily use\"), and Terminal.app and iTerm2 were tried by hand at
 their default settings on 2026-11-30: drawing and the prefix work in both, and the
 keys work in Terminal.app and, once Left Option key is Esc+, in iTerm2, where
-Shift+Enter is a newline through modifyOtherKeys level 1 (the README's Keys section
-says which).
+Shift+Enter is a newline through modifyOtherKeys level 1 (`docs/keys.md` says
+which).
 
 *Ended in the middle of a turn (2026-12-02).* Windows 11 10.0.26300, Claude Code
 2.1.334 (Haiku), `ptydrv` through `PortablePtyHost`, real `~/.claude`, every Claude
@@ -1123,8 +1123,8 @@ table does not have (`worker_model_codex` under `[brigade.claude]`,
 value, with `toml`'s own line, column and echoed line, like a value of the wrong
 type: ``"`relay` is a [brigade] key, but it is written under [brigade.claude]; move
 it above the first [brigade.*] table"``. Every other unknown key inside a product
-table stays ignored. The README's example is written with the plain keys first and
-says so.
+table stays ignored. The example in `docs/configuration.md` is written with the
+plain keys first and says so.
 
 Below, a setting is named by its key alone, as the paragraphs were written;
 `[brigade.claude]` and `[brigade.codex]` (and the comments in the listing above) say

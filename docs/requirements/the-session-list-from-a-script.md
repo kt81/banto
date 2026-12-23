@@ -118,7 +118,7 @@ holds, as the UI's own writes do). A missing file is exit 3: start the UI's bant
 once. The same holds for a database a newer banto migrated, and for one an older banto
 left behind.
 
-Where the database is follows the UI's resolution ("Configuration" in the README): the
+Where the database is follows the UI's resolution (`docs/configuration.md`): the
 config file (`--config`, `$BANTO_CONFIG`, then the default places), then the data
 directory (`--data-dir`, `$BANTO_DATA_DIR`, `data_dir`, the default), or `db_path`. A
 data directory or `db_path` inside an agent's home is refused as it is for the UI.

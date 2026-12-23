@@ -214,7 +214,11 @@ enum Command {
         #[arg(required = true, value_name = "ID", help = help::IDS_ARG)]
         ids: Vec<String>,
     },
-    #[command(about = help::MEMORY_ABOUT, arg_required_else_help = true)]
+    #[command(
+        about = help::MEMORY_ABOUT,
+        after_help = help::MEMORY_AFTER,
+        arg_required_else_help = true
+    )]
     Memory {
         #[command(subcommand)]
         action: MemoryAction,
