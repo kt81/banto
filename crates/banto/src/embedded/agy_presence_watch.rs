@@ -22,7 +22,8 @@
 //! rows) does not repeat the reload every second.
 //!
 //! On macOS the cost is one `F_GETLK` per listed row a second, about 17 µs each
-//! (measured). On Linux a batch uses one `/proc/locks` snapshot per tick.
+//! (measured). On Linux a batch takes one snapshot of `/proc/locks` per tick, made
+//! of a few reads of it.
 
 use std::collections::BTreeSet;
 

@@ -447,8 +447,9 @@ watch ignores `-shm`, so the reader's own write raises no reload. *Presence*
 (`presence/<conversation id>.lock`) is opened with full sharing (read, write, delete)
 and one byte is read on Windows, and opened read-only and asked `F_GETLK` on macOS; a
 held lock makes the first fail and the second report a conflict, which is the answer
-"open". On Linux the file is not opened: `/proc/locks` is read once for every row the
-list shows, its `FLOCK` rows with the file's inode are the candidates, and `stat` of the
+"open". On Linux the file is not opened: `/proc/locks` is read, once for all the rows the
+list shows, several times over and the results joined (a list read in more than one
+`read(2)` can pass over a held lock while others are released), its `FLOCK` rows with the file's inode are the candidates, and `stat` of the
 holder's `/proc/<pid>/fd/*` against the file's confirms the holder (`F_GETLK` and
 `F_OFD_GETLK` cannot see agy's `flock(2)`, and a `flock` probe would take the lock for
 an instant; a device number that `/proc/locks` and `stat` disagree on, as on btrfs, is

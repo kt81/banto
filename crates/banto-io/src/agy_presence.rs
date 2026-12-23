@@ -163,14 +163,50 @@ impl PresenceProbe for FileLockPresence {
     }
     #[cfg(target_os = "linux")]
     fn read_many(&self, paths: &[PathBuf]) -> Vec<PresenceReading> {
-        let snapshot = std::fs::read_to_string("/proc/locks")
-            .ok()
-            .and_then(|text| proc_flocks(&text).ok());
+        let snapshot = flock_snapshot();
         paths
             .iter()
             .map(|path| linux_presence(path, snapshot.as_deref()))
             .collect()
     }
+}
+
+/// How many times `/proc/locks` is read for one answer.
+#[cfg(target_os = "linux")]
+const LOCK_LIST_READS: usize = 4;
+
+/// Every granted FLOCK any of [`LOCK_LIST_READS`] reads of `/proc/locks` shows,
+/// or `None` if one of them cannot be read or parsed.
+///
+/// The list is only whole within one `read(2)`: each further call finds its
+/// place again by counting rows, so a lock anyone released in between makes it
+/// pass over a held one, which then reads as not open. Measured on WSL2's 6.18:
+/// read 32 bytes at a time, as `read_to_string` starts, a held lock was missing
+/// from up to half the reads while other processes locked and unlocked files.
+/// Hence the large buffer. One call still returns about a page at most, so a
+/// longer list takes several and can still lose a row (7% of reads under the
+/// same load); reading again is what makes that unlikely, not impossible.
+#[cfg(target_os = "linux")]
+fn flock_snapshot() -> Option<Vec<ProcFlock>> {
+    use std::io::Read;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut seen = Vec::new();
+    for _ in 0..LOCK_LIST_READS {
+        let mut file = std::fs::File::open("/proc/locks").ok()?;
+        let mut text = Vec::new();
+        loop {
+            match file.read(&mut buffer).ok()? {
+                0 => break,
+                n => text.extend_from_slice(&buffer[..n]),
+            }
+        }
+        for lock in proc_flocks(std::str::from_utf8(&text).ok()?).ok()? {
+            if !seen.contains(&lock) {
+                seen.push(lock);
+            }
+        }
+    }
+    Some(seen)
 }
 
 #[cfg(target_os = "linux")]
