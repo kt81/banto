@@ -393,6 +393,14 @@ received and removed on each side, and changes nothing until you agree.
 
 An AI agent shows the list to the user and runs the `--yes` command only after they agree.
 
+On a new machine
+  1. Let `git` reach the repository, and set your Git name and address.
+  2. Set `sync_repository` as above, and `enabled = true` for sessions to use the memories;
+     restart banto.
+  3. Run `banto memory sync` in each project's directory. Nothing syncs on its own.
+  Sync before any `banto memory import` there. Memories are told apart by id, not by text, so
+  importing the same notes again leaves two of each.
+
 Which project
   The one the working directory is in, as for `banto memory list`; it is registered if banto
   has not seen it. Its folder in the repository is `remote_namespace` in projects.toml, else

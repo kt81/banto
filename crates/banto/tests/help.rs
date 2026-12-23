@@ -228,6 +228,7 @@ fn the_sync_page_says_what_is_sent_how_to_agree_and_every_exit_code() {
         "memories/sync/",
         "offers to send it back",
         "user.name",
+        "On a new machine",
     ] {
         assert!(
             text.contains(needed),

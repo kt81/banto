@@ -429,7 +429,10 @@ would change and asks first; a caller without a terminal gets a code to pass to 
 agree. A memory marked `local_only` or holding what looks like a secret is not sent, and marking
 one that was already synced removes it from the repository and from your other machines at their
 next sync; the machine that marked it keeps it.
-`banto memory sync --help` says the rest.
+On a new machine, set `enabled` and `sync_repository` under `[memory]`, restart banto, and run
+`banto memory sync` in each project's directory. Do that before any `banto memory import` there:
+a sync tells memories apart by id, so importing the same notes again leaves two of each. Nothing
+syncs on its own. `banto memory sync --help` says the rest.
 
 To let your agents use it, add this line to your own `CLAUDE.md` or `AGENTS.md`:
 
