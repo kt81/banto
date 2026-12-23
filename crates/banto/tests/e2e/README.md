@@ -176,6 +176,10 @@ undoing the thing it guards, by hand and never committed:
     default to `true`: "the request names a tool of banto's".
   - `shared_memory_brigade::an_agy_brigade_…`, with the server of an agy outside a
     brigade listing only the memory's tools: 5 tool files were left, not 23.
+- `suspend::a_pane_still_takes_typing_after_ctrl_z`: at 6528504, before banto withheld the
+  key, on Linux (WSL2, Claude Code 2.1.357) and macOS (2.1.355) it failed on "not on screen
+  after 10s: what was typed after Ctrl+Z, in Claude's input box", with what was typed
+  echoed under "Claude Code is suspended".
 - `startup::banto_opens_no_agent_pane_by_itself` has no repair to undo: its cause was a
   mistake in how the world was prepared, and no change fixed it. It stays as a guard.
 

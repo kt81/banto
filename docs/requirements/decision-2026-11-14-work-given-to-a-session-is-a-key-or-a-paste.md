@@ -2,7 +2,9 @@
 
 **Work given to a session is a key forwarded to the pane or a paste, and nothing
 else.** A key counts even if it encodes to no bytes, and so does the prefix sent
-through literally. No mouse event is work given: a press, a release, a drag or a
+through literally. A key banto withholds is one it takes, so it is not work given: the
+suspend key where a pane could not be resumed (**The suspend key**, in the emporium's
+keys). No mouse event is work given: a press, a release, a drag or a
 wheel turn is excluded, though all of them are still forwarded to the child. The
 quit question's recent-input window and the quiet watch's arming both count this
 notion, beside banto's own prompts and wakes. Forwarded input does not hold a relay

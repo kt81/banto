@@ -40,6 +40,9 @@ indicator to reach the nearest hidden member needing attention, or scroll a page
 
 In a pane, `Ctrl+J` is the newline that works in every terminal. `Shift+Enter` works where the terminal reports the Shift, and not where it sends a bare CR for it; on macOS and Linux banto asks every terminal to report it (xterm's modifyOtherKeys level 1), which is what makes it work in iTerm2. `Alt+Enter` (`Option+Enter` on macOS) is a newline too, where the terminal sends it with the Alt.
 
+On macOS and Linux, `Ctrl+Z` is not sent to a pane, and the status line says so: an agent
+that takes it suspends itself, and nothing in a pane could bring it back.
+
 Terminal.app needs no setting for the pane keys: Shift+Enter, Option+Backspace and
 Option+←/→ work at its defaults. In iTerm2, Shift+Enter is a newline too. Option+Enter is
 one only once Profiles → Keys → Left Option key is set to Esc+; at Normal it sends a

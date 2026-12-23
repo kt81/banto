@@ -1698,8 +1698,28 @@ pub struct EndedPanel {
     pub lines: Vec<String>,
 }
 
+/// What this host's panes can do with the terminal's suspend byte.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SuspendKey {
+    /// It suspends nothing here, so it is forwarded like any other key. Measured
+    /// on Windows: Claude ignores it and Codex undoes typing with it.
+    #[default]
+    Forwarded,
+    /// An agent that takes it suspends itself and nothing resumes it: banto runs
+    /// the agent directly, as a session leader, with no shell above it to do job
+    /// control. So banto withholds the key, whichever product the pane runs.
+    Unresumable,
+}
+
+/// The byte a terminal reads as "suspend".
+const SUSPEND_BYTE: u8 = 0x1a;
+
+const SUSPEND_WITHHELD: &str =
+    "Ctrl+Z not sent: nothing in a pane could bring a suspended agent back";
+
 pub struct EmporiumState {
     agy_support: AgySupport,
+    suspend_key: SuspendKey,
     pub screens: HashMap<SessionKey, crate::screen::Screen>,
     /// The product actually launched, available before session discovery.
     launch_agents: HashMap<SessionKey, AgentKind>,
@@ -2513,6 +2533,7 @@ impl EmporiumState {
     pub fn new(prefix: PrefixKey) -> Self {
         Self {
             agy_support: AgySupport::none(),
+            suspend_key: SuspendKey::default(),
             screens: HashMap::new(),
             launch_agents: HashMap::new(),
             agy_binders: HashMap::new(),
@@ -4525,6 +4546,29 @@ impl EmporiumState {
     /// Set the shell's fact about which Brigade roles can run agy here.
     pub fn set_agy_support(&mut self, support: AgySupport) {
         self.agy_support = support;
+    }
+
+    /// Set the shell's fact about this host's panes.
+    pub fn set_suspend_key(&mut self, suspend_key: SuspendKey) {
+        self.suspend_key = suspend_key;
+    }
+
+    /// Encode a key for `target`'s pane. `None` is a key banto takes: it writes
+    /// nothing and is no work given to the session. Judged on the bytes, since
+    /// Ctrl+Shift+Z and Ctrl+Alt+Z send the suspend byte too.
+    fn encode_for_pane(
+        &mut self,
+        app: &App,
+        target: &SessionKey,
+        key: &KeyEvent,
+        now: Instant,
+    ) -> Option<(Vec<u8>, InputEffect)> {
+        let encoded = key_to_encoded_input(key, self.pane_input(app, target));
+        if self.suspend_key == SuspendKey::Unresumable && encoded.0 == [SUSPEND_BYTE] {
+            self.set_status(SUSPEND_WITHHELD, now);
+            return None;
+        }
+        Some(encoded)
     }
 
     /// Whether every host bell also writes a desktop notification (OSC 777).
@@ -9906,7 +9950,9 @@ fn update_key(
                     }
                     return Vec::new();
                 }
-                let (bytes, effect) = key_to_encoded_input(&key, state.pane_input(app, &target));
+                let Some((bytes, effect)) = state.encode_for_pane(app, &target, &key, now) else {
+                    return Vec::new();
+                };
                 state.last_given_input.insert(target.clone(), now);
                 if effect == InputEffect::Submits
                     && let Some(binder) = state.agy_binders.get_mut(&target)
@@ -10052,7 +10098,9 @@ fn resolve_armed_prefix(
                 return Vec::new();
             };
             let literal = state.prefix.as_key_event();
-            let (bytes, _) = key_to_encoded_input(&literal, state.pane_input(app, &target));
+            let Some((bytes, _)) = state.encode_for_pane(app, &target, &literal, now) else {
+                return Vec::new();
+            };
             state.last_given_input.insert(target.clone(), now);
             operator_gave_work(state, &target);
             if bytes.is_empty() {
@@ -18759,6 +18807,9 @@ mod newline_integration_tests;
 mod small_tile_tests;
 #[cfg(test)]
 mod untitled_session_tests;
+
+#[cfg(test)]
+mod suspend_key_tests;
 
 #[cfg(test)]
 mod reading_tests;

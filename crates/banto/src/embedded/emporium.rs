@@ -54,7 +54,7 @@ use banto_core::engine::{
     self, Axis, BellCause, BrigadeNameFacts, ButtonKind, Cmd, EmporiumState, Event, Focus, Ghost,
     GoinkyoLook, GoinkyoRow, GroupJoinTargetData, LiveStatus, MemoryUnavailable, PlannerLook,
     PrefixKey, RelayObservation, SavedPreference, SessionKey, SpawnRefusal, StoreIntent,
-    brigade_label, decide_goinkyo, decide_planner,
+    SuspendKey, brigade_label, decide_goinkyo, decide_planner,
 };
 #[cfg(test)]
 use banto_core::engine::{GoinkyoObservation, GoinkyoSpawnCandidate};
@@ -700,6 +700,11 @@ fn event_loop(
     let mut state = EmporiumState::new(PrefixKey::parse(&keys.prefix));
     state.set_host_notify(host_notify);
     state.set_agy_support(crate::agy_launch::agy_support_here());
+    state.set_suspend_key(if cfg!(unix) {
+        SuspendKey::Unresumable
+    } else {
+        SuspendKey::Forwarded
+    });
     let mut handles: HashMap<SessionKey, PtyHandle> = HashMap::new();
     let mut discovery: Vec<DiscoveryTracker> = Vec::new();
     let mut agy_index = agy_watch::AgyIndexWatch::default();

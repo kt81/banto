@@ -31,6 +31,8 @@
 
 ペインでは、どのターミナルでも改行になるのは `Ctrl+J` です。`Shift+Enter` は、ターミナルが Shift を報告する環境で使えます。Shift を付けても素の CR しか送らないターミナルでは使えません。macOS と Linux では、banto がどのターミナルにも Shift を報告するよう頼みます（xterm の modifyOtherKeys レベル 1）。iTerm2 で使えるのはこのためです。`Alt+Enter`（macOS では `Option+Enter`）も、ターミナルが Alt 付きで送る環境では改行になります。
 
+macOS と Linux では、`Ctrl+Z` はペインに送らず、そのことをステータス行に表示します。これを受け取ったエージェントは自分をサスペンドしますが、ペインには再開する手段がないためです。
+
 Terminal.app では、ペインのキーに設定は要りません。Shift+Enter、Option+Backspace、Option+←/→ が既定のまま動きます。iTerm2 では、Shift+Enter も改行になります。Option+Enter が改行になるのは、Profiles → Keys → Left Option key を Esc+ にしたときだけで、Normal のままでは素の Enter を送って送信になります。Esc+ にするまで Option+Backspace は 1 文字しか消さず、Esc+ にすると単語を削除します。Option+←/→ は既定のまま単語単位で移動します。
 
 マウスではペインやタイルの境界をドラッグしてサイズを変え、スタックのタイルはタイトルをドラッグして動かし、タイトル行や bench 行の `[S]`（Solo）や `[_]`/`[+]`（折りたたむ/開く）を使えます。どちらの行にもエージェント名と、busy、waiting、idle のいずれかが表示され、bench 行には一覧の最終書き込みからの経過時間も出ます。全員を畳むと bench は列の全高を使い、幅の設定の既定は 44 桁で、実際の幅は通常のスタック幅を超えません。ドラッグと Shift+矢印による並べ替えは、bench と開いたタイルのそれぞれの中で行います。

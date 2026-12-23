@@ -516,6 +516,7 @@ highlighted group; on the Create and Leave rows they do nothing.
 | `F3` | Cycle Director → open tiles → bench → Director; from the list, keep list focus and cycle open panes only |
 | `F4` | Switch the quiet bell between silent-while-the-pane-that-went-quiet-is-focused, a Director's or a lone session's (the default), and ringing there too (bell only, no mark); says which in the status line, and a standing `BELL ALWAYS` badge shows left of the counts while it is on. One keystroke from the list, bench or a pane, taken by banto like `F2`/`F3` and never forwarded to the agent; with a modal or the search box open the key goes to that, and with the prefix armed it is an unbound prefix key (no toggle), as for `F2`/`F3` |
 | `F5` | Open the reading screen (**The reading screen.** below): a read-only modal with a brigade's open decision and its Progress. From a pane or the bench it reads the staged brigade; from the list, the selected row's brigade (a Director's, or a hosted member's), otherwise the staged one; with none, a status line says so and nothing opens. It stages and resumes nobody. Taken by banto like `F2`/`F3`/`F4` and never forwarded to the agent; with a modal or the search box open the key goes to that |
+| `Ctrl+Z`, with a pane focused | On macOS and Linux, not sent to the pane, whichever product it runs; the status line says so (**The suspend key**, below). On Windows it is forwarded like any other key |
 | `q`/`Esc` (list focused) | Quit — at once when every hosted session is known to be idle (or none is hosted); otherwise the first press only shows the sessions it counts, each with its reason, for example `Esc again to quit — 2 not idle: a (unknown), b (busy)`, background commands as `(bg)` or `2 in background: x, y` (the forms and the naming are in "Is it idle? (the quit question)") and a second `q`/`Esc` within 3 seconds quits, since quitting ends every hosted process. N counts hosted sessions (staged or off-stage, collapsed tiles included) that are not known idle; "Is it idle? (the quit question)" below says what that is. Any other key, a mouse press, the focus leaving the list, every session becoming known idle or the window running out drops the prompt silently. Esc stays one of the two keys because an IME swallows `q`. Once quitting is decided the status line reads `Closing — ending N session(s)…` until the process exits. |
 | prefix chord (`Ctrl+B` default, `[keys] prefix` in config.toml; matched as below), from list, bench or pane, then: | |
 | … `o`/`Tab` | cycle focus through list → Director → open tiles → bench |
@@ -530,6 +531,20 @@ highlighted group; on the Create and Leave rows they do nothing.
 | … `Esc` | cancel the prefix: nothing else happens — focus stays, nothing reaches the child |
 | … `x` | dismiss the focused Worker or Goinkyo (or the selected member on the bench) from its brigade (one confirmation: it leaves for good — membership, read cursor and the mail addressed to it — and its session is archived, not deleted, as a Goinkyo's is, see "Ending a consultation"); on a Director's tile, close the whole brigade (confirm; "Closing a brigade"); on the Planner's tile, close the brigade's open Plan (confirm; **The Planner.**, *Ending*, in "Brigade"); on a single session, end its process (confirm) |
 | … `b`/`Ctrl+B` | send a literal prefix chord through to the child; on the bench, send nothing |
+
+**The suspend key.** Where a pane's process can be suspended and nothing can resume it,
+banto withholds the suspend byte (`0x1a`): `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Alt+Z`, and
+the prefix sent through when the prefix is `Ctrl+Z`. A withheld key is no work given to
+the session. A paste is not touched.
+
+*Why:* banto runs the agent directly, as a session leader, with no shell above it to do
+job control. An agent that suspends itself therefore lets go of its screen and waits for
+a `SIGCONT` nobody sends; the pane can still be closed, but never typed into again.
+Measured 2026-12-24 with Claude Code on WSL2 (2.1.357) and macOS (2.1.355): it prints that
+it is suspended and stays alive, and what is typed afterwards is only echoed. agy (1.6.3
+and 1.6.2, at its login screen) lets go of its screen the same way; Codex (0.180.0 and
+0.179.0) redraws and carries on. On Windows Claude (2.1.357) ignores the byte and Codex
+(0.179.0) undoes typing with it, so it is forwarded there; agy on Windows was not measured.
 
 **Bench keys.** A click on a row selects that member and focuses the bench; a click
 on the title or empty frame space focuses it. On entering the bench, including by

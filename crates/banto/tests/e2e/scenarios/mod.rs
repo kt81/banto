@@ -20,3 +20,4 @@ pub mod relay_round_trip;
 pub mod shared_memory;
 pub mod shared_memory_brigade;
 pub mod startup;
+pub mod suspend;
