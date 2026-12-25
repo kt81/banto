@@ -123,6 +123,23 @@ impl Key {
     }
 }
 
+/// Turns Ctrl+C back on for this process and the children it starts after this.
+/// Windows hands "ignore Ctrl+C" down from parent to child, through a ConPTY too,
+/// and Git Bash as CI runs it (`bash -e step.sh`) hands it down (measured), so a
+/// scenario whose program is to be ended by Ctrl+C would depend on how the test run
+/// was started. The state is the whole process's, but this only ever clears it, and
+/// no scenario relies on it being set, so the tests running beside are not disturbed.
+#[cfg(windows)]
+pub fn heed_ctrl_c() {
+    type Handler = Option<unsafe extern "system" fn(u32) -> i32>;
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Handler, add: i32) -> i32;
+    }
+    // SAFETY: with no handler the call passes no pointer, and only clears the state.
+    let cleared = unsafe { SetConsoleCtrlHandler(None, 0) };
+    assert_ne!(cleared, 0, "{}", std::io::Error::last_os_error());
+}
+
 pub struct Ui {
     input: Option<Box<dyn Write + Send>>,
     output: Receiver<Vec<u8>>,

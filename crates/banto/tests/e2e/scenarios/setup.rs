@@ -7,6 +7,8 @@
 
 use banto_core::model::PtyExitReason;
 
+#[cfg(windows)]
+use crate::driver::heed_ctrl_c;
 use crate::driver::{Key, Place, Ui};
 use crate::env::{AGY_FOLLOWS_HOME, Agents, Sandbox};
 
@@ -311,6 +313,8 @@ fn ctrl_c_at_a_question_writes_nothing() {
     std::fs::remove_file(sandbox.config()).expect("remove the world's config file");
     #[cfg(unix)]
     let mut ui = start_in_shell(&sandbox, "\"$0\" \"$@\"; echo \"status=$?\"; stty -a");
+    #[cfg(windows)]
+    heed_ctrl_c();
     #[cfg(not(unix))]
     let mut ui = Ui::start_command(&sandbox, &["setup"]);
     ui.wait_for("the first question", |screen| {

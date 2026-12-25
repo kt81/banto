@@ -36,7 +36,10 @@ Under Unix (Linux and macOS) a line is edited with Backspace and Ctrl+U (clear i
 only: the arrow keys and Tab do nothing, and neither do Ctrl+W, Ctrl+Z and Ctrl+\, with which the
 terminal's own editing takes back a word, suspends and quits. Ctrl+C, or Ctrl+D on an empty line,
 is not Enter: it cancels. On Windows the line is the console's own, edited as there; Ctrl+Z on an
-empty line is the end of input and cancels, and Ctrl+C ends the program as the console does.
+empty line is the end of input and cancels, and Ctrl+C ends the program as the console does. A
+banto started by something that turned Ctrl+C off (`start /b` in `cmd`, for one) is not ended by
+it, as no program would be: what was typed on the line is dropped though it stays on the screen,
+and Ctrl+Z on an empty line still cancels.
 
 | Question | Key | Asked |
 |---|---|---|
