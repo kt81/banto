@@ -2276,6 +2276,10 @@ mod tests {
                     let (path, start) = (db.clone(), start.clone());
                     std::thread::spawn(move || {
                         let conn = open_with_timeout(&path);
+                        // One of them migrates and the rest wait for the whole chain, which
+                        // a slow disk can stretch past 10 s; its speed is not under test.
+                        conn.busy_timeout(std::time::Duration::from_secs(120))
+                            .unwrap();
                         start.wait();
                         super::apply(&conn)
                     })
