@@ -2,7 +2,9 @@
 
 [README](../README.ja.md) · [English](configuration.md)
 
-`config.toml` は省略可能で、ファイルがなければ既定値になります。ファイルがある場合はパースできる必要があり（正しい TOML で、既知のキーに、正しい型で、そのキーで使える値が入っていること。`relay = "typo"` は `relay = 5` と同じく拒否されます）、できなければ banto は行と列つきのエラーを表示して起動しません。未知のキーは無視されます。最初に見つかったものが使われます。`--config <path>` と `$BANTO_CONFIG` は、さらに存在していなければなりません。次に、存在すれば `$XDG_CONFIG_HOME/banto/config.toml`、続いて `~/.config/banto/config.toml` が使われます。どちらもなければ、既定の `dirs::config_dir()/banto/config.toml`（Windows では `%APPDATA%\banto\`）です。
+`config.toml` は省略可能で、ファイルがなければ既定値になります。ファイルがある場合はパースできる必要があり（正しい TOML で、既知のキーに、正しい型で、そのキーで使える値が入っていること。`relay = "typo"` は `relay = 5` と同じく拒否されます）、できなければ banto は行と列つきのエラーを表示して起動しません。未知のキーは無視されます。最初に見つかったものが使われます。`--config <path>` と `$BANTO_CONFIG` は、さらに存在していなければなりません（ファイルを作る `banto setup` は別です）。次に、存在すれば `$XDG_CONFIG_HOME/banto/config.toml`、続いて `~/.config/banto/config.toml` が使われます。どちらもなければ、既定の `dirs::config_dir()/banto/config.toml`（Windows では `%APPDATA%\banto\`）です。
+
+`banto setup` は、いくつかの質問に答えるとこのファイルを書きます。ファイルがすでにあれば編集します。コメントとほかの行はそのまま残り、答えで変わる部分だけを書き、キーは削除しません。書く前に内容を見せて確認します。詳しくは `banto setup --help` を参照してください。
 
 ```toml
 db_path = "..."                        # 上書き（任意）。空にすると起動エラー
@@ -15,6 +17,10 @@ data_dir = "D:/banto-data"
 # "all"（既定）| "claude"、"codex"、"agy" のカンマ区切りの一覧: banto が索引するプロダクト。
 # agy は Windows、macOS、Linux で一覧に載り、そこでは Brigade の Director、Worker、Goinkyo、Planner のどれにもなれます（agy という語はどこでも受け付ける）。
 agents = "all"
+# 新規セッションの画面（`n`）が最初に選んでいるプロダクト: "claude"（既定）、"codex"、"agy"。
+# 画面に出ないもの（`agents` で外したもの、この OS では一覧に載らないもの）でもエラーにはならず、
+# 出ているものの先頭から始まる。data_dir と同じく、最初の [section] より上に書くこと。
+default_agent = "claude"
 
 [agent_binaries]      # プロダクトのバイナリが PATH にないときの場所
 claude = "C:/tools/claude.exe"

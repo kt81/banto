@@ -55,8 +55,7 @@ fn top_for(windows: bool) -> String {
 
 const TOP_BEFORE: &str =
     "Without a command it opens the UI. `list`, `archive` and `unarchive` read and change the
-same session list; `agy` sets up agy for Brigades and does not touch it; `memory` reads and
-syncs a project's shared memory; `banto memory import` says how to move older memory in.
+same session list; `banto memory import` says how to move older memory in.
 Example: archive the sessions idle for long, not pinned, not a brigade's Director (a brigade is
 a team of agent sessions banto runs; its Director is the one you talk to). Take ids from
 `banto list --json`, never from plain `banto list`.
@@ -116,6 +115,8 @@ pub(crate) const MEMORY_SYNC_ABOUT: &str =
     "Sync this project's memories with a Git repository; shows the changes and asks first";
 pub(crate) const YES_FLAG: &str =
     "Carry out the list that had this confirmation code, without asking";
+pub(crate) const SETUP_ABOUT: &str =
+    "Write config.toml from a few questions; shows the change and asks first";
 pub(crate) const VERSIONS_ABOUT: &str =
     "Print the agent version facts Claude Code and Codex keep; changes no list";
 
@@ -431,9 +432,50 @@ Exit codes
      network, no Git name or address to send with, another sync running, or changes left to
      make (run it again)
   {EXIT_USAGE}  wrong usage
-  {EXIT_DECLINED}  you answered something other than `y`; nothing was sent or changed
+  {EXIT_DECLINED}  you answered something other than `y`, or cancelled
+     ({cancel}); nothing was sent or changed
   {EXIT_UNREADABLE}  done, but a memory that cannot be read was left alone
-  {EXIT_WAITING}  the list was printed and waits for its code; nothing was sent or changed"
+  {EXIT_WAITING}  the list was printed and waits for its code; nothing was sent or changed",
+        cancel = cancel_keys()
+    )
+}
+
+/// What cancels a question of `setup` or `memory sync` ([`crate::line_input`]).
+fn cancel_keys() -> &'static str {
+    if cfg!(windows) {
+        "Ctrl+Z on an empty line"
+    } else {
+        "Ctrl+C, or Ctrl+D on an empty line"
+    }
+}
+
+/// The whole page of `banto setup --help`, after the options.
+pub(crate) fn setup_page() -> String {
+    format!(
+        "\
+Finds Claude Code, Codex, agy and crit, then asks which agent you use, which a Worker is,
+whether to use shared memory (and sync it) and whether to review plans with crit. On request it
+also asks for the model, effort and agent of the Worker, Goinkyo and Planner. Enter keeps what
+is shown in brackets. It starts no agent, `crit`, `git` or network connection.
+
+Which file
+  The one banto reads: `--config`, else $BANTO_CONFIG, else the usual place. A named file that
+  is not there is made. Before writing, it shows the file or the changes and asks.
+
+A file that is already there
+  It keeps your comments and every other key, and writes only what an answer changes. It never
+  removes a key, and Enter cannot empty one: to clear a setting, delete its line by hand.
+
+It needs a terminal on standard input and output. A non-empty NO_COLOR turns colour off.
+
+Exit codes
+  0  written, or there was nothing to change
+  {EXIT_FAILED}  a failure: no terminal, no agent found, a config file that cannot be used or changed, or
+     one inside an agent's home. Where banto cannot edit the file, it prints what to set.
+  {EXIT_USAGE}  wrong usage
+  {EXIT_DECLINED}  you answered n at the end, or cancelled ({cancel});
+     nothing was written",
+        cancel = cancel_keys()
     )
 }
 

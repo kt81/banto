@@ -97,17 +97,33 @@ pub(super) fn retry(mut operation: impl FnMut() -> io::Result<()>) -> io::Result
 /// one, never part of one: written to a `.tmp-*` file beside it, flushed to disk
 /// and renamed over. The directory is created if it is not there.
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_through(path, bytes, || {
-        let mut random = [0u8; 8];
-        getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
-        Ok(format!(".tmp-{:016x}", u64::from_le_bytes(random)))
-    })
+    write_through(path, bytes, None, temporary_name)
+}
+
+/// [`write_file_atomic`] that gives the new file `permissions`, those of the one
+/// it replaces: the rename brings the temporary file's own, which are whatever
+/// the umask says, so a file kept private would not stay so. Set before the
+/// first byte is written. A symlink at `path` is replaced by a file, not
+/// followed.
+pub(crate) fn write_file_atomic_with(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
+    write_through(path, bytes, permissions, temporary_name)
+}
+
+fn temporary_name() -> io::Result<String> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(format!(".tmp-{:016x}", u64::from_le_bytes(random)))
 }
 
 /// [`write_file_atomic`] with the temporary file's name chosen by the caller.
 fn write_through(
     path: &Path,
     bytes: &[u8],
+    permissions: Option<fs::Permissions>,
     name: impl FnMut() -> io::Result<String>,
 ) -> io::Result<()> {
     let dir = path
@@ -116,7 +132,10 @@ fn write_through(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no directory to write in"))?;
     fs::create_dir_all(dir)?;
     let (temporary, mut file) = create_temporary(dir, name)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let written = permissions
+        .map_or(Ok(()), |permissions| file.set_permissions(permissions))
+        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.sync_all());
     drop(file);
     let written = written.and_then(|()| retry(|| fs::rename(&temporary, path)));
     if written.is_err() {
@@ -240,12 +259,15 @@ mod tests {
         let taken = dir.path().join(".tmp-taken");
         fs::write(&taken, b"theirs").unwrap();
         let mut names = [".tmp-taken", ".tmp-free"].into_iter();
-        write_through(&path, b"mine", || Ok(names.next().unwrap().to_string())).unwrap();
+        write_through(&path, b"mine", None, || {
+            Ok(names.next().unwrap().to_string())
+        })
+        .unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"mine");
         assert_eq!(fs::read(&taken).unwrap(), b"theirs");
 
         let mut calls = 0;
-        let gave_up = write_through(&path, b"new", || {
+        let gave_up = write_through(&path, b"new", None, || {
             calls += 1;
             Ok(".tmp-taken".to_string())
         });

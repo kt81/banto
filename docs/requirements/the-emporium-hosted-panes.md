@@ -460,7 +460,11 @@ be typed in either spelling there.
   Codex, then agy, in that order, so `agents = "codex"` offers Codex alone and agy
   appears on Windows, macOS and Linux. A product the operator turned off, or one whose sessions
   could never be listed afterwards (a tile the operator could not find again), is not
-  offered. The dialog starts on the first of them. This narrows Claude Code and Codex
+  offered. The dialog starts on the product the top-level `default_agent` key names
+  (`claude`, the default, `codex` or `agy`; any other value is refused when the file
+  is read), and on the first of them when the key names one that is not offered,
+  which is no error, so that a config file can move between machines. The key changes
+  only where the dialog starts, not the order it cycles in. This narrows Claude Code and Codex
   too; before it they were always offered. When nothing is left (`agents = "agy"`
   where agy cannot be listed) Claude Code and Codex are offered ("The `agents` setting").
 - **agy.** A new agy session starts as the bare `agy` in the directory chosen, with the

@@ -20,6 +20,9 @@ mod paste_accum;
 mod queue_worker;
 mod session;
 
+// For the line reader of the commands, which Windows does without.
+#[cfg(any(not(windows), test))]
+pub(crate) use convert::from_crossterm;
 pub use emporium::EmporiumSettings;
 pub use emporium::run as run_emporium;
 #[cfg(test)]

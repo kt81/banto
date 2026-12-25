@@ -17,6 +17,7 @@ pub mod pane_last_words;
 pub mod reading;
 pub mod reading_versions;
 pub mod relay_round_trip;
+pub mod setup;
 pub mod shared_memory;
 pub mod shared_memory_brigade;
 pub mod startup;

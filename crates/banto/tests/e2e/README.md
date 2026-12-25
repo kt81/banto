@@ -40,6 +40,16 @@ The second one asks for the stand-in's daemon part, which outlives `crit plan` a
 daemon does, so that the operator's Finish after a rejection in the same tab can be sent and
 banto's hearing of it judged.
 
+`scenarios::setup` answers `banto setup` at its prompts, with empty files on `PATH` standing
+in for the three agents and `crit`: it starts none of them. One run makes a new config file,
+checks the whole of it, and starts banto on it to see `n` open on the chosen agent; the other
+answers a hand-written file with Enter throughout, which leaves it byte-identical, and then
+changes one answer, which changes that line alone. The others hold the reading of a line:
+a Backspace after a full-width character (also with `iutf8` off), an answer sent in one write with
+a second line, and Ctrl+C, which under Unix leaves the terminal as it was and on Windows ends the
+program as the console does. Windows also has Ctrl+Z on an empty line, its end of input; the `iutf8` one is
+Unix only.
+
 The `crit` stand-in is compiled with `rustc` when the tests start, so `rustc` has
 to be on `PATH` (or named in `RUSTC`).
 
@@ -189,14 +199,15 @@ A scenario's starting state (its seeded brigade, config, stand-in `crit`) can be
 built without driving anything, then started by hand:
 
 ```powershell
-$env:E2E_WORLD = "crit"   # or reading, startup, released, diff, same; unset lists them
+$env:E2E_WORLD = "crit"   # or reading, startup, setup, released, diff, same; unset lists them
 cargo test -q -p banto --test e2e -- --ignored --exact worlds::leave_a_world --nocapture
 ```
 
 It prints where the world is, a `pwsh -NoProfile -File …\launch.ps1` line (and a
 `sh …/launch.sh` line), and the line that removes it. The launch script clears the
 shell's environment down to the scenario's own before it starts banto, so it is safe
-to run from inside a banto pane. Only the PowerShell script has been run by hand;
+to run from inside a banto pane. Arguments given to either script go to banto after the
+world's own (`setup`, for the world of that name). Only the PowerShell script has been run by hand;
 `worlds::the_launch_script_opens_the_world_and_quits_with_q` starts the `sh` one on
 Unix, and has passed on Linux (WSL and the runner), on the macOS runner and on a Mac.
 

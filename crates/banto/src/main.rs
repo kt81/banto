@@ -39,12 +39,14 @@ mod help;
 mod hook;
 mod launch;
 mod ledger_cli;
+mod line_input;
 mod list_json;
 mod mcp;
 mod memory_cli;
 mod memory_import;
 mod memory_sync;
 mod session;
+mod setup;
 mod single_instance;
 mod startup;
 mod wake;
@@ -97,7 +99,7 @@ struct Cli {
     #[arg(long, global = true, hide = true, value_name = "PATH")]
     gemini_home: Option<PathBuf>,
 
-    /// Use this config.toml instead of searching for one; it must exist
+    /// Use this config.toml instead of searching for one; only `setup` may make it
     #[arg(
         long,
         global = true,
@@ -258,6 +260,8 @@ enum Command {
         #[arg(long)]
         project_id: Option<String>,
     },
+    #[command(about = help::SETUP_ABOUT, after_long_help = help::setup_page())]
+    Setup,
     /// Internal: the Codex `SessionStart` hook process (see `crate::hook`'s
     /// module doc). Takes no arguments, deliberately, forever: Codex trusts
     /// a hook by hashing its literal command string, and adding so much as a
@@ -393,6 +397,11 @@ fn main() -> Result<()> {
         inputs.apply_parent_env(|key| std::env::var(key).ok());
     }
     cli.check_ui_home_variables(&inputs.env)?;
+    // Before the config is loaded: a named file that is not there yet is the one
+    // to make, and loading it strictly would refuse.
+    if matches!(cli.command, Some(Command::Setup)) {
+        return run_setup(&inputs);
+    }
     // Which MCP server this is, if one, is fixed before anything is resolved: a
     // server that cannot serve still lists by it.
     let mcp_start = match &cli.command {
@@ -511,6 +520,7 @@ fn main() -> Result<()> {
         Some(Command::Mcp { .. } | Command::AgyMcp) => unreachable!("served above"),
         Some(Command::Hook) => unreachable!("Command::Hook returns before load_config runs"),
         Some(Command::AgyHook) => unreachable!("Command::AgyHook returns before load_config runs"),
+        Some(Command::Setup) => unreachable!("`setup` returns before the config is read"),
         None => {
             let claude_home = resolved.claude_home()?;
             let codex_home = resolved.codex_home();
@@ -548,6 +558,7 @@ fn main() -> Result<()> {
                     memory: &config.memory,
                     agent_binaries: &config.agent_binaries,
                     resolved_agents: &resolved_agents,
+                    default_agent: config.default_agent,
                     home: inputs.env.home.as_deref(),
                     child: &resolved,
                     pane_env: &startup::pane_env(&inputs, &config, &resolved),
@@ -751,6 +762,58 @@ fn shell_word(windows: bool, value: &str) -> String {
     }
 }
 
+/// `banto setup` ([`setup`]).
+fn run_setup(inputs: &startup::Inputs) -> Result<()> {
+    use std::io::IsTerminal as _;
+
+    let place = startup::setup_place(inputs)?;
+    let shell = agy_launch::agy_shell_here();
+    let layout = place
+        .gemini_home
+        .as_deref()
+        .map(banto_io::agy_install::Layout::new);
+    #[cfg(windows)]
+    let ansi = crossterm::ansi_support::supports_ansi();
+    #[cfg(not(windows))]
+    let ansi = true;
+    let no_color = std::env::var_os("NO_COLOR");
+    let term = std::env::var_os("TERM");
+    let colour = setup::colour_wanted(no_color.as_deref(), term.as_deref(), ansi);
+    let (code, message) = setup::run(
+        &setup::Call {
+            place: &place,
+            colour,
+            startup_check: &|| {
+                startup::resolve(inputs, startup::Strictness::Strict)
+                    .and_then(|(_, resolved)| resolved.db_path().map(drop))
+                    .map_err(|error| format!("{error:#}"))
+            },
+            interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+            command_line: &command_line(inputs),
+            path_var: std::env::var_os("PATH").as_deref(),
+            pathext: std::env::var_os("PATHEXT").as_deref(),
+            agy_support: agy_launch::agy_support_here(),
+            agy_listable: banto_io::agy_presence::READABLE_HERE,
+            agy_install: &|| {
+                use agy_launch::AgyInstallProbe as _;
+                agy_cli::FilesProbe::new(layout.clone(), shell).read()
+            },
+        },
+        &mut memory_sync::Terminal {
+            input: &mut line_input::Console,
+            out: &mut std::io::stdout(),
+        },
+    );
+    if let Some(message) = message {
+        let marked = colour && std::io::stderr().is_terminal();
+        eprintln!("{}", setup::mark_error(&message, marked));
+    }
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
 /// `banto memory sync` ([`memory_sync`]).
 fn run_memory_sync(
     yes: Option<&str>,
@@ -777,9 +840,8 @@ fn run_memory_sync(
             origin: &read_origin_url,
         },
         &mut memory_sync::Terminal {
-            input: &mut std::io::stdin().lock(),
+            input: &mut line_input::Console,
             out: &mut std::io::stdout(),
-            discard_typed: &mut banto_io::terminal_input::discard_typed_ahead,
         },
     );
     if let Some(message) = end.message {

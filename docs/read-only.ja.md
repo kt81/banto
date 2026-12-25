@@ -16,7 +16,7 @@ banto が起動するエージェントは、これまでどおりそこに書�
 
 banto 自身のファイルは次の場所にあります。
 
-- 設定: 既定では `dirs::config_dir()/banto/config.toml`（Windows: `%APPDATA%\banto\`）。解決順序は[設定](configuration.ja.md)を参照してください
+- 設定: 既定では `dirs::config_dir()/banto/config.toml`（Windows: `%APPDATA%\banto\`）。解決順序は[設定](configuration.ja.md)を参照してください。このファイルに書き込むのは、あなたが手で実行する `banto setup` だけで、表示した内容に yes と答えた（Enter も含む）場合に限ります。エージェントのホームの内側にあるファイルには書き込みません
 - データ（sqlite と作業ファイル）: 既定では `dirs::data_local_dir()/banto/banto.db`（Windows: `%LOCALAPPDATA%\banto\`）。設定の `data_dir`、`$BANTO_DATA_DIR`、`--data-dir` で別の場所を指定できます。`~/.claude`、`~/.codex`、`~/.gemini` の内側にあるデータディレクトリや `db_path` は（どんな名前で到達しても、リンク経由でも）拒否されます。UI と `banto _mcp` は起動に失敗し、`banto list --json`、`banto archive`、`banto unarchive`、`banto memory list`、`banto memory search`、`banto memory sync` はエラーで止まり、エージェントのフックは黙ってストアを開きません
 
 データベースごとに banto の UI はひとつです。実行中の banto がすでに使っているデータベースを開こうとする 2 つ目の `banto` は、起動を拒否します。そのときは、データベースと、分かる場合は保持しているプロセスの id を示します（ロックはデータベースの隣の `banto.db.lock` です）。2 つ目を動かすには、専用のデータディレクトリかデータベース（`--data-dir`、`BANTO_DATA_DIR`、`data_dir`、`db_path`）を与えてください。

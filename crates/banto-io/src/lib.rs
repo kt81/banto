@@ -55,6 +55,7 @@ pub mod codex_liveness;
 pub mod codex_queue;
 pub mod codex_trust;
 pub mod config;
+pub mod config_edit;
 pub mod crit;
 pub mod crit_listen;
 pub mod data_dir;

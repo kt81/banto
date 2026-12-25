@@ -6,10 +6,15 @@
 must parse (valid TOML, and a known key given a value of the right type that it
 takes: `relay = "typo"` is refused like `relay = 5`), or banto prints the error,
 with its line and column, and does not start; unknown keys are ignored. The first hit wins:
-`--config <path>` or `$BANTO_CONFIG` (both must also exist), then
+`--config <path>` or `$BANTO_CONFIG` (both must also exist, except for `banto setup`, which
+makes the file), then
 `$XDG_CONFIG_HOME/banto/config.toml` and `~/.config/banto/config.toml` when they
 exist, then the default `dirs::config_dir()/banto/config.toml` (`%APPDATA%\banto\`
 on Windows).
+
+`banto setup` asks a few questions and writes this file. A file that is already there is edited:
+your comments and the other lines stay, only what an answer changes is written, and no key is
+removed. It shows the result and asks before writing. `banto setup --help` says the rest.
 
 ```toml
 db_path = "..."                        # optional override; an empty value is a startup error
@@ -22,6 +27,10 @@ data_dir = "D:/banto-data"
 # banto indexes. agy is listed on Windows, macOS and Linux, and can be a Brigade's Director, Worker,
 # Goinkyo or Planner there (the word "agy" is accepted everywhere).
 agents = "all"
+# The product the new-session screen (`n`) starts on: "claude" (default), "codex" or "agy". One
+# the screen does not offer (left out of `agents`, or not listed on this OS) is no error: it starts
+# on the first it offers. Like data_dir, keep it above the first [section].
+default_agent = "claude"
 
 [agent_binaries]      # a product's binary, when it is not on the PATH
 claude = "C:/tools/claude.exe"

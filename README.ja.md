@@ -78,6 +78,8 @@ curl -fsSL https://github.com/kt81/banto/releases/latest/download/install.sh | s
 
 そのあと `banto` を実行します。
 
+[`config.toml`](docs/configuration.ja.md) はなくても banto は動きますが、`banto setup` を実行すると、いくつかの質問に答えるだけで作れます。
+
 banto は `PATH` 上にすでにある `banto` の場所に置かれます。なければ `BANTO_INSTALL_DIR` に置かれます。それもなければ、Windows では `%USERPROFILE%\.local\bin\banto.exe`、それ以外では `~/.local/bin/banto` です。`BANTO_VERSION` には、最新版の代わりに入れるリリースタグを指定します。この 2 つの環境変数は PowerShell では同じウィンドウで先に設定し、Unix シェルではパイプの `sh` 側に付けます。
 
 ### 手動インストール
@@ -146,6 +148,7 @@ banto memory list        # the shared memory of this directory's project as text
 banto memory search WORD...  # the memories that have all the words, best first
 banto memory import      # print the steps for an agent session to move older memory in; moves nothing
 banto memory sync        # sync this project's shared memory with a Git repository; asks before anything changes
+banto setup              # write config.toml from a few questions
 banto agy install        # set agy up for Brigades (beta); also `uninstall` and `check`
 ```
 

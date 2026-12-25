@@ -496,7 +496,8 @@ Limits of the binding and guard:
 
 **The new-session dialog follows `agents`.** It offers only the products `agents`
 enables whose sessions this machine can list (Claude Code, Codex, agy, in that order;
-agy on Windows, macOS and Linux), and starts on the first of them. With `agents = "codex"` the dialog
+agy on Windows, macOS and Linux), and starts on `default_agent` if that is one of them,
+else on the first ("The new-session dialog"). With `agents = "codex"` the dialog
 offers Codex alone, and its starting product is Codex rather than Claude. This changes
 Claude's and Codex's behaviour too: before, the dialog always offered both. When that
 leaves nothing (`agents = "agy"` where agy cannot be listed) the dialog offers Claude

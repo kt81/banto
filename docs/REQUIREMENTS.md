@@ -72,6 +72,7 @@ What it does not hold
 - [Goinkyo's product: `goinkyo_agent` (2026-11-23)](requirements/goinkyos-product-goinkyo-agent-2026-11-23.md): Which agent product a Goinkyo runs as, how the `goinkyo_agent` key resolves, what differs for a Codex Goinkyo, and (2026-12-19) the agy word.
 - [The `agents` setting](requirements/the-agents-setting.md): Which agent products banto discovers sessions for, how the `agents` config string is read and refused, what agy is and is not in banto, and what `banto agy install` sets up and warns about.
 - [The session list from a script](requirements/the-session-list-from-a-script.md): What `banto list --json`, `banto archive` and `banto unarchive` print and refuse, how they open the database, and where they stop.
+- [`banto setup`](requirements/setup.md): The command that writes `config.toml` from a few questions: what it looks for, each question and when it appears, what is written and how an existing file is kept, exit codes, the keys it does not ask about, and why it is shaped this way (2026-12-24).
 
 ### Decisions
 

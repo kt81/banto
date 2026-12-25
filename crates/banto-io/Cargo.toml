@@ -23,6 +23,7 @@ serde_json = "1.0.150"
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 thiserror = "2.0.19"
 toml = "0.9.8"
+toml_edit = "0.24"
 
 [target.'cfg(unix)'.dependencies]
 # `killpg` in `pty::Hangup` — a Unix pty hangs up when the *last* fd on its

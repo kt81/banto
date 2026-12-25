@@ -1606,6 +1606,21 @@ where
     }
 }
 
+/// `default_agent`: one product's name, read as the names in `agents` are.
+fn default_agent_setting<'de, D>(deserializer: D) -> Result<Option<AgentKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let written = String::deserialize(deserializer)?;
+    agent_named(&written).map(Some).ok_or_else(|| {
+        not_accepted(
+            "default_agent",
+            &written,
+            "\"claude\", \"codex\" or \"agy\"",
+        )
+    })
+}
+
 /// `[keys] prefix`: a chord [`crate::engine::PrefixKey`] can read, kept as written.
 fn prefix_setting<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
@@ -2403,6 +2418,13 @@ pub struct Config {
     /// and resolved by [`resolve_agents`].
     #[serde(deserialize_with = "agents_setting")]
     pub agents: String,
+    /// The product the new-session dialog starts on: `"claude"`, `"codex"` or
+    /// `"agy"`. `None`, the absent key, starts on the first the dialog offers,
+    /// which is Claude unless `agents` leaves it out. One the dialog does not
+    /// offer is not an error, so that a file can move between machines. Top
+    /// level only, like [`Self::data_dir`].
+    #[serde(deserialize_with = "default_agent_setting")]
+    pub default_agent: Option<AgentKind>,
     /// Retained only to reject the removed setting explicitly.
     #[serde(deserialize_with = "removed_claude_home")]
     pub claude_home: Option<PathBuf>,
@@ -2683,6 +2705,7 @@ mod tests {
         assert_eq!(config.brigade.relay, RelayMode::Auto);
         assert_eq!(config.keys.prefix, "C-b");
         assert_eq!(config.agents, "");
+        assert_eq!(config.default_agent, None);
         assert_eq!(config.claude_home, None);
         assert_eq!(config.codex_home, None);
         assert_eq!(config.db_path, None);
@@ -3826,6 +3849,47 @@ data_dir = \"C:/synthetic/banto-data\"
 ",
         );
         assert_eq!(config.data_dir, None);
+    }
+
+    #[test]
+    fn default_agent_takes_each_product_and_is_unset_when_absent() {
+        assert_eq!(parse("").default_agent, None);
+        for (written, agent) in [
+            ("claude", AgentKind::ClaudeCode),
+            ("codex", AgentKind::Codex),
+            ("agy", AgentKind::Agy),
+            (" Codex ", AgentKind::Codex),
+        ] {
+            let config = parse(&format!("default_agent = \"{written}\"\n"));
+            assert_eq!(config.default_agent, Some(agent), "{written:?}");
+        }
+        // Not a key of any table: written under a header it is ignored, as
+        // `data_dir` is.
+        assert_eq!(
+            parse("[brigade]\ndefault_agent = \"codex\"\n").default_agent,
+            None
+        );
+    }
+
+    #[test]
+    fn default_agent_refuses_a_value_that_names_no_product() {
+        for bad in [
+            "\"typo\"",
+            "\"\"",
+            "\"  \"",
+            "\"all\"",
+            "\"inherit\"",
+            "\"claude,codex\"",
+        ] {
+            assert_refused_naming(
+                &format!("default_agent = {bad}\n"),
+                "default_agent",
+                bad.trim_matches('"'),
+                &["claude", "codex", "agy"],
+            );
+        }
+        assert_wrong_type("default_agent = 1\n", "a string");
+        assert_wrong_type("default_agent = [\"codex\"]\n", "a string");
     }
 
     #[test]

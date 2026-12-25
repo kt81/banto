@@ -37,7 +37,9 @@ The agents banto starts write there as they always do.
 banto's own files live under:
 
 - Config: `dirs::config_dir()/banto/config.toml` (Windows: `%APPDATA%\banto\`) by
-  default; see [Configuration](configuration.md) for the resolution order.
+  default; see [Configuration](configuration.md) for the resolution order. Only `banto setup`,
+  which you run by hand, writes it, and only once you say yes to what it shows (Enter counts).
+  It refuses a file inside an agent's home.
 - Data (sqlite and working files): `dirs::data_local_dir()/banto/banto.db`
   (Windows: `%LOCALAPPDATA%\banto\`) by default; `data_dir` in the config,
   `$BANTO_DATA_DIR` or `--data-dir` names another place. A data directory or `db_path` inside

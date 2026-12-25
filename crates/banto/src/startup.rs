@@ -591,7 +591,7 @@ fn expand_inputs(inputs: &Inputs, strictness: Strictness) -> Result<Inputs> {
 /// [`expand_tilde`] over the config's `db_path` and `data_dir` and its three
 /// `[agent_binaries]` entries. A binary that is a bare name stays one (it is
 /// looked up on `PATH`), and only a `~` spelling changes.
-fn expand_config(
+pub(crate) fn expand_config(
     config: &mut Config,
     home: Option<&Path>,
     strictness: Strictness,
@@ -947,7 +947,7 @@ pub fn boot_notices(
 /// an address); see `banto_io::file_identity`. An ancestor or home whose identity
 /// cannot be read — it does not exist, or may not be opened — is not decided by
 /// identity, and the spelling answer stands.
-fn inside_an_agent_home<'a>(
+pub(crate) fn inside_an_agent_home<'a>(
     path: &Path,
     claude_home: Option<&'a Path>,
     codex_home: Option<&'a Path>,
@@ -1125,9 +1125,73 @@ fn is_within(path: &Path, dir: &Path, rules: Rules) -> bool {
     !dir.is_empty() && normal_parts(path, rules).starts_with(&dir)
 }
 
-fn resolve_config(inputs: &Inputs, strictness: Strictness) -> Result<(Config, ConfigFile)> {
+/// Which `config.toml` this process's flags and environment name.
+fn config_source(inputs: &Inputs) -> io_config::ConfigSource {
     let cwd = inputs.cwd.as_deref();
     let env = &inputs.env;
+    let cli_override = inputs.cli_config.as_deref().map(|path| absolute(path, cwd));
+    let env_override = env.banto_config.as_deref().map(|path| absolute(path, cwd));
+    let xdg = env
+        .xdg_config_home
+        .as_deref()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| absolute(path, cwd));
+    let home = env.home.as_deref().map(|path| absolute(path, cwd));
+    let default_config = env
+        .default_config
+        .as_deref()
+        .map(|path| absolute(path, cwd));
+    io_config::resolve_config_path(
+        cli_override.as_deref(),
+        env_override.as_deref(),
+        xdg.as_deref(),
+        home.as_deref(),
+        default_config,
+    )
+}
+
+/// Where `banto setup` writes, and the homes it must not write in.
+pub(crate) struct SetupPlace {
+    /// `None` where nothing names a config file and there is no home.
+    pub config: Option<PathBuf>,
+    /// The home directory, for a `~` in the file's `[agent_binaries]`.
+    pub user_home: Option<PathBuf>,
+    pub claude_home: Option<PathBuf>,
+    pub codex_home: Option<PathBuf>,
+    pub gemini_home: Option<PathBuf>,
+}
+
+/// [`resolve`] without loading the config: a file that is named and not there
+/// yet is the one to make, not an error.
+pub(crate) fn setup_place(inputs: &Inputs) -> Result<SetupPlace> {
+    let inputs = &expand_inputs(inputs, Strictness::Strict)?;
+    let cwd = inputs.cwd.as_deref();
+    let config = match config_source(inputs) {
+        io_config::ConfigSource::Explicit(path) | io_config::ConfigSource::Discovered(path) => {
+            Some(path)
+        }
+        io_config::ConfigSource::Default(path) => path,
+    };
+    let home_of = |flag: &Option<PathBuf>, variable, dot_dir| {
+        flag.as_deref()
+            .map(|path| absolute(path, cwd))
+            .or_else(|| inputs.env.default_home(variable, dot_dir, cwd))
+    };
+    Ok(SetupPlace {
+        config,
+        user_home: inputs.env.home.clone(),
+        claude_home: home_of(&inputs.cli_claude_home, "CLAUDE_CONFIG_DIR", ".claude"),
+        codex_home: home_of(&inputs.cli_codex_home, "CODEX_HOME", ".codex"),
+        gemini_home: inputs
+            .cli_gemini_home
+            .as_deref()
+            .map(|path| absolute(path, cwd))
+            .or_else(|| inputs.env.gemini_home(cwd)),
+    })
+}
+
+fn resolve_config(inputs: &Inputs, strictness: Strictness) -> Result<(Config, ConfigFile)> {
+    let cwd = inputs.cwd.as_deref();
     // The file at `path` as `strictness` reads one that is not an explicit
     // override: a missing one is the defaults in both, anything else wrong with
     // it only for the hook.
@@ -1149,25 +1213,7 @@ fn resolve_config(inputs: &Inputs, strictness: Strictness) -> Result<(Config, Co
         let path = absolute(path, cwd);
         return Ok((load_found(&path)?, ConfigFile::File(path)));
     }
-    let cli_override = inputs.cli_config.as_deref().map(|path| absolute(path, cwd));
-    let env_override = env.banto_config.as_deref().map(|path| absolute(path, cwd));
-    let xdg = env
-        .xdg_config_home
-        .as_deref()
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(|path| absolute(path, cwd));
-    let home = env.home.as_deref().map(|path| absolute(path, cwd));
-    let default_config = env
-        .default_config
-        .as_deref()
-        .map(|path| absolute(path, cwd));
-    let source = io_config::resolve_config_path(
-        cli_override.as_deref(),
-        env_override.as_deref(),
-        xdg.as_deref(),
-        home.as_deref(),
-        default_config,
-    );
+    let source = config_source(inputs);
     Ok(match source {
         io_config::ConfigSource::Explicit(path) => {
             let config = match strictness {

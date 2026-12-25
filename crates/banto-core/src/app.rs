@@ -575,14 +575,17 @@ struct DirListing {
 }
 
 /// The products the new-session modal offers, in the order its agent key cycles
-/// through them, the first being the one it starts on: those the `agents` setting
+/// through them, the first being the one it starts on without `default_agent`: those the `agents` setting
 /// names and whose sessions this operating system can list (`agy_listable`, which
 /// the shell decides). A product the operator turned off has no rows in the list,
 /// and a pane the list could never show again is a tile nobody can find; neither
 /// is offered. Never empty: when nothing is left (`agents = "agy"` where agy is
 /// not listed), the two that every platform lists are offered, since a dialog with
 /// nothing to start would be a key that does nothing.
-fn new_session_agents(enabled: &BTreeSet<AgentKind>, agy_listable: bool) -> Vec<AgentKind> {
+pub(crate) fn new_session_agents(
+    enabled: &BTreeSet<AgentKind>,
+    agy_listable: bool,
+) -> Vec<AgentKind> {
     let listed = |agent: AgentKind| agent != AgentKind::Agy || agy_listable;
     let offered: Vec<AgentKind> = [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Agy]
         .into_iter()
@@ -654,9 +657,9 @@ pub struct NewSessionState {
     /// a second Enter from firing a second round trip before the first
     /// answers.
     checking: bool,
-    /// Which agent product confirming would launch: the first of
-    /// [`Self::choices`], [`AgentKind::ClaudeCode`] unless the `agents` setting
-    /// leaves it out — toggled by [`Self::toggle_agent`].
+    /// Which agent product confirming would launch. It opens on `default_agent`
+    /// when that is one of [`Self::choices`], else on the first of them, and is
+    /// toggled by [`Self::toggle_agent`].
     agent: AgentKind,
     /// The products [`Self::toggle_agent`] cycles through ([`new_session_agents`]),
     /// fixed when the dialog opens.
@@ -672,6 +675,7 @@ impl NewSessionState {
         home: Option<PathBuf>,
         rules: PathRules,
         choices: Vec<AgentKind>,
+        preferred: Option<AgentKind>,
     ) -> Self {
         let mut state = Self {
             candidates: unique_cwds(rows),
@@ -684,7 +688,9 @@ impl NewSessionState {
             selected: None,
             error: None,
             checking: false,
-            agent: choices[0],
+            agent: preferred
+                .filter(|agent| choices.contains(agent))
+                .unwrap_or(choices[0]),
             choices,
             home,
             rules,
@@ -1269,6 +1275,8 @@ pub struct App {
     /// dialog needs before it offers agy ([`new_session_agents`]). A startup fact
     /// like `enabled_agents`; `false` until [`Self::with_agy_listable`].
     agy_listable: bool,
+    /// The `default_agent` setting. A startup fact like `enabled_agents`.
+    default_agent: Option<AgentKind>,
     /// Which Brigade roles this machine can start agy in. A startup fact like
     /// `agy_listable`; none until [`Self::with_agy_support`].
     agy_support: AgySupport,
@@ -1401,6 +1409,7 @@ impl App {
             directors: HashSet::new(),
             enabled_agents: AgentKind::ALL.into_iter().collect(),
             agy_listable: false,
+            default_agent: None,
             agy_support: AgySupport::none(),
             home: None,
             reveal: Reveal::Ordinary,
@@ -1496,6 +1505,7 @@ impl App {
             self.home.clone(),
             PathRules::NATIVE,
             new_session_agents(&self.enabled_agents, self.agy_listable),
+            self.default_agent,
         )));
     }
 
@@ -2078,6 +2088,12 @@ impl App {
     /// startup). Without it the new-session dialog never offers agy.
     pub fn with_agy_listable(mut self, listable: bool) -> Self {
         self.agy_listable = listable;
+        self
+    }
+
+    /// Seed the `default_agent` setting (read once at startup).
+    pub fn with_default_agent(mut self, agent: Option<AgentKind>) -> Self {
+        self.default_agent = agent;
         self
     }
 
@@ -4282,6 +4298,50 @@ mod tests {
     }
 
     #[test]
+    fn the_new_session_dialog_starts_on_default_agent_when_it_offers_it() {
+        use AgentKind::{Agy, ClaudeCode, Codex};
+        let cycle = |mut app: App| {
+            app.set_viewport_height(10);
+            app.open_new_session_modal();
+            let mut seen = vec![app.modal_new_session_agent()];
+            for _ in 0..3 {
+                app.modal_toggle_agent();
+                seen.push(app.modal_new_session_agent());
+            }
+            seen
+        };
+        let listable = || App::new(vec![]).with_agy_listable(true);
+        // Set: it starts there, and the order it cycles in is the one it had.
+        assert_eq!(
+            cycle(listable().with_default_agent(Some(Codex))),
+            [Codex, Agy, ClaudeCode, Codex]
+        );
+        assert_eq!(
+            cycle(listable().with_default_agent(Some(Agy))),
+            [Agy, ClaudeCode, Codex, Agy]
+        );
+        // Unset: the first offered.
+        assert_eq!(
+            cycle(listable().with_default_agent(None)),
+            [ClaudeCode, Codex, Agy, ClaudeCode]
+        );
+        // Not offered on this OS.
+        assert_eq!(
+            cycle(App::new(vec![]).with_default_agent(Some(Agy))),
+            [ClaudeCode, Codex, ClaudeCode, Codex]
+        );
+        // Left out by `agents`.
+        assert_eq!(
+            cycle(
+                listable()
+                    .with_enabled_agents(BTreeSet::from([Codex, Agy]))
+                    .with_default_agent(Some(ClaudeCode))
+            ),
+            [Codex, Agy, Codex, Agy]
+        );
+    }
+
+    #[test]
     fn new_session_modal_agent_defaults_to_claude_and_toggles_to_codex_and_back() {
         let mut app = App::new(vec![row("1", "one", "/a")]);
         app.set_viewport_height(10);
@@ -4815,6 +4875,7 @@ mod tests {
                 home.map(|h| PathBuf::from(self.p(h))),
                 self.rules,
                 vec![AgentKind::ClaudeCode, AgentKind::Codex],
+                None,
             )
         }
     }

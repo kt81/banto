@@ -14,7 +14,7 @@ use banto_core::input::{
 /// keyboard-enhancement event-type reporting, which banto never requests,
 /// but dropped defensively in case one arrives anyway), terminal focus
 /// change, and horizontal scroll (no binding uses it).
-pub(super) fn from_crossterm(event: crossterm::event::Event) -> Option<InputEvent> {
+pub(crate) fn from_crossterm(event: crossterm::event::Event) -> Option<InputEvent> {
     match event {
         crossterm::event::Event::Key(key) => {
             if matches!(

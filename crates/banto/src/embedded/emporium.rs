@@ -385,6 +385,8 @@ pub struct EmporiumSettings<'a> {
     pub agent_binaries: &'a AgentBinaries,
     /// `Config.agents`, resolved.
     pub resolved_agents: &'a ResolvedAgents,
+    /// `Config.default_agent`.
+    pub default_agent: Option<AgentKind>,
     /// The home directory a leading `~` stands for in the new-session dialog.
     pub home: Option<&'a Path>,
     /// Where this banto found its config, database and agent homes — handed on to
@@ -470,6 +472,7 @@ pub fn run(
         // `agy_home` is `Some` only where agy is listed at all (`startup::agy_home_in`),
         // and a pane the list could never show again is not worth offering.
         .with_agy_listable(agy_home.is_some())
+        .with_default_agent(settings.default_agent)
         .with_agy_support(crate::agy_launch::agy_support_here())
         .with_home(settings.home.map(Path::to_path_buf));
     // Both are shown when both apply, the trust notice first: an untrusted hook

@@ -15,6 +15,7 @@ use banto_core::memory::sync::Found;
 use banto_io::memory::GitRepository;
 
 use super::*;
+use crate::line_input::Scripted;
 
 const NAMESPACE: &str = "example.com/owner/project";
 const ORIGIN: &str = "git@example.com:owner/project.git";
@@ -298,9 +299,11 @@ impl Machine {
                 origin: &|_| Ok(self.origin.clone()),
             },
             &mut Terminal {
-                input: &mut input,
+                input: &mut Scripted {
+                    lines: &mut input,
+                    discard: &mut || {},
+                },
                 out: &mut out,
-                discard_typed: &mut || {},
             },
         );
         Ran {
@@ -435,15 +438,6 @@ fn at_a_terminal_only_y_carries_the_list_out() {
         let ran = a.ask(answer);
         assert_eq!(ran.end, End::done(EXIT_DECLINED), "{answer:?}: {}", ran.out);
         assert!(ran.out.contains("[y/N]"), "{}", ran.out);
-        // The end of the input leaves the question's line open; it is closed.
-        // A typed line is closed by the terminal's echo, which there is none of
-        // here.
-        assert_eq!(
-            ran.out.contains("\nNothing was sent"),
-            answer.is_empty(),
-            "{}",
-            ran.out
-        );
         assert_eq!(shared.head(), None, "{answer:?}");
     }
 

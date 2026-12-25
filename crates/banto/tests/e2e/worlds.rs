@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use crate::env::Sandbox;
-use crate::scenarios::{crit, reading, reading_versions, startup};
+use crate::scenarios::{crit, reading, reading_versions, setup, startup};
 
 /// The variable that names the world to leave.
 const NAME: &str = "E2E_WORLD";
@@ -43,6 +43,11 @@ const WORLDS: &[World] = &[
         name: "startup",
         about: "a brigade whose Director is in the list and has no pane",
         build: || startup::world().0,
+    },
+    World {
+        name: "setup",
+        about: "a hand-written config.toml and stand-ins on PATH; start it with the argument `setup`",
+        build: setup::world,
     },
     World {
         name: "released",
@@ -138,7 +143,7 @@ impl Launch {
             text.push(' ');
             text.push_str(&ps_text(arg));
         }
-        text.push_str("\nexit $LASTEXITCODE\n");
+        text.push_str(" @args\nexit $LASTEXITCODE\n");
         text
     }
 
@@ -154,7 +159,7 @@ impl Launch {
             text.push(' ');
             text.push_str(&sh_text(arg));
         }
-        text.push('\n');
+        text.push_str(" \"$@\"\n");
         text
     }
 }

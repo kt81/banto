@@ -147,6 +147,15 @@ impl Ui {
         Ui::start_with(&argv, &sandbox.work(), &env.set, &env.remove_refs())
     }
 
+    /// [`Ui::start`] for a command: `args` after the flags that name the world.
+    pub fn start_command(sandbox: &Sandbox, args: &[&str]) -> Ui {
+        let mut argv = vec![env!("CARGO_BIN_EXE_banto").to_string()];
+        argv.extend(sandbox.banto_args());
+        argv.extend(args.iter().map(|arg| arg.to_string()));
+        let env = sandbox.child_env();
+        Ui::start_with(&argv, &sandbox.work(), &env.set, &env.remove_refs())
+    }
+
     /// `argv` in a PTY, in `work` and with `set` over the PTY host's environment,
     /// less `remove`. For a program that starts banto, such as the launch scripts
     /// of `worlds.rs`; the scenarios use [`Ui::start`].
@@ -237,6 +246,18 @@ impl Ui {
         self.send(key);
     }
 
+    /// Writes `bytes` in one write: a paste, or bytes no [`Key`] stands for.
+    pub fn send_bytes(&mut self, bytes: &[u8]) {
+        let input = self
+            .input
+            .as_mut()
+            .expect("the input is open until the driver ends banto");
+        if let Err(error) = input.write_all(bytes).and_then(|()| input.flush()) {
+            self.fail(&format!("cannot send {bytes:?}: {error}"));
+        }
+        self.last_key = Some(Instant::now());
+    }
+
     /// Read what has arrived, waiting at most `wait` for the first chunk, and note an
     /// exit. A failed wait is reported as `Unknown` and is not an exit.
     fn pump(&mut self, wait: Duration) {
@@ -300,6 +321,25 @@ impl Ui {
             let now = Instant::now();
             if now >= deadline {
                 self.fail(&format!("not on screen after {limit:?}: {what}"));
+            }
+            self.pump((deadline - now).min(Duration::from_millis(50)));
+        }
+    }
+
+    /// Wait for a program that ends by itself: until it has exited and `done`
+    /// holds for the screen. Its last output can arrive after the exit does, so
+    /// an exit seen alone is not yet the end.
+    pub fn wait_to_exit(&mut self, what: &str, done: impl Fn(&str) -> bool) -> PtyExitReason {
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            if let Some(reason) = &self.exit
+                && done(&self.text())
+            {
+                return reason.clone();
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                self.fail(&format!("not exited with {what} on screen after {LIMIT:?}"));
             }
             self.pump((deadline - now).min(Duration::from_millis(50)));
         }

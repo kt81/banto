@@ -52,6 +52,7 @@ pub mod engine;
 pub mod input;
 pub mod key_encode;
 pub mod layout;
+pub mod line_edit;
 pub mod listing;
 pub mod member_name;
 pub mod memory;
@@ -65,6 +66,7 @@ pub mod reading;
 pub mod replay;
 pub mod screen;
 pub mod search;
+pub mod setup;
 pub mod status;
 
 pub mod agy_idle;

@@ -122,7 +122,7 @@ and column `toml` reports, with `` `worker_agent` does not take "typo"; it takes
 "inherit", "claude", "codex", "agy" or "select" `` under it. Every setting that reads one
 of a fixed set of words is held to it when the file is read: `relay` (`auto` or
 `manual`), `worker_agent`, `goinkyo_agent`, `planner_agent`, `goinkyo_consult`, `worker_autocompact`,
-`agents`, each trimmed and case-insensitive, and `[keys] prefix`, which must be exactly
+`agents`, `default_agent`, each trimmed and case-insensitive, and `[keys] prefix`, which must be exactly
 `C-<char>` or one character (`C-b` is read, `c-b` is refused), and with `""` valid only where
 it is documented as an escape (`goinkyo_consult`, `worker_autocompact`, `agents`).
 Free text that goes to an agent (the model, effort and permission-mode settings,

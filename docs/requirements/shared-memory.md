@@ -20,7 +20,8 @@ enabled = false   # the default
 It is off unless asked for, because with it on banto registers the directories you
 work in and hands every agent it starts a server that reads and writes. banto reads
 the key when it starts. A key under `[memory]` that this build does not know is
-ignored, so a config written for a later build still loads.
+ignored, so a config written for a later build still loads. `banto setup` asks whether to turn
+it on and, on a typed `y`, for the sync repository ([`banto setup`](setup.md)).
 
 With it off, nothing is registered or written for it, no pane is given a memory tool,
 a session outside any Brigade is given no banto server, and agy's tool list is the
@@ -349,7 +350,11 @@ never asks: it prints the list, the code and the command to run, with a sentence
 to show the list to the user first. A code that no longer fits, a repository that changed before
 the push, and a list that changed while the person was reading it change nothing and show the new
 list. The command does not hold its sync lock while it waits for the answer: after `y` it reads
-everything again and carries out only the list with the code the person was shown.
+everything again and carries out only the list with the code the person was shown. The answer is
+read as `banto setup` reads its own (`docs/requirements/setup.md`, "Decisions"). Under Unix,
+Ctrl+C, or Ctrl+D on an empty line, ends with 3 and sends nothing; Ctrl+C does not kill the
+process by a signal, so a shell loop over several projects goes on to the next one. On Windows,
+Ctrl+Z on an empty line ends with 3, and Ctrl+C ends the program as the console does.
 
 A push that fails leaves this machine as it was. A failure after the push says what was sent and
 what is not yet applied here, and running the command again finishes it. A memory a session
@@ -365,7 +370,7 @@ refuses it, and `[memory] enabled = false` does not matter.
 | 0 | Synced, or there was nothing to change |
 | 1 | Failed, including a change skipped because the file changed here: run it again |
 | 2 | Wrong usage |
-| 3 | The person did not answer `y` |
+| 3 | The person did not answer `y`, or cancelled the question (above) |
 | 5 | Done, or nothing to do, but some files are not memories and were left alone |
 | 6 | The list was printed and nothing changed: it waits for `--yes <code>` |
 

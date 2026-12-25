@@ -103,12 +103,18 @@ fn read_and_parse(path: &Path) -> Result<Option<Config>, ConfigError> {
             });
         }
     };
-    let mut config: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse {
+    parse(path, &text).map(Some)
+}
+
+/// What a file holding `text` at `path` loads as: the parse every load above
+/// makes, for `config_edit` to hold a file it has not written yet to.
+pub(crate) fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
+    let mut config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
         source,
     })?;
-    config.brigade.legacy_keys = legacy_brigade_keys_written(&text);
-    Ok(Some(config))
+    config.brigade.legacy_keys = legacy_brigade_keys_written(text);
+    Ok(config)
 }
 
 /// The legacy flat keys `text` wrote under `[brigade]`. Asked of the file and
@@ -406,6 +412,8 @@ worker_model_codex = \"terra\"
         let config = load_example(document, heading);
         let (brigade, built_in) = (&config.brigade, BrigadeConfig::default());
         assert!(brigade.legacy_keys.is_empty());
+        // Written out, it means what leaving it out does.
+        assert_eq!(config.default_agent, Some(ClaudeCode));
         assert_eq!(brigade.claude.worker_model.as_deref(), Some("sonnet"));
         assert_eq!(brigade.codex.worker_model.as_deref(), Some("terra"));
         for agent in [ClaudeCode, Codex] {

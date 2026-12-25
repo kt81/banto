@@ -17,7 +17,7 @@
 //! only ever taken inside `ProjectMemory`, never around a `git` call.
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use banto_core::memory::report;
@@ -33,6 +33,7 @@ use banto_io::memory::{
 };
 
 use crate::ledger_cli::EXIT_UNREADABLE;
+use crate::line_input::LineInput;
 use crate::memory_cli::EXIT_FAILED;
 
 /// The person at the terminal answered something other than `y`.
@@ -69,10 +70,8 @@ pub(crate) struct Outside<'a> {
 
 /// The person's side of a call.
 pub(crate) struct Terminal<'a> {
-    pub input: &'a mut dyn BufRead,
+    pub input: &'a mut dyn LineInput,
     pub out: &'a mut dyn Write,
-    /// Drops what was typed and not yet read, before a question.
-    pub discard_typed: &'a mut dyn FnMut(),
 }
 
 /// How a call ended: what to say on standard error, if anything, and the status.
@@ -467,17 +466,13 @@ fn ask(
         say(terminal.out, &format!("{}\n", shown.text))?;
         // After the list and before the question, so that only an answer to
         // the question is read.
-        (terminal.discard_typed)();
+        terminal.input.discard_typed();
         say(terminal.out, "Send, receive and remove as listed? [y/N] ")?;
-        let mut answer = String::new();
-        terminal
+        let answer = terminal
             .input
-            .read_line(&mut answer)
-            .map_err(|error| End::failed(format!("could not read the answer: {error}")))?;
-        // An answer ended by end of input leaves the cursor on the question.
-        if !answer.ends_with('\n') {
-            say(terminal.out, "\n")?;
-        }
+            .read_line(terminal.out)
+            .map_err(|error| End::failed(format!("could not read the answer: {error}")))?
+            .unwrap_or_default();
         if !matches!(answer.trim(), "y" | "Y") {
             say(terminal.out, "Nothing was sent or changed.\n")?;
             return Ok(End::done(EXIT_DECLINED));

@@ -126,6 +126,9 @@ adds it.
 
 Then run `banto`.
 
+`banto setup` can write [`config.toml`](docs/configuration.md) for you from a few questions, though
+banto runs without one.
+
 banto lands where the `banto` on your `PATH` already is; failing that in
 `BANTO_INSTALL_DIR`; failing that in `%USERPROFILE%\.local\bin\banto.exe` on Windows
 or `~/.local/bin/banto` elsewhere. `BANTO_VERSION` names a release tag instead of the latest.
@@ -216,6 +219,7 @@ banto memory list        # the shared memory of this directory's project as text
 banto memory search WORD...  # the memories that have all the words, best first
 banto memory import      # print the steps for an agent session to move older memory in; moves nothing
 banto memory sync        # sync this project's shared memory with a Git repository; asks before anything changes
+banto setup              # write config.toml from a few questions
 banto agy install        # set agy up for Brigades (beta); also `uninstall` and `check`
 ```
 

@@ -24,6 +24,7 @@ mod store;
 mod sync_state;
 
 pub use files::write_file_atomic;
+pub(crate) use files::write_file_atomic_with;
 pub use git::{GitError, GitRepository, Pushed, SyncRepository, read_origin_url};
 pub use project::{
     NamespaceRecord, ProjectLocation, ProjectLookup, ProjectResolution, locate_project,
