@@ -6,9 +6,12 @@
 //! 1.100 / 1.97: a holder that exits or is hard-killed (`taskkill /F`,
 //! `kill -9`) frees it within about 24 ms (20 of 20 cycles), and a child that
 //! outlives the holder does not keep it, because Rust opens files
-//! non-inheritable (`O_CLOEXEC`) and a ConPTY child died with its parent. That
-//! is why a lock file and not a PID file decides: a PID file left by a crash
-//! needs a liveness guess, this needs none.
+//! non-inheritable (`O_CLOEXEC`) and a ConPTY child died with its parent. A
+//! child still being started does hold a copy of the descriptor, from fork
+//! until exec, which is why dropping [`InstanceLock`] unlocks.
+//!
+//! That is why a lock file and not a PID file decides: a PID file left by a
+//! crash needs a liveness guess, this needs none.
 //!
 //! The lock file itself is never deleted and nothing is read from or written to
 //! it. Windows forbids other processes from reading the bytes of a locked file
@@ -48,11 +51,12 @@ impl std::fmt::Display for LockOutcome {
 
 impl std::error::Error for LockOutcome {}
 
-/// The held lock. Dropping it releases it; so does the process ending.
+/// The held lock. Dropping it releases it; so does the process ending, save for
+/// the moment in which a child it was starting has not yet exec'd.
 #[derive(Debug)]
 pub struct InstanceLock {
     /// Never read or written; open only to keep the lock alive.
-    _file: File,
+    file: File,
     path: PathBuf,
 }
 
@@ -60,6 +64,17 @@ impl InstanceLock {
     /// The lock file this holds.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for InstanceLock {
+    /// Closing is not enough on Unix: a child being started holds a copy of the
+    /// descriptor from fork until exec, and the lock stays while any copy is
+    /// open, so a claim made just after the drop was refused (measured on Linux
+    /// and macOS). Unlocking releases it whatever copies exist.
+    fn drop(&mut self) {
+        // Nothing to do about a failure: the close that follows is what is left.
+        let _ = self.file.unlock();
     }
 }
 
@@ -119,7 +134,7 @@ pub fn acquire(db_path: &Path) -> Result<InstanceLock, LockOutcome> {
             // Best effort: a message that cannot name its holder is still a
             // message, so a failure here is not worth refusing to start for.
             let _ = std::fs::write(sidecar_path(&path), std::process::id().to_string());
-            Ok(InstanceLock { _file: file, path })
+            Ok(InstanceLock { file, path })
         }
         Err(TryLockError::WouldBlock) => Err(LockOutcome::Held {
             holder: read_holder(&path),
@@ -171,6 +186,18 @@ mod tests {
         assert!(lock_file.exists(), "the lock file is never deleted");
         let again = acquire(&db).expect("released by the drop");
         assert_eq!(again.path(), lock_file);
+    }
+
+    /// The duplicate stands in for the copy a child being started holds: it
+    /// shares the lock as that one does, without a race to hit.
+    #[test]
+    fn dropping_the_lock_releases_it_while_a_copy_of_the_descriptor_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("banto.db");
+        let first = acquire(&db).unwrap();
+        let _copy = first.file.try_clone().unwrap();
+        drop(first);
+        acquire(&db).expect("released by the drop, not by the last close");
     }
 
     #[test]
@@ -229,13 +256,13 @@ mod tests {
     fn the_lock_file_is_open_for_reading_and_writing_and_stays_empty() {
         let dir = tempfile::tempdir().unwrap();
         let lock = acquire(&dir.path().join("banto.db")).unwrap();
-        let mut file = &lock._file;
+        let mut file = &lock.file;
         // Append-only (or write-only) handles cannot be locked on Windows, so
         // the handle must read and write. Reading proves the one and resizing
         // to the length it already has proves the other, without a byte of
         // payload going in: the file carries none.
         assert_eq!(file.read(&mut [0u8; 1]).expect("readable"), 0);
-        lock._file.set_len(0).expect("writable");
+        lock.file.set_len(0).expect("writable");
         assert_eq!(std::fs::metadata(lock.path()).unwrap().len(), 0);
     }
 

@@ -171,6 +171,12 @@ stale or missing one just leaves the process unnamed. *Measured* (worker-8,
 about 24 ms, when its holder exits or is killed hard (20 of 20 cycles); a child
 that outlives its holder does not keep it; an append-only handle cannot take a lock
 on Windows; and the bytes of a locked file are unreadable to other processes there.
+A child that is still being started is different: on Unix it holds a copy of the
+descriptor from fork until exec, so closing the file alone would leave the lock
+taken for that moment. banto therefore unlocks explicitly when it lets go (measured
+on Linux and macOS: about 1 ms at the longest without it, no refusal with it). A
+holder killed in that moment does not run that step, and the lock goes when the
+child execs.
 
 *When the check cannot be made* because the lock file cannot be opened or locking
 itself fails (a filesystem with no locks, as some network shares) the UI starts
