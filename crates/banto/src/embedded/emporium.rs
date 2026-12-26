@@ -5598,6 +5598,9 @@ fn wake_settings_json(
     };
     settings["hooks"]["SessionStart"] = serde_json::json!([{ "hooks": [hook.clone()] }]);
     settings["hooks"]["Stop"] = serde_json::json!([{ "hooks": [hook.clone()] }]);
+    // A turn can end without `Stop` (Esc, an API error, a failed compaction),
+    // before it read the mail that woke it. This waiter is already there then.
+    settings["hooks"]["UserPromptSubmit"] = serde_json::json!([{ "hooks": [hook.clone()] }]);
     settings["hooks"]["PostToolUse"] =
         serde_json::json!([{ "matcher": "mcp__banto__check_messages", "hooks": [hook] }]);
     settings
@@ -24546,7 +24549,7 @@ mod tests {
                 hooks.get("PreToolUse").is_some(),
                 role == BrigadeRole::Worker
             );
-            for event in ["SessionStart", "Stop", "PostToolUse"] {
+            for event in ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"] {
                 let hook = &hooks[event][0]["hooks"][0];
                 assert_eq!(hook["command"], exe.to_string_lossy().as_ref());
                 assert_eq!(

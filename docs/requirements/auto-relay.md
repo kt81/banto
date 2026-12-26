@@ -298,8 +298,9 @@ scenarios on Linux").
 
 ## Waking a Claude member
 
-Under automatic relay, every Claude member gets SessionStart and Stop hooks and
-a PostToolUse hook limited to `mcp__banto__check_messages`. Each starts the
+Under automatic relay, every Claude member gets SessionStart, UserPromptSubmit
+and Stop hooks and a PostToolUse hook limited to `mcp__banto__check_messages`.
+Each starts the
 same `_wake` waiter with a hook timeout of 2,073,600 s (24 days); a Worker also
 gets the interrupt gate. Manual relay adds no settings file. The waiter opens only
 the current schema of banto's database and never an agent home. Each new waiter supersedes the old
@@ -308,6 +309,17 @@ in immediate transactions, consumes all issued wakes together, and exits 2 with
 the fixed check-messages instruction on stderr only when mail remains unread.
 An issue made before a waiter starts remains available for it. A consumed wake
 with no unread mail is silent.
+
+A turn can end without `Stop` (Esc, an API error, Esc on a permission dialog, a
+compaction that is interrupted or fails for good), and one a wake started can end
+so before the member reads its mail, with the waiter that started it gone. The
+UserPromptSubmit hook runs first in every such turn, a woken one included, so its
+waiter is there for the next issue. It also takes a wake still held when the
+operator types a line, and Claude then says the instruction during that turn, or
+in a turn after it. Taking that older issue is meant: were it left to a later
+waiter, a hold would outlast a typed turn cut by Esc, while no turn that finds
+nothing was seen from taking it (Claude Code 2.1.358 on Linux, against a stand-in
+model).
 
 Claude ends the hook at its timeout and says nothing about it: on Unix with
 `SIGTERM`; on Windows by killing the process and its children, which leaves exit
@@ -324,7 +336,7 @@ is already there, and records `signalled`: Claude wakes for nothing it would sti
 print. A waiter that cannot wait at all (no usable database path,
 a database that does not open in three tries or is of another schema, arming that
 fails three times running) writes one line on stderr and exits 1, never 2. Claude shows that
-to the operator as a failed hook, at each turn end; the line was not seen to reach
+to the operator as a failed hook, at each turn end and each prompt; the line was not seen to reach
 the model (Claude Code 2.1.358 on Linux, against a stand-in model).
 
 **The record.** `<data dir>/logs/wake.log`, always on, one line per write,
