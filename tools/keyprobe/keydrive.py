@@ -76,7 +76,8 @@ APPS = {
 
 # macOS key codes (physical keys; the layout decides what character they give).
 RETURN, TAB, ESC, DELETE, LEFT = 36, 48, 53, 51, 123
-DIGIT_1, DIGIT_9, DIGIT_0 = 18, 25, 29
+DIGIT_1, DIGIT_2, DIGIT_9, DIGIT_0 = 18, 19, 25, 29
+KEYPAD_ENTER = 76
 KEY_A, KEY_B, KEY_C, KEY_I, KEY_K, KEY_M = 0, 11, 8, 34, 40, 46
 KANA, EISU = 104, 102
 COMMA, PERIOD, SEMICOLON = 43, 47, 41
@@ -165,6 +166,11 @@ def key_steps(key_id, layout):
         "opt-left": [(LEFT, ("option",))],
         "opt-yen": [(L["yen"], ("option",))] if L["yen"] is not None else None,
         "shift-a": [(KEY_A, ("shift",))],
+        "ctrl-2": [(DIGIT_2, ("control",))],
+        "ctrl-backspace": [(DELETE, ("control",))],
+        "keypad-enter": [(KEYPAD_ENTER, ())],
+        # hankaku, henkan, muhenkan and kana-key are keys a Mac keyboard does not
+        # have, or, for the Mac's own かな, one that would switch the IME.
         # The typing part of the kana key; the IME switches around it are kana_flow's.
         "kana": [(KEY_K, ()), (KEY_A, ()), (RETURN, ())],
         "shift-enter-final": [(RETURN, ("shift",))],

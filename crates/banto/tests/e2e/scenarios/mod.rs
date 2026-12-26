@@ -13,6 +13,7 @@ pub mod crit_listener;
 pub mod crit_without_planner;
 pub mod cut_wake_turn;
 pub mod forming;
+pub mod kitty_keys;
 pub mod lab_agy_goinkyo;
 pub mod pane_last_words;
 pub mod reading;

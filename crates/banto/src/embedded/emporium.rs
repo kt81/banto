@@ -23,6 +23,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{self, Stdout, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -398,6 +399,9 @@ pub struct EmporiumSettings<'a> {
     /// The banto executable, resolved once at start (`crate::exe`): what every
     /// brigade member's banto children are started from.
     pub exe: &'a crate::exe::BantoExe,
+    /// Ask the terminal for the kitty keyboard protocol
+    /// (`banto_core::config::KittyKeyboard::asks`).
+    pub kitty_keys: bool,
     /// What startup has to say, decided before the first frame: that the
     /// database is not in the data directory
     /// (`crate::startup::split_database_notice`), that the check for another
@@ -552,10 +556,11 @@ pub fn run(
         crit: &crit,
         child: Some(settings.child),
         pane_env: settings.pane_env,
+        kitty_keys: settings.kitty_keys,
         agy_install: &agy_install,
         exe: settings.exe,
     };
-    let (mut terminal, mut frame_output) = setup_terminal()?;
+    let (mut terminal, mut frame_output) = setup_terminal(settings.kitty_keys)?;
     let result = event_loop(
         &mut terminal,
         &mut frame_output,
@@ -676,6 +681,8 @@ struct Deps<'a> {
     /// argv and environment a hand-started child would get.
     child: Option<&'a crate::startup::Resolved>,
     pane_env: &'a [(String, String)],
+    /// See [`EmporiumSettings::kitty_keys`].
+    kitty_keys: bool,
     /// Whether agy's MCP registration and plugin are installed: asked for by
     /// `Cmd::ReadAgyInstall` before a route that would start an agy Director does
     /// anything, and read again at the open as the last guard
@@ -823,6 +830,7 @@ fn event_loop(
                         events: &mut events,
                         input_log: &mut input_log,
                         burst: &mut input_burst,
+                        kitty_keys: deps.kitty_keys,
                     },
                     &input_rx,
                     first,
@@ -1345,6 +1353,9 @@ struct InputSink<'a> {
     events: &'a mut VecDeque<Event>,
     input_log: &'a mut Option<std::fs::File>,
     burst: &'a mut InputBurst,
+    /// banto asked this terminal for the kitty keyboard protocol
+    /// ([`convert::legacy_chord`]).
+    kitty_keys: bool,
 }
 
 impl InputSink<'_> {
@@ -1457,6 +1468,13 @@ fn take_input(
     };
     let Some(input) = convert::from_crossterm(raw) else {
         return dropped;
+    };
+    let input = match input {
+        InputEvent::Key(key) if sink.kitty_keys => match convert::legacy_chord(key) {
+            Some(key) => InputEvent::Key(key),
+            None => return Taken::DroppedUnboundKey,
+        },
+        input => input,
     };
     log_input(sink.input_log, &describe_converted_event(&input));
     if is_in_scope(state, app, &input) {
@@ -6564,19 +6582,19 @@ fn pane_title(text: &str, focused: bool) -> Span<'static> {
 /// paste" from inter-key timing alone. This call is kept regardless — it
 /// costs nothing on the platform where it doesn't help, and is what makes
 /// Unix backends behave correctly.
-fn setup_terminal() -> Result<(Tui, FrameOutputHandle<Stdout>)> {
+fn setup_terminal(kitty_keys: bool) -> Result<(Tui, FrameOutputHandle<Stdout>)> {
     install_panic_hook();
     enable_raw_mode()?;
     // `run` returns on a setup error without reaching `restore_terminal`, so a
     // failure past this point undoes what was already done.
-    enter_screen().inspect_err(|_| {
+    enter_screen(kitty_keys).inspect_err(|_| {
         let _ = restore_terminal();
     })
 }
 
-fn enter_screen() -> Result<(Tui, FrameOutputHandle<Stdout>)> {
+fn enter_screen(kitty_keys: bool) -> Result<(Tui, FrameOutputHandle<Stdout>)> {
     let mut stdout = io::stdout();
-    write_enter_sequence(&mut stdout)?;
+    write_enter_sequence(&mut stdout, kitty_keys, &KITTY_FLAGS_PUSHED)?;
     let timings = Rc::new(CellRef::new(BackendTimings::default()));
     let (writer, frame_output) = FrameWriter::new(stdout, timings.clone());
     Ok((
@@ -6597,10 +6615,29 @@ const MODIFY_OTHER_KEYS_ON: &[u8] = b"\x1b[>4;1m";
 #[cfg(unix)]
 const MODIFY_OTHER_KEYS_OFF: &[u8] = b"\x1b[>4;0m";
 
-fn write_enter_sequence(out: &mut impl io::Write) -> io::Result<()> {
+// Flags 5: disambiguate escape codes, and report the shifted key, without which a
+// shifted symbol arrives as the unshifted one. The stack is the alternate
+// screen's own, so the push comes after entering it and the pop before leaving.
+const KITTY_FLAGS_PUSH: &[u8] = b"\x1b[>5u";
+const KITTY_FLAGS_POP: &[u8] = b"\x1b[<u";
+
+/// Whether a push is waiting for its pop. Static because the panic hook is
+/// `'static`, and swapped off by the restore so that no path pops twice: a second
+/// pop would take from the stack of the screen the shell is on.
+static KITTY_FLAGS_PUSHED: AtomicBool = AtomicBool::new(false);
+
+fn write_enter_sequence(
+    out: &mut impl io::Write,
+    kitty_keys: bool,
+    pushed: &AtomicBool,
+) -> io::Result<()> {
     execute!(out, EnterAlternateScreen)?;
     #[cfg(unix)]
     out.write_all(MODIFY_OTHER_KEYS_ON)?;
+    if kitty_keys {
+        out.write_all(KITTY_FLAGS_PUSH)?;
+        pushed.store(true, Ordering::SeqCst);
+    }
     execute!(
         out,
         EnableMouseCapture,
@@ -6611,7 +6648,7 @@ fn write_enter_sequence(out: &mut impl io::Write) -> io::Result<()> {
 
 fn restore_terminal() -> Result<()> {
     disable_raw_mode()?;
-    write_restore_sequence(&mut io::stdout())?;
+    write_restore_sequence(&mut io::stdout(), &KITTY_FLAGS_PUSHED)?;
     Ok(())
 }
 
@@ -6620,7 +6657,10 @@ fn restore_terminal() -> Result<()> {
 /// after `LeaveAlternateScreen`, so it lands on the main screen: ratatui hides
 /// the cursor while drawing, and zsh does not re-show a hidden cursor at its
 /// prompt.
-fn write_restore_sequence(out: &mut impl io::Write) -> io::Result<()> {
+fn write_restore_sequence(out: &mut impl io::Write, pushed: &AtomicBool) -> io::Result<()> {
+    if pushed.swap(false, Ordering::SeqCst) {
+        out.write_all(KITTY_FLAGS_POP)?;
+    }
     #[cfg(unix)]
     out.write_all(MODIFY_OTHER_KEYS_OFF)?;
     execute!(
@@ -7293,7 +7333,7 @@ fn install_panic_hook() {
         let original = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let _ = disable_raw_mode();
-            let _ = write_restore_sequence(&mut io::stdout());
+            let _ = write_restore_sequence(&mut io::stdout(), &KITTY_FLAGS_PUSHED);
             original(info);
         }));
     });
@@ -13104,7 +13144,7 @@ mod tests {
     #[test]
     fn the_enter_sequence_sets_modify_other_keys_on_the_alternate_screen() {
         let mut written = Vec::new();
-        write_enter_sequence(&mut written).unwrap();
+        write_enter_sequence(&mut written, false, &AtomicBool::new(false)).unwrap();
         let written = String::from_utf8(written).unwrap();
         let enter = written
             .find("\x1b[?1049h")
@@ -13119,7 +13159,7 @@ mod tests {
     #[test]
     fn the_restore_sequence_shows_the_cursor_on_the_main_screen() {
         let mut written = Vec::new();
-        write_restore_sequence(&mut written).unwrap();
+        write_restore_sequence(&mut written, &AtomicBool::new(false)).unwrap();
         let written = String::from_utf8(written).unwrap();
         let leave = written
             .find("\x1b[?1049l")
@@ -13128,6 +13168,32 @@ mod tests {
         let reset = written.find("\x1b[>4;0m").expect("resets modifyOtherKeys");
         assert!(reset < leave, "{written:?}");
         assert!(leave < show, "{written:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_kitty_flags_are_pushed_on_the_alternate_screen_and_popped_once() {
+        let bytes = |kitty_keys| {
+            let pushed = AtomicBool::new(false);
+            let (mut enter, mut leave, mut again) = (Vec::new(), Vec::new(), Vec::new());
+            write_enter_sequence(&mut enter, kitty_keys, &pushed).unwrap();
+            write_restore_sequence(&mut leave, &pushed).unwrap();
+            write_restore_sequence(&mut again, &pushed).unwrap();
+            [enter, leave, again].map(|bytes| String::from_utf8(bytes).unwrap())
+        };
+        let [enter, leave, again] = bytes(true);
+        let at = |text: &str, needle: &str| text.find(needle).expect("the sequence");
+        assert!(at(&enter, "\x1b[?1049h") < at(&enter, "\x1b[>4;1m"));
+        assert!(at(&enter, "\x1b[>4;1m") < at(&enter, "\x1b[>5u"));
+        assert!(at(&leave, "\x1b[<u") < at(&leave, "\x1b[>4;0m"));
+        assert!(at(&leave, "\x1b[>4;0m") < at(&leave, "\x1b[?1049l"));
+        assert!(!again.contains("\x1b[<u"), "{again:?}");
+
+        // With nothing asked, the bytes are those of a banto without the feature.
+        let [plain_enter, plain_leave, _] = bytes(false);
+        assert_eq!(plain_enter, enter.replace("\x1b[>5u", ""));
+        assert_eq!(plain_leave, leave.replace("\x1b[<u", ""));
+        assert!(!plain_enter.contains("\x1b[>5u"), "{plain_enter:?}");
     }
 
     #[test]
@@ -14467,6 +14533,7 @@ mod tests {
             crit: &NoCrit,
             child: None,
             pane_env: &[],
+            kitty_keys: false,
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
@@ -14542,6 +14609,7 @@ mod tests {
             crit: &NoCrit,
             child: None,
             pane_env: &[],
+            kitty_keys: false,
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
@@ -14621,6 +14689,7 @@ mod tests {
             crit: &NoCrit,
             child: None,
             pane_env: &[],
+            kitty_keys: false,
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
@@ -14775,6 +14844,7 @@ mod tests {
             crit: &NoCrit,
             child: None,
             pane_env: &[],
+            kitty_keys: false,
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
@@ -14834,6 +14904,7 @@ mod tests {
             crit: &NoCrit,
             child: None,
             pane_env: &[],
+            kitty_keys: false,
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
@@ -19105,6 +19176,7 @@ mod tests {
             crit: &NoCrit,
             child: None,
             pane_env: &[],
+            kitty_keys: false,
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
@@ -19198,6 +19270,7 @@ mod tests {
             crit: &NoCrit,
             child: None,
             pane_env: &[],
+            kitty_keys: false,
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             exe: crate::exe::test_support::current(),
         };
@@ -21107,6 +21180,8 @@ mod tests {
         log: Option<std::fs::File>,
         burst: InputBurst,
         sizes: Vec<Size>,
+        /// [`InputSink::kitty_keys`].
+        kitty_keys: bool,
         /// The sending half, held so the channel reads as a reader thread
         /// still running once the queued events are taken.
         reader: Option<mpsc::Sender<StampedEvent>>,
@@ -21124,6 +21199,7 @@ mod tests {
                 log: None,
                 burst: InputBurst::default(),
                 sizes: Vec::new(),
+                kitty_keys: false,
                 reader: None,
             }
         }
@@ -21150,6 +21226,7 @@ mod tests {
                     events: &mut self.events,
                     input_log: &mut self.log,
                     burst: &mut self.burst,
+                    kitty_keys: self.kitty_keys,
                 },
                 &rx,
                 first,
@@ -21225,6 +21302,38 @@ mod tests {
             ),
             (6, 3, 3, 1)
         );
+    }
+
+    #[test]
+    fn a_key_is_rewritten_only_when_the_terminal_was_asked_for_the_kitty_protocol() {
+        use banto_core::input::{KeyCode, KeyEvent, Modifiers};
+        use crossterm::event::{KeyCode as Ct, KeyModifiers};
+        for (read, unasked, asked) in [
+            (Ct::Enter, KeyCode::Enter, KeyCode::Char('j')),
+            (Ct::Char('/'), KeyCode::Char('/'), KeyCode::Char('7')),
+        ] {
+            for (kitty_keys, code) in [(false, unasked), (true, asked)] {
+                let mut bench = DrainBench::pane();
+                bench.kitty_keys = kitty_keys;
+                let event = crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+                    read,
+                    KeyModifiers::CONTROL,
+                ));
+                let first = StampedEvent {
+                    event,
+                    at: Instant::now(),
+                };
+                bench.run(first, Vec::new(), &mut Instant::now);
+                assert_eq!(
+                    bench.events,
+                    [Event::Input(InputEvent::Key(KeyEvent::new(
+                        code,
+                        Modifiers::CONTROL
+                    )))],
+                    "{read:?}, kitty_keys {kitty_keys}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -22054,6 +22163,7 @@ mod tests {
                 crit: &NoCrit,
                 child: None,
                 pane_env: &[],
+                kitty_keys: false,
                 agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
                 exe: crate::exe::test_support::current(),
             }
@@ -22965,6 +23075,7 @@ mod tests {
         )];
         let deps = Deps {
             pane_env: &env,
+            kitty_keys: false,
             ..fixture.deps()
         };
         let mut handles = HashMap::new();
@@ -23946,6 +24057,7 @@ mod tests {
         let deps = Deps {
             child: Some(&resolved),
             pane_env: &pane_env,
+            kitty_keys: false,
             agy_install: &crate::agy_launch::StubInstall(banto_core::config::AgyInstall::Ready),
             ..rig.fixture.deps()
         };

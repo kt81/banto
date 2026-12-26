@@ -103,6 +103,55 @@ impl<'de> Deserialize<'de> for HostNotify {
     }
 }
 
+/// Whether banto asks its terminal for the kitty keyboard protocol (`[keys]
+/// kitty_keyboard` in config.toml). Windows Terminal reports Shift+Enter only
+/// that way on Unix, where banto reads bytes; see
+/// `docs/requirements/the-emporium-hosted-panes.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KittyKeyboard {
+    /// In Windows Terminal, told by `WT_SESSION`.
+    #[default]
+    Auto,
+    /// In any terminal, for what `WT_SESSION` cannot tell: ssh from Windows
+    /// Terminal, or another terminal that speaks the protocol.
+    On,
+    Off,
+}
+
+impl KittyKeyboard {
+    /// Whether to ask, on a `unix` build with `wt_session` saying `WT_SESSION` is
+    /// set. Never on native Windows, which reads key records and needs none of
+    /// this, though `WT_SESSION` is set there too.
+    pub fn asks(self, unix: bool, wt_session: bool) -> bool {
+        unix && match self {
+            KittyKeyboard::Auto => wt_session,
+            KittyKeyboard::On => true,
+            KittyKeyboard::Off => false,
+        }
+    }
+}
+
+/// `"auto"`, `"on"` or `"off"`, trimmed and case-insensitive like the other word
+/// settings.
+impl<'de> Deserialize<'de> for KittyKeyboard {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(KittyKeyboard::Auto),
+            "on" => Ok(KittyKeyboard::On),
+            "off" => Ok(KittyKeyboard::Off),
+            _ => Err(not_accepted(
+                "kitty_keyboard",
+                &raw,
+                "\"auto\", \"on\" or \"off\"",
+            )),
+        }
+    }
+}
+
 /// `[attention]`: how banto tells the operator, outside its own window, that
 /// something wants them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -2389,12 +2438,15 @@ pub struct KeysConfig {
     /// keeps the raw string.
     #[serde(deserialize_with = "prefix_setting")]
     pub prefix: String,
+    /// See [`KittyKeyboard`].
+    pub kitty_keyboard: KittyKeyboard,
 }
 
 impl Default for KeysConfig {
     fn default() -> Self {
         Self {
             prefix: "C-b".to_string(),
+            kitty_keyboard: KittyKeyboard::default(),
         }
     }
 }
@@ -4036,6 +4088,52 @@ data_dir = \"C:/synthetic/banto-data\"
                     .relay,
                 mode
             );
+        }
+    }
+
+    #[test]
+    fn keys_kitty_keyboard_is_auto_unless_the_file_says_otherwise() {
+        assert_eq!(Config::default().keys.kitty_keyboard, KittyKeyboard::Auto);
+        assert_eq!(parse("[keys]\n").keys.kitty_keyboard, KittyKeyboard::Auto);
+    }
+
+    #[test]
+    fn keys_kitty_keyboard_takes_auto_on_or_off_and_refuses_anything_else() {
+        for (ok, mode) in [
+            ("auto", KittyKeyboard::Auto),
+            (" On ", KittyKeyboard::On),
+            ("OFF", KittyKeyboard::Off),
+        ] {
+            assert_eq!(
+                parse(&format!("[keys]\nkitty_keyboard = \"{ok}\"\n"))
+                    .keys
+                    .kitty_keyboard,
+                mode,
+                "{ok}"
+            );
+        }
+        for bad in ["", "true", "always"] {
+            assert_refused_naming(
+                &format!("[keys]\nkitty_keyboard = \"{bad}\"\n"),
+                "kitty_keyboard",
+                bad,
+                &["\"auto\"", "\"on\"", "\"off\""],
+            );
+        }
+        assert!(refusal("[keys]\nkitty_keyboard = true\n").is_some());
+    }
+
+    #[test]
+    fn keys_kitty_keyboard_asks_only_on_unix() {
+        use KittyKeyboard::{Auto, Off, On};
+        for (mode, wt_session, asks) in [
+            (Auto, true, true),
+            (Auto, false, false),
+            (On, false, true),
+            (Off, true, false),
+        ] {
+            assert_eq!(mode.asks(true, wt_session), asks, "{mode:?} {wt_session}");
+            assert!(!mode.asks(false, wt_session), "{mode:?} {wt_session}");
         }
     }
 

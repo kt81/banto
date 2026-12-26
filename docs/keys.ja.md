@@ -29,7 +29,7 @@
 
 文字キーと Shift+Up / Shift+Down はプレフィックスの後でも使えます。Prefix+`M` で全員を開き、Prefix+`=` でサイズを既定に戻します。プレフィックスなしではどちらも何もしません。最後の人を開いて bench がなくなったら、ペインにフォーカスが移ります。bench はホイールでスクロールでき、枠には隠れた人数と注意が必要な人数が出ます。印をクリックすると、隠れた中で最も近い注意が必要な人へ進み、いなければ 1 ページ送ります。
 
-ペインでは、どのターミナルでも改行になるのは `Ctrl+J` です。`Shift+Enter` は、ターミナルが Shift を報告する環境で使えます。Shift を付けても素の CR しか送らないターミナルでは使えません。macOS と Linux では、banto がどのターミナルにも Shift を報告するよう頼みます（xterm の modifyOtherKeys レベル 1）。iTerm2 で使えるのはこのためです。`Alt+Enter`（macOS では `Option+Enter`）も、ターミナルが Alt 付きで送る環境では改行になります。
+ペインでは、どのターミナルでも改行になるのは `Ctrl+J` です。`Shift+Enter` は、ターミナルが Shift を報告する環境で使えます。Shift を付けても素の CR しか送らないターミナルでは使えません。macOS と Linux では、banto がどのターミナルにも Shift を報告するよう頼みます（xterm の modifyOtherKeys レベル 1）。iTerm2 で使えるのはこのためです。Windows Terminal（WSL）には kitty keyboard protocol で頼みます。ssh 越しや、このプロトコルに対応する他のターミナルでは、[`[keys] kitty_keyboard`](configuration.ja.md) を `"on"` にしてください。この方法では、テンキーの `,` が `.` になり、ASCII 以外の文字のキーに Ctrl を付けると（ロシア語配列の Ctrl+C など）その文字が入力されます。`kitty_keyboard = "off"` にすれば避けられますが、この方法による `Shift+Enter` は使えなくなります。`Alt+Enter`（macOS では `Option+Enter`）も、ターミナルが Alt 付きで送る環境では改行になります。
 
 macOS と Linux では、`Ctrl+Z` はペインに送らず、そのことをステータス行に表示します。これを受け取ったエージェントは自分をサスペンドしますが、ペインには再開する手段がないためです。
 

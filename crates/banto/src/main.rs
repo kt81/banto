@@ -554,6 +554,10 @@ fn main() -> Result<()> {
                 &embedded::EmporiumSettings {
                     brigade: &config.brigade,
                     keys: &config.keys,
+                    kitty_keys: config
+                        .keys
+                        .kitty_keyboard
+                        .asks(cfg!(unix), std::env::var_os("WT_SESSION").is_some()),
                     attention: &config.attention,
                     memory: &config.memory,
                     agent_binaries: &config.agent_binaries,

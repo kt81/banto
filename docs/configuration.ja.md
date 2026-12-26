@@ -119,6 +119,7 @@ planner_model = "gemini-4-neon-high"   # agy の Planner の --model。"" は渡
 [keys]
 prefix = "C-b"      # ペインのプレフィックスのキー。バックスラッシュは TOML では 'C-\' か "C-\\" と書く
                     # macOS/Linux で使えるキーは、i と m を除く a-z、スペース、\ ] ^ _ と、その数字の別名 4-7
+kitty_keyboard = "auto" # macOS/Linux: kitty keyboard protocol で Shift+Enter の区別を頼む。"auto": Windows Terminal のとき。"on": どの端末でも（ssh 向け）。"off"
 
 [attention]
 notify = "osc777"   # ベルのたびにデスクトップ通知（OSC 777）も出す。対応しない端末は無視する。"off": ベルだけ
@@ -127,6 +128,8 @@ notify = "osc777"   # ベルのたびにデスクトップ通知（OSC 777）も
 enabled = false   # true: 同じプロジェクトのセッションが banto の memory_* ツールでメモを共有する。読み込みは banto の起動時
 # sync_repository = "git@github.com:you/banto-memory.git"  # `banto memory sync` が使うプライベートな Git リポジトリ
 ```
+
+kitty keyboard protocol を頼んでいる場合（`kitty_keyboard`）、テンキーの `,` は `.` になり、ASCII 以外の文字のキーに Ctrl を付けると（ロシア語配列の Ctrl+C、AZERTY の Ctrl+é など）その文字が入力されます。`kitty_keyboard = "off"` にすれば避けられますが、Windows Terminal で Shift+Enter が使えなくなります。
 
 banto が通知を出すとき、バナーにはセッションか Brigade のタイトルが入ります。端末には、OS の通知の許可が必要です。
 

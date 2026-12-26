@@ -104,6 +104,14 @@ KEYS = [
     ("opt-left", "Option+Left (the left arrow)", 0.08, 1),
     ("opt-yen", "Option+¥ (gives a backslash on a JIS keyboard)", 0.08, 1),  # see --yen-label
     ("shift-a", "Shift+A", 0.08, 1),
+    ("ctrl-2", "Ctrl+2", 0.08, 1),
+    ("ctrl-backspace", "Ctrl+Backspace", 0.08, 1),
+    ("keypad-enter", "keypad Enter", 0.08, 1),
+    # The Japanese keys of a Windows keyboard. One that sends nothing is skipped with `s`.
+    ("hankaku", "Hankaku/Zenkaku (半角/全角)", 0.08, 1),
+    ("henkan", "Henkan (変換)", 0.08, 1),
+    ("muhenkan", "Muhenkan (無変換)", 0.08, 1),
+    ("kana-key", "Kana key (カタカナ/ひらがな)", 0.08, 1),
     # The IME holds the text back until it is committed, and a commit can arrive in
     # two writes, so this key waits longer for the tail. Turn the IME off again after.
     ("kana", "kana commit (IME on, type か, Enter)", 0.6, 3),

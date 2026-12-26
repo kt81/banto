@@ -38,7 +38,7 @@ last member removes the bench, focus moves to a pane. Scroll the bench with the 
 its border shows how many members are hidden and how many need attention. Click an
 indicator to reach the nearest hidden member needing attention, or scroll a page.
 
-In a pane, `Ctrl+J` is the newline that works in every terminal. `Shift+Enter` works where the terminal reports the Shift, and not where it sends a bare CR for it; on macOS and Linux banto asks every terminal to report it (xterm's modifyOtherKeys level 1), which is what makes it work in iTerm2. `Alt+Enter` (`Option+Enter` on macOS) is a newline too, where the terminal sends it with the Alt.
+In a pane, `Ctrl+J` is the newline that works in every terminal. `Shift+Enter` works where the terminal reports the Shift, and not where it sends a bare CR for it; on macOS and Linux banto asks every terminal to report it (xterm's modifyOtherKeys level 1), which is what makes it work in iTerm2, and asks Windows Terminal (under WSL) through the kitty keyboard protocol. Over ssh, or in another terminal that speaks that protocol, set [`[keys] kitty_keyboard`](configuration.md) to `"on"`. Asked that way, a keypad's `,` types `.`, and Ctrl with a non-ASCII key (Ctrl+C on a Russian layout) types the character; `kitty_keyboard = "off"` is the way out, without that `Shift+Enter`. `Alt+Enter` (`Option+Enter` on macOS) is a newline too, where the terminal sends it with the Alt.
 
 On macOS and Linux, `Ctrl+Z` is not sent to a pane, and the status line says so: an agent
 that takes it suspends itself, and nothing in a pane could bring it back.

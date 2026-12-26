@@ -21,6 +21,7 @@ import keyprobe
 from fakes import JAPANESE, REFUSAL, ROMAN, FakeBackend
 
 ALL_IDS = [k[0] for k in keyprobe.KEYS] + [keyprobe.FINAL_ID]
+NOT_ON_A_MAC = ["hankaku", "henkan", "muhenkan", "kana-key"]
 
 
 def namespace(**over):
@@ -37,12 +38,12 @@ def namespace(**over):
 
 class KeyCodes(unittest.TestCase):
     def test_every_key_has_a_code_on_ansi(self):
-        for key_id in ALL_IDS:
-            self.assertIsNotNone(keydrive.key_steps(key_id, "ansi"), key_id)
+        missing = [k for k in ALL_IDS if keydrive.key_steps(k, "ansi") is None]
+        self.assertEqual(missing, NOT_ON_A_MAC)
 
     def test_what_jis_lacks(self):
         missing = sorted(k for k in ALL_IDS if keydrive.key_steps(k, "jis") is None)
-        self.assertEqual(missing, sorted(["ctrl-=", "ctrl-shift-`", "ctrl-shift-2", "ctrl-shift-6", "ctrl-shift--"]))
+        self.assertEqual(missing, sorted(NOT_ON_A_MAC + ["ctrl-=", "ctrl-shift-`", "ctrl-shift-2", "ctrl-shift-6", "ctrl-shift--"]))
 
     def test_modifiers_and_codes(self):
         s = keydrive.key_steps
@@ -50,6 +51,9 @@ class KeyCodes(unittest.TestCase):
         self.assertEqual(s("opt-enter", "ansi"), [(36, ("option",))])
         self.assertEqual(s("ctrl-shift-/", "ansi"), [(44, ("control", "shift"))])
         self.assertEqual(s("ctrl-1", "ansi"), [(18, ("control",))])
+        self.assertEqual(s("ctrl-2", "jis"), [(19, ("control",))])
+        self.assertEqual(s("ctrl-backspace", "ansi"), [(51, ("control",))])
+        self.assertEqual(s("keypad-enter", "ansi"), [(76, ())])
         self.assertEqual(s("ctrl-[", "ansi"), [(33, ("control",))])
         self.assertEqual(s("ctrl-[", "jis"), [(30, ("control",))])
         # the yen key: JIS has one (93); ANSI gets Option+\ instead

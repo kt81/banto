@@ -149,6 +149,8 @@ pub struct Ui {
     killer: Box<dyn Killer>,
     hangup: Box<dyn Hangup>,
     screen: Screen,
+    /// Every byte read from the PTY, for what the screen keeps no trace of.
+    received: Vec<u8>,
     started: Instant,
     last_key: Option<Instant>,
     exit: Option<PtyExitReason>,
@@ -193,6 +195,7 @@ impl Ui {
             killer: io.killer,
             hangup: io.hangup,
             screen: Screen::new(ROWS, COLS),
+            received: Vec::new(),
             started: Instant::now(),
             last_key: None,
             exit: None,
@@ -279,14 +282,14 @@ impl Ui {
     /// exit. A failed wait is reported as `Unknown` and is not an exit.
     fn pump(&mut self, wait: Duration) {
         match self.output.recv_timeout(wait) {
-            Ok(chunk) => self.screen.process(&chunk),
+            Ok(chunk) => self.take(&chunk),
             Err(RecvTimeoutError::Timeout) => {}
             // The reader ended, at a Unix child's exit or on a read error. The exit
             // itself comes on `exited`; the sleep keeps this from spinning.
             Err(RecvTimeoutError::Disconnected) => std::thread::sleep(wait),
         }
         while let Ok(chunk) = self.output.try_recv() {
-            self.screen.process(&chunk);
+            self.take(&chunk);
         }
         if self.exit.is_none() {
             loop {
@@ -300,6 +303,17 @@ impl Ui {
                 }
             }
         }
+    }
+
+    fn take(&mut self, chunk: &[u8]) {
+        self.received.extend_from_slice(chunk);
+        self.screen.process(chunk);
+    }
+
+    /// What has been read from the PTY so far, escape sequences and all.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn received(&self) -> &[u8] {
+        &self.received
     }
 
     fn fail(&self, what: &str) -> ! {

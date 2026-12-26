@@ -133,6 +133,7 @@ planner_model = "gemini-4-neon-high"   # an agy Planner's --model; "" = no flag
 [keys]
 prefix = "C-b"      # pane prefix chord; a backslash is written 'C-\' or "C-\\" in TOML
                     # on macOS/Linux, portable chords are a-z except i and m, space, \ ] ^ _ and their digit twins 4-7
+kitty_keyboard = "auto" # macOS/Linux: ask for Shift+Enter by the kitty keyboard protocol. "auto": in Windows Terminal; "on": in any terminal (ssh); "off"
 
 [attention]
 notify = "osc777"   # a desktop notification (OSC 777) with each bell; terminals without it ignore it. "off": the bell only
@@ -141,6 +142,8 @@ notify = "osc777"   # a desktop notification (OSC 777) with each bell; terminals
 enabled = false   # true: sessions of one project share notes through banto's memory_* tools; banto reads it at start
 # sync_repository = "git@github.com:you/banto-memory.git"  # a private Git repository for `banto memory sync`
 ```
+
+With the kitty keyboard protocol asked for (`kitty_keyboard`), a keypad's `,` types `.`, and Ctrl with a key whose character is not ASCII (Ctrl+C on a Russian layout, Ctrl+é on AZERTY) types that character. `kitty_keyboard = "off"` is the way out, at the price of Shift+Enter in Windows Terminal.
 
 When banto writes a notification, the banner names the session or brigade by its title, and the terminal needs the OS's notification permission.
 

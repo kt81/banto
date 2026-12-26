@@ -1436,34 +1436,88 @@ consequence is that a terminal which shows banners while its window is focused w
 show one for each ring too, and `off` is the way out; banto adds no focus gate of its
 own.
 
-**modifyOtherKeys, level 1, on Unix (2026-11-30).** banto sends
-`CSI > 4 ; 1 m` right after it enters the alternate screen and `CSI > 4 ; 0 m` before it
-leaves it, in every terminal with no guess about which one is on the other end, the way
-the OSC 777 above is sent. The reset is the long form only: a terminal that drops the
-`>` reads `CSI 4 ; 0 m` as SGR underline-then-reset, where the short `CSI > 4 m` would
-read as SGR 4 and leave underline on. Nothing is written on Windows. Measured on one Mac
-(US keyboard, 2026-11-30; the keys were synthetic System Events events, and kana input
-was committed by the operator's hand): iTerm2 3.7.9 changes, and Ghostty 1.4.0 and
-Terminal.app do not. In iTerm2 Shift+Enter becomes distinct from Enter, which is what
-makes it a newline there, and a few Ctrl chords whose baseline was a control byte arrive
-as `CSI 27 ; mod ; code ~` instead: Ctrl+- (`1f`), Ctrl+Shift+/ (`7f`) and Ctrl+Shift+\
-(`1c`), plus Ctrl+, . ; = 1 9 0 and Ctrl+Shift+` whose baseline was the bare character.
-`ctrl_byte` maps the first three back to their bytes and has no arm for the rest, so a
-pane gets what it got before. A kana commit was unchanged in Ghostty and iTerm2, and in
-iTerm2 with Left Option at Normal Option+Enter and Option+Backspace sent the same bytes
-(`0d`, `7f`) with level 1 as without. The iTerm2 Ctrl chords above came out the same
-with Left Option at Normal and at Esc+. Ghostty sends CSI-u for Ctrl+- and Ctrl+Shift+\
-unasked, so before the arms a Ghostty pane got the literal character (a `-` for Ctrl+-
-in a Claude pane, seen by the operator); with them it gets the control byte, which is
-inferred from the bytes and not yet seen in a pane. Level 2 and the kitty protocol were
-rejected: they make banto the legacy encoder for every Ctrl and Alt chord on every
-layout and need an off switch, and a killed banto would leave Ctrl+C dead in the shell.
-A banto that is killed leaves level 1 on in its terminal, so Shift+Enter and Ctrl+-
-arrive as sequences at the shell until `reset`. One consequence for the prefix: in
-iTerm2 `=`, `1` and `9` pressed with Ctrl still held after the prefix arrive as the
-character with Ctrl, and `resolve_prefix_key` takes those only with no modifier (or
-Shift for `=`), so they stop firing; release Ctrl first. Not measured: kitty, WezTerm,
-Warp, VS Code's terminal, tmux and ssh.
+**Asking the terminal for more keys, on Unix (2026-12-26).** A terminal's legacy bytes
+have no Shift on Enter, and on Unix banto reads bytes. banto asks two ways, both right
+after it enters the alternate screen and both undone before it leaves. Nothing is written
+on native Windows, where banto reads key records.
+
+*modifyOtherKeys, level 1* (`CSI > 4 ; 1 m`, off with `CSI > 4 ; 0 m`), in every terminal,
+with no guess about which one is on the other end, the way the OSC 777 above is sent. The
+reset is the long form only: a terminal that drops the `>` reads `CSI 4 ; 0 m` as SGR
+underline-then-reset, where the short `CSI > 4 m` would read as SGR 4 and leave underline
+on. Measured on one Mac (US keyboard, 2026-11-30; the keys were synthetic System Events
+events, and kana input was committed by the operator's hand): iTerm2 3.7.9 changes, and
+Ghostty 1.4.0 and Terminal.app do not. In iTerm2 Shift+Enter becomes distinct from Enter,
+which is what makes it a newline there, and a few Ctrl chords whose baseline was a control
+byte arrive as `CSI 27 ; mod ; code ~` instead: Ctrl+- (`1f`), Ctrl+Shift+/ (`7f`) and
+Ctrl+Shift+\ (`1c`), plus Ctrl+, . ; = 1 9 0 and Ctrl+Shift+` whose baseline was the bare
+character. `ctrl_byte` maps the first three back to their bytes and has no arm for the
+rest, so a pane gets what it got before. A kana commit was unchanged in Ghostty and
+iTerm2, and in iTerm2 with Left Option at Normal Option+Enter and Option+Backspace sent
+the same bytes (`0d`, `7f`) with level 1 as without. The iTerm2 Ctrl chords above came out
+the same with Left Option at Normal and at Esc+. Ghostty sends CSI-u for Ctrl+- and
+Ctrl+Shift+\ unasked, so before the arms a Ghostty pane got the literal character (a `-`
+for Ctrl+- in a Claude pane, seen by the operator); with them it gets the control byte,
+which is inferred from the bytes and not yet seen in a pane. A banto that is killed leaves
+level 1 on in its terminal, so Shift+Enter and Ctrl+- arrive as sequences at the shell
+until `reset`. One consequence for the prefix: in iTerm2 `=`, `1` and `9` pressed with
+Ctrl still held after the prefix arrive as the character with Ctrl, and
+`resolve_prefix_key` takes those only with no modifier (or Shift for `=`), so they stop
+firing; release Ctrl first. Level 2 was rejected. Not measured: kitty, WezTerm, Warp, VS
+Code's terminal, tmux and ssh.
+
+*The kitty keyboard protocol, flags 5* (`CSI > 5 u`, popped with `CSI < u`), by default
+only in Windows Terminal. Level 1 does nothing there: in Windows Terminal 1.25.3131.0
+Shift+Enter sent `0d` plain and with modifyOtherKeys 1 and 2, and `CSI 13 ; 130 u` with
+the kitty flags 1 (measured 2026-12-26 from WSL; 130 is Shift plus the Num Lock bit). So
+in WSL there was no way to a Shift+Enter newline without the protocol. `[keys]
+kitty_keyboard` is `auto` (the default: push when `WT_SESSION` is set), `on` (push on any
+Unix terminal) or `off`. No marker crosses ssh, so a remote banto in Windows Terminal
+needs `on`. It is not asked of every terminal by default: iTerm2 already has its
+Shift+Enter, and what follows makes every terminal's chords Windows Terminal's. With
+`off`, and in a terminal that is not asked, the bytes banto writes are the same as before
+the protocol was added.
+
+Flags 1 (disambiguate) report a shifted key as the unshifted one with a Shift bit, so
+Ctrl+Shift+/ would be Ctrl+`/` and Alt+Shift+. would be Alt+`.`. Flag 4 (report alternate
+keys) adds the shifted character, which the crossterm fork takes in the key's place,
+dropping the Shift. Flags 8 and above are not asked for.
+
+Under these flags a chord with Ctrl or Alt, a modified Enter, Tab or Backspace, and Esc
+arrive as `CSI … u`, which no longer says which byte the chord used to be.
+`convert::legacy_chord` rewrites such a key into what crossterm's parser makes of the byte
+Windows Terminal sends without the protocol (read from its `terminalInput.cpp`), so that
+banto's own screens, the prefix and every pane see what they saw before: Ctrl+Backspace is
+Ctrl+H, Ctrl+/ is Ctrl+7, Ctrl+2 is Ctrl+Space, Ctrl+3 and Ctrl+[ are Esc, Ctrl+8 is
+Backspace, Ctrl+I is Tab, Ctrl+M is Enter, and a chord with no control byte is its bare
+character. Shift+Enter stays as reported, which is the point. Ctrl+Enter becomes Ctrl+J, a
+newline, as it was in WSL; native Windows submits on it. A code from the private-use block
+the protocol keeps for keys with no character (`U+E000`–`U+E06E`), or a control character,
+is dropped, or it would be typed into a pane. Windows Terminal's source has it send no
+such code under flags 5 for Henkan, Muhenkan or Kana; that is not measured. Since a pane is
+given the rewritten key, `key_encode.rs` has nothing to know about the protocol.
+
+The flags belong to the screen they were pushed on, so they are popped before the
+alternate screen is left, once, on every way out including a panic and a failed setup.
+The way out of the limits below is `kitty_keyboard = "off"`. They are from the sources and
+not measured unless said:
+
+- The keypad's decimal key types `.` where the layout's is `,` (German, French): the
+  terminal reports the key by its own code (`57409`) and the fork maps that to `.`
+  (probed: a pane got `2c` without the flags and `2e` with them).
+- Ctrl with a key whose character on the layout is not ASCII types the character. The
+  terminal does send the base-layout key with it, and the fork drops it. On a Russian
+  layout Ctrl+C types the letter (`d1 81`) instead of sending `03`, and the prefix does
+  not fire; on AZERTY Ctrl+é, the 2 key, types `é` where it sent `00`.
+- With Caps Lock on, Alt and a letter sends the small letter where it sent the capital.
+- AltGr text stays plain text, as read in the terminal's source, not measured.
+- A banto that is killed leaves the flags on, on the alternate screen it never left, so
+  Ctrl+C does nothing in that shell until `reset`.
+- The rewrite is made to Windows Terminal's bytes. Another terminal asked with `on` gets
+  those for its chords, not its own legacy bytes.
+- `auto` goes by `WT_SESSION`, which can be inherited. A tmux or screen server keeps the
+  one it was started with, whatever is attached now. Another terminal program started from
+  a Windows Terminal shell (VS Code may be one; not verified) would be asked too.
 
 **One event, one ring.** The bell is rung for events, not for row marks, and does
 not depend on what the list shows (a search that hides the Director's row does not
