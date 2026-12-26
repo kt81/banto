@@ -300,14 +300,47 @@ scenarios on Linux").
 
 Under automatic relay, every Claude member gets SessionStart and Stop hooks and
 a PostToolUse hook limited to `mcp__banto__check_messages`. Each starts the
-same `_wake` waiter with a 24-hour hook timeout; a Worker also gets the interrupt
-gate. Manual relay adds no settings file. The waiter opens only the current schema
-of banto's database and never an agent home. Each new waiter supersedes the old
+same `_wake` waiter with a hook timeout of 2,073,600 s (24 days); a Worker also
+gets the interrupt gate. Manual relay adds no settings file. The waiter opens only
+the current schema of banto's database and never an agent home. Each new waiter supersedes the old
 one. The UI issues a wake by incrementing the member's counter; the waiter polls
 in immediate transactions, consumes all issued wakes together, and exits 2 with
 the fixed check-messages instruction on stderr only when mail remains unread.
 An issue made before a waiter starts remains available for it. A consumed wake
 with no unread mail is silent.
+
+Claude ends the hook at its timeout and says nothing about it: on Unix with
+`SIGTERM`; on Windows by killing the process and its children, which leaves exit
+code 1 (measured with Claude Code 2.1.357). An idle member starts no new waiter, so mail that comes later wakes nobody until
+the member takes a turn. The timeout is therefore long, and stays under 2^31 ms
+(2,147,483 s), above which nobody has shown the timer is honoured. Measured with
+Claude Code 2.1.358 on Linux: 2,073,600 was accepted and the waiter was alive
+after 93 s; it was not watched to its end.
+
+A store error does not end a wait: a failed poll is tried again every 5 s, for as
+long as the hook runs. A waiter that is signalled after it took a wake and before
+it said so gives the wake back for the next waiter, unless a later waiter or issue
+is already there, and records `signalled`: Claude wakes for nothing it would still
+print. A waiter that cannot wait at all (no usable database path,
+a database that does not open in three tries or is of another schema, arming that
+fails three times running) writes one line on stderr and exits 1, never 2. Claude shows that
+to the operator as a failed hook, at each turn end; the line was not seen to reach
+the model (Claude Code 2.1.358 on Linux, against a stand-in model).
+
+**The record.** `<data dir>/logs/wake.log`, always on, one line per write,
+rotated at 4 MiB to `wake.log.1`. It takes no message text; the only free text is
+a store error's own, cut to 200 characters. A waiter writes `armed` (brigade,
+member, generation, pid, and the event name, source and session id from the
+hook's input, which it waits half a second for at most), `poll_error` at its first
+failed poll, and one line at each end it can still execute: `delivered`,
+`superseded`, `member_gone`, `gave_up` with the error, `signalled` (Unix
+`SIGTERM`; it then dies of the signal as before) or `panicked`. An `armed` line
+with no end does not show an outright kill: `SIGINT` and `SIGHUP` are not watched
+and end a waiter the same way, as does ending a process on Windows. The UI writes `issued` (with the attempt), `issue_failed`,
+`received`, `read` (the mail was read while its wake was still out), `held` (with
+its cause) and `attempts_used_up`, for Codex members' wakes too. A failed write to the record changes nothing else. The waiter is given
+the directory by its hook's `--log-dir` and writes there under the same rule as
+for the database: never inside an agent's home.
 
 The store answers each issue with success or failure. A pending answer is not a
 receipt; a failed write returns the wake to free, does not consume an attempt,
@@ -321,6 +354,27 @@ subject to the relay cooldown and attempt cap.
 A member whose first turn is still expected is not woken: a wake would start a
 turn of its own and hide whether the first prompt started one. The hold lasts as
 long as the first-turn watch, including after its notice.
+
+**Mail that nothing is going to deliver.** Under automatic relay banto says so for
+as long as it lasts, of any member with a pane, Claude, Codex or agy, however it
+came about: the member is not busy, has unread mail, no wake is out, and either
+the wake is held, the attempts are used up and the mail has lain so for 10 s, or
+it has lain so for 90 s. It
+is defined by that complement and not by a list of causes, and banto does not
+look for the waiter's process or reopen the pane. A member still owed its first
+turn is not counted, nor an agy member with no held turn (its tile says `no turn`),
+and no member within 30 s of its pane's start, while a resumed agent may not have
+armed its waiter yet. The member's tile says `unread mail`, `brigade_status` says
+it on the member's line, and `send_to_peer` says it of an earlier message in its
+answer to a sender. It goes when the member reads its mail, turns busy or waits at
+a dialog, is opened again, or its pane ends. A new message starts the attempts
+over, and so takes down a mark that stood only for them. The quiet bell is unchanged and still
+rings with such mail lying there: the brigade has stopped, and the operator is the
+one who can start it. The UI keeps the mark in `ui_prefs` for the MCP servers and
+drops every one when it starts. A second UI on the same database is refused,
+except where that could not be checked; there the first's marks go until they
+next change. `wake.log` has `unread_mail_marked` and
+`unread_mail_cleared`.
 
 When a known Codex pane has enabled Win32 input mode (`CSI ? 9001 h`), banto
 forwards Shift+Enter and Ctrl+J as Win32 key press and release records. A key

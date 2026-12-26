@@ -1,10 +1,13 @@
 //! Window-wide interface preferences: a small key/value table for what
 //! belongs to the whole emporium rather than to one brigade. Today that is
 //! the sidebar width, the quiet bell switch and the agent the Worker
-//! picker was last confirmed with; brigade arrangement
+//! picker was last confirmed with, plus one kind of word the UI leaves for
+//! `banto _mcp`: which members have unread mail nothing is delivering
+//! (`banto_core::unread_mail`), kept here so that it costs no schema version.
+//! Brigade arrangement
 //! lives on the brigade's own rows (`brigades.rs`, migration v15).
 
-use banto_core::model::AgentKind;
+use banto_core::model::{AgentKind, BrigadeId};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
@@ -12,8 +15,62 @@ use super::{Store, StoreError};
 const SIDEBAR_WIDTH_KEY: &str = "sidebar_width";
 const BELL_WHEN_FOCUSED_KEY: &str = "bell_when_focused";
 const LAST_WORKER_AGENT_KEY: &str = "last_worker_agent";
+/// Before `<brigade>:<member>`; a row is there while the mark is up.
+const UNREAD_MAIL_PREFIX: &str = "unread_mail:";
+
+fn unread_mail_key(brigade_id: BrigadeId, member: &str) -> String {
+    format!("{UNREAD_MAIL_PREFIX}{brigade_id}:{member}")
+}
 
 impl Store {
+    /// Whether the UI said this member has mail that nothing is going to make it
+    /// read.
+    pub fn unread_mail_mark(
+        &self,
+        brigade_id: BrigadeId,
+        member: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM ui_prefs WHERE key = ?1",
+                [unread_mail_key(brigade_id, member)],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Records or takes back that mark. Idempotent.
+    pub fn set_unread_mail_mark(
+        &self,
+        brigade_id: BrigadeId,
+        member: &str,
+        unread: bool,
+    ) -> Result<(), StoreError> {
+        let key = unread_mail_key(brigade_id, member);
+        if unread {
+            self.conn.execute(
+                "INSERT INTO ui_prefs (key, value) VALUES (?1, '1')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [key],
+            )?;
+        } else {
+            self.conn
+                .execute("DELETE FROM ui_prefs WHERE key = ?1", [key])?;
+        }
+        Ok(())
+    }
+
+    /// Takes back every mark: what a UI that was killed left behind is nobody's.
+    pub fn clear_unread_mail_marks(&self) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM ui_prefs WHERE substr(key, 1, length(?1)) = ?1",
+            [UNREAD_MAIL_PREFIX],
+        )?;
+        Ok(())
+    }
+
     /// The stored sidebar width in columns, if there is a usable one. A value
     /// that is not a whole number of columns between 1 and 1000 reads as "no
     /// preference": the file outlives versions, and the width is clamped to
@@ -105,6 +162,21 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unread_mail_marks_are_per_member_and_clearing_them_leaves_the_preferences() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_sidebar_width(30).unwrap();
+        store.set_unread_mail_mark(1, "worker-1", true).unwrap();
+        store.set_unread_mail_mark(2, "director", true).unwrap();
+        assert!(store.unread_mail_mark(1, "worker-1").unwrap());
+        assert!(!store.unread_mail_mark(1, "director").unwrap());
+        store.set_unread_mail_mark(1, "worker-1", false).unwrap();
+        assert!(!store.unread_mail_mark(1, "worker-1").unwrap());
+        store.clear_unread_mail_marks().unwrap();
+        assert!(!store.unread_mail_mark(2, "director").unwrap());
+        assert_eq!(store.sidebar_width().unwrap(), Some(30));
+    }
 
     #[test]
     fn the_sidebar_width_round_trips_and_defaults_to_no_preference() {

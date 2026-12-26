@@ -177,6 +177,9 @@ choice only for what `Cmd`s cannot express.
    whose matches have no wildcard arm: a new Event or Cmd variant does not
    compile until someone has placed it in the written or the unwritten bucket.
    Writing a line never feeds anything back into `update`.
+   The wake record `wake.log` differs: the `_wake` processes write it as well as
+   the UI, whose own lines `update` returns as `Cmd::NoteWake`
+   (`docs/requirements/auto-relay.md`, "Waking a Claude member").
 3. **A slow process may run off the loop's thread.** `codex queue` takes about
    0.2 s and is bounded at five, and the loop that runs it also draws the screen,
    so it runs on one worker thread (`banto`'s `embedded::queue_worker`). The
@@ -523,7 +526,8 @@ by reading the code), per-member `--mcp-config` files, diagnostic logs
 (`BANTO_INPUT_LOG`, `BANTO_BELL_LOG`, one line per executed bell with its cause), and
 the pane lifecycle log `panes.log` under `logs/` (rotated at 4 MiB to `panes.log.1`,
 written by the UI process alone, content-free: `banto_core::pane_log` chooses the
-lines) —
+lines), and the wake record `wake.log` under `logs/` (rotated the same way, written
+by the UI and by every `_wake` waiter, the rotation under `wake.log.lock`) —
 all under banto's own config/data dirs (the data dir is the operator's to name, never inside an agent's home), never `~/.claude`.
 The single-instance lock: one more file the UI writes, `<database file>.lock` (an
 exclusive advisory lock, empty, never deleted) and its `<database file>.lock.pid`

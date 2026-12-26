@@ -68,10 +68,12 @@ pub mod memory;
 pub mod pane_log;
 pub mod provider;
 pub mod pty;
+pub mod sigterm;
 pub(crate) mod sqlite_ro;
 pub mod status;
 pub mod store;
 pub mod terminal_input;
+pub mod wake_log;
 pub mod watch;
 
 pub mod agy_idle;

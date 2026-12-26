@@ -41,6 +41,10 @@ pub struct StripData {
     /// and what is sent to it waits until a line is typed there. Drawn as
     /// [`NO_TURN_MARK`] beside the word, and only beside a word.
     pub no_turn: bool,
+    /// The member has mail that nothing is going to make it read
+    /// (`banto_core::unread_mail`). Drawn as [`UNREAD_MAIL_MARK`] where
+    /// [`NO_TURN_MARK`] goes; the two are never both set.
+    pub unread_mail: bool,
 }
 
 const SEPARATOR: &str = " \u{b7} ";
@@ -54,6 +58,21 @@ pub const BACKGROUND_MARK: &str = "bg";
 /// may have to act on.
 pub const NO_TURN_MARK: &str = "no turn";
 
+/// The mark a tile draws after the word of a member whose unread mail nothing is
+/// delivering. Yellow like [`NO_TURN_MARK`], and for the same reason.
+pub const UNREAD_MAIL_MARK: &str = "unread mail";
+
+impl StripData {
+    /// The yellow mark beside the word, if the tile has one.
+    fn warning(&self) -> Option<&'static str> {
+        if self.no_turn {
+            Some(NO_TURN_MARK)
+        } else {
+            self.unread_mail.then_some(UNREAD_MAIL_MARK)
+        }
+    }
+}
+
 /// One coloured piece of the title status.
 type Part = Option<(String, Color)>;
 
@@ -65,7 +84,9 @@ type Part = Option<(String, Color)>;
 /// ([`BACKGROUND_MARK`]) where the word is.
 ///
 /// As `room` cells run out the agent label goes first (`idle`), then everything:
-/// never half a word, and never the word without its mark. A pane with no
+/// never half a word, and never the word without its `bg`. A warning (`no turn`,
+/// `unread mail`) is kept beside the word while both fit, then alone, and where
+/// only the word fits the word is shown without it. A pane with no
 /// activity known shows the agent alone, and nothing once that does not fit; a
 /// pane with neither shows nothing.
 pub fn title_status_parts(data: &StripData, room: usize) -> Vec<(String, Color)> {
@@ -80,7 +101,9 @@ pub fn title_status_parts(data: &StripData, room: usize) -> Vec<(String, Color)>
 /// nothing, or that the wider step already is (no agent to shed), is not there.
 /// The one place the steps are built, so the status alone ([`title_status_parts`])
 /// and the status beside a request ([`title_request_parts`]) shed the same way.
-/// The mark is never a step of its own: it is kept exactly when the word is.
+/// The background mark is never a step of its own: it is kept exactly when the word
+/// is. A warning is: a tile too narrow for both says the warning, and one too narrow
+/// for that says what a healthy tile would.
 ///
 /// There is no age here, on purpose: a tile's title row says what the pane is
 /// doing now, and how long ago the session was last written is what a bench row
@@ -103,15 +126,17 @@ fn status_ladder(data: &StripData) -> Vec<Vec<(String, Color)>> {
     // the mark says only that something is still running behind it.
     let mark: Part =
         (data.background && word.is_some()).then(|| (BACKGROUND_MARK.to_string(), Color::Gray));
-    let no_turn: Part =
-        (data.no_turn && word.is_some()).then(|| (NO_TURN_MARK.to_string(), Color::Yellow));
+    let warning: Part = data
+        .warning()
+        .filter(|_| word.is_some())
+        .map(|mark| (mark.to_string(), Color::Yellow));
     let mut ladder: Vec<Vec<(String, Color)>> = Vec::new();
     for with_agent in [true, false] {
         let mut parts: Vec<(String, Color)> = Vec::new();
         for part in [
             if with_agent { &agent } else { &None },
             &word,
-            &no_turn,
+            &warning,
             &mark,
         ]
         .into_iter()
@@ -125,6 +150,15 @@ fn status_ladder(data: &StripData) -> Vec<Vec<(String, Color)>> {
         if !parts.is_empty() && ladder.last() != Some(&parts) {
             ladder.push(parts);
         }
+    }
+    if let (Some(warning), Some(word)) = (warning, word) {
+        ladder.push(vec![warning]);
+        let mut healthy = vec![word];
+        if let Some(mark) = mark {
+            healthy.push((SEPARATOR.to_string(), Color::DarkGray));
+            healthy.push(mark);
+        }
+        ladder.push(healthy);
     }
     ladder
 }
@@ -200,12 +234,12 @@ fn bench_ladder(data: &StripData, age: Option<&str>) -> Vec<Vec<BenchText>> {
             let word = activity_word(activity).to_string();
             let fit = word.width();
             push(BenchPiece::State, word, activity_color(activity), fit);
-            if data.no_turn {
+            if let Some(mark) = data.warning() {
                 push(
                     BenchPiece::State,
-                    NO_TURN_MARK.to_string(),
+                    mark.to_string(),
                     Color::Yellow,
-                    NO_TURN_MARK.width(),
+                    mark.width(),
                 );
             }
             if data.background {
@@ -220,6 +254,21 @@ fn bench_ladder(data: &StripData, age: Option<&str>) -> Vec<Vec<BenchText>> {
         if !pieces.is_empty() && ladder.last() != Some(&pieces) {
             ladder.push(pieces);
         }
+    }
+    // The title row's last two steps: the warning alone, then what a healthy row says.
+    if let (Some(warning), Some(activity)) = (data.warning(), data.activity) {
+        let piece = |text: &str, color| BenchText {
+            text: text.to_string(),
+            color,
+            fit: text.width(),
+        };
+        ladder.push(vec![piece(warning, Color::Yellow)]);
+        let mut healthy = vec![piece(activity_word(activity), activity_color(activity))];
+        if data.background {
+            healthy.push(piece(SEPARATOR, Color::DarkGray));
+            healthy.push(piece(BACKGROUND_MARK, Color::Gray));
+        }
+        ladder.push(healthy);
     }
     ladder
 }
@@ -508,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_no_turn_mark_follows_the_word_in_yellow_and_sheds_only_with_it() {
+    fn a_no_turn_mark_follows_the_word_in_yellow_and_outlasts_it_alone() {
         assert_eq!(NO_TURN_MARK, "no turn");
         let data = StripData {
             no_turn: true,
@@ -520,8 +569,12 @@ mod tests {
             (full.width(), full),
             (full.width() - 1, "idle \u{b7} no turn"),
             ("idle \u{b7} no turn".width(), "idle \u{b7} no turn"),
-            // Never the word without its mark, and never the mark alone.
-            ("idle \u{b7} no turn".width() - 1, ""),
+            ("idle \u{b7} no turn".width() - 1, "no turn"),
+            ("no turn".width(), "no turn"),
+            // Too narrow for the warning: what a healthy tile says.
+            ("no turn".width() - 1, "idle"),
+            ("idle".width(), "idle"),
+            ("idle".width() - 1, ""),
             (0, ""),
         ] {
             assert_eq!(
@@ -545,19 +598,43 @@ mod tests {
     }
 
     #[test]
-    fn a_bench_row_shows_the_no_turn_mark_with_its_word_and_loses_them_together() {
+    fn unread_mail_takes_the_same_place_and_sheds_the_same_way() {
+        assert_eq!(UNREAD_MAIL_MARK, "unread mail");
+        let data = StripData {
+            unread_mail: true,
+            ..pane(AgentKind::ClaudeCode, Activity::Alive)
+        };
+        let wide = texts(&title_status_parts(&data, 80));
+        assert!(wide.ends_with("idle \u{b7} unread mail"), "{wide}");
+        let narrow = "idle \u{b7} unread mail";
+        assert_eq!(texts(&title_status_parts(&data, narrow.width())), narrow);
+        for (room, expected) in [
+            (narrow.width() - 1, UNREAD_MAIL_MARK),
+            (UNREAD_MAIL_MARK.width() - 1, "idle"),
+        ] {
+            assert_eq!(texts(&title_status_parts(&data, room)), expected);
+        }
+        let bench = bench_status_parts(&data, None, 80);
+        assert!(bench.iter().any(|(text, _)| text == UNREAD_MAIL_MARK));
+    }
+
+    #[test]
+    fn a_narrowing_bench_row_keeps_the_warning_then_says_what_a_healthy_one_does() {
         let data = StripData {
             no_turn: true,
             ..pane(AgentKind::Agy, Activity::Alive)
         };
         let wide = texts(&bench_status_parts(&data, None, 200));
         assert!(wide.contains("idle") && wide.contains("no turn"), "{wide}");
-        for room in 0..40 {
-            let drawn = texts(&bench_status_parts(&data, None, room));
+        for (room, expected) in [
+            ("idle \u{b7} no turn".width() - 1, "no turn"),
+            ("no turn".width() - 1, "idle"),
+            ("idle".width() - 1, ""),
+        ] {
             assert_eq!(
-                drawn.contains("idle"),
-                drawn.contains("no turn"),
-                "room {room}: {drawn:?}"
+                texts(&bench_status_parts(&data, None, room)),
+                expected,
+                "room {room}"
             );
         }
     }

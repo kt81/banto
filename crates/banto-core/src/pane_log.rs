@@ -123,7 +123,7 @@ impl Line {
 
 /// An operator-chosen or externally-produced word, kept only when it is a plain
 /// token: letters, digits, `_`, `.`, `-`, at most [`MAX_TOKEN_CHARS`].
-fn token(value: &str) -> String {
+pub(crate) fn token(value: &str) -> String {
     let plain = !value.is_empty()
         && value.chars().count() <= MAX_TOKEN_CHARS
         && value
@@ -139,7 +139,7 @@ fn token(value: &str) -> String {
 /// An identifier as a session key's log form may carry it: a token that may also
 /// hold `:` (the `new::` and `new-worker::` placeholders), at most
 /// [`MAX_ID_CHARS`].
-fn id(value: &str) -> String {
+pub(crate) fn id(value: &str) -> String {
     let plain = !value.is_empty()
         && value.chars().count() <= MAX_ID_CHARS
         && value
@@ -641,6 +641,7 @@ pub fn cmd_handle_key(cmd: &Cmd) -> Option<&SessionKey> {
         | Cmd::ForwardClipboardToHost { .. }
         | Cmd::RingHostBell { .. }
         | Cmd::NotifyHost { .. }
+        | Cmd::NoteWake(_)
         | Cmd::Reload => None,
     }
 }
@@ -679,6 +680,7 @@ pub fn is_logged_cmd(cmd: &Cmd) -> bool {
         | Cmd::ForwardClipboardToHost { .. }
         | Cmd::RingHostBell { .. }
         | Cmd::NotifyHost { .. }
+        | Cmd::NoteWake(_)
         | Cmd::Reload => false,
     }
 }
@@ -812,6 +814,7 @@ pub fn cmd_line(cmd: &Cmd, by: &'static str, facts: CmdFacts) -> Option<Line> {
         | Cmd::ForwardClipboardToHost { .. }
         | Cmd::RingHostBell { .. }
         | Cmd::NotifyHost { .. }
+        | Cmd::NoteWake(_)
         | Cmd::Reload => return None,
     };
     Some(line)
@@ -924,6 +927,7 @@ fn store_line(intent: &StoreIntent, by: &'static str) -> Option<Line> {
         | StoreIntent::EndHold { .. }
         | StoreIntent::EndAgyWorkerHold { .. }
         | StoreIntent::SetAgyTurnOpen { .. }
+        | StoreIntent::SetUnreadMail { .. }
         | StoreIntent::SetPin { .. }
         | StoreIntent::Archive { .. }
         | StoreIntent::Unarchive { .. }

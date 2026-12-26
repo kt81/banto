@@ -105,6 +105,11 @@ With `relay = "auto"` that wake starts a turn over the member's whole context, s
 message can cost an idle member a turn even when it asks for nothing. This repository
 was largely built through that loop.
 
+When a member has unread mail that banto has not been able to wake it for, banto
+says `unread mail` on its tile and tells the other members through `brigade_status`
+and `send_to_peer`. Type a line into that member's pane asking it to check its
+messages; the mark goes once the mail is read.
+
 ## When a brigade goes quiet
 
 When every live member has been idle for 5 seconds after real work, the brigade

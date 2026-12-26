@@ -57,6 +57,8 @@ use crate::program_state::{BlockedKind, ReportedState};
 use crate::progress::{BrigadeReading, ProgressGlance};
 use crate::reading::{ReadingState, ReadingTrigger, reading_max_scroll, reading_text_size};
 use crate::screen::LastWords;
+use crate::unread_mail::{MailFacts, is_undeliverable, is_unserved};
+use crate::wake_log::{WakeNote, WakeStep};
 
 pub use crate::layout::{
     Areas, Axis, BENCH_MIN_HEIGHT, Bench, BenchEdge, Boundary, BrigadeLayout, ButtonKind,
@@ -568,6 +570,16 @@ fn note_unseen_batch(
     state.batch = Some(batch);
 }
 
+/// What the `unread mail` mark keeps of one hosted member between ticks
+/// ([`tell_unread_mail`]).
+#[derive(Debug, Default, Clone, Copy)]
+struct MailWatch {
+    unserved_since: Option<Instant>,
+    /// The wake was held on the tick before: its release starts the stretch over.
+    held: bool,
+    marked: bool,
+}
+
 /// Where one member's Claude or Codex wake stands, through receipt or hold. Kept for a member that has unread mail and
 /// dropped when the mail is read or the member unstages ([`EmporiumState::unstage`]).
 /// An exit that [`relaunch_member`] answers by reopening the pane never unstages,
@@ -640,6 +652,42 @@ enum HoldCause {
     /// `codex queue` exited 0 with output banto does not recognise: probably
     /// queued, not known.
     Unrecognised,
+}
+
+impl HoldCause {
+    /// The log's word for it, without whatever text the cause carries.
+    fn log_name(&self) -> &'static str {
+        match self {
+            Self::ClaudeNotTaken => "claude_not_taken",
+            Self::NotTakenUp => "not_taken_up",
+            Self::TimedOut => "timed_out",
+            Self::NoAnswer => "no_answer",
+            Self::NotLaunched(_) => "not_launched",
+            Self::Unrecognised => "unrecognised",
+        }
+    }
+}
+
+fn wake_note(member: &(BrigadeId, MemberToken), step: WakeStep) -> Cmd {
+    Cmd::NoteWake(WakeNote {
+        brigade_id: member.0,
+        token: member.1.clone(),
+        step,
+    })
+}
+
+fn held_note(member: &(BrigadeId, MemberToken), cause: &HoldCause) -> Cmd {
+    let cause = cause.log_name().to_string();
+    wake_note(member, WakeStep::Held { cause })
+}
+
+/// The wake that went out, and, when it was the last one this batch of mail
+/// gets, that too.
+fn issued_notes(member: &(BrigadeId, MemberToken), attempt: u32, cmds: &mut Vec<Cmd>) {
+    cmds.push(wake_note(member, WakeStep::Issued { attempt }));
+    if attempt == RELAY_MAX_ATTEMPTS {
+        cmds.push(wake_note(member, WakeStep::AttemptsUsedUp));
+    }
 }
 
 pub fn should_nudge(now: Instant, idle_streak: u32, has_unseen: bool, state: &NudgeState) -> bool {
@@ -2364,6 +2412,9 @@ pub struct EmporiumState {
     /// only a change is written. Memory only: a new process says it again at its
     /// first tick.
     agy_turn_told: HashMap<SessionKey, bool>,
+    /// The `unread mail` mark of each hosted member, and since when it has been
+    /// unserved.
+    mail_watch: HashMap<SessionKey, MailWatch>,
     /// The unread bundle (its newest message id) each agy member's notice has
     /// already gone into the ring set for, or [`STOP_NOTICE`] for an abnormal stop.
     /// What lets a member whose turns keep ending on the same unread mail ring once,
@@ -2662,6 +2713,7 @@ impl EmporiumState {
             agy_worker_hold: HashMap::new(),
             agy_stop: HashMap::new(),
             agy_turn_told: HashMap::new(),
+            mail_watch: HashMap::new(),
             agy_rung: HashMap::new(),
             ring_silent: HashSet::new(),
             last_attention_bell: None,
@@ -2811,6 +2863,9 @@ impl EmporiumState {
         if let Some(told) = self.agy_turn_told.remove(old_key) {
             self.agy_turn_told.insert(new_key.clone(), told);
         }
+        if let Some(watch) = self.mail_watch.remove(old_key) {
+            self.mail_watch.insert(new_key.clone(), watch);
+        }
         if let Some(record) = self.expected_exits.remove(old_key) {
             self.expected_exits.insert(new_key.clone(), record);
         }
@@ -2869,6 +2924,7 @@ impl EmporiumState {
     fn unstage(&mut self, key: &SessionKey) {
         self.stage.remove(key);
         self.spawn_order.remove(key);
+        self.mail_watch.remove(key);
         let token = self.member_tokens.remove(key);
         let brigade_id = self.member_brigades.remove(key);
         if let (Some(token), Some(brigade_id)) = (token, brigade_id) {
@@ -4143,6 +4199,12 @@ impl EmporiumState {
         self.agy_turn_open(app, key).map(|open| !open)
     }
 
+    /// Whether `key`'s tile takes the `unread mail` mark
+    /// ([`crate::unread_mail`]).
+    pub fn unread_mail(&self, key: &SessionKey) -> bool {
+        self.mail_watch.get(key).is_some_and(|watch| watch.marked)
+    }
+
     /// The activity every surface shows for `key`'s pane, `None` when nothing is
     /// known: a hosted Codex or agy pane's believed report, else the session list's row,
     /// else what the member's live file said this tick (a Claude Worker that has
@@ -5272,6 +5334,13 @@ pub enum StoreIntent {
         token: MemberToken,
         open: Option<bool>,
     },
+    /// Says whether a member has mail that nothing is going to make it read
+    /// ([`crate::unread_mail`]), for `brigade_status` and `send_to_peer`.
+    SetUnreadMail {
+        brigade_id: BrigadeId,
+        token: MemberToken,
+        unread: bool,
+    },
     SetPin {
         id: String,
         pinned: bool,
@@ -5729,6 +5798,9 @@ pub enum Cmd {
         shown: i64,
         draft: i64,
     },
+    /// A step about a member's wake, for `logs/wake.log`. It changes nothing; the
+    /// Cmd exists so that the step is decided here and written by the shell.
+    NoteWake(WakeNote),
     /// The reviewer key did nothing. Nothing is executed: the Cmd exists so that the
     /// dispatch loop writes the press and its reason to `panes.log` (an Event
     /// carries no state, so a press that changed nothing would otherwise leave no
@@ -7198,21 +7270,24 @@ fn update_event(
                     WakePhase::Issuing { key } => Some(key.clone()),
                     _ => None,
                 });
+            let mut cmds = Vec::new();
             if let Some(key) = key {
                 if ok {
                     state.last_prompted.insert(key, now);
                     state.member_wakes.get_mut(&member).unwrap().phase =
                         WakePhase::Issued { since: now };
-                    let nudge = &mut state.relay_states.entry(member).or_default().nudge;
+                    let nudge = &mut state.relay_states.entry(member.clone()).or_default().nudge;
                     nudge.last_nudge = Some(now);
                     nudge.attempts += 1;
+                    issued_notes(&member, nudge.attempts, &mut cmds);
                 } else {
                     state.member_wakes.get_mut(&member).unwrap().phase = WakePhase::Free;
+                    cmds.push(wake_note(&member, WakeStep::IssueFailed));
                     let who = state.members_phrase(app, &[(Some(member.0), member.1)]);
                     state.set_status(format!("failed to write wake for {who}"), now);
                 }
             }
-            Vec::new()
+            cmds
         }
         Event::BrigadeFormed {
             director_row_id,
@@ -7592,9 +7667,20 @@ fn settle_pending_quit(state: &mut EmporiumState, app: &App, now: Instant) {
     }
 }
 
+/// One observed member's mail, as the `unread mail` mark reads it.
+struct SeenMail {
+    key: SessionKey,
+    brigade_id: BrigadeId,
+    token: MemberToken,
+    has_unseen: bool,
+    busy: bool,
+}
+
 /// What one tick's relay observations say, as far as the bell may use it.
 #[derive(Default)]
 struct TickObservations {
+    /// Every member observed, for the `unread mail` mark.
+    members: Vec<SeenMail>,
     /// Members observed with unread mail, with the roster identity the relay
     /// keys its state by.
     unread: HashMap<SessionKey, (BrigadeId, MemberToken)>,
@@ -7634,6 +7720,13 @@ impl TickObservations {
             if !is_that_member {
                 continue;
             }
+            observed.members.push(SeenMail {
+                key: observation.key.clone(),
+                brigade_id: observation.brigade_id,
+                token: observation.token.clone(),
+                has_unseen: observation.has_unseen,
+                busy: observation.is_idle_this_tick == Some(false),
+            });
             if observation.has_unseen {
                 observed.unread.insert(
                     observation.key.clone(),
@@ -15156,6 +15249,17 @@ fn update_pty_exited(
             open: None,
         }));
     }
+    // And what was said of its mail: the next pane is judged afresh.
+    if let (Some(brigade_id), Some(token)) = (
+        state.member_brigades.get(&key).copied(),
+        state.member_tokens.get(&key).cloned(),
+    ) && state
+        .mail_watch
+        .remove(&key)
+        .is_some_and(|watch| watch.marked)
+    {
+        cmds.extend(unread_mail_cmds((brigade_id, token), false));
+    }
     cmds.extend(update_pty_exited_inner(
         state,
         app,
@@ -17236,7 +17340,7 @@ fn update_tick(
 
     // Before the relay below, and whether or not the relay is on: a wake whose
     // answer never came is given up on by the clock, not by an observation.
-    age_member_wakes(state, now);
+    age_member_wakes(state, now, &mut cmds);
     if brigade.relay == RelayMode::Auto {
         for obs in relay {
             // A pane of a brigade being closed is not woken or read.
@@ -17275,17 +17379,35 @@ fn update_tick(
                     obs.unseen_batch,
                 );
             }
-            if !obs.has_unseen {
-                state.member_wakes.remove(&member);
-            } else if let Some(wake) = state.member_wakes.get_mut(&member) {
+            // Before the drain below, so that a wake taken on the same tick as
+            // its mail was read is still recorded as received.
+            if let Some(wake) = state.member_wakes.get_mut(&member) {
                 match wake.phase {
                     WakePhase::Issued { .. }
                     | WakePhase::Held {
                         cause: HoldCause::ClaudeNotTaken,
                         ..
-                    } if !obs.wake_pending => wake.phase = WakePhase::Free,
+                    } if !obs.wake_pending => {
+                        wake.phase = WakePhase::Free;
+                        cmds.push(wake_note(&member, WakeStep::Received));
+                    }
                     _ => {}
                 }
+            }
+            if !obs.has_unseen
+                && state.member_wakes.remove(&member).is_some_and(|wake| {
+                    matches!(
+                        wake.phase,
+                        WakePhase::Issuing { .. }
+                            | WakePhase::Issued { .. }
+                            | WakePhase::Held {
+                                cause: HoldCause::ClaudeNotTaken,
+                                ..
+                            }
+                    )
+                })
+            {
+                cmds.push(wake_note(&member, WakeStep::MailRead));
             }
             let free = state
                 .member_wakes
@@ -17349,6 +17471,15 @@ fn update_tick(
 
     say_member_holds(state, app, now);
 
+    tell_unread_mail(
+        state,
+        app,
+        brigade.relay == RelayMode::Auto,
+        &observed.members,
+        now,
+        &mut cmds,
+    );
+
     if let Some(armed_at) = state.prefix_armed
         && now.saturating_duration_since(armed_at) >= PREFIX_ARM_TIMEOUT
     {
@@ -17373,6 +17504,82 @@ fn update_tick(
     ));
 
     cmds
+}
+
+/// Puts up or takes down each observed member's `unread mail` mark
+/// ([`crate::unread_mail`]), and says so to the store and to `logs/wake.log`
+/// when it changed. A member this tick did not observe keeps what it had.
+fn tell_unread_mail(
+    state: &mut EmporiumState,
+    app: &App,
+    relay_auto: bool,
+    members: &[SeenMail],
+    now: Instant,
+    cmds: &mut Vec<Cmd>,
+) {
+    for seen in members {
+        let member = (seen.brigade_id, seen.token.clone());
+        let phase = state.member_wakes.get(&member).map(|wake| &wake.phase);
+        let mut watch = state.mail_watch.get(&seen.key).copied().unwrap_or_default();
+        let mut facts = MailFacts {
+            relay_auto,
+            closing: state.closing.contains_key(&seen.brigade_id),
+            has_unseen: seen.has_unseen,
+            busy: seen.busy,
+            wake_out: matches!(
+                phase,
+                Some(
+                    WakePhase::Issuing { .. }
+                        | WakePhase::Issued { .. }
+                        | WakePhase::Asking { .. }
+                        | WakePhase::Watching { .. }
+                )
+            ),
+            wake_held: matches!(phase, Some(WakePhase::Held { .. })),
+            attempts_used_up: state
+                .relay_states
+                .get(&member)
+                .is_some_and(|relay| relay.nudge.attempts >= RELAY_MAX_ATTEMPTS),
+            first_turn_owed: state.first_turn_owed(&seen.key),
+            agy_not_waiting: state.pane_agent(app, &seen.key) == Some(AgentKind::Agy)
+                && !state.agy_waits(app, &seen.key),
+            process_age: state
+                .process_started
+                .get(&seen.key)
+                .map(|&started| now.saturating_duration_since(started)),
+            unserved_for: Duration::ZERO,
+        };
+        if watch.held && !facts.wake_held {
+            watch.unserved_since = None;
+        }
+        watch.held = facts.wake_held;
+        watch.unserved_since = is_unserved(&facts).then(|| watch.unserved_since.unwrap_or(now));
+        if let Some(since) = watch.unserved_since {
+            facts.unserved_for = now.saturating_duration_since(since);
+        }
+        let marked = is_undeliverable(&facts);
+        if marked != watch.marked {
+            watch.marked = marked;
+            cmds.extend(unread_mail_cmds(member, marked));
+        }
+        state.mail_watch.insert(seen.key.clone(), watch);
+    }
+}
+
+fn unread_mail_cmds((brigade_id, token): (BrigadeId, MemberToken), unread: bool) -> [Cmd; 2] {
+    let step = if unread {
+        WakeStep::UnreadMailMarked
+    } else {
+        WakeStep::UnreadMailCleared
+    };
+    [
+        wake_note(&(brigade_id, token.clone()), step),
+        Cmd::Store(StoreIntent::SetUnreadMail {
+            brigade_id,
+            token,
+            unread,
+        }),
+    ]
 }
 
 /// Say to the store, for each hosted agy brigade member, whether its pane
@@ -17441,7 +17648,14 @@ fn wake_codex_member(
 ) {
     let member = (obs.brigade_id, obs.token.clone());
     if !obs.has_unseen {
-        state.member_wakes.remove(&member);
+        // The mail being gone is one of the two signs a wake was received.
+        if state
+            .member_wakes
+            .remove(&member)
+            .is_some_and(|wake| matches!(wake.phase, WakePhase::Watching { .. }))
+        {
+            cmds.push(wake_note(&member, WakeStep::Received));
+        }
         state.relay_states.remove(&member);
         return;
     }
@@ -17473,6 +17687,7 @@ fn wake_codex_member(
         WakePhase::Watching { since } => {
             if reading == Some(false) {
                 wake.phase = WakePhase::Free;
+                cmds.push(wake_note(&member, WakeStep::Received));
             } else if !not_counted && now.saturating_duration_since(since) >= CODEX_WAKE_WINDOW {
                 // Held for want of evidence, not for evidence of idleness: a
                 // reading that cannot be taken (`None`) shows no turn either, and
@@ -17482,6 +17697,7 @@ fn wake_codex_member(
                     cause: HoldCause::NotTakenUp,
                     told: false,
                 };
+                cmds.push(held_note(&member, &HoldCause::NotTakenUp));
             }
         }
         // Strictly after: a hold that began on this very tick has not been seen
@@ -17519,6 +17735,9 @@ fn wake_codex_member(
         session_id,
         message: RELAY_NUDGE_LINE.to_string(),
     });
+    if let Some(relay) = state.relay_states.get(&member) {
+        issued_notes(&member, relay.nudge.attempts, cmds);
+    }
     let who = state.members_phrase(app, &[(Some(obs.brigade_id), obs.token.clone())]);
     // What prompted it: the newest message to this member, as applied from this
     // very tick's observation.
@@ -17556,8 +17775,8 @@ fn tick_codex_wake_decision(
 }
 
 /// Hold wakes that have waited too long, even without a member observation.
-fn age_member_wakes(state: &mut EmporiumState, now: Instant) {
-    for wake in state.member_wakes.values_mut() {
+fn age_member_wakes(state: &mut EmporiumState, now: Instant, cmds: &mut Vec<Cmd>) {
+    for (member, wake) in &mut state.member_wakes {
         if let WakePhase::Issued { since } = wake.phase
             && now.saturating_duration_since(since) >= Duration::from_secs(10)
         {
@@ -17566,6 +17785,7 @@ fn age_member_wakes(state: &mut EmporiumState, now: Instant) {
                 cause: HoldCause::ClaudeNotTaken,
                 told: false,
             };
+            cmds.push(held_note(member, &HoldCause::ClaudeNotTaken));
         }
         if let WakePhase::Asking { since, .. } = wake.phase
             && now.saturating_duration_since(since) >= CODEX_QUEUE_ANSWER_GIVE_UP
@@ -17575,6 +17795,7 @@ fn age_member_wakes(state: &mut EmporiumState, now: Instant) {
                 cause: HoldCause::NoAnswer,
                 told: false,
             };
+            cmds.push(held_note(member, &HoldCause::NoAnswer));
         }
     }
 }
@@ -17606,12 +17827,14 @@ fn update_codex_message_queued(
         cause,
         told: false,
     };
+    let mut cmds = Vec::new();
     let phase = match result {
         CodexQueueResult::Queued { .. } => WakePhase::Watching { since: now },
         CodexQueueResult::Failed {
             exit_code: Some(code),
             summary,
         } => {
+            cmds.push(wake_note(&member, WakeStep::IssueFailed));
             let who = state.members_phrase(app, &[(Some(member.0), member.1.clone())]);
             state.set_status(
                 format!("relay: `codex queue` for {who} failed (exit {code}): {summary}"),
@@ -17625,10 +17848,13 @@ fn update_codex_message_queued(
         CodexQueueResult::NotLaunched { reason } => held(HoldCause::NotLaunched(reason)),
         CodexQueueResult::UnexpectedOutput { .. } => held(HoldCause::Unrecognised),
     };
+    if let WakePhase::Held { cause, .. } = &phase {
+        cmds.push(held_note(&member, cause));
+    }
     if let Some(wake) = state.member_wakes.get_mut(&member) {
         wake.phase = phase;
     }
-    Vec::new()
+    cmds
 }
 
 /// Where a member stands in its brigade's roster, which the store orders
@@ -18833,6 +19059,7 @@ mod tests {
     use crate::screen::Screen;
 
     use super::*;
+    use crate::unread_mail::{ARMING_GRACE, SPENT_STRETCH, UNSERVED_STRETCH};
 
     #[test]
     fn agy_creation_waits_for_trust_before_any_store_write() {
@@ -26164,7 +26391,7 @@ mod tests {
             state.member_wakes[&member].phase,
             WakePhase::Issuing { .. }
         ));
-        update(
+        let cmds = update(
             &mut state,
             &mut app,
             &brigade,
@@ -26176,12 +26403,17 @@ mod tests {
             now,
         );
         assert_eq!(state.relay_states[&member].nudge.attempts, 1);
+        assert_eq!(notes_of(&cmds), [WakeStep::Issued { attempt: 1 }]);
         assert!(matches!(
             state.member_wakes[&member].phase,
             WakePhase::Issued { .. }
         ));
         now += Duration::from_secs(10);
-        tick(&mut state, &mut app, now, true, true, Some(false));
+        let cmds = tick(&mut state, &mut app, now, true, true, Some(false));
+        let held = WakeStep::Held {
+            cause: "claude_not_taken".to_string(),
+        };
+        assert_eq!(notes_of(&cmds), [held]);
         assert!(matches!(
             state.member_wakes[&member].phase,
             WakePhase::Held {
@@ -26196,11 +26428,81 @@ mod tests {
             WakePhase::Held { .. }
         ));
         now += Duration::from_secs(1);
-        tick(&mut state, &mut app, now, false, true, Some(false));
+        let cmds = tick(&mut state, &mut app, now, false, true, Some(false));
+        assert_eq!(notes_of(&cmds), [WakeStep::Received]);
         assert!(matches!(state.member_wakes[&member].phase, WakePhase::Free));
         now += Duration::from_secs(1);
         tick(&mut state, &mut app, now, false, false, Some(true));
         assert!(!state.member_wakes.contains_key(&member));
+    }
+
+    fn notes_of(cmds: &[Cmd]) -> Vec<WakeStep> {
+        cmds.iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::NoteWake(note) => Some(note.step.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wake_received_as_its_mail_is_read_is_still_recorded() {
+        let (mut state, mut app, brigade, key, now) = reading_fixture();
+        let member = (1, "director".to_string());
+        state.member_wakes.insert(
+            member.clone(),
+            MemberWake {
+                phase: WakePhase::Issued { since: now },
+                idle_since: None,
+            },
+        );
+        let cmds = tick_batch(
+            &mut state,
+            &mut app,
+            &brigade,
+            &key,
+            CLAUDE,
+            Some(false),
+            false,
+            batch(0, 0),
+            now,
+        );
+        assert_eq!(notes_of(&cmds), [WakeStep::Received]);
+        assert!(!state.member_wakes.contains_key(&member));
+    }
+
+    #[test]
+    fn the_last_wake_of_a_batch_is_recorded_as_the_last() {
+        let (mut state, mut app, brigade, key, now) = reading_fixture();
+        let member = (1, "director".to_string());
+        state.member_wakes.insert(
+            member.clone(),
+            MemberWake {
+                phase: WakePhase::Issuing { key },
+                idle_since: None,
+            },
+        );
+        state.relay_states.entry(member).or_default().nudge.attempts = RELAY_MAX_ATTEMPTS - 1;
+        let cmds = update(
+            &mut state,
+            &mut app,
+            &brigade,
+            Event::ClaudeWakeIssued {
+                brigade_id: 1,
+                token: "director".to_string(),
+                ok: true,
+            },
+            now,
+        );
+        assert_eq!(
+            notes_of(&cmds),
+            [
+                WakeStep::Issued {
+                    attempt: RELAY_MAX_ATTEMPTS
+                },
+                WakeStep::AttemptsUsedUp
+            ]
+        );
     }
 
     #[test]
@@ -26225,7 +26527,7 @@ mod tests {
                 },
             },
         );
-        update(
+        let cmds = update(
             &mut state,
             &mut app,
             &brigade,
@@ -26236,6 +26538,7 @@ mod tests {
             },
             now,
         );
+        assert_eq!(notes_of(&cmds), [WakeStep::IssueFailed]);
         assert!(matches!(state.member_wakes[&member].phase, WakePhase::Free));
         assert_eq!(state.relay_states[&member].nudge.attempts, 1);
         assert_eq!(
@@ -26788,6 +27091,244 @@ mod tests {
             the_wake(&state).map(|wake| &wake.phase),
             Some(WakePhase::Asking { .. })
         ));
+    }
+
+    fn mail_said(cmds: &[Cmd]) -> Vec<bool> {
+        cmds.iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Store(StoreIntent::SetUnreadMail { unread, .. }) => Some(*unread),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A Claude Director with mail, a minute after its pane started.
+    struct Unread {
+        state: EmporiumState,
+        app: App,
+        brigade: BrigadeConfig,
+        key: SessionKey,
+        now: Instant,
+    }
+
+    impl Unread {
+        fn new() -> Self {
+            let (mut state, app, brigade, key, now) = reading_fixture();
+            state.process_started.insert(key.clone(), now);
+            state.member_brigades.insert(key.clone(), 1);
+            state
+                .member_tokens
+                .insert(key.clone(), "director".to_string());
+            Self {
+                state,
+                app,
+                brigade,
+                key,
+                now: now + Duration::from_secs(60),
+            }
+        }
+
+        fn tick(
+            &mut self,
+            idle: Option<bool>,
+            wake_pending: bool,
+            unseen: UnseenBatch,
+        ) -> Vec<Cmd> {
+            self.now += Duration::from_secs(1);
+            tick_batch(
+                &mut self.state,
+                &mut self.app,
+                &self.brigade,
+                &self.key,
+                CLAUDE,
+                idle,
+                wake_pending,
+                unseen,
+                self.now,
+            )
+        }
+
+        /// Ticks until a wake is asked for, writes it, and lets its ten
+        /// seconds pass without a receipt: what a dead waiter looks like.
+        fn wake_not_taken(&mut self) -> Vec<Cmd> {
+            self.tick(Some(true), false, batch(0, 1));
+            let cmds = self.tick(Some(true), false, batch(0, 1));
+            assert!(
+                cmds.iter()
+                    .any(|cmd| matches!(cmd, Cmd::Store(StoreIntent::IssueWake { .. }))),
+                "{cmds:?}"
+            );
+            update(
+                &mut self.state,
+                &mut self.app,
+                &self.brigade,
+                Event::ClaudeWakeIssued {
+                    brigade_id: 1,
+                    token: "director".to_string(),
+                    ok: true,
+                },
+                self.now,
+            );
+            let cmds = self.tick(Some(true), true, batch(0, 1));
+            assert!(mail_said(&cmds).is_empty(), "a wake is out: {cmds:?}");
+            self.now += Duration::from_secs(10);
+            self.tick(Some(true), true, batch(0, 1))
+        }
+    }
+
+    #[test]
+    fn mail_whose_wake_was_not_taken_is_marked_once_until_it_is_read() {
+        let mut rig = Unread::new();
+        let cmds = rig.wake_not_taken();
+        assert_eq!(mail_said(&cmds), [true]);
+        assert!(notes_of(&cmds).contains(&WakeStep::UnreadMailMarked));
+        assert!(rig.state.unread_mail(&rig.key));
+        assert!(mail_said(&rig.tick(Some(true), true, batch(0, 1))).is_empty());
+
+        // Busy, or at a dialog, hides it; idle again shows it again.
+        assert_eq!(
+            mail_said(&rig.tick(Some(false), true, batch(0, 1))),
+            [false]
+        );
+        assert!(!rig.state.unread_mail(&rig.key));
+        assert_eq!(mail_said(&rig.tick(Some(true), true, batch(0, 1))), [true]);
+
+        let cmds = rig.tick(Some(true), false, batch(1, 0));
+        assert_eq!(mail_said(&cmds), [false]);
+        assert!(notes_of(&cmds).contains(&WakeStep::UnreadMailCleared));
+        assert!(!rig.state.unread_mail(&rig.key));
+    }
+
+    #[test]
+    fn mail_read_while_its_wake_is_out_is_noted_as_read() {
+        let mut rig = Unread::new();
+        rig.wake_not_taken();
+        let cmds = rig.tick(Some(true), true, batch(1, 0));
+        assert!(notes_of(&cmds).contains(&WakeStep::MailRead), "{cmds:?}");
+        assert!(!notes_of(&cmds).contains(&WakeStep::Received));
+    }
+
+    #[test]
+    fn a_manual_relay_marks_no_mail() {
+        let mut rig = Unread::new();
+        rig.brigade.relay = RelayMode::Manual;
+        for _ in 0..3 {
+            rig.now += UNSERVED_STRETCH;
+            assert!(mail_said(&rig.tick(Some(true), false, batch(0, 1))).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_late_receipt_takes_down_the_mark_of_a_held_wake() {
+        let mut rig = Unread::new();
+        assert_eq!(mail_said(&rig.wake_not_taken()), [true]);
+        // The last attempt, so that no further wake is out on the receipt tick.
+        let member = (1, "director".to_string());
+        rig.state
+            .relay_states
+            .get_mut(&member)
+            .unwrap()
+            .nudge
+            .attempts = RELAY_MAX_ATTEMPTS;
+        rig.now += UNSERVED_STRETCH;
+        rig.tick(Some(true), true, batch(0, 1));
+        assert_eq!(
+            mail_said(&rig.tick(Some(true), false, batch(0, 1))),
+            [false]
+        );
+    }
+
+    #[test]
+    fn mail_the_relay_has_no_attempts_left_for_is_marked() {
+        let mut rig = Unread::new();
+        rig.tick(Some(true), false, batch(0, 1));
+        let member = (1, "director".to_string());
+        rig.state
+            .relay_states
+            .get_mut(&member)
+            .unwrap()
+            .nudge
+            .attempts = RELAY_MAX_ATTEMPTS;
+        // Not on the tick the attempts are first seen used up.
+        assert!(mail_said(&rig.tick(Some(true), false, batch(0, 1))).is_empty());
+        rig.now += SPENT_STRETCH;
+        assert_eq!(mail_said(&rig.tick(Some(true), false, batch(0, 1))), [true]);
+    }
+
+    #[test]
+    fn mail_nothing_is_ever_issued_for_is_marked_after_the_stretch() {
+        // A member that cannot be read is never counted idle, so never woken.
+        let mut rig = Unread::new();
+        assert!(mail_said(&rig.tick(None, false, batch(0, 1))).is_empty());
+        rig.now += UNSERVED_STRETCH - Duration::from_secs(2);
+        assert!(mail_said(&rig.tick(None, false, batch(0, 1))).is_empty());
+        // A busy tick breaks the stretch.
+        rig.tick(Some(false), false, batch(0, 1));
+        assert!(mail_said(&rig.tick(None, false, batch(0, 1))).is_empty());
+        rig.now += UNSERVED_STRETCH;
+        assert_eq!(mail_said(&rig.tick(None, false, batch(0, 1))), [true]);
+    }
+
+    #[test]
+    fn a_young_pane_is_not_marked_for_a_wake_its_waiter_was_late_for() {
+        let mut rig = Unread::new();
+        rig.state.process_started.insert(rig.key.clone(), rig.now);
+        assert!(mail_said(&rig.wake_not_taken()).is_empty());
+        rig.now += ARMING_GRACE;
+        assert_eq!(mail_said(&rig.tick(Some(true), true, batch(0, 1))), [true]);
+    }
+
+    #[test]
+    fn a_pane_that_ends_takes_its_unread_mail_mark_with_it() {
+        let mut rig = Unread::new();
+        rig.wake_not_taken();
+        let cmds = update(
+            &mut rig.state,
+            &mut rig.app,
+            &rig.brigade,
+            Event::PtyExited {
+                key: rig.key.clone(),
+                reason: Some(PtyExitReason::Code(0)),
+            },
+            rig.now,
+        );
+        assert_eq!(mail_said(&cmds), [false]);
+        assert!(!rig.state.unread_mail(&rig.key));
+    }
+
+    #[test]
+    fn each_step_of_a_codex_wake_is_noted() {
+        let (mut state, mut app, brigade, director, mut now, cmds) = woken_codex_director();
+        assert_eq!(notes_of(&cmds), [WakeStep::Issued { attempt: 1 }]);
+        answer_queue(&mut state, &mut app, &brigade, &director, queued_ok(), now);
+        now += Duration::from_secs(3);
+        let cmds = codex_tick(
+            &mut state,
+            &mut app,
+            &brigade,
+            &director,
+            Some(false),
+            true,
+            now,
+        );
+        assert_eq!(notes_of(&cmds), [WakeStep::Received]);
+
+        let (mut state, mut app, brigade, director, mut now, _) = woken_codex_director();
+        answer_queue(&mut state, &mut app, &brigade, &director, queued_ok(), now);
+        now += CODEX_WAKE_WINDOW;
+        let cmds = codex_tick(
+            &mut state,
+            &mut app,
+            &brigade,
+            &director,
+            Some(true),
+            true,
+            now,
+        );
+        let held = WakeStep::Held {
+            cause: "not_taken_up".to_string(),
+        };
+        assert_eq!(notes_of(&cmds), [held]);
     }
 
     #[test]

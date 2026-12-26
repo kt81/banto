@@ -2281,6 +2281,21 @@ impl Store {
         Ok(Some(unread))
     }
 
+    /// Makes a wake pending again for a waiter that consumed it and cannot
+    /// deliver it. Nothing to do where a later waiter or a later issue is there.
+    pub fn return_wake(
+        &self,
+        brigade_id: BrigadeId,
+        member: &str,
+        generation: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE brigade_members SET wake_issued = wake_issued + 1 WHERE brigade_id = ?1 AND member_token = ?2 AND wake_waiter = ?3 AND wake_issued <= wake_received",
+            params![brigade_id, member, generation],
+        )?;
+        Ok(())
+    }
+
     /// [`Self::arm_wake`] for a waiter that holds a turn open instead of ending
     /// when it is woken: also records the generation as the one holding
     /// ([`Self::hold_armed`]). Written in one UPDATE, so no reader sees the newest
@@ -7669,6 +7684,30 @@ mod tests {
             store.poll_wake(br, "worker-1", second).unwrap(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn a_returned_wake_is_pending_again_unless_something_newer_is_there() {
+        let mut store = Store::open_in_memory().unwrap();
+        let br = store.create_brigade("cell").unwrap();
+        store
+            .add_brigade_member(br, "worker-1", BrigadeRole::Worker, None)
+            .unwrap();
+        store
+            .enqueue_brigade_message(br, "director", BrigadeRole::Worker, None, "hi")
+            .unwrap();
+        let first = store.arm_wake(br, "worker-1").unwrap().unwrap();
+        store.issue_wake(br, "worker-1").unwrap();
+        assert_eq!(store.poll_wake(br, "worker-1", first).unwrap(), Some(true));
+        store.return_wake(br, "worker-1", first).unwrap();
+        // Once only: it is already pending.
+        store.return_wake(br, "worker-1", first).unwrap();
+        assert!(store.wake_pending(br, "worker-1").unwrap());
+        assert_eq!(store.poll_wake(br, "worker-1", first).unwrap(), Some(true));
+
+        store.arm_wake(br, "worker-1").unwrap();
+        store.return_wake(br, "worker-1", first).unwrap();
+        assert!(!store.wake_pending(br, "worker-1").unwrap());
     }
 
     #[test]

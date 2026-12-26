@@ -22,3 +22,4 @@ pub mod shared_memory;
 pub mod shared_memory_brigade;
 pub mod startup;
 pub mod suspend;
+pub mod unread_mail;

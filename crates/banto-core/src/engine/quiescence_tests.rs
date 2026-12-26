@@ -14578,3 +14578,57 @@ fn comments_sent_from_crit_say_they_wait_for_input_when_the_agy_planner_has_no_o
         "The Planner was told about your comments in crit"
     );
 }
+
+#[test]
+fn an_agy_member_takes_unread_mail_only_while_it_is_held_waiting() {
+    let (mut state, mut app, director, _worker, at) = quiet_fixture();
+    let dir_obs = |waiter_armed| RelayObservation {
+        waiter_armed,
+        has_unseen: true,
+        unseen_batch: UnseenBatch {
+            cursor: 0,
+            newest: 1,
+        },
+        wake_pending: true,
+        ..director_observation(&director, AgentKind::Agy, None)
+    };
+    let tick = |state: &mut EmporiumState, app: &mut App, armed, at| {
+        agy_steps(state, app, RelayMode::Auto, vec![dir_obs(armed)], at)
+    };
+
+    // No turn open: that is `no turn`, however long the mail lies there.
+    report_state(&mut state, &mut app, &director, "idle", at);
+    tick(&mut state, &mut app, false, at + SECOND);
+    tick(&mut state, &mut app, false, at + 200 * SECOND);
+    assert!(!state.unread_mail(&director));
+
+    // Held waiting, and the wake is never taken.
+    report_state(
+        &mut state,
+        &mut app,
+        &director,
+        "working",
+        at + 201 * SECOND,
+    );
+    let mut at = at + 201 * SECOND;
+    for _ in 0..3 {
+        at += SECOND;
+        let cmds = tick(&mut state, &mut app, true, at);
+        if issues_wake_for(&cmds, "director") {
+            send(
+                &mut state,
+                &mut app,
+                Event::ClaudeWakeIssued {
+                    brigade_id: 1,
+                    token: "director".to_string(),
+                    ok: true,
+                },
+                at,
+            );
+        }
+    }
+    assert!(!state.unread_mail(&director));
+    tick(&mut state, &mut app, true, at + 11 * SECOND);
+    assert!(state.unread_mail(&director));
+    assert_eq!(state.agy_no_open_turn(&app, &director), Some(false));
+}

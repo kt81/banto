@@ -423,11 +423,7 @@ pub fn run(
     let memory = settings.memory;
     let agent_binaries = settings.agent_binaries;
     let enabled_agents = &settings.resolved_agents.enabled;
-    // Janitor: purge brigades with no members left (legacy pre-v7 data, or
-    // residue from a crash mid-formation) before the sidebar's brigade-
-    // derived caches (hidden Workers, Directors) load. Silent by design — an
-    // empty brigade is never user-visible, so there's nothing to report.
-    let _ = store.borrow_mut().delete_empty_brigades();
+    tidy_store_at_start(&mut store.borrow_mut());
 
     // Created once here so the bootstrap walk's parses are already in it when
     // the loop's first `gather_reload` runs a second later.
@@ -1819,6 +1815,13 @@ fn execute_cmd(
             dir: plan_review_dir(deps, brigade_id, number),
         }),
         Cmd::NoteCritKeyIgnored { .. } | Cmd::NoteCritSuperseded { .. } => Vec::new(),
+        Cmd::NoteWake(note) => {
+            if let Some(dir) = data_dir_of(deps) {
+                let line = banto_core::wake_log::note_line(banto_io::wake_log::wall_ms(), &note);
+                banto_io::wake_log::append(&dir.logs_dir(), &line);
+            }
+            Vec::new()
+        }
         Cmd::StopCrit {
             brigade_id, number, ..
         } => {
@@ -2256,6 +2259,20 @@ struct OpenEmbeddedRequest {
 /// on screen from a session that is merely quiet. A pane an operator can see
 /// is worse than no pane at all when it looks alive but cannot actually act
 /// as a brigade member.
+/// Takes out of the store what an earlier run of the UI left behind.
+fn tidy_store_at_start(store: &mut Store) {
+    // Janitor: purge brigades with no members left (legacy pre-v7 data, or
+    // residue from a crash mid-formation) before the sidebar's brigade-
+    // derived caches (hidden Workers, Directors) load. Silent by design — an
+    // empty brigade is never user-visible, so there's nothing to report.
+    let _ = store.delete_empty_brigades();
+    // A UI that was killed could not take back what it said of its members'
+    // mail. A second UI on the database is refused (`single_instance`), except
+    // where that could not be checked: the first then loses its marks until
+    // they next change.
+    let _ = store.clear_unread_mail_marks();
+}
+
 fn execute_open_embedded(
     request: OpenEmbeddedRequest,
     deps: &Deps,
@@ -2326,6 +2343,13 @@ fn execute_open_embedded(
             refusal: SpawnRefusal::PtyOpen,
             os_error: None,
         }];
+    }
+    // What the pane before this one left said of its mail is not this one's.
+    if let Some((brigade_id, token, _)) = &brigade {
+        let _ = deps
+            .store
+            .borrow()
+            .set_unread_mail_mark(*brigade_id, token, false);
     }
     let claude_home = deps.claude_home;
     // Only read live sessions when a resume might actually need them — a
@@ -2995,6 +3019,16 @@ fn execute_store_intent_with(
             open,
         } => {
             let _ = store.borrow().set_agy_turn_open(brigade_id, &token, open);
+            Vec::new()
+        }
+        StoreIntent::SetUnreadMail {
+            brigade_id,
+            token,
+            unread,
+        } => {
+            let _ = store
+                .borrow()
+                .set_unread_mail_mark(brigade_id, &token, unread);
             Vec::new()
         }
         StoreIntent::SetPin { id, pinned } => {
@@ -5503,6 +5537,13 @@ fn gated_member(role: BrigadeRole, relay: RelayMode) -> bool {
 /// fails"), so cutting it short costs a late answer and nothing else.
 const GATE_HOOK_TIMEOUT_SECS: u64 = 15;
 
+/// How long Claude lets a wake waiter run, 24 days. An idle member arms no new
+/// one, so this is how long mail can still wake it. It stays under 2^31 ms
+/// (2,147,483 s), above which nobody has shown the timer is honoured; 2,073,600
+/// was accepted and the waiter alive after 93 s on Claude Code 2.1.358 (Linux),
+/// not watched to its end.
+const WAKE_HOOK_TIMEOUT_SECS: u64 = 2_073_600;
+
 /// Write the member's `--settings` file, the hook that gates its tool calls, and
 /// return its path. Beside its MCP config and named in the same family, so the
 /// sweep collects it with the member ([`DataDir::member_settings_path`]).
@@ -5531,7 +5572,7 @@ fn write_wake_settings(
         .ok_or_else(|| {
             anyhow::anyhow!("no settings file name for member {token:?} of brigade {brigade_id}")
         })?;
-    let settings = wake_settings_json(exe, db, brigade_id, token, role);
+    let settings = wake_settings_json(exe, db, &data_dir.logs_dir(), brigade_id, token, role);
     std::fs::create_dir_all(data_dir.mcp_dir())?;
     std::fs::write(&path, serde_json::to_vec_pretty(&settings)?)?;
     Ok(path)
@@ -5540,14 +5581,15 @@ fn write_wake_settings(
 fn wake_settings_json(
     exe: &Path,
     db: &Path,
+    logs: &Path,
     brigade_id: BrigadeId,
     token: &str,
     role: BrigadeRole,
 ) -> serde_json::Value {
     let hook = serde_json::json!({
         "type": "command", "command": exe.to_string_lossy(),
-        "args": ["_wake", "--db-path", &db.to_string_lossy(), "--brigade", &brigade_id.to_string(), "--member", token],
-        "timeout": 86400, "asyncRewake": true,
+        "args": ["_wake", "--db-path", &db.to_string_lossy(), "--log-dir", &logs.to_string_lossy(), "--brigade", &brigade_id.to_string(), "--member", token],
+        "timeout": WAKE_HOOK_TIMEOUT_SECS, "asyncRewake": true,
     });
     let mut settings = if gated_member(role, RelayMode::Auto) {
         gate_settings_json()
@@ -5955,6 +5997,7 @@ fn tile_status(state: &EmporiumState, app: &App, key: &SessionKey) -> StripData 
         request: state.has_request(key),
         background: state.pane_background(app, key),
         no_turn: state.agy_no_open_turn(app, key) == Some(true),
+        unread_mail: state.unread_mail(key),
     }
 }
 
@@ -13738,6 +13781,82 @@ mod tests {
         name_it(&mut mcp_side, brigade_id, "worker-1", "");
         tick(&mut state, &mut app, &mut gate);
         assert_eq!(state.tile_label(&worker), "worker-1");
+    }
+
+    #[test]
+    fn a_member_launch_takes_back_the_last_panes_unread_mail_mark() {
+        for (token, role) in MEMBERS {
+            let rig = BriefingRig::new();
+            let id = rig.brigade_id;
+            let mark = || {
+                rig.fixture
+                    .store
+                    .borrow()
+                    .unread_mail_mark(id, token)
+                    .unwrap()
+            };
+            rig.fixture
+                .store
+                .borrow()
+                .set_unread_mail_mark(id, token, true)
+                .unwrap();
+            rig.launch(AgentKind::ClaudeCode, "", token, role);
+            assert!(!mark(), "{token}");
+        }
+    }
+
+    #[test]
+    fn an_unread_mail_intent_is_written_to_the_store_and_taken_back() {
+        let rig = BriefingRig::new();
+        let deps = rig.fixture.deps();
+        for unread in [true, false] {
+            execute_cmd(
+                Cmd::Store(StoreIntent::SetUnreadMail {
+                    brigade_id: 1,
+                    token: "worker-1".to_string(),
+                    unread,
+                }),
+                &deps,
+                &mut HashMap::new(),
+                &mut Vec::new(),
+            );
+            let stored = rig.fixture.store.borrow().unread_mail_mark(1, "worker-1");
+            assert_eq!(stored.unwrap(), unread);
+        }
+    }
+
+    #[test]
+    fn the_start_of_a_run_takes_back_every_unread_mail_mark_left_behind() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_unread_mail_mark(4, "worker-2", true).unwrap();
+        tidy_store_at_start(&mut store);
+        assert!(!store.unread_mail_mark(4, "worker-2").unwrap());
+    }
+
+    #[test]
+    fn a_wake_note_is_written_to_the_wake_log_under_the_data_directory() {
+        let rig = BriefingRig::new();
+        let resolved = rig.resolved();
+        let deps = Deps {
+            child: Some(&resolved),
+            ..rig.fixture.deps()
+        };
+        let note = banto_core::wake_log::WakeNote {
+            brigade_id: 3,
+            token: "worker-1".to_string(),
+            step: banto_core::wake_log::WakeStep::Received,
+        };
+        execute_cmd(
+            Cmd::NoteWake(note),
+            &deps,
+            &mut HashMap::new(),
+            &mut Vec::new(),
+        );
+        let written = std::fs::read_to_string(rig.data_dir.path().join("logs/wake.log")).unwrap();
+        assert!(
+            written.ends_with(" wake received brigade=3 member=worker-1\n"),
+            "{written}"
+        );
     }
 
     #[test]
@@ -24420,7 +24539,8 @@ mod tests {
             BrigadeRole::Worker,
             BrigadeRole::Goinkyo,
         ] {
-            let value = wake_settings_json(exe, db, 3, "worker-1", role);
+            let logs = Path::new("/another directory/logs");
+            let value = wake_settings_json(exe, db, logs, 3, "worker-1", role);
             let hooks = &value["hooks"];
             assert_eq!(
                 hooks.get("PreToolUse").is_some(),
@@ -24435,13 +24555,15 @@ mod tests {
                         "_wake",
                         "--db-path",
                         db.to_string_lossy(),
+                        "--log-dir",
+                        logs.to_string_lossy(),
                         "--brigade",
                         "3",
                         "--member",
                         "worker-1"
                     ])
                 );
-                assert_eq!(hook["timeout"], 86400);
+                assert_eq!(hook["timeout"], 2_073_600);
                 assert_eq!(hook["asyncRewake"], true);
             }
             assert_eq!(

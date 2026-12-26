@@ -68,5 +68,7 @@ pub mod screen;
 pub mod search;
 pub mod setup;
 pub mod status;
+pub mod unread_mail;
+pub mod wake_log;
 
 pub mod agy_idle;

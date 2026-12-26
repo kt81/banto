@@ -1457,10 +1457,25 @@ fn tool_brigade_status(ctx: &mut ServerContext) -> Value {
                 .store
                 .has_unseen_brigade_messages(brigade, &peer.token, peer.role)
                 .unwrap_or(false);
+            // Only beside mail that still waits, so that a mark the UI has not
+            // yet taken back says nothing.
+            let unread_note = if waiting
+                && ctx
+                    .store
+                    .unread_mail_mark(brigade, &peer.token)
+                    .unwrap_or(false)
+            {
+                format!(
+                    " — unread mail that banto is not waking it for; {}",
+                    no_open_turn_advice(peer.role)
+                )
+            } else {
+                String::new()
+            };
             // The token first, then what a Director gave it to call it by and the
             // product it runs: additions to the line that was there before.
             out.push_str(&format!(
-                "  {}{} — {activity}{model}{}{}{}{}\n",
+                "  {}{} — {activity}{model}{}{unread_note}{}{}{}\n",
                 format_args!(
                     "{}{}",
                     labelled(&peer.token, peer.display_name.as_deref()),
@@ -1548,15 +1563,14 @@ fn agy_held_member_activity(
     }
 }
 
-/// What a Director may do about an agy member with no open turn, by role. Nothing
-/// from outside starts the turn, so every role is told to type a line in its pane.
+/// What may be done about a member that only a typed line will start, by its role.
 /// A Worker can also be replaced and a Goinkyo dismissed and consulted again, but a
 /// Planner cannot: closing it closes its Plan, so it is never told to be replaced.
 fn no_open_turn_advice(role: BrigadeRole) -> &'static str {
     match role {
         BrigadeRole::Goinkyo => "type a line in its pane, or dismiss and consult again",
-        BrigadeRole::Planner => "type a line in its pane",
-        _ => "type a line in its pane or replace it",
+        BrigadeRole::Director | BrigadeRole::Planner => "type a line in its pane",
+        BrigadeRole::Worker => "type a line in its pane or replace it",
     }
 }
 
@@ -1664,6 +1678,50 @@ fn no_open_turn_note(
         many => format!(
             " Note: {} (agy) have no open turn and will not wake automatically; each reads \
              the message when {advice}.",
+            many.join(", ")
+        ),
+    }
+}
+
+/// The note a `send_to_peer` reply carries when a member it writes to already
+/// has mail that no wake got it to read (`banto_core::unread_mail`), whatever
+/// the two roles. Said as what has happened: a new message starts the attempts
+/// over, so banto may yet try again. Empty when there is nothing to say.
+fn unread_mail_note(
+    store: &Store,
+    brigade: BrigadeId,
+    to_role: BrigadeRole,
+    target: Option<&str>,
+) -> String {
+    let Ok(members) = store.brigade_members(brigade) else {
+        return String::new();
+    };
+    let tokens: Vec<&str> = members
+        .iter()
+        .filter(|m| m.role == to_role)
+        .filter(|m| target.is_none_or(|token| token == m.token))
+        .filter(|m| {
+            store.unread_mail_mark(brigade, &m.token).unwrap_or(false)
+                && store
+                    .has_unseen_brigade_messages(brigade, &m.token, m.role)
+                    .unwrap_or(false)
+        })
+        .map(|m| m.token.as_str())
+        .collect();
+    let replace = match to_role {
+        BrigadeRole::Worker => ", or replace it",
+        BrigadeRole::Goinkyo => ", or dismiss and consult again",
+        BrigadeRole::Director | BrigadeRole::Planner => "",
+    };
+    match tokens.as_slice() {
+        [] => String::new(),
+        [one] => format!(
+            " Note: {one} has earlier mail that no wake got it to read; if this message does \
+             not either, it waits until a line is typed in its pane{replace}."
+        ),
+        many => format!(
+            " Note: {} have earlier mail that no wake got them to read; if this message does \
+             not either, it waits until a line is typed in their panes{replace}.",
             many.join(", ")
         ),
     }
@@ -2053,6 +2111,15 @@ fn tool_send_to_peer(ctx: &mut ServerContext, msg: &Value) -> Value {
         .as_ref()
         .map_or_else(|| role.broadcast_target(), |(_, target_role)| *target_role);
 
+    // Read before this message joins the mail, so that a mark the UI has not yet
+    // taken back after a read is not believed.
+    let unread_note = unread_mail_note(
+        &ctx.store,
+        brigade,
+        to_role,
+        target.as_ref().map(|(member, _)| member.as_str()),
+    );
+
     match ctx.store.enqueue_brigade_message(
         brigade,
         &token,
@@ -2074,7 +2141,7 @@ fn tool_send_to_peer(ctx: &mut ServerContext, msg: &Value) -> Value {
                 brigade,
                 to_role,
                 target.as_ref().map(|(member, _)| member.as_str()),
-            );
+            ) + &unread_note;
             tool_text(
                 match &target {
                     Some((member, _)) => {
@@ -6553,6 +6620,53 @@ mod tests {
             .bind_agy_conversation(1, token, launch, "conversation")
             .unwrap();
         ctx
+    }
+
+    const UNREAD_STATUS: &str = "unread mail that banto is not waking it for";
+    const UNREAD_NOTE: &str = "has earlier mail that no wake got it to read";
+
+    /// The mark says it only while the mail it was about still waits.
+    #[test]
+    fn brigade_status_and_send_say_unread_mail_until_it_is_read() {
+        let mut ctx = agy_worker_ctx();
+        let send = |ctx: &mut ServerContext, to| result_text(&call(ctx, &send_call("more", to)));
+        ctx.store.set_unread_mail_mark(1, "worker-1", true).unwrap();
+        // A mark beside no mail at all says nothing in either place.
+        assert!(!worker_line(&mut ctx).contains(UNREAD_STATUS));
+        assert!(!send(&mut ctx, Some("worker-1")).contains(UNREAD_NOTE));
+
+        let line = worker_line(&mut ctx);
+        assert!(line.contains(UNREAD_STATUS), "{line}");
+        assert!(line.contains("or replace it"), "{line}");
+        for to in [Some("worker-1"), None] {
+            let text = send(&mut ctx, to);
+            assert!(text.contains(&format!("worker-1 {UNREAD_NOTE}")), "{text}");
+            assert!(text.contains(", or replace it."), "{text}");
+        }
+
+        ctx.store
+            .fetch_brigade_messages(1, "worker-1", BrigadeRole::Worker)
+            .unwrap();
+        assert!(!worker_line(&mut ctx).contains(UNREAD_STATUS));
+        assert!(!send(&mut ctx, Some("worker-1")).contains(UNREAD_NOTE));
+    }
+
+    /// Unlike the agy note, it is said of a Director too.
+    #[test]
+    fn send_to_peer_says_unread_mail_of_a_director() {
+        let mut ctx = agy_worker_ctx();
+        ctx.identity.member = Some("worker-1".to_string());
+        ctx.identity.role = Some(BrigadeRole::Worker);
+        let send = |ctx: &mut ServerContext| result_text(&call(ctx, &send_call("done", None)));
+        send(&mut ctx);
+        ctx.store.set_unread_mail_mark(1, "director", true).unwrap();
+        let text = send(&mut ctx);
+        assert!(text.contains(&format!("director {UNREAD_NOTE}")), "{text}");
+        assert!(!text.contains("replace"), "{text}");
+        let line = member_line(&mut ctx, "director");
+        assert!(line.contains(UNREAD_STATUS), "{line}");
+        assert!(line.contains("type a line in its pane"), "{line}");
+        assert!(!line.contains("replace"), "{line}");
     }
 
     fn member_line(ctx: &mut ServerContext, token: &str) -> String {

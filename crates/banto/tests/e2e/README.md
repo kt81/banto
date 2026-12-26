@@ -21,7 +21,7 @@ Codex on every run: a change upstream turns that workflow red and leaves the CI 
 
 `real_agents.rs` runs the real `claude` and `codex` against the stand-in model
 (`stub/`), `scenarios::forming`, `scenarios::crit_without_planner` and
-`scenarios::relay_round_trip` form a brigade on a real Claude,
+`scenarios::relay_round_trip` and `scenarios::unread_mail` form a brigade on a real Claude,
 `scenarios::codex_first_launch` and `scenarios::codex_relay_round_trip` form
 one on a real Codex, and `scenarios::codex_esc` resumes a real Codex in a pane.
 They print
