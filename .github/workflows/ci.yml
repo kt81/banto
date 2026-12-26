@@ -9,6 +9,9 @@ on:
   # GitHub offers it only once this trigger is on the default branch.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 

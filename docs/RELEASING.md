@@ -84,6 +84,22 @@ nothing where anyone can download it, so there the tag can move instead: fix the
 `git push -f origin v<version>` (v0.1.0 went out this way after its first run failed in a
 test step).
 
+Code scanning must have no open alert. GitHub's CodeQL default setup is on for the
+workflows only (`actions`), and it runs on each push to `main` and weekly. Work lands here
+without a pull request, so a new alert may show nowhere but the Security tab: read the
+list here, and after changing a workflow. Fix each one, or dismiss it with the reason in
+its comment.
+
+```sh
+gh api "repos/kt81/banto/code-scanning/alerts?state=open" --jq '.[] | .rule.id + " " + .most_recent_instance.location.path'
+gh api repos/kt81/banto/code-scanning/default-setup --jq .languages   # ["actions"]
+```
+
+Rust and Python are left out on purpose. Measured on 0.10.1 with CodeQL 2.27.7 and the
+default suite: 29 alerts for Rust, none a real fault and 28 of them in tests, with the
+code behind `cfg(windows)` and `cfg(macos)` not scanned at all; one for Python, false. Try
+Rust again when banto listens on more than loopback or gains an HTTP client.
+
 ### a. Defender scan of the Windows archive
 
 Download `banto-<tag>-x86_64-pc-windows-msvc.zip` from the draft, extract it into a
