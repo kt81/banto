@@ -6,7 +6,6 @@
 //! takes the list keys, with a pane focused every key goes to the session inside
 //! it and banto itself takes only the prefix chord and `F2`–`F5`.
 
-use banto_core::app::Mode;
 use banto_core::engine::Focus;
 
 /// The standing badge on the status bar's right while the quiet bell is
@@ -15,8 +14,8 @@ use banto_core::engine::Focus;
 /// differs from the default (focus no longer silences it).
 pub const BELL_BADGE: &str = "BELL ALWAYS";
 
-/// Shown while the search box is open, whichever side has the focus.
-pub const SEARCH_HINTS: &str = "type to search · Enter confirm · Esc cancel";
+/// Shown while the search box is open and the list has the keys.
+pub const SEARCH_HINTS: &str = "type to search · ↑/↓ select · Enter open · Esc end search";
 
 /// Shown while the prefix chord is armed: the keys the chord's follow-up takes.
 pub const PREFIX_HINTS: &str = "prefix: Esc cancel · o/Tab cycle · arrows move · Shift+Up/Down reorder · m collapse · z solo · M restore · = reset sizes · 1-9 pane · b literal · s sidebar · x close";
@@ -49,7 +48,8 @@ const ARCHIVED_HINT: &str = " · D restore";
 /// What the idle bar's text depends on.
 pub struct IdleHintsInput<'a> {
     pub focus: Focus,
-    pub mode: Mode,
+    /// The search box is open.
+    pub searching: bool,
     /// An archived row is on screen (`App::any_archived_visible`).
     pub archived_visible: bool,
     /// The configured prefix chord as the operator would name it
@@ -64,7 +64,7 @@ pub struct IdleHintsInput<'a> {
 
 /// The hints for an idle bar (no transient status, prefix not armed).
 pub fn idle_hints(input: &IdleHintsInput<'_>) -> String {
-    if input.mode == Mode::Search {
+    if input.searching && input.focus == Focus::Sidebar {
         return SEARCH_HINTS.to_string();
     }
     match input.focus {
@@ -99,10 +99,10 @@ pub fn idle_hints(input: &IdleHintsInput<'_>) -> String {
 mod tests {
     use super::*;
 
-    fn input(focus: Focus, mode: Mode) -> IdleHintsInput<'static> {
+    fn input(focus: Focus, searching: bool) -> IdleHintsInput<'static> {
         IdleHintsInput {
             focus,
-            mode,
+            searching,
             archived_visible: false,
             prefix_label: "Ctrl+B",
             focusable_tiles: 3,
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn list_focus_names_what_each_key_does() {
-        let hints = idle_hints(&input(Focus::Sidebar, Mode::Normal));
+        let hints = idle_hints(&input(Focus::Sidebar, false));
         assert_eq!(
             hints,
             "j/k move · Enter open · F2 pane · B brigade/disband · x close · b +worker · \
@@ -138,20 +138,20 @@ mod tests {
 
     #[test]
     fn the_archived_hint_appears_only_with_the_list_focused_and_an_archived_row_on_screen() {
-        let mut archived = input(Focus::Sidebar, Mode::Normal);
+        let mut archived = input(Focus::Sidebar, false);
         archived.archived_visible = true;
         assert!(idle_hints(&archived).ends_with(" · D restore"));
-        assert!(!idle_hints(&input(Focus::Sidebar, Mode::Normal)).contains("D restore"));
+        assert!(!idle_hints(&input(Focus::Sidebar, false)).contains("D restore"));
         archived.focus = Focus::Pane;
         assert!(!idle_hints(&archived).contains("D restore"));
         archived.focus = Focus::Sidebar;
-        archived.mode = Mode::Search;
+        archived.searching = true;
         assert!(!idle_hints(&archived).contains("D restore"));
     }
 
     #[test]
     fn pane_focus_offers_only_what_banto_takes_there() {
-        let hints = idle_hints(&input(Focus::Pane, Mode::Normal));
+        let hints = idle_hints(&input(Focus::Pane, false));
         assert_eq!(
             hints,
             "Ctrl+B prefix · F2 list · F3 next pane · F4 bell · F5 read"
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn f3_is_offered_only_with_more_than_one_place_to_step_through() {
         for (tiles, offered) in [(0, false), (1, false), (2, true), (5, true)] {
-            let mut pane = input(Focus::Pane, Mode::Normal);
+            let mut pane = input(Focus::Pane, false);
             pane.focusable_tiles = tiles;
             assert_eq!(
                 idle_hints(&pane).contains("F3"),
@@ -173,7 +173,7 @@ mod tests {
             );
         }
         // A non-brigade session: nothing for F3 to step through.
-        let mut solo = input(Focus::Pane, Mode::Normal);
+        let mut solo = input(Focus::Pane, false);
         solo.focusable_tiles = 0;
         assert_eq!(idle_hints(&solo), "Ctrl+B prefix · F2 list · F4 bell");
     }
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn f5_is_offered_in_a_pane_only_when_a_brigade_is_staged() {
         for (tiles, offered) in [(0, false), (1, true), (3, true)] {
-            let mut pane = input(Focus::Pane, Mode::Normal);
+            let mut pane = input(Focus::Pane, false);
             pane.focusable_tiles = tiles;
             assert_eq!(
                 idle_hints(&pane).contains("F5 read"),
@@ -190,20 +190,24 @@ mod tests {
             );
         }
         // From the list it is always offered: it reads the selected row's brigade.
-        assert!(idle_hints(&input(Focus::Sidebar, Mode::Normal)).contains("F5 read"));
+        assert!(idle_hints(&input(Focus::Sidebar, false)).contains("F5 read"));
     }
 
     #[test]
     fn the_prefix_label_is_the_configured_one() {
-        let mut pane = input(Focus::Pane, Mode::Normal);
+        let mut pane = input(Focus::Pane, false);
         pane.prefix_label = "`";
         assert!(idle_hints(&pane).starts_with("` prefix"));
     }
 
     #[test]
-    fn search_mode_shows_the_search_hints_whichever_side_has_focus() {
-        for focus in [Focus::Sidebar, Focus::Pane] {
-            assert_eq!(idle_hints(&input(focus, Mode::Search)), SEARCH_HINTS);
+    fn the_search_hints_show_only_with_the_list_focused_and_the_box_open() {
+        assert_eq!(idle_hints(&input(Focus::Sidebar, true)), SEARCH_HINTS);
+        for focus in [Focus::Pane, Focus::Bench] {
+            assert_eq!(
+                idle_hints(&input(focus, true)),
+                idle_hints(&input(focus, false))
+            );
         }
     }
 
@@ -220,7 +224,7 @@ mod tests {
 
     #[test]
     fn bench_focus_names_the_way_out_first_then_the_keys_that_act_on_its_selection() {
-        let hints = idle_hints(&input(Focus::Bench, Mode::Normal));
+        let hints = idle_hints(&input(Focus::Bench, false));
         assert_eq!(
             hints,
             "Ctrl+B prefix · F2 list · F3 next pane · F5 read · \
@@ -230,7 +234,7 @@ mod tests {
         // the match count), and a clipped bench line must lose its keys, not the
         // way out: the exits come first, as on the pane's line.
         assert!(hints.chars().count() <= 110, "{}", hints.chars().count());
-        assert!(hints.starts_with(&idle_hints(&input(Focus::Pane, Mode::Normal))[..40]));
+        assert!(hints.starts_with(&idle_hints(&input(Focus::Pane, false))[..40]));
         let exits_end = hints.find("j/k").unwrap();
         for exit in ["F2 list", "F3 next pane", "F5 read"] {
             assert!(hints.find(exit).unwrap() < exits_end, "{exit}");

@@ -3884,7 +3884,7 @@ fn prefix_r_no_longer_toggles_and_is_an_unbound_prefix_key() {
 }
 
 #[test]
-fn a_modal_the_search_box_or_an_armed_prefix_takes_f4_first_as_it_does_f2() {
+fn a_modal_or_an_armed_prefix_takes_f4_first_but_the_search_box_does_not() {
     // A modal open.
     let (mut state, mut app, _director, _worker, at) = quiet_fixture();
     app.open_confirm_kill_modal("w1".to_string(), "w1".to_string(), None);
@@ -3892,11 +3892,14 @@ fn a_modal_the_search_box_or_an_armed_prefix_takes_f4_first_as_it_does_f2() {
     assert!(!state.bell_when_focused(), "modal");
     assert!(app.modal().is_some(), "and the modal is still up");
 
-    // The search box open.
+    // The search box open: F4 is the list's as much as any focus's, and the
+    // box stays.
     let (mut state, mut app, _director, _worker, at) = quiet_fixture();
+    state.focus = Focus::Sidebar;
     app.enter_search();
     toggle_bell(&mut state, &mut app, at);
-    assert!(!state.bell_when_focused(), "search");
+    assert!(state.bell_when_focused(), "search");
+    assert!(app.is_searching());
 
     // The prefix armed: F4 is a prefix follow-up like any other key, so it is
     // unbound there.

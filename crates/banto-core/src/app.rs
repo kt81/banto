@@ -87,20 +87,19 @@ pub enum ClickOutcome {
     Activated,
 }
 
-/// Which input mode the TUI is in. Letter keys mean different things in
-/// each: `j`/`k`/`p`/`a`/`/`/`q` are commands in [`Mode::Normal`], while any
-/// character types into the query in [`Mode::Search`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Letter keys are commands (`j`/`k` move, `/` searches, `p` pins, `a`
-    /// cycles what the list reveals, `q`/Esc quit).
-    Normal,
-    /// Typed characters filter the list; Esc cancels back to [`Mode::Normal`].
-    Search,
+/// The list's search (`/`), present while it is open.
+struct SearchBox {
+    query: String,
+    /// Char-index position of the text cursor within `query` (0..=its char
+    /// length).
+    cursor: usize,
+    /// The session selected when the box was opened: where a search with no
+    /// hit leaves the selection when it ends.
+    origin: Option<String>,
 }
 
-/// A modal dialog overlaying the list, blocking Normal/Search key handling
-/// until it's confirmed or cancelled. Only one is ever open at a time.
+/// A modal dialog overlaying the list, blocking the list's and the search box's
+/// key handling until it's confirmed or cancelled. Only one is ever open at a time.
 pub enum Modal {
     /// The `n` new-session dialog: pick or type a cwd to launch `claude`
     /// fresh in (not a resume of an existing session).
@@ -1300,16 +1299,11 @@ pub struct App {
     /// takes effect with an empty query; an active search always stays flat
     /// ranked regardless of this flag (see [`Self::compute_filtered`]).
     grouped_view: bool,
-    /// Current input mode; see [`Mode`].
-    mode: Mode,
     /// A modal dialog currently overlaying the list, if any; see [`Modal`].
     modal: Option<Modal>,
-    /// Current search query. Always empty outside [`Mode::Search`] — entering
-    /// Normal mode always clears it (see [`Self::exit_search`]).
-    query: String,
-    /// Char-index position of the text cursor within `query` (0..=its char
-    /// length); see [`Self::push_char`]/[`Self::move_cursor_left`] etc.
-    query_cursor: usize,
+    /// The open search box. The query lives only here, so the list cannot be
+    /// filtered by one that no box shows.
+    search: Option<SearchBox>,
     /// Indices into `rows` that match the query, in display order.
     filtered: Vec<usize>,
     /// Session ids of the Waiting rows that pass [`is_listed`], whatever the
@@ -1418,10 +1412,8 @@ impl App {
             groups: Vec::new(),
             session_group: HashMap::new(),
             grouped_view: true,
-            mode: Mode::Normal,
             modal: None,
-            query: String::new(),
-            query_cursor: 0,
+            search: None,
             filtered: Vec::new(),
             listed_waiting: HashSet::new(),
             listed_waiting_generation: 0,
@@ -1436,36 +1428,34 @@ impl App {
         app
     }
 
-    // --- mode -------------------------------------------------------------
+    // --- search -----------------------------------------------------------
 
-    /// The current input mode.
-    pub fn mode(&self) -> Mode {
-        self.mode
+    /// Whether the search box is open.
+    pub fn is_searching(&self) -> bool {
+        self.search.is_some()
     }
 
-    /// Enter [`Mode::Search`] (bound to `/` in Normal mode). The cursor
-    /// starts at the end of whatever query is already there (e.g. after a
-    /// [`Self::confirm_search`] kept it) — the same place re-focusing a
-    /// normal text field would leave it.
+    /// Open an empty search box (`/`). Nothing is filtered until something is
+    /// typed. No-op with a box open.
     pub fn enter_search(&mut self) {
-        self.mode = Mode::Search;
-        self.query_cursor = char_len(&self.query);
+        if self.search.is_none() {
+            self.search = Some(SearchBox {
+                query: String::new(),
+                cursor: 0,
+                origin: self.selected_row().map(|row| row.id.clone()),
+            });
+        }
     }
 
-    /// Cancel the search: clear the query and return to [`Mode::Normal`]
-    /// (bound to Esc in Search mode).
+    /// End the search: the whole list again, with the selection on the hit that
+    /// was selected, or, with no hit, on the row that was selected when the box
+    /// was opened. No-op with no box open.
     pub fn exit_search(&mut self) {
-        self.clear_query();
-        self.mode = Mode::Normal;
-    }
-
-    /// Confirm the search: keep the query and filtered results exactly as
-    /// they are, just return to [`Mode::Normal`] (bound to Enter in Search
-    /// mode). Unlike [`Self::exit_search`], does not clear the query — the
-    /// user can then navigate the filtered list with `j`/`k` without losing
-    /// it, and a second Enter (now in Normal mode) opens the selection.
-    pub fn confirm_search(&mut self) {
-        self.mode = Mode::Normal;
+        let Some(search) = self.search.take() else {
+            return;
+        };
+        let keep = self.selected_row().map(|row| row.id.clone());
+        self.refilter_keeping_selected(keep.or(search.origin));
     }
 
     // --- modal ------------------------------------------------------------
@@ -1476,7 +1466,7 @@ impl App {
     }
 
     /// Whether typed characters are currently being accepted as text:
-    /// [`Mode::Search`], or a modal with a text field ([`Modal::NewSession`]/
+    /// the search box, or a modal with a text field ([`Modal::NewSession`]/
     /// [`Modal::GroupJoin`]/[`Modal::WorkerAgentPicker`]). `false` for a
     /// confirm-only modal (`ConfirmArchive`/`ConfirmDisband`/`ConfirmKill`/
     /// `ConfirmCloseBrigade`)
@@ -1487,7 +1477,7 @@ impl App {
     /// widens paste synthesis to exactly this set of contexts on top of a
     /// focused pane, without teaching the shell about modal variants.
     pub fn accepts_text_input(&self) -> bool {
-        if self.mode == Mode::Search {
+        if self.search.is_some() {
             return true;
         }
         matches!(
@@ -1512,7 +1502,7 @@ impl App {
     }
 
     /// Open the `d` archive confirm modal for the selected session (no-op
-    /// when nothing is selected; bound to `d` in [`Mode::Normal`]).
+    /// when nothing is selected; bound to `d` on the list).
     pub fn open_confirm_archive_modal(&mut self) {
         if let Some(row) = self.selected_row() {
             self.modal = Some(Modal::ConfirmArchive {
@@ -1524,7 +1514,7 @@ impl App {
 
     /// Open the `g` group-join modal for the selected session, seeding its
     /// candidate list from every known group (no-op when nothing is
-    /// selected; bound to `g` in [`Mode::Normal`]).
+    /// selected; bound to `g` on the list).
     pub fn open_group_join_modal(&mut self) {
         if let Some(row) = self.selected_row() {
             let grouped = self.session_group.contains_key(&row.id);
@@ -1885,7 +1875,7 @@ impl App {
     }
 
     /// Toggle grouped view, returning the new state (bound to Tab in
-    /// [`Mode::Normal`]).
+    /// the list).
     pub fn toggle_grouped_view(&mut self) -> bool {
         self.grouped_view = !self.grouped_view;
         let selected_id = self.selected_row().map(|row| row.id.clone());
@@ -1894,7 +1884,7 @@ impl App {
     }
 
     /// Whether grouped-section display is actually in effect right now: the
-    /// toggle is on, the query is empty (an active search always stays flat
+    /// toggle is on, the query is blank (an active search always stays flat
     /// ranked), and `ranked` actually spans more than one section —
     /// otherwise a lone "Ungrouped" header would show above every row for
     /// no benefit (e.g. before the user has pinned or grouped anything at
@@ -1905,7 +1895,9 @@ impl App {
     /// field there would index into `self.rows` with indices from before
     /// the resize and panic.
     fn grouped_view_active(&self, ranked: &[usize]) -> bool {
-        self.grouped_view && self.query.is_empty() && self.has_multiple_sections(ranked)
+        self.grouped_view
+            && crate::search::is_blank(self.query())
+            && self.has_multiple_sections(ranked)
     }
 
     /// Public form of [`Self::grouped_view_active`] against the current
@@ -2033,7 +2025,7 @@ impl App {
     /// [`Reveal::Archived`]. Only the tests count what is hidden.
     #[cfg(test)]
     fn hidden_count(&self) -> usize {
-        rank_indices(&self.query, &self.haystacks)
+        rank_indices(self.query(), &self.haystacks)
             .into_iter()
             .filter(|&i| !self.reveal.shows(&self.rows[i]))
             .count()
@@ -2498,7 +2490,7 @@ impl App {
     /// alphabetically, then Ungrouped) — stable so each section keeps its
     /// mtime-descending relative order.
     fn compute_filtered(&self) -> Vec<usize> {
-        let mut ranked: Vec<usize> = rank_indices(&self.query, &self.haystacks)
+        let mut ranked: Vec<usize> = rank_indices(self.query(), &self.haystacks)
             .into_iter()
             .filter(|&i| is_listed(&self.rows[i], &self.hidden, self.reveal))
             .collect();
@@ -2510,58 +2502,79 @@ impl App {
 
     // --- query editing --------------------------------------------------
 
+    // Every one of these does nothing with no search box open.
+
     /// Insert a printable character at the query cursor and re-filter.
     pub fn push_char(&mut self, c: char) {
         if c.is_control() {
             return;
         }
-        insert_at_cursor(&mut self.query, self.query_cursor, c);
-        self.query_cursor += 1;
-        self.refilter();
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        insert_at_cursor(&mut search.query, search.cursor, c);
+        search.cursor += 1;
+        self.refilter_after_edit();
     }
 
     /// Delete the character before the query cursor (if any) and re-filter.
     pub fn backspace(&mut self) {
-        if remove_before_cursor(&mut self.query, self.query_cursor) {
-            self.query_cursor -= 1;
-            self.refilter();
+        if let Some(search) = &mut self.search
+            && remove_before_cursor(&mut search.query, search.cursor)
+        {
+            search.cursor -= 1;
+            self.refilter_after_edit();
         }
     }
 
     /// Delete the character at the query cursor (if any) and re-filter.
     pub fn delete_forward(&mut self) {
-        if remove_at_cursor(&mut self.query, self.query_cursor) {
-            self.refilter();
-        }
-    }
-
-    /// Clear the query and re-filter. No-op when the query is already empty.
-    pub fn clear_query(&mut self) {
-        if !self.query.is_empty() {
-            self.query.clear();
-            self.query_cursor = 0;
-            self.refilter();
+        if let Some(search) = &mut self.search
+            && remove_at_cursor(&mut search.query, search.cursor)
+        {
+            self.refilter_after_edit();
         }
     }
 
     /// Move the query cursor one character left, clamped at the start.
     pub fn move_cursor_left(&mut self) {
-        self.query_cursor = self.query_cursor.saturating_sub(1);
+        if let Some(search) = &mut self.search {
+            search.cursor = search.cursor.saturating_sub(1);
+        }
     }
 
     /// Move the query cursor one character right, clamped at the end.
     pub fn move_cursor_right(&mut self) {
-        self.query_cursor = (self.query_cursor + 1).min(char_len(&self.query));
+        if let Some(search) = &mut self.search {
+            search.cursor = (search.cursor + 1).min(char_len(&search.query));
+        }
     }
 
     /// Move the query cursor to the start of the query.
     pub fn move_cursor_home(&mut self) {
-        self.query_cursor = 0;
+        if let Some(search) = &mut self.search {
+            search.cursor = 0;
+        }
     }
 
     /// Move the query cursor to the end of the query.
     pub fn move_cursor_end(&mut self) {
-        self.query_cursor = char_len(&self.query);
+        if let Some(search) = &mut self.search {
+            search.cursor = char_len(&search.query);
+        }
+    }
+
+    /// The selection after an edit of the query: the best hit, or, with a query
+    /// that is blank again, the row the search started from, so that Enter or
+    /// Esc there does not act on whatever happens to be on top.
+    fn refilter_after_edit(&mut self) {
+        match &self.search {
+            Some(search) if crate::search::is_blank(&search.query) => {
+                let origin = search.origin.clone();
+                self.refilter_keeping_selected(origin);
+            }
+            _ => self.refilter(),
+        }
     }
 
     /// Recompute the filter result and reset selection/scroll to the top.
@@ -2811,12 +2824,12 @@ impl App {
     // --- accessors (for the render loop) --------------------------------
 
     pub fn query(&self) -> &str {
-        &self.query
+        self.search.as_ref().map_or("", |search| &search.query)
     }
 
     /// Char-index position of the text cursor within [`Self::query`].
     pub fn query_cursor(&self) -> usize {
-        self.query_cursor
+        self.search.as_ref().map_or(0, |search| search.cursor)
     }
 
     pub fn should_quit(&self) -> bool {
@@ -3075,6 +3088,7 @@ mod tests {
             row("c", "apple tart", "/z"),
         ]);
         app.set_viewport_height(10);
+        app.enter_search();
         for c in "app".chars() {
             app.push_char(c);
         }
@@ -3308,6 +3322,7 @@ mod tests {
         assert_eq!(app.listed_waiting_count(), 1);
         assert!(app.is_listed_waiting_id("waiting"));
 
+        app.enter_search();
         for c in "app".chars() {
             app.push_char(c);
         }
@@ -3339,6 +3354,7 @@ mod tests {
             row("b", "two", "/work/beta"),
         ]);
         app.set_viewport_height(10);
+        app.enter_search();
         for c in "beta".chars() {
             app.push_char(c);
         }
@@ -3349,6 +3365,7 @@ mod tests {
     fn backspace_and_clear_restore_matches() {
         let mut app = App::new(numbered(3));
         app.set_viewport_height(10);
+        app.enter_search();
         app.push_char('t'); // "title N" all match
         assert_eq!(app.filtered_len(), 3);
         app.push_char('z'); // "titlez" matches nothing
@@ -3356,7 +3373,7 @@ mod tests {
         app.backspace(); // back to "t"
         assert_eq!(app.filtered_len(), 3);
         app.push_char('z');
-        app.clear_query();
+        app.exit_search();
         assert_eq!(app.filtered_len(), 3);
         assert_eq!(app.query(), "");
     }
@@ -3381,6 +3398,7 @@ mod tests {
     fn selection_on_empty_list_stays_zero() {
         let mut app = App::new(numbered(2));
         app.set_viewport_height(10);
+        app.enter_search();
         for c in "nomatch".chars() {
             app.push_char(c);
         }
@@ -3857,6 +3875,7 @@ mod tests {
     fn replace_rows_reapplies_the_current_query_without_changing_it() {
         let mut app = App::new(vec![row("a", "Alpha", ""), row("b", "Beta", "")]);
         app.set_viewport_height(10);
+        app.enter_search();
         for c in "alpha".chars() {
             app.push_char(c);
         }
@@ -3925,6 +3944,7 @@ mod tests {
         // Toggled back on, but an active search always flattens regardless
         // of the toggle.
         app.toggle_grouped_view();
+        app.enter_search();
         app.push_char('i');
         assert!(!app.grouped_view_in_effect());
     }
@@ -3967,18 +3987,18 @@ mod tests {
     }
 
     #[test]
-    fn starts_in_normal_mode_and_search_round_trip_clears_the_query() {
+    fn a_search_round_trip_clears_the_query() {
         let mut app = App::new(numbered(3));
         app.set_viewport_height(10);
-        assert_eq!(app.mode(), Mode::Normal);
+        assert!(!app.is_searching());
 
         app.enter_search();
-        assert_eq!(app.mode(), Mode::Search);
+        assert!(app.is_searching());
         app.push_char('t');
         assert_eq!(app.query(), "t");
 
         app.exit_search();
-        assert_eq!(app.mode(), Mode::Normal);
+        assert!(!app.is_searching());
         assert_eq!(app.query(), "");
         // Cleared query means the full list is back.
         assert_eq!(app.filtered_len(), 3);
@@ -4066,19 +4086,18 @@ mod tests {
     }
 
     #[test]
-    fn confirm_search_returns_to_normal_but_keeps_the_query_and_filter() {
-        let mut app = App::new(vec![row("a", "Alpha", ""), row("b", "Beta", "")]);
+    fn a_query_of_only_spaces_neither_filters_nor_ungroups_the_list() {
+        let mut app = App::new(vec![row("a", "Alpha", ""), row("b", "Beta", "")])
+            .with_pinned(["b".to_string()].into_iter().collect());
         app.set_viewport_height(10);
+        assert!(app.grouped_view_in_effect());
 
         app.enter_search();
-        app.push_char('b');
-        assert_eq!(app.filtered_len(), 1);
+        app.push_char(' ');
+        app.push_char(' ');
 
-        app.confirm_search();
-
-        assert_eq!(app.mode(), Mode::Normal);
-        assert_eq!(app.query(), "b"); // kept, unlike exit_search
-        assert_eq!(app.filtered_len(), 1); // filter preserved
+        assert_eq!(app.filtered_len(), 2);
+        assert!(app.grouped_view_in_effect());
     }
 
     #[test]
@@ -4093,6 +4112,7 @@ mod tests {
         // No query: both agent rows count as hidden.
         assert_eq!(app.hidden_count(), 2);
 
+        app.enter_search();
         for c in "orange".chars() {
             app.push_char(c);
         }
@@ -5431,13 +5451,13 @@ mod tests {
     }
 
     #[test]
-    fn accepts_text_input_truth_table_across_modes_and_modals() {
-        // Normal mode, no modal: not accepting text.
+    fn accepts_text_input_truth_table_across_the_search_box_and_modals() {
+        // The list, no modal: not accepting text.
         let mut app = App::new(vec![row("a", "Alpha", "")]);
         app.set_viewport_height(10);
         assert!(!app.accepts_text_input());
 
-        // Search mode: accepting.
+        // The search box: accepting.
         app.enter_search();
         assert!(app.accepts_text_input());
         app.exit_search();

@@ -291,7 +291,7 @@ fn a_solo_pane_has_no_brigade_so_f5_there_is_the_same_notice() {
 }
 
 #[test]
-fn a_dialog_that_is_open_keeps_f5_and_the_search_box_does_too() {
+fn a_dialog_that_is_open_keeps_f5_and_the_search_box_does_not() {
     let (mut state, mut app) = staged();
     state.focus = Focus::Sidebar;
     app.open_confirm_archive_modal();
@@ -303,7 +303,21 @@ fn a_dialog_that_is_open_keeps_f5_and_the_search_box_does_too() {
     state.focus = Focus::Sidebar;
     app.enter_search();
     press(&mut state, &mut app, KeyCode::F(5), now());
-    assert!(app.reading().is_none(), "the search box took the key");
+    assert!(app.reading().is_some(), "read from the search box");
+    assert!(!app.is_searching(), "and the search is over");
+}
+
+#[test]
+fn f5_from_the_search_box_reads_the_hits_brigade() {
+    let (mut state, mut app) = staged();
+    state.focus = Focus::Sidebar;
+    for c in "/oth".chars() {
+        press(&mut state, &mut app, KeyCode::Char(c), now());
+    }
+    let cmds = press(&mut state, &mut app, KeyCode::F(5), now());
+    assert_eq!(read_cmds(&cmds), vec![2]);
+    assert!(!app.is_searching());
+    assert_eq!(app.selected_row().map(|row| row.id.as_str()), Some("other"));
 }
 
 // --- the body and its refresh --------------------------------------------------------

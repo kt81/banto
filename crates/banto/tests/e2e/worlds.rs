@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use crate::env::Sandbox;
-use crate::scenarios::{crit, reading, reading_versions, setup, startup};
+use crate::scenarios::{crit, reading, reading_versions, search, setup, startup};
 
 /// The variable that names the world to leave.
 const NAME: &str = "E2E_WORLD";
@@ -38,6 +38,11 @@ const WORLDS: &[World] = &[
             crit.leave();
             sandbox
         },
+    },
+    World {
+        name: "search",
+        about: "three sessions and a stand-in agent; / searches them",
+        build: search::world,
     },
     World {
         name: "startup",

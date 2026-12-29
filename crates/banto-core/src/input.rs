@@ -48,6 +48,13 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
+    /// Whether a character key with these modifiers is a character to type, not
+    /// a chord. Ctrl and Alt together are one: that is how Windows reports
+    /// AltGr, which types `\` and `@` on some layouts.
+    pub fn types_text(self) -> bool {
+        self.ctrl == self.alt
+    }
+
     pub const NONE: Modifiers = Modifiers {
         ctrl: false,
         alt: false,

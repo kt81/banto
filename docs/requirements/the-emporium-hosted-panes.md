@@ -508,18 +508,18 @@ highlighted group; on the Create and Leave rows they do nothing.
 | `j`/`k`, arrows, `PgUp`/`PgDn`, `Home`/`End` | Move selection |
 | `Enter` / double-click | Open the session in a pane (switch to it if it is already open); on a Director, stage its whole cell |
 | `n` | New session: a dialog to pick or type a working directory (`~` and Tab completion: "The new-session dialog") |
-| `/` | Search (fuzzy, title + cwd) |
+| `/` | Search (fuzzy, title + cwd) in a box in the list's title (**The search box.** below) |
 | `p` / `d` / `g` | Pin / archive (soft-hide) / join group |
 | `Tab` | Toggle grouped view (Pinned / groups / Ungrouped) |
 | `a` | Cycle what the list reveals: ordinary sessions → also hidden ones (agent-run) → also archived ones |
 | `D` | Restore (un-archive) the selected session, while archived ones are revealed |
 | `B` | Appoint Director + auto-spawn Workers (on a Director: disband) |
 | `b` | Spawn one more Worker into the staged cell |
-| `x` | End what the selected row hosts (with the list focused and no dialog or search box taking the key). On a Director's row: close its brigade (confirm; "Closing a brigade"), whether it is on stage or not and whether its own pane still exists; a status line says so when nothing of it is running. On a single session's row with an open pane: end its process (confirm). On a row with nothing hosted: a status line, nothing else. It never dismisses: a Worker's or Goinkyo's row (members are not listed, at any reveal level, so one shows at most for the moment between its session appearing and the next reload) answers with a status line pointing to prefix-`x` on its tile |
+| `x` | End what the selected row hosts (with the list focused and no dialog or search box taking the key; in the box `x` is typed). On a Director's row: close its brigade (confirm; "Closing a brigade"), whether it is on stage or not and whether its own pane still exists; a status line says so when nothing of it is running. On a single session's row with an open pane: end its process (confirm). On a row with nothing hosted: a status line, nothing else. It never dismisses: a Worker's or Goinkyo's row (members are not listed, at any reveal level, so one shows at most for the moment between its session appearing and the next reload) answers with a status line pointing to prefix-`x` on its tile |
 | `F2` | Move focus between the list and the panes; from the bench, return to the list |
 | `F3` | Cycle Director → open tiles → bench → Director; from the list, keep list focus and cycle open panes only |
-| `F4` | Switch the quiet bell between silent-while-the-pane-that-went-quiet-is-focused, a Director's or a lone session's (the default), and ringing there too (bell only, no mark); says which in the status line, and a standing `BELL ALWAYS` badge shows left of the counts while it is on. One keystroke from the list, bench or a pane, taken by banto like `F2`/`F3` and never forwarded to the agent; with a modal or the search box open the key goes to that, and with the prefix armed it is an unbound prefix key (no toggle), as for `F2`/`F3` |
-| `F5` | Open the reading screen (**The reading screen.** below): a read-only modal with a brigade's open decision and its Progress. From a pane or the bench it reads the staged brigade; from the list, the selected row's brigade (a Director's, or a hosted member's), otherwise the staged one; with none, a status line says so and nothing opens. It stages and resumes nobody. Taken by banto like `F2`/`F3`/`F4` and never forwarded to the agent; with a modal or the search box open the key goes to that |
+| `F4` | Switch the quiet bell between silent-while-the-pane-that-went-quiet-is-focused, a Director's or a lone session's (the default), and ringing there too (bell only, no mark); says which in the status line, and a standing `BELL ALWAYS` badge shows left of the counts while it is on. One keystroke from the list, bench or a pane, taken by banto like `F2`/`F3` and never forwarded to the agent; with a modal open the key goes to that, and with the prefix armed it is an unbound prefix key (no toggle), as for `F2`/`F3` |
+| `F5` | Open the reading screen (**The reading screen.** below): a read-only modal with a brigade's open decision and its Progress. From a pane or the bench it reads the staged brigade; from the list, the selected row's brigade (a Director's, or a hosted member's), otherwise the staged one; with none, a status line says so and nothing opens. It stages and resumes nobody. Taken by banto like `F2`/`F3`/`F4` and never forwarded to the agent; with a modal open the key goes to that |
 | `Ctrl+Z`, with a pane focused | On macOS and Linux, not sent to the pane, whichever product it runs; the status line says so (**The suspend key**, below). On Windows it is forwarded like any other key |
 | `q`/`Esc` (list focused) | Quit — at once when every hosted session is known to be idle (or none is hosted); otherwise the first press only shows the sessions it counts, each with its reason, for example `Esc again to quit — 2 not idle: a (unknown), b (busy)`, background commands as `(bg)` or `2 in background: x, y` (the forms and the naming are in "Is it idle? (the quit question)") and a second `q`/`Esc` within 3 seconds quits, since quitting ends every hosted process. N counts hosted sessions (staged or off-stage, collapsed tiles included) that are not known idle; "Is it idle? (the quit question)" below says what that is. Any other key, a mouse press, the focus leaving the list, every session becoming known idle or the window running out drops the prompt silently. Esc stays one of the two keys because an IME swallows `q`. Once quitting is decided the status line reads `Closing — ending N session(s)…` until the process exits. |
 | prefix chord (`Ctrl+B` default, `[keys] prefix` in config.toml; matched as below), from list, bench or pane, then: | |
@@ -535,6 +535,25 @@ highlighted group; on the Create and Leave rows they do nothing.
 | … `Esc` | cancel the prefix: nothing else happens — focus stays, nothing reaches the child |
 | … `x` | dismiss the focused Worker or Goinkyo (or the selected member on the bench) from its brigade (one confirmation: it leaves for good — membership, read cursor and the mail addressed to it — and its session is archived, not deleted, as a Goinkyo's is, see "Ending a consultation"); on a Director's tile, close the whole brigade (confirm; "Closing a brigade"); on the Planner's tile, close the brigade's open Plan (confirm; **The Planner.**, *Ending*, in "Brigade"); on a single session, end its process (confirm) |
 | … `b`/`Ctrl+B` | send a literal prefix chord through to the child; on the bench, send nothing |
+
+**The search box.** `/`, with the list focused, opens an empty box: the list's title
+shows `/ query` with its cursor. The search belongs to the list and has no state but
+this box.
+
+| Key in the box | Action |
+|---|---|
+| Characters, Backspace, Delete, Left/Right, Home/End | Edit the query; the best hit is selected after each edit, and after one that leaves the query blank (empty or only spaces), the row it was on before `/`. Ctrl or Alt alone with a character types nothing (Ctrl+Alt does, for AltGr); a bare-character prefix is typed |
+| Up/Down, PgUp/PgDn | Move among the hits |
+| Enter | Open the selected hit at once and end the search: the full list is back with that row selected, whatever becomes of the open. With no hit, nothing |
+| Esc | End the search with the selection on the hit, so `p`/`d`/`g`/`x` act on it; with no hit, the selection returns to the row it was on before `/`. Does not quit |
+| `F2`-`F5`, the prefix chord | As from the list |
+
+A click on a hit selects it, and a double-click is Enter. The search also ends, as
+with Esc, when the list loses the keys: focus moving to a pane or the bench by any
+way (`F2`, a click, a prefix command, a pane that opens and takes the focus), or a
+dialog or the reading screen opening. The terminal window losing focus does not end
+it. Why, and what was set aside: "Decision (2026-12-29): the search ends when the
+list loses the keys".
 
 **The suspend key.** Where a pane's process can be suspended and nothing can resume it,
 banto withholds the suspend byte (`0x1a`): `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Alt+Z`, and
@@ -607,7 +626,8 @@ focused, only what banto itself takes there — the configured prefix chord as t
 operator would name it (`Ctrl+B`, or a bare character), `F2 list`, `F3 next
 pane` when the staged brigade has more than one tile that is not collapsed, `F4 bell`
 always and `F5 read` when a brigade is staged; with the bench focused, its selection
-and action keys; while searching, the search keys. A transient status replaces the hints. The text is
+and action keys; while searching, the search keys (`type to search · ↑/↓ select ·
+Enter open · Esc end search`). A transient status replaces the hints. The text is
 built by one pure function (`banto_tui::hints`). While the quiet bell's switch
 is on, the badge `BELL ALWAYS` stands in the right-hand segment of the bar, left
 of the match counts, whichever focus and whichever left-hand text (hints, a

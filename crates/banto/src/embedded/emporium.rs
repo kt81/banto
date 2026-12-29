@@ -45,7 +45,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use banto_core::app::{App, Mode};
+use banto_core::app::App;
 use banto_core::config::{
     AgentBinaries, AgyInstall, AttentionConfig, BrigadeConfig, GoinkyoConsult, HostNotify,
     KeysConfig, MemoryConfig, RelayMode, ResolvedAgents,
@@ -5791,10 +5791,15 @@ fn draw(
     let overlay = state.drag_overlay(full_area);
     let marked_tile = overlay.as_ref().and_then(|o| o.marked.as_ref());
 
-    let sidebar_title = if app.mode() == Mode::Search {
-        format!("/ {}", app.query())
-    } else {
-        format!("banto · waiting {}", state.visible_waiting_count())
+    // The query is windowed to what is left of the title row after the two
+    // borders, "/ " and a cell for the cursor past the end.
+    let search = app.is_searching().then(|| {
+        let room = areas.sidebar.width.saturating_sub(5);
+        banto_tui::render_modal::windowed_view(app.query(), app.query_cursor(), room)
+    });
+    let sidebar_title = match &search {
+        Some((visible, _)) => format!("/ {visible}"),
+        None => format!("banto · waiting {}", state.visible_waiting_count()),
     };
     let sidebar_block = Block::bordered()
         .title(sidebar_title)
@@ -5802,6 +5807,13 @@ fn draw(
     let sidebar_inner = sidebar_block.inner(areas.sidebar);
     frame.render_widget(sidebar_block, areas.sidebar);
     view::render_list(frame, app, sidebar_inner, now);
+    if let Some((_, column)) = search
+        && areas.sidebar.width >= 5
+    {
+        let position = Position::new(areas.sidebar.x + 3 + column, areas.sidebar.y);
+        frame.set_cursor_position(position);
+        frame_cursor = Some(position);
+    }
 
     view::render_summary(frame, app, areas.summary, now);
 
@@ -6499,7 +6511,7 @@ fn render_status_bar(frame: &mut ratatui::Frame, app: &App, state: &EmporiumStat
             None => (
                 banto_tui::hints::idle_hints(&banto_tui::hints::IdleHintsInput {
                     focus: state.focus,
-                    mode: app.mode(),
+                    searching: app.is_searching(),
                     archived_visible: app.any_archived_visible(),
                     prefix_label: &state.prefix_label(),
                     focusable_tiles: state.focusable_tile_count(),
@@ -7589,6 +7601,50 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
+    #[test]
+    fn a_query_wider_than_the_sidebar_keeps_its_cursor_in_sight() {
+        let mut state = EmporiumState::new(PrefixKey::default());
+        state.size = (120, 40);
+        state.focus = Focus::Sidebar;
+        let mut app = App::new(Vec::new());
+        app.enter_search();
+        "start".chars().for_each(|c| app.push_char(c));
+        std::iter::repeat_n('あ', 60).for_each(|c| app.push_char(c));
+        app.push_char('z');
+        let sidebar = state.geometry(Rect::new(0, 0, 120, 40)).areas.sidebar;
+        let title_and_cursor = |app: &App| {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+            let mut cache = HashMap::new();
+            let mut cursor = None;
+            terminal
+                .draw(|frame| {
+                    cursor = draw(frame, app, &state, test_clock(), Instant::now(), &mut cache);
+                })
+                .unwrap();
+            let title = text_at(
+                terminal.backend().buffer(),
+                sidebar.x,
+                sidebar.y,
+                sidebar.width,
+            );
+            (title, cursor.expect("the box has a cursor"))
+        };
+
+        let (title, cursor) = title_and_cursor(&app);
+        assert!(title.contains('z'), "the end of the query: {title:?}");
+        assert!(!title.contains("start"), "{title:?}");
+        assert_eq!(cursor.y, sidebar.y);
+        assert!(
+            cursor.x < sidebar.right() - 1,
+            "inside the border: {cursor:?}"
+        );
+
+        app.move_cursor_home();
+        let (title, cursor) = title_and_cursor(&app);
+        assert!(title.contains("/ start"), "{title:?}");
+        assert_eq!(cursor, Position::new(sidebar.x + 3, sidebar.y));
+    }
+
     fn text_at(buffer: &Buffer, x: u16, y: u16, len: u16) -> String {
         (x..x + len).map(|x| buffer[(x, y)].symbol()).collect()
     }
@@ -7709,8 +7765,8 @@ mod tests {
 
     /// A list as long as a real one: the counts segment is `[999/9999]`, the widest
     /// a status bar is likely to carry, and what the quit question gets is what
-    /// is left of the line. The three hosted sessions' rows come first and do not
-    /// match the query the list is left filtered by; 999 fillers do.
+    /// is left of the line. The list holds 999 rows of the operator's among the
+    /// three hosted sessions' and the fillers that agents ran, which it hides.
     fn crowd_the_list(app: &mut App, titles: [&str; 3]) {
         let row = |id: String, title: String| banto_core::model::SessionRow {
             id,
@@ -7731,12 +7787,15 @@ mod tests {
             .enumerate()
             .map(|(i, title)| row(format!("s{i}"), title.to_string()))
             .collect();
-        rows.extend((0..999).map(|n| row(format!("m-{n}"), format!("match {n}"))));
-        rows.extend((0..8997).map(|n| row(format!("o-{n}"), format!("other {n}"))));
+        for hosted in &mut rows {
+            hosted.is_agent = true;
+        }
+        rows.extend((0..999).map(|n| row(format!("m-{n}"), format!("shown {n}"))));
+        rows.extend((0..8997).map(|n| banto_core::model::SessionRow {
+            is_agent: true,
+            ..row(format!("o-{n}"), format!("hidden {n}"))
+        }));
         app.replace_rows(rows);
-        app.enter_search();
-        "match".chars().for_each(|c| app.push_char(c));
-        app.confirm_search();
     }
 
     /// The status row of the quit question armed over three hosted sessions read

@@ -26,7 +26,7 @@ use ratatui_core::layout::{Position, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{
-    App, ClickOutcome, GroupId, GroupJoinTarget, Modal, Mode, WorkerDefaults, WorkerPickerFor,
+    App, ClickOutcome, GroupId, GroupJoinTarget, Modal, WorkerDefaults, WorkerPickerFor,
 };
 use crate::config::{
     AgyInstall, BrigadeConfig, RelayMode, WorkerAgentSetting, resolve_goinkyo_agent,
@@ -4931,6 +4931,11 @@ impl PrefixKey {
         }
     }
 
+    /// Whether the chord is a bare character, which typing also produces.
+    fn is_bare(&self) -> bool {
+        !self.mods.ctrl && !self.mods.alt
+    }
+
     /// [`Self::try_parse`], with the default (`C-b`) for a chord it cannot read.
     /// Total for a `KeysConfig` built in code; a file's value was already
     /// checked.
@@ -7547,6 +7552,7 @@ fn update_event(
     settle_bench_focus(state);
     validate_drag(state, app);
     settle_pending_quit(state, app, now);
+    settle_search(state, app);
     settle_closing(state, app, now);
     cmds.extend(force_overdue_hangups(state, now));
     cmds.extend(resize_staged_tiles(state));
@@ -7664,6 +7670,20 @@ fn settle_pending_quit(state: &mut EmporiumState, app: &App, now: Instant) {
         state.pending_quit = None;
     } else {
         pending.prompt = quit_prompt(&counts);
+    }
+}
+
+/// The list shows no filter that the search box does not: a box that no longer
+/// has the keys (the focus left the list, or a modal is open) is closed as Esc
+/// closes it. So a search ends with the list keeping the keys only by the
+/// operator's own Esc or Enter (a double click counts as Enter); every other
+/// end hands the keys to a pane, the bench or a modal, and a key in flight
+/// never becomes a list command. The terminal window losing focus does not end
+/// it. Run at the end of every update, so that none of the places that move the
+/// focus has to remember to.
+fn settle_search(state: &EmporiumState, app: &mut App) {
+    if app.is_searching() && (state.focus != Focus::Sidebar || app.modal().is_some()) {
+        app.exit_search();
     }
 }
 
@@ -9938,10 +9958,6 @@ fn update_key(
     if app.modal().is_some() {
         return update_modal_key(state, app, brigade, code, key.modifiers, now);
     }
-    if app.mode() == Mode::Search {
-        update_search_key(app, code);
-        return Vec::new();
-    }
     if state.prefix_armed.is_some() {
         return resolve_armed_prefix(state, app, key, now);
     }
@@ -9952,8 +9968,12 @@ fn update_key(
     // prefix byte through, same as tmux. Checked before F2/F3 and the
     // per-focus dispatch below so it always wins; a configured prefix that
     // collides with another binding is the user's choice (`[keys] prefix`
-    // is deliberately unvalidated against the rest of the keymap).
-    if state.prefix.matches(&key) {
+    // is deliberately unvalidated against the rest of the keymap). The one
+    // exception: with the search box holding the keys, a prefix that is a bare
+    // character is a character of the query.
+    let typed_in_search =
+        state.focus == Focus::Sidebar && app.is_searching() && state.prefix.is_bare();
+    if !typed_in_search && state.prefix.matches(&key) {
         state.prefix_armed = Some(now);
         return Vec::new();
     }
@@ -9966,9 +9986,9 @@ fn update_key(
     }
     // Like F2/F3, whatever the modifiers and from any focus, and never
     // forwarded to a pane's child: one keystroke from anywhere, because the
-    // operator reaches for this while looking at something else. A modal, the
-    // search box and an armed prefix each take the key first (above), as they
-    // do for F2/F3.
+    // operator reaches for this while looking at something else. A modal and an
+    // armed prefix each take the key first (above), as they do for F2/F3; the
+    // search box does not.
     if code == KeyCode::F(4) {
         state.bell_when_focused = !state.bell_when_focused;
         state.set_status(
@@ -9982,7 +10002,7 @@ fn update_key(
         return Vec::new();
     }
     // The same standing as F4: one keystroke from any focus, never forwarded
-    // to a pane's child, taken after a modal, the search box and an armed prefix.
+    // to a pane's child, taken after a modal and an armed prefix.
     if code == KeyCode::F(5) {
         return open_reading(state, app, now);
     }
@@ -10067,6 +10087,9 @@ fn update_key(
         }
         Focus::Sidebar => {
             state.status = None;
+            if app.is_searching() {
+                return update_search_key(state, app, key);
+            }
             let mods = key.modifiers;
             // Every plain-char binding below fires only with no modifier
             // held (uppercase bindings are the exception: a shifted letter arrives
@@ -10392,19 +10415,37 @@ fn open_kill_confirm(state: &mut EmporiumState, app: &mut App, target: SessionKe
     Vec::new()
 }
 
-fn update_search_key(app: &mut App, code: KeyCode) {
-    match code {
+/// Keys while the search box is open and the list has the focus.
+fn update_search_key(state: &mut EmporiumState, app: &mut App, key: KeyEvent) -> Vec<Cmd> {
+    match key.code {
+        KeyCode::Up => app.select_prev(),
+        KeyCode::Down => app.select_next(),
+        KeyCode::PageUp => app.page_up(),
+        KeyCode::PageDown => app.page_down(),
         KeyCode::Backspace => app.backspace(),
         KeyCode::Delete => app.delete_forward(),
         KeyCode::Left => app.move_cursor_left(),
         KeyCode::Right => app.move_cursor_right(),
         KeyCode::Home => app.move_cursor_home(),
         KeyCode::End => app.move_cursor_end(),
-        KeyCode::Enter => app.confirm_search(),
+        KeyCode::Enter => return open_and_end_search(state, app),
         KeyCode::Esc => app.exit_search(),
-        KeyCode::Char(c) => app.push_char(c),
+        KeyCode::Char(c) if key.modifiers.types_text() => app.push_char(c),
         _ => {}
     }
+    Vec::new()
+}
+
+/// Enter in the search box, or a double click: [`activate_selected`], and an
+/// open search is over there and then, whatever the answer to the open turns out
+/// to be. With no hit there is nothing to open and the box stays.
+fn open_and_end_search(state: &mut EmporiumState, app: &mut App) -> Vec<Cmd> {
+    if app.selected_row().is_none() {
+        return Vec::new();
+    }
+    let cmds = activate_selected(state, app);
+    app.exit_search();
+    cmds
 }
 
 /// Keys while a modal is open. `mods` exists solely for the `g` dialog's
@@ -12766,7 +12807,7 @@ fn update_mouse(
             state.focus = Focus::Sidebar;
             let viewport_row = (pos.y - sidebar_inner.y) as usize;
             if app.click(viewport_row, now) == Some(ClickOutcome::Activated) {
-                activate_selected(state, app)
+                open_and_end_search(state, app)
             } else {
                 Vec::new()
             }
@@ -13613,7 +13654,7 @@ fn update_paste(state: &mut EmporiumState, app: &mut App, text: String, now: Ins
         }
         return Vec::new();
     }
-    if app.mode() == Mode::Search {
+    if state.focus == Focus::Sidebar && app.is_searching() {
         for c in first_line(&text).chars() {
             app.push_char(c);
         }
@@ -19039,6 +19080,9 @@ mod suspend_key_tests;
 
 #[cfg(test)]
 mod reading_tests;
+
+#[cfg(test)]
+mod search_tests;
 
 #[cfg(test)]
 mod planner_tests;
@@ -24738,11 +24782,7 @@ mod tests {
 
         assert!(cmds.is_empty());
         assert_eq!(app.query(), "first line");
-        assert_eq!(
-            app.mode(),
-            Mode::Search,
-            "a truncated newline must not have confirmed/exited search"
-        );
+        assert!(app.is_searching(), "a pasted newline opens nothing");
     }
 
     #[test]
@@ -42866,7 +42906,7 @@ mod tests {
 
         app.enter_search();
         quit_key(&mut state, &mut app, &brigade, KeyCode::Esc, now);
-        assert_eq!(app.mode(), Mode::Normal, "the search's Esc left it");
+        assert!(!app.is_searching(), "the search's Esc left it");
         assert_eq!(prompt(&state), None);
         assert!(!app.should_quit());
     }

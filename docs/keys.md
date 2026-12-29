@@ -11,7 +11,7 @@ process. Each session is then closed in turn and given up to 5 seconds to finish
 |---|---|
 | `j`/`k`, arrows, `PgUp`/`PgDn`, `Home`/`End` | Move selection |
 | `Enter` / double-click | Open the session in a pane (switch to it if it is already open); on a Director, stage its whole brigade |
-| `n` / `/` | New session (pick or type a cwd) / search (fuzzy, title + cwd) |
+| `n` / `/` | New session (pick or type a cwd) / search (fuzzy, title + cwd). In the search box, Enter opens the selected hit and Esc ends the search with it selected |
 | `p` / `d` / `g` / `D` | Pin / archive (soft-hide) / join group / restore the selected archived session |
 | `Tab` / `a` | Toggle grouped view (Pinned / groups / Ungrouped) / cycle what the list reveals: ordinary sessions → also hidden ones (agent-run) → also archived ones |
 | `B` / `b` | Appoint Director + auto-spawn Workers (on a Director: disband) / spawn one more Worker into the staged brigade |

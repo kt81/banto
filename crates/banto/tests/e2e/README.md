@@ -190,6 +190,10 @@ undoing the thing it guards, by hand and never committed:
   key, on Linux (WSL2, Claude Code 2.1.357) and macOS (2.1.355) it failed on "not on screen
   after 10s: what was typed after Ctrl+Z, in Claude's input box", with what was typed
   echoed under "Claude Code is suspended".
+- `search`: at a50ad1e, on Linux (WSL2), all four were red. After one Enter the query was
+  gone from the list's title, but the list still held only the hit and no pane had opened.
+  F2 and a click on a pane left the search open. Down did not move the selection, so the
+  scenario of Esc stopped there, short of the Esc.
 - `startup::banto_opens_no_agent_pane_by_itself` has no repair to undo: its cause was a
   mistake in how the world was prepared, and no change fixed it. It stays as a guard.
 

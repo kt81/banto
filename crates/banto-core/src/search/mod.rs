@@ -18,6 +18,12 @@ pub struct Match {
     pub score: u32,
 }
 
+/// Whether `query` filters nothing: it is empty or only spaces. [`rank`] and
+/// whatever else depends on there being a search both ask this.
+pub fn is_blank(query: &str) -> bool {
+    query.trim().is_empty()
+}
+
 /// Rank `haystacks` against `query`.
 ///
 /// - An empty (or whitespace-only) query returns every index in the original
@@ -32,7 +38,7 @@ pub struct Match {
 /// without panicking.
 pub fn rank(query: &str, haystacks: &[String]) -> Vec<Match> {
     // Fast path: no query means "show everything" in the caller's own order.
-    if query.trim().is_empty() {
+    if is_blank(query) {
         return haystacks
             .iter()
             .enumerate()

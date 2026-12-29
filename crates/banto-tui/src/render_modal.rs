@@ -144,17 +144,21 @@ pub fn windowed_view(s: &str, cursor: usize, max_width: u16) -> (String, u16) {
 
     let mut visible = String::new();
     let mut col = 0usize;
+    // Where the text shown begins: a column past `start_col` when that falls
+    // inside a double-width character, which is then left out.
+    let mut first_col = None;
     for c in s.chars() {
         let w = c.width().unwrap_or(0);
         if col >= start_col {
             if col + w > start_col + max_width {
                 break;
             }
+            first_col.get_or_insert(col);
             visible.push(c);
         }
         col += w;
     }
-    let cursor_col = prefix_width.saturating_sub(start_col) as u16;
+    let cursor_col = prefix_width.saturating_sub(first_col.unwrap_or(prefix_width)) as u16;
     (visible, cursor_col)
 }
 
@@ -1674,7 +1678,7 @@ mod tests {
     fn windowed_view_never_splits_a_full_width_character() {
         let (visible, cursor_col) = windowed_view(&"あ".repeat(3), 3, 3);
         assert_eq!(visible, "あ");
-        assert_eq!(cursor_col, 3);
+        assert_eq!(cursor_col, 2);
     }
 
     #[test]
@@ -1686,6 +1690,29 @@ mod tests {
         let (visible, cursor_col) = windowed_view("aあb", 2, 10);
         assert_eq!(visible, "aあb");
         assert_eq!(cursor_col, 3);
+    }
+
+    #[test]
+    fn windowed_view_cursor_is_as_far_in_as_the_text_shown_before_it() {
+        // Every character differs, so the first one shown says where the
+        // window starts.
+        let text = "aあbいうcdえおfgかき";
+        let chars: Vec<char> = text.chars().collect();
+        for width in 1..=16u16 {
+            for cursor in 0..=chars.len() {
+                let (visible, cursor_col) = windowed_view(text, cursor, width);
+                let shown_before: String = visible.chars().next().map_or_else(String::new, |c| {
+                    let first = chars.iter().position(|&other| other == c).unwrap();
+                    chars[first..cursor].iter().collect()
+                });
+                assert_eq!(
+                    usize::from(cursor_col),
+                    shown_before.width(),
+                    "width {width}, cursor {cursor}, {visible:?}"
+                );
+                assert!(cursor_col <= width, "width {width}, cursor {cursor}");
+            }
+        }
     }
 
     /// The `g` dialog for one session over groups with these names, `text` typed,

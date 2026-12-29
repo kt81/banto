@@ -61,7 +61,7 @@ pub(super) const PASTE_SIZE_CAP: usize = 65536;
 /// per crossterm's convention — see `convert.rs`'s
 /// `shifted_uppercase_char_preserves_both_the_uppercase_code_and_shift`),
 /// `Enter`, or `Tab` — and only while either a pane or the bench has focus OR `app` is in
-/// a text-entry context ([`App::accepts_text_input`] — Search mode, or a
+/// a text-entry context ([`App::accepts_text_input`] — the search box, or a
 /// modal with a text field), with no prefix chord armed either way.
 /// Deliberately NOT widened to the whole sidebar: `j`/`k` list navigation
 /// (and any other sidebar command key) must keep dispatching immediately,
@@ -257,7 +257,7 @@ mod tests {
         EmporiumState::new(PrefixKey::parse("C-b"))
     }
 
-    /// A plain, no-modal, `Mode::Normal` `App` — does not accept text input.
+    /// A plain, no-modal, `App` with no search box — does not accept text input.
     /// Fine as the `app` argument for every *pane*-focused test below: when
     /// `state.focus == Focus::Pane`, `is_in_scope` never even looks at
     /// `app.accepts_text_input()`.

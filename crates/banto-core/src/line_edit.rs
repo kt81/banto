@@ -29,10 +29,7 @@ pub struct LineBuffer {
 
 impl LineBuffer {
     pub fn key(&mut self, key: KeyEvent) -> Step {
-        // Both at once is how Windows reports AltGr, which types `\` and `@` on
-        // some layouts.
         let control = key.modifiers.ctrl && !key.modifiers.alt;
-        let alt = key.modifiers.alt && !key.modifiers.ctrl;
         match key.code {
             KeyCode::Enter => self.finish(),
             KeyCode::Backspace => self.backspace(),
@@ -46,7 +43,7 @@ impl LineBuffer {
             }
             KeyCode::Char('c') if control => Step::Cancelled,
             KeyCode::Char('d') if control && self.text.is_empty() => Step::Cancelled,
-            KeyCode::Char(c) if !control && !alt && !c.is_control() => {
+            KeyCode::Char(c) if key.modifiers.types_text() && !c.is_control() => {
                 self.text.push(c);
                 Step::Echo(c)
             }
