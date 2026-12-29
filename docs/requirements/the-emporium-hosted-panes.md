@@ -1368,7 +1368,8 @@ bundle that is new (the newest unread message id is what makes it new), not for 
 ends on the same one; the first turn that starts ends it, and the quiet-brigade bell
 stays silent while it stands, since it would say the same thing a second time. A bundle
 counts as rung once it has been in the set the bell reads: one whose row is not in the list
-yet, or is hidden by a search, and whose pane is on no tile, rings when it gets there. The
+yet, and whose pane is on no tile, rings when it gets there; a search that hides the
+row changes neither the ring nor the waiting count, and ending one rings nothing. The
 cooldown between bells can swallow a ring; that is not made up for later, as for any other
 Waiting. A Brigade that is being closed has no notice, and a turn that has only just ended
 has none until the next tick has said whether its mail is still unread. A Claude or Codex

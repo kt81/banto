@@ -2290,9 +2290,9 @@ pub struct EmporiumState {
     /// [`Self::attention_panes`], never a mutable field.
     attention_panes: HashSet<SessionKey>,
     /// Number of distinct Waiting sessions the operator can reach through the
-    /// current list result or a staged pane. Kept alongside [`Self::attention_panes`]
-    /// because the sidebar's labelled Waiting count includes list rows too,
-    /// while its border set can only contain panes.
+    /// list (a search does not narrow this) or a staged pane. Kept alongside
+    /// [`Self::attention_panes`] because the sidebar's labelled Waiting count
+    /// includes list rows too, while its border set can only contain panes.
     visible_waiting_count: usize,
     /// Panes whose child rang BEL while they were not effectively focused.
     /// Folded into `attention_panes`, never drawn separately. A brigade that has
@@ -9422,7 +9422,7 @@ fn sync_brigade_marks(state: &mut EmporiumState, app: &mut App, now: Instant) ->
 /// and the host bell is the edge where this full visible set gains a member.
 /// Keeping all three here prevents their filters from drifting apart.
 ///
-/// App caches its list result; this refresh copies that cache only when its
+/// App caches its listed Waiting set; this refresh copies that cache only when its
 /// generation changes. Ordinary PTY chunks therefore inspect only staged
 /// panes, rather than re-scanning a potentially large Waiting list.
 fn refresh_waiting_display(state: &mut EmporiumState, app: &App, now: Instant) -> Vec<Cmd> {
@@ -9459,12 +9459,12 @@ fn refresh_waiting_display(state: &mut EmporiumState, app: &App, now: Instant) -
         .collect();
     // A bundle that stops being silent (newer mail came in under a notice that
     // stands) changes the ring set without moving the list's generation.
-    let list_changed = state.ring_list_generation != app.filtered_waiting_generation()
+    let list_changed = state.ring_list_generation != app.listed_waiting_generation()
         || silent != state.ring_silent;
     if list_changed {
         state.ring_silent = silent.clone();
         state.ring_list_waiting = app
-            .filtered_waiting_ids()
+            .listed_waiting_ids()
             .iter()
             // A session that is waiting only because a dialog is open stays in
             // the list's Waiting rows and count; it is left out of the set whose
@@ -9482,15 +9482,15 @@ fn refresh_waiting_display(state: &mut EmporiumState, app: &App, now: Instant) -
             .map(|id| SessionKey::from_id(id))
             .filter(|key| !silent.contains(key))
             .collect();
-        state.ring_list_generation = app.filtered_waiting_generation();
+        state.ring_list_generation = app.listed_waiting_generation();
     }
 
-    let mut count = app.filtered_waiting_count();
+    let mut count = app.listed_waiting_count();
     let mut staged_ids = HashSet::new();
     let mut panes = HashSet::new();
     let mut inspect = |key: &SessionKey| {
         if app.is_waiting_id(key.as_str()) {
-            if !app.is_filtered_waiting_id(key.as_str()) && staged_ids.insert(key.clone()) {
+            if !app.is_listed_waiting_id(key.as_str()) && staged_ids.insert(key.clone()) {
                 count += 1;
             }
             panes.insert(key.clone());
@@ -9589,7 +9589,7 @@ fn refresh_waiting_display(state: &mut EmporiumState, app: &App, now: Instant) -
     // A bundle is recorded as rung once it has been in the set the bell reads,
     // whether or not the bell was due or the cooldown let it sound: the memory is
     // of the bundle having been in the set. One that is not (its row is not in the
-    // list yet or a search hides it, and its pane is not on a tile) has not been
+    // list yet or the reveal level leaves it out, and its pane is not on a tile) has not been
     // announced to anyone, and rings when it gets there.
     let in_set: Vec<(SessionKey, i64)> = standing
         .into_iter()

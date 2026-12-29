@@ -3397,7 +3397,7 @@ fn a_directors_row_carries_the_tag_whether_its_brigade_is_on_stage_or_not() {
     // own tile, so the row's mark and the `waiting N` count are gone as they were.
     assert!(!app.has_brigade_mark("dir2"), "staged: no mark");
     assert_eq!(state.visible_waiting_count(), 0, "staged: not counted");
-    assert_eq!(app.filtered_waiting_count(), 0);
+    assert_eq!(app.listed_waiting_count(), 0);
 }
 
 #[test]
@@ -3466,7 +3466,7 @@ fn a_brigade_nothing_hosts_yet_shows_its_stored_request_on_its_directors_row_wit
     assert!(!rang(&cmds), "{cmds:?}");
     assert!(request_on_row(&app, "dir9"));
     assert!(!app.has_brigade_mark("dir9"));
-    assert_eq!(app.filtered_waiting_count(), 0);
+    assert_eq!(app.listed_waiting_count(), 0);
 }
 
 #[test]
@@ -3546,6 +3546,59 @@ fn waits_that_begin_in_one_update_ring_once_naming_the_lowest_id_and_counting_th
         }],
         "{cmds:?}"
     );
+}
+
+/// Two listed rows, neither waiting, the list focused, and one tick so that the
+/// ring set is seeded.
+fn two_rows_in_the_list() -> (EmporiumState, App, Instant) {
+    let mut state = EmporiumState::new(PrefixKey::default());
+    state.focus = Focus::Sidebar;
+    let mut app = App::new(vec![row_for("x1"), row_for("x2")]);
+    app.set_viewport_height(20);
+    let at = t0();
+    tick(&mut state, &mut app, at);
+    (state, app, at)
+}
+
+fn x1_waiting() -> Vec<crate::model::SessionRow> {
+    let mut rows = vec![row_for("x1"), row_for("x2")];
+    rows[0].activity = Activity::Waiting;
+    rows
+}
+
+/// Types a query that no row matches.
+fn search_for_nothing(state: &mut EmporiumState, app: &mut App, at: Instant) {
+    for c in "/zzz".chars() {
+        press(state, app, KeyCode::Char(c), at);
+    }
+    assert_eq!(app.filtered_len(), 0, "the search hides every row");
+}
+
+#[test]
+fn a_search_that_hides_a_standing_wait_rings_nothing_when_it_ends() {
+    let (mut state, mut app, at) = two_rows_in_the_list();
+    app.replace_rows(x1_waiting());
+    assert_eq!(rings(&tick(&mut state, &mut app, at + SECOND)), 1);
+
+    // Far enough apart that the cooldown cannot be what keeps it quiet.
+    search_for_nothing(&mut state, &mut app, at + 60 * SECOND);
+    assert_eq!(rings(&tick(&mut state, &mut app, at + 61 * SECOND)), 0);
+    assert_eq!(state.visible_waiting_count(), 1, "still counted");
+    let ended = press(&mut state, &mut app, KeyCode::Esc, at + 120 * SECOND);
+    assert_eq!(rings(&ended), 0, "{ended:?}");
+    assert_eq!(rings(&tick(&mut state, &mut app, at + 121 * SECOND)), 0);
+}
+
+#[test]
+fn a_wait_that_begins_on_a_row_the_search_hides_rings_as_it_begins() {
+    let (mut state, mut app, at) = two_rows_in_the_list();
+    search_for_nothing(&mut state, &mut app, at + SECOND);
+    app.replace_rows(x1_waiting());
+    let cmds = tick(&mut state, &mut app, at + 2 * SECOND);
+    assert_eq!(rings(&cmds), 1, "{cmds:?}");
+    assert_eq!(state.visible_waiting_count(), 1);
+    let ended = press(&mut state, &mut app, KeyCode::Esc, at + 60 * SECOND);
+    assert_eq!(rings(&ended), 0, "{ended:?}");
 }
 
 #[test]
@@ -9180,7 +9233,7 @@ fn a_pane_waiting_in_the_rows_and_by_its_report_is_counted_once() {
         "the list row and the tile"
     );
     said(&mut state, &mut app, &solo, REPORT_BLOCKED, at + SECOND);
-    assert_eq!(app.filtered_waiting_count(), 1);
+    assert_eq!(app.listed_waiting_count(), 1);
     assert_eq!(state.visible_waiting_count(), 1, "still one");
 }
 
@@ -9808,8 +9861,8 @@ fn an_off_stage_brigades_quiet_fire_rings_and_marks_its_directors_row_and_stagin
         off_stage.app.is_waiting_id("dir2"),
         "its Director's row is marked"
     );
-    assert!(off_stage.app.is_filtered_waiting_id("dir2"));
-    assert_eq!(off_stage.app.filtered_waiting_count(), 1);
+    assert!(off_stage.app.is_listed_waiting_id("dir2"));
+    assert_eq!(off_stage.app.listed_waiting_count(), 1);
     assert_eq!(off_stage.state.visible_waiting_count(), 1, "`waiting 1`");
 
     // Staging it reaches the Director's pane: the mark is over, and nothing
@@ -9820,7 +9873,7 @@ fn an_off_stage_brigades_quiet_fire_rings_and_marks_its_directors_row_and_stagin
         staged.assert_focus_landed_on_the_director();
         assert_eq!(rings(&cmds), 0, "f4 {f4}: no second ring");
         assert!(!staged.app.is_waiting_id("dir2"), "f4 {f4}: mark ended");
-        assert_eq!(staged.app.filtered_waiting_count(), 0);
+        assert_eq!(staged.app.listed_waiting_count(), 0);
         assert_eq!(staged.state.visible_waiting_count(), 0);
         for secs in [1, 30] {
             assert_eq!(rings(&staged.tick_after_staging(secs)), 0, "+{secs}s");
@@ -9876,8 +9929,8 @@ fn a_staged_brigades_waiting_member_does_not_also_mark_its_directors_row() {
 
 #[test]
 fn a_hidden_directors_row_does_not_silence_the_bell() {
-    // A search that hides the Director's row takes it out of the list's own
-    // Waiting sets; the ring is the mark's, not the list's.
+    // The ring is the mark's, not the list's: a row the search hides still has
+    // its brigade's mark rung for.
     let mut state = EmporiumState::new(PrefixKey::default());
     let mut app = App::new(vec![row_for("dir2"), row_for("w2")]);
     app.set_hidden_member_ids(["w2".to_string()].into_iter().collect());

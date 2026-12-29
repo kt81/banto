@@ -1312,14 +1312,16 @@ pub struct App {
     query_cursor: usize,
     /// Indices into `rows` that match the query, in display order.
     filtered: Vec<usize>,
-    /// Session ids in `filtered` whose row currently reports Waiting. Kept as
-    /// a cache alongside the list result so an embedded PTY-output update can
-    /// ask its count/membership without re-scanning a potentially large list.
-    filtered_waiting: HashSet<String>,
-    /// Monotonically changes whenever `filtered_waiting` is rebuilt. The
-    /// emporium uses this to avoid copying the cached list set on every PTY
-    /// chunk; only a real list/filter change needs that O(n) work.
-    filtered_waiting_generation: u64,
+    /// Session ids of the Waiting rows that pass [`is_listed`], whatever the
+    /// query: the bell rings when this set grows, so one that followed the
+    /// query would ring a standing wait again when a search ends. Cached so an
+    /// embedded PTY-output update can ask its count/membership without
+    /// re-scanning a potentially large list.
+    listed_waiting: HashSet<String>,
+    /// Monotonically changes whenever `listed_waiting` is rebuilt. The
+    /// emporium uses this to avoid copying the cached set on every PTY chunk;
+    /// only a real list change needs that O(n) work.
+    listed_waiting_generation: u64,
     /// Selected position within `filtered`.
     selected: usize,
     /// First visible position within [`Self::display_sequence`] (scroll
@@ -1421,8 +1423,8 @@ impl App {
             query: String::new(),
             query_cursor: 0,
             filtered: Vec::new(),
-            filtered_waiting: HashSet::new(),
-            filtered_waiting_generation: 0,
+            listed_waiting: HashSet::new(),
+            listed_waiting_generation: 0,
             selected: 0,
             offset: 0,
             viewport_height: 0,
@@ -2468,19 +2470,20 @@ impl App {
         self.ensure_visible();
     }
 
-    /// Rebuild the filter result and its Waiting cache together. This is the
-    /// sole assignment path for `filtered`, so a new caller cannot update the
-    /// list result without also keeping the PTY-update cache in sync.
+    /// Rebuild the filter result and the Waiting cache together. This is the
+    /// sole assignment path for `filtered`, and everything that changes what is
+    /// listed ends here, so a new caller cannot leave the PTY-update cache
+    /// behind.
     fn rebuild_filtered(&mut self) {
         self.filtered = self.compute_filtered();
-        self.filtered_waiting = self
-            .filtered
+        self.listed_waiting = self
+            .rows
             .iter()
-            .map(|&i| &self.rows[i])
+            .filter(|row| is_listed(row, &self.hidden, self.reveal))
             .filter(|row| row.activity == Activity::Waiting || self.brigade_marks.contains(&row.id))
             .map(|row| row.id.clone())
             .collect();
-        self.filtered_waiting_generation = self.filtered_waiting_generation.wrapping_add(1);
+        self.listed_waiting_generation = self.listed_waiting_generation.wrapping_add(1);
     }
 
     /// Rank `rows` against the current query, then drop what the current
@@ -2856,11 +2859,11 @@ impl App {
         self.row_index.get(id).map(|&at| &self.rows[at])
     }
 
-    /// Whether `id` is a Waiting row in the current list result. This
-    /// intentionally follows `filtered`, rather than `base_rows`: a brigade
-    /// member hidden from the list is represented by its staged tile instead.
-    pub fn is_filtered_waiting_id(&self, id: &str) -> bool {
-        self.filtered_waiting.contains(id)
+    /// Whether `id` is a Waiting row the list lists ([`is_listed`]), shown by
+    /// the current search or not. A brigade member hidden from the list is
+    /// represented by its staged tile instead.
+    pub fn is_listed_waiting_id(&self, id: &str) -> bool {
+        self.listed_waiting.contains(id)
     }
 
     /// Whether `id` is Waiting only because a dialog is open: shown and counted
@@ -2875,23 +2878,23 @@ impl App {
         self.waiting_rows.contains(id)
     }
 
-    /// Number of Waiting rows in the current list result. Cached when the
-    /// filter changes so frequent embedded PTY-output updates do not rescan
-    /// the full session list merely to render their sidebar title.
-    pub fn filtered_waiting_count(&self) -> usize {
-        self.filtered_waiting.len()
+    /// Number of listed Waiting rows. Cached when the list changes so frequent
+    /// embedded PTY-output updates do not rescan the full session list merely
+    /// to render their sidebar title.
+    pub fn listed_waiting_count(&self) -> usize {
+        self.listed_waiting.len()
     }
 
-    /// The cached visible Waiting ids, for the emporium's edge-triggered
-    /// attention set. Callers should use [`Self::filtered_waiting_generation`]
-    /// to avoid copying it when the filter has not changed.
-    pub fn filtered_waiting_ids(&self) -> &HashSet<String> {
-        &self.filtered_waiting
+    /// The cached listed Waiting ids, for the emporium's edge-triggered
+    /// attention set. Callers should use [`Self::listed_waiting_generation`]
+    /// to avoid copying it when it has not changed.
+    pub fn listed_waiting_ids(&self) -> &HashSet<String> {
+        &self.listed_waiting
     }
 
-    /// Generation paired with [`Self::filtered_waiting_ids`].
-    pub fn filtered_waiting_generation(&self) -> u64 {
-        self.filtered_waiting_generation
+    /// Generation paired with [`Self::listed_waiting_ids`].
+    pub fn listed_waiting_generation(&self) -> u64 {
+        self.listed_waiting_generation
     }
 
     /// Whether the currently selected session is pinned (for the summary
@@ -3099,7 +3102,7 @@ mod tests {
         // A reload cannot lose it; the waiting sets are not touched by it.
         app.replace_rows(vec![row("dir", "lead", ""), row("other", "other", "")]);
         assert_eq!(request_of(&app, "dir"), Some(true));
-        assert_eq!(app.filtered_waiting_count(), 0);
+        assert_eq!(app.listed_waiting_count(), 0);
         assert!(!app.is_waiting_id("dir"));
         app.set_request_rows(HashSet::new());
         assert_eq!(request_of(&app, "dir"), Some(false));
@@ -3169,7 +3172,7 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(app.filtered_waiting_count(), 0);
+        assert_eq!(app.listed_waiting_count(), 0);
 
         app.set_reported_activity(
             [
@@ -3182,17 +3185,17 @@ mod tests {
         );
         assert_eq!(activity_of(&app, "a"), Activity::Waiting);
         assert_eq!(activity_of(&app, "b"), Activity::Busy);
-        assert!(app.is_waiting_id("a") && app.is_filtered_waiting_id("a"));
-        assert_eq!(app.filtered_waiting_count(), 1);
+        assert!(app.is_waiting_id("a") && app.is_listed_waiting_id("a"));
+        assert_eq!(app.listed_waiting_count(), 1);
 
         // A reload brings the session files' own activity again; the overlay is
         // laid back over it.
         app.replace_rows(vec![row("a", "A", ""), row("b", "B", "")]);
         assert_eq!(activity_of(&app, "a"), Activity::Waiting);
-        assert_eq!(app.filtered_waiting_count(), 1);
+        assert_eq!(app.listed_waiting_count(), 1);
 
         // Saying the same thing again changes nothing at all (no rebuild).
-        let generation = app.filtered_waiting_generation();
+        let generation = app.listed_waiting_generation();
         app.set_reported_activity(
             [
                 ("a".to_string(), Activity::Waiting),
@@ -3202,7 +3205,7 @@ mod tests {
             .collect(),
             HashSet::new(),
         );
-        assert_eq!(app.filtered_waiting_generation(), generation);
+        assert_eq!(app.listed_waiting_generation(), generation);
 
         // Leaving a session out takes the overlay off it.
         app.set_reported_activity(
@@ -3211,7 +3214,7 @@ mod tests {
         );
         assert_eq!(activity_of(&app, "a"), Activity::Idle(AgeBucket::Older));
         assert!(!app.is_waiting_id("a"));
-        assert_eq!(app.filtered_waiting_count(), 0);
+        assert_eq!(app.listed_waiting_count(), 0);
     }
 
     #[test]
@@ -3281,8 +3284,8 @@ mod tests {
             ..row("c", "C", "")
         };
         let mut app = App::new(vec![waiting_dialog, waiting_question, not_waiting]);
-        assert_eq!(app.filtered_waiting_count(), 2);
-        assert!(app.is_waiting_id("a") && app.is_filtered_waiting_id("a"));
+        assert_eq!(app.listed_waiting_count(), 2);
+        assert!(app.is_waiting_id("a") && app.is_listed_waiting_id("a"));
         assert!(app.is_dialog_open_id("a"));
         assert!(!app.is_dialog_open_id("b") && !app.is_dialog_open_id("c"));
         // What a pane reported over the row replaces the whole picture.
@@ -3296,23 +3299,21 @@ mod tests {
     }
 
     #[test]
-    fn search_rebuilds_waiting_membership_cache() {
+    fn a_search_leaves_the_listed_waiting_set_alone() {
         let mut waiting = row("waiting", "Waiting task", "");
         waiting.activity = Activity::Waiting;
         let mut app = App::new(vec![waiting, row("other", "Apple task", "")]);
         app.set_viewport_height(10);
 
-        assert_eq!(app.filtered_waiting_count(), 1);
-        assert!(app.is_filtered_waiting_id("waiting"));
+        assert_eq!(app.listed_waiting_count(), 1);
+        assert!(app.is_listed_waiting_id("waiting"));
 
-        // This is the former drift: the list no longer contains the Waiting
-        // session, so the cached count and membership must leave with it.
         for c in "app".chars() {
             app.push_char(c);
         }
         assert_eq!(ids(&app), vec!["other"]);
-        assert_eq!(app.filtered_waiting_count(), 0);
-        assert!(!app.is_filtered_waiting_id("waiting"));
+        assert_eq!(app.listed_waiting_count(), 1);
+        assert!(app.is_listed_waiting_id("waiting"));
     }
 
     #[test]
