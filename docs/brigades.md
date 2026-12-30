@@ -69,7 +69,8 @@ Nothing is
 settled until you approve a draft, by one of three routes: you read it on the reading
 screen (`F5`) and press `A` (Shift) to approve the version on screen; you finish a crit
 review with approval (below); or you tell the Director in words, in its pane or over
-Remote Control, and it passes them on with `approve_plan`. banto records the words
+Remote Control (not available with a Codex Director), and it passes them on with
+`approve_plan`. banto records the words
 of that third route and shows them on `F5` without checking them. If the Planner has
 written a newer version than the one being approved, banto refuses on every route and
 says to read it first. With

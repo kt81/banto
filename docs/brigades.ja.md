@@ -33,7 +33,7 @@ Planner は複数の用事にまたがり、かつ範囲や完了条件があな
 
 ### Plan の承認
 
-下書きを承認するまで、何も確定しません。承認の経路は 3 つあります。読み取り画面（`F5`）で下書きを読み、`A`（Shift）を押して画面に出ている版を承認する経路、crit のレビューを承認して終える経路（後述）、Director にペインや Remote Control で言葉で伝え、Director が `approve_plan` で渡す経路です。3 つ目の経路の言葉は、banto が確かめずにそのまま記録し、`F5` に表示します。承認しようとした版より新しい版を Planner が書いていたときは、どの経路でも banto は承認を断り、先にその版を読むよう伝えます。`plan_reviewer = "crit"` のときは `o` でその版を crit で開けます。crit で承認してレビューを終えるとその版を承認し、承認せずに終えるとコメントを Planner に渡します。このマシン上のどのプロセスでも crit のレビューを終えて承認できます。banto のペイン内のエージェントも含みます。これは承知のうえで受け入れており、crit での承認は `A` を押すより弱い確認です。承認すると banto から Director にメッセージが届きます。メッセージには `goinkyo_consult` に従って Plan を Goinkyo のレビューに回すかどうかも書かれています。Director は承認された Plan を用事に分けます。下書きの段階で Worker を始めないのは、`read_plan` ツールの説明にある指示で、banto が確かめるわけではありません。Director は `close_planner` で Plan を終え、banto は Planner のセッションをアーカイブして、Plan の Markdown の書き出しを残します。
+下書きを承認するまで、何も確定しません。承認の経路は 3 つあります。読み取り画面（`F5`）で下書きを読み、`A`（Shift）を押して画面に出ている版を承認する経路、crit のレビューを承認して終える経路（後述）、Director にペインや Remote Control（Codex の Director では使えません）で言葉で伝え、Director が `approve_plan` で渡す経路です。3 つ目の経路の言葉は、banto が確かめずにそのまま記録し、`F5` に表示します。承認しようとした版より新しい版を Planner が書いていたときは、どの経路でも banto は承認を断り、先にその版を読むよう伝えます。`plan_reviewer = "crit"` のときは `o` でその版を crit で開けます。crit で承認してレビューを終えるとその版を承認し、承認せずに終えるとコメントを Planner に渡します。このマシン上のどのプロセスでも crit のレビューを終えて承認できます。banto のペイン内のエージェントも含みます。これは承知のうえで受け入れており、crit での承認は `A` を押すより弱い確認です。承認すると banto から Director にメッセージが届きます。メッセージには `goinkyo_consult` に従って Plan を Goinkyo のレビューに回すかどうかも書かれています。Director は承認された Plan を用事に分けます。下書きの段階で Worker を始めないのは、`read_plan` ツールの説明にある指示で、banto が確かめるわけではありません。Director は `close_planner` で Plan を終え、banto は Planner のセッションをアーカイブして、Plan の Markdown の書き出しを残します。
 
 ## 許可の設定
 

@@ -194,10 +194,12 @@ running.
 *Premise:* the turn is run by the pane's own Codex process. banto always gives Codex
 a non-boolean `-c` override, which makes it run its own in-process app-server
 instead of attaching to the shared daemon (measured 2026-11-23,
-`docs/notes/codex-wake-spike-2026-11-23.md`). A pane attached to a shared daemon
-could have a turn that began before its TUI and is still running, and this rule would
-read it as idle. Not measured: a thread moved onto a pane with `/resume` while
-another process still runs its turn.
+`docs/notes/codex-wake-spike-2026-11-23.md`). The same override keeps Codex's
+remote control (`/rc`) out of reach, because Codex offers it only for conversations
+its background server runs (`docs/notes/codex-remote-control-2026-12-30.md`). A pane
+attached to a shared daemon could have a turn that began before its TUI and is still
+running, and this rule would read it as idle. Not measured: a thread moved onto a
+pane with `/resume` while another process still runs its turn.
 
 *Measured 2026-12-01 on `codex-cli 0.172.0`, Windows:* a throwaway thread had its
 terminal hung up mid-turn and was resumed with banto's argument shape. The resume

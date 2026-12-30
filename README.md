@@ -76,6 +76,11 @@ first Codex brigade, banto opens a pane once for you to approve its hook in Code
   running behind you.
 - Claude Code's session-file formats are undocumented and may change; banto
   parses leniently, but a future release could still surprise it.
+- Codex's remote control (`/rc`) is not available in a Codex pane banto opens, alone or
+  in a brigade: Codex offers it only for conversations its background server runs, and
+  the settings banto passes on the command line make Codex run the conversation in the
+  pane's own process. Claude Code and agy are not affected.
+  [What was looked at](docs/notes/codex-remote-control-2026-12-30.md).
 
 ## Read-only guarantee
 
