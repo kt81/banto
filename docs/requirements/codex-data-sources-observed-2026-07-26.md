@@ -26,6 +26,36 @@ DEBUG message `session_loop{thread_id=<id>}: Agent loop exited`; banto does not
 read that message. Codex panes banto starts use an in-process app-server and do
 not have this daemon ambiguity.
 
+Measured again on 2026-12-30 with codex-cli 0.180.0, on Windows only, logged out,
+in throwaway homes with a stand-in model. A count is the number of homes.
+
+- A thread made or resumed by plain `codex` (no `-c`) stayed refused after its
+  TUI closed: at once and about 2 minutes later (3), and about 9.5 minutes later
+  (1); longer was not measured. A thread first made in a banto pane and then
+  resumed by plain `codex resume` did the same (2).
+- Just under a minute after the TUI closed, the daemon wrote the `Agent loop
+  exited` row for the thread while staying up. banto still refused.
+- Waiting and opening another conversation on the same daemon did not end the
+  refusal.
+- `codex app-server daemon stop` ended it (4), as did `codex remote-control stop`
+  with remote control never enabled (2), which stops the daemon.
+  `daemon stop` left the daemon's `pid-update-loop` process running.
+- `codex app-server daemon restart` ended it for a thread that had written that
+  row (3). A thread closed shortly before (4) or still open in a TUI (1) got
+  rows under the new daemon's PID and stayed refused.
+- Once that row was written, `codex resume <id>` with a `-c` override outside
+  banto opened the thread in-process, and after it closed banto allowed a resume
+  (2). About 40 seconds after the close, before the row, Codex refused it itself:
+  `This conversation is open in another app` (2).
+- With the daemon stopped under an open TUI, the TUI stayed at `Reconnecting to
+  server…` for over a minute and banto read the thread as closed and allowed a
+  resume (once by each stop command). What follows if the daemon returns was not
+  measured.
+- Log rows are written late, by the daemon and by an in-process TUI alike: none
+  about 5 seconds after a turn, present after 20. Until then a new thread reads as
+  closed, and one pane closed that early left no row (1). That Codex batches the
+  writes is inferred.
+
 **Reading a database Codex itself may be writing (measured directly against
 both `state_5.sqlite` and, independently, `logs_2.sqlite` — including a read
 against the real, live `logs_2.sqlite` on this machine while it was warm —

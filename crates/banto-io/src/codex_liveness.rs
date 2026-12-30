@@ -355,9 +355,13 @@ pub fn live_candidate_thread_ids(
     if candidates.is_empty() {
         return BTreeSet::new();
     }
+    // One process can own several candidates, and sysinfo removes a process
+    // whose pid it is handed a second time.
     let pids = candidates
         .iter()
         .map(|candidate| Pid::from_u32(candidate.pid))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect::<Vec<_>>();
     let mut system = System::new();
     system.refresh_processes_specifics(
@@ -564,6 +568,24 @@ mod tests {
         assert_eq!(
             thread_owner_started_at(&codex_home(&empty), "t", &starts),
             None
+        );
+    }
+
+    #[test]
+    fn two_candidates_of_one_live_process_are_both_alive() {
+        let dir = TempDir::new().unwrap();
+        let home = codex_home(&dir);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let process_uuid = format!("pid:{}:a", std::process::id());
+        write_log_row(&home, now, "first", Some(&process_uuid));
+        write_log_row(&home, now, "second", Some(&process_uuid));
+
+        assert_eq!(
+            live_candidate_thread_ids(&home, ["first".into(), "second".into()]),
+            BTreeSet::from(["first".into(), "second".into()])
         );
     }
 
