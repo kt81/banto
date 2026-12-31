@@ -6,9 +6,15 @@
 //! the program each platform ships for this: `rundll32 url.dll,FileProtocolHandler`
 //! on Windows (it takes the address as one argument, where `cmd /c start` would
 //! run it through a shell's quoting), `open` on macOS, `xdg-open` elsewhere. Which
-//! of the three is decided by pure code that every platform compiles
-//! ([`opener_command`]); only the choice of the host's own kind is by platform, so
-//! no arm is dead on another one.
+//! of them is decided by pure code that every platform compiles
+//! ([`opener_command`], [`linux_openers`]); only the choice of the host's own kinds
+//! is by platform, so no arm is dead on another one.
+//!
+//! Under WSL the Windows opener comes first: a WSL distribution need not have
+//! `xdg-open`, and crit opens its own first tab on the Windows side, where the
+//! operator's unsent comments are kept in that browser's storage. `cmd.exe /c start`
+//! is no way there: WSL passes `""` on as `\"\"`, and Windows then looks for a file
+//! named `\\` (measured with crit 0.25.1, which falls back to it).
 //!
 //! The opener is started and not waited on: `xdg-open` may stay until the browser
 //! exits. A child that is spawned but then fails (no browser registered) is not
@@ -27,20 +33,34 @@ pub trait BrowserOpener: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenerKind {
     Windows,
+    /// The Windows opener, run from inside WSL.
+    Wsl,
     MacOs,
     Xdg,
 }
 
 impl OpenerKind {
-    /// The kind of the platform banto was built for.
-    pub fn host() -> Self {
+    /// The kinds to try on this host, in order: the next one only when the one
+    /// before it could not be started.
+    pub fn host() -> &'static [Self] {
         if cfg!(windows) {
-            Self::Windows
+            &[Self::Windows]
         } else if cfg!(target_os = "macos") {
-            Self::MacOs
+            &[Self::MacOs]
         } else {
-            Self::Xdg
+            linux_openers(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
         }
+    }
+}
+
+/// The openers of a Linux host. WSL sets both variables in the shells it starts. The
+/// kernel's name is not asked: a container on WSL's kernel shows the same one without
+/// being able to run a Windows program.
+pub fn linux_openers(is_set: impl Fn(&str) -> bool) -> &'static [OpenerKind] {
+    if is_set("WSL_DISTRO_NAME") || is_set("WSL_INTEROP") {
+        &[OpenerKind::Wsl, OpenerKind::Xdg]
+    } else {
+        &[OpenerKind::Xdg]
     }
 }
 
@@ -58,6 +78,11 @@ pub fn opener_command(kind: OpenerKind, url: &str) -> Result<(String, Vec<String
             "rundll32".to_string(),
             vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
         ),
+        // With its extension: Linux looks a program up by its whole file name.
+        OpenerKind::Wsl => (
+            "rundll32.exe".to_string(),
+            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
+        ),
         OpenerKind::MacOs => ("open".to_string(), vec![url.to_string()]),
         OpenerKind::Xdg => ("xdg-open".to_string(), vec![url.to_string()]),
     })
@@ -68,21 +93,31 @@ pub struct SystemBrowser;
 
 impl BrowserOpener for SystemBrowser {
     fn open(&self, url: &str) -> Result<(), String> {
-        let (program, args) = opener_command(OpenerKind::host(), url)?;
-        let mut child = Command::new(&program)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|err| format!("could not run {program}: {err}"))?;
-        // Reaped on a thread of its own, so a finished opener is not left a zombie
-        // and a slow one is not waited on.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
+        let mut failures = Vec::new();
+        for kind in OpenerKind::host() {
+            let (program, args) = opener_command(*kind, url)?;
+            match start(&program, &args) {
+                Ok(()) => return Ok(()),
+                Err(err) => failures.push(format!("could not run {program}: {err}")),
+            }
+        }
+        Err(failures.join("; "))
     }
+}
+
+fn start(program: &str, args: &[String]) -> std::io::Result<()> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Reaped on a thread of its own, so a finished opener is not left a zombie
+    // and a slow one is not waited on.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -100,6 +135,13 @@ mod tests {
             )
         );
         assert_eq!(
+            opener_command(OpenerKind::Wsl, url).unwrap(),
+            (
+                "rundll32.exe".to_string(),
+                vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()]
+            )
+        );
+        assert_eq!(
             opener_command(OpenerKind::MacOs, url).unwrap(),
             ("open".to_string(), vec![url.to_string()])
         );
@@ -107,6 +149,18 @@ mod tests {
             opener_command(OpenerKind::Xdg, url).unwrap(),
             ("xdg-open".to_string(), vec![url.to_string()])
         );
+    }
+
+    #[test]
+    fn wsl_opens_on_the_windows_side_first_and_plain_linux_never_does() {
+        for name in ["WSL_DISTRO_NAME", "WSL_INTEROP"] {
+            assert_eq!(
+                linux_openers(|asked| asked == name),
+                [OpenerKind::Wsl, OpenerKind::Xdg],
+                "{name}"
+            );
+        }
+        assert_eq!(linux_openers(|_| false), [OpenerKind::Xdg]);
     }
 
     #[test]
@@ -120,7 +174,12 @@ mod tests {
             "http://localhost:1 --evil",
             "http://localhost:1\nx",
         ] {
-            for kind in [OpenerKind::Windows, OpenerKind::MacOs, OpenerKind::Xdg] {
+            for kind in [
+                OpenerKind::Windows,
+                OpenerKind::Wsl,
+                OpenerKind::MacOs,
+                OpenerKind::Xdg,
+            ] {
                 assert!(opener_command(kind, bad).is_err(), "{bad:?} on {kind:?}");
             }
         }

@@ -12,7 +12,8 @@
 //! `plan`, as the real crit's does, and that the scenario's Finishes
 //! ([`CritStandIn::finish`]) go through. The one thing banto then must not do is
 //! press `o` on a version crit is already waiting on: `status` names a running
-//! daemon, and the address would be opened in the real browser.
+//! daemon, and the address would be opened in the real browser, unless the scenario
+//! puts its own opener first (`o_again_under_wsl_opens_the_review_on_the_windows_side`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

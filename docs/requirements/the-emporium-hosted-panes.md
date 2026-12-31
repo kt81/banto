@@ -836,7 +836,8 @@ reading screen.**).
   from `daemon.port` of `crit status --json` run in the Plan's directory
   (`banto_core::crit::daemon_url`, `banto_io::crit::Crit::daemon_url`), and
   `banto_io::browser::BrowserOpener` hands it to the system's opener (`rundll32
-  url.dll,FileProtocolHandler` on Windows, `open` on macOS, `xdg-open` elsewhere; only an
+  url.dll,FileProtocolHandler` on Windows, `open` on macOS, `xdg-open` elsewhere; under WSL
+  the Windows opener first, as `rundll32.exe`, and `xdg-open` when that cannot be run; only an
   `http(s)` address with no whitespace is handed over, and the opener is started, not waited
   on, so one that starts and then fails is not seen). A crit that names no running daemon, or
   an opener that cannot be run, is shown in the status line and changes nothing else. `o` on

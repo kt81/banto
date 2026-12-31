@@ -125,3 +125,73 @@ fn o_again_reopens_the_review_and_starts_no_second_crit() {
         crit.calls()
     );
 }
+
+/// Under WSL the review is opened again in the Windows browser: `o` on the version
+/// crit waits on runs `rundll32.exe`, which a script on the world's `PATH` stands in
+/// for, with the address of crit's daemon as one argument. The world has the variable
+/// WSL sets and nothing else of it, so any Linux can run this.
+#[cfg(target_os = "linux")]
+#[test]
+fn o_again_under_wsl_opens_the_review_on_the_windows_side() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut sandbox = Sandbox::new();
+    let crit = CritStandIn::install_with_daemon(&mut sandbox);
+    let director = seed::claude_session(&sandbox, DIRECTOR_ID, DIRECTOR_TITLE);
+    let mut store = seed::store(&sandbox);
+    let brigade = seed::brigade(&mut store, "e2e crit brigade", &director);
+    seed::plan_draft(&mut store, brigade, PLAN_TITLE, PLAN_BODY);
+
+    let windows = sandbox.root().join("windows");
+    std::fs::create_dir_all(&windows).expect("create the stand-in's folder");
+    let opened = windows.join("opened");
+    let opener = windows.join("rundll32.exe");
+    std::fs::write(
+        &opener,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" > '{0}.part' && mv '{0}.part' '{0}'\n",
+            opened.display()
+        ),
+    )
+    .expect("write the stand-in opener");
+    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755))
+        .expect("make the stand-in opener a program");
+    sandbox.put_on_path(windows);
+    sandbox.set_var("WSL_DISTRO_NAME", "e2e");
+
+    let mut ui = Ui::start(&sandbox);
+    ui.wait_for("the seeded Director in the list", |screen| {
+        Place::List.shown(screen) && screen.contains(DIRECTOR_TITLE)
+    });
+    ui.press(
+        Place::List,
+        Key::F(5),
+        "the Plan on the reading screen",
+        |screen| Place::Reading.shown(screen) && screen.contains(PLAN_BODY),
+    );
+    ui.press(
+        Place::Reading,
+        Key::Char('o'),
+        "crit started on the draft",
+        |_| crit.count("plan") == 1,
+    );
+    crit.wait_for_client();
+    ui.press(
+        Place::Reading,
+        Key::Char('o'),
+        "the review handed to the Windows opener",
+        |_| opened.exists(),
+    );
+    let handed = std::fs::read_to_string(&opened).expect("read what the opener was given");
+    let handed: Vec<&str> = handed.lines().collect();
+    assert_eq!(handed[..2], ["2", "url.dll,FileProtocolHandler"]);
+    assert!(handed[2].starts_with("http://localhost:"), "{handed:?}");
+    assert_eq!(crit.count("plan"), 1, "{:?}", crit.calls());
+
+    ui.press(Place::Reading, Key::Esc, "the list again", |screen| {
+        Place::List.shown(screen)
+    });
+    let exit = ui.press_to_exit(Place::List, Key::Char('q'));
+    assert_eq!(exit, PtyExitReason::Code(0));
+    crit.assert_none_left();
+}
